@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAgentGateway } from '../src/gateway.ts';
+import type { AuditEvent } from '../src/types.ts';
+
+function make(opts: { events?: AuditEvent[]; rateLimit?: { windowMs: number; max: number } } = {}) {
+  return createAgentGateway({
+    site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' },
+    auth: { required: true, keys: [{ key: 'sk_test_123', name: 'acme', scopes: ['orders:read'] }] },
+    rateLimit: opts.rateLimit ?? { windowMs: 60_000, max: 100 },
+    onEvent: (e) => opts.events?.push(e),
+    mcp: {
+      tools: [
+        {
+          name: 'list_orders', description: 'List orders', inputSchema: { type: 'object' }, scopes: ['orders:read'],
+          handler: async () => ({ content: [{ type: 'text', text: 'order-1' }] }),
+        },
+        {
+          name: 'place_order', description: 'Place an order', inputSchema: { type: 'object' }, scopes: ['orders:write'],
+          handler: async () => ({ content: [{ type: 'text', text: 'placed' }] }),
+        },
+      ],
+    },
+    a2a: { onMessage: async () => ({ kind: 'message', messageId: 'm', role: 'agent', parts: [{ kind: 'text', text: 'done' }] }) },
+  });
+}
+
+const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } };
+const rpc = (gateway: ReturnType<typeof make>, body: unknown, headers: Record<string, string> = {}) =>
+  gateway.handle(new Request('http://localhost/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  }));
+const bearer = { authorization: 'Bearer sk_test_123' };
+
+test('MCP requires a key when auth.required is set', async () => {
+  const res = await rpc(make(), init);
+  assert.equal(res.status, 401);
+  assert.match(res.headers.get('www-authenticate') ?? '', /Bearer/);
+});
+
+test('a valid bearer key is accepted', async () => {
+  const res = await rpc(make(), init, bearer);
+  assert.equal(res.status, 200);
+});
+
+test('x-api-key is accepted too', async () => {
+  const res = await rpc(make(), init, { 'x-api-key': 'sk_test_123' });
+  assert.equal(res.status, 200);
+});
+
+test('discovery stays public even when auth is required', async () => {
+  const res = await make().handle(new Request('http://localhost/llms.txt'));
+  assert.equal(res.status, 200);
+});
+
+test('a tool runs when the key has its scope', async () => {
+  const body = await (await rpc(make(), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_orders', arguments: {} } }, bearer)).json();
+  assert.equal(body.result.content[0].text, 'order-1');
+  assert.notEqual(body.result.isError, true);
+});
+
+test('a tool is refused when the key lacks its scope', async () => {
+  const body = await (await rpc(make(), { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'place_order', arguments: {} } }, bearer)).json();
+  assert.equal(body.result.isError, true);
+  assert.match(body.result.content[0].text, /orders:write/);
+});
+
+test('rate limiting returns 429 with Retry-After', async () => {
+  const gateway = make({ rateLimit: { windowMs: 60_000, max: 2 } });
+  assert.equal((await rpc(gateway, init, bearer)).status, 200);
+  assert.equal((await rpc(gateway, init, bearer)).status, 200);
+  const res = await rpc(gateway, init, bearer);
+  assert.equal(res.status, 429);
+  assert.ok(Number(res.headers.get('retry-after')) > 0);
+  assert.equal(res.headers.get('x-ratelimit-remaining'), '0');
+});
+
+test('audit events record the tool call and never leak the key', async () => {
+  const events: AuditEvent[] = [];
+  await rpc(make({ events }), { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_orders', arguments: {} } }, bearer);
+  const toolEvent = events.find((e) => e.type === 'tool_call');
+  assert.ok(toolEvent, 'a tool_call event was emitted');
+  assert.equal(toolEvent!.tool, 'list_orders');
+  assert.equal(toolEvent!.agent, 'acme');
+  assert.ok(!JSON.stringify(events).includes('sk_test_123'), 'the key never appears in audit events');
+});
+
+test('OPTIONS preflight is CORS-friendly', async () => {
+  const res = await make().handle(new Request('http://localhost/mcp', { method: 'OPTIONS' }));
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/);
+  assert.match(res.headers.get('access-control-allow-headers') ?? '', /mcp-protocol-version/);
+});

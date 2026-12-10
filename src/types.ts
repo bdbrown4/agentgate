@@ -1,0 +1,170 @@
+// ── Public configuration ─────────────────────────────────────────────
+
+export interface SiteInfo {
+  /** Human name of the company or app, shown in llms.txt and ai-catalog.json. */
+  name: string;
+  /** Public base URL, e.g. https://kitchen.example (no trailing slash needed). */
+  url: string;
+  /** One-line description of what the site does. */
+  description?: string;
+}
+
+export interface ApiKey {
+  /** The secret value. Never log or echo it. */
+  key: string;
+  /** Human name for audit events, e.g. 'acme-corp'. */
+  name?: string;
+  /** What this key may do, e.g. ['orders:read']. '*' means everything. */
+  scopes?: string[];
+}
+
+export interface AuthOptions {
+  /** Reject requests without a valid key on protocol endpoints (MCP, A2A). */
+  required?: boolean;
+  keys?: ApiKey[];
+}
+
+export interface RateLimitOptions {
+  /** Window length in ms. Default 60000. */
+  windowMs?: number;
+  /** Requests allowed per window per key/IP. Default 120. */
+  max?: number;
+}
+
+export interface CorsOptions {
+  /** Allowed origins. Default '*' (any). */
+  origins?: string[];
+}
+
+/** Who is calling, resolved from the API key. */
+export interface Principal {
+  name: string;
+  scopes: string[];
+  anonymous: boolean;
+}
+
+/** Structured event emitted for every request and tool call. */
+export interface AuditEvent {
+  type: 'request' | 'tool_call' | 'a2a_message';
+  ts: string;
+  method?: string;
+  path?: string;
+  status?: number;
+  durationMs?: number;
+  agent?: string;
+  tool?: string;
+  ok?: boolean;
+}
+
+export type OnEvent = (event: AuditEvent) => void;
+
+/** Context handed to tool handlers. */
+export interface ToolContext {
+  principal: Principal;
+  request: Request;
+}
+
+export interface GatewayOptions {
+  site: SiteInfo;
+  /** API keys and whether protocol endpoints require one. */
+  auth?: AuthOptions;
+  /** Per-client request limit. Off unless set. */
+  rateLimit?: RateLimitOptions | false;
+  /** CORS policy for browser agents (WebMCP). Default: allow any origin. */
+  cors?: CorsOptions;
+  /** Audit hook: every request, tool call and A2A message, structured. */
+  onEvent?: OnEvent;
+  /** AI Catalog surface (https://ai-catalog.io): extra entries and a spec version override. */
+  aiCatalog?: {
+    specVersion?: string;
+    entries?: {
+      identifier: string;
+      type: string;
+      url?: string;
+      data?: unknown;
+      displayName?: string;
+      description?: string;
+      tags?: string[];
+      version?: string;
+    }[];
+  };
+  /** MCP surface: server info, tools, resources and prompts exposed over Streamable HTTP at /mcp. */
+  mcp?: import('./surfaces/mcp.ts').McpHandlers;
+  /** A2A surface: skills advertised on the Agent Card and handlers for JSON-RPC methods. */
+  a2a?: {
+    skills?: import('./surfaces/a2a.ts').AgentSkill[];
+    onMessage?: import('./surfaces/a2a.ts').A2AHandlers['onMessage'];
+    onGetTask?: import('./surfaces/a2a.ts').A2AHandlers['onGetTask'];
+    onCancelTask?: import('./surfaces/a2a.ts').A2AHandlers['onCancelTask'];
+  };
+  /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
+  basePath?: string;
+  /** Turn individual surfaces off. Everything is on by default. */
+  surfaces?: Partial<{
+    llmsTxt: boolean;
+    aiCatalog: boolean;
+    a2a: boolean;
+    mcp: boolean;
+  }>;
+}
+
+export interface ResolvedOptions {
+  site: SiteInfo;
+  basePath: string;
+  surfaces: { llmsTxt: boolean; aiCatalog: boolean; a2a: boolean; mcp: boolean };
+  a2a?: GatewayOptions['a2a'];
+  mcp?: GatewayOptions['mcp'];
+  aiCatalog?: GatewayOptions['aiCatalog'];
+  auth?: AuthOptions;
+  rateLimit?: RateLimitOptions;
+  cors?: CorsOptions;
+  onEvent?: OnEvent;
+}
+
+/** Identity helper for typed configs: defineConfig({ ... }) gives full IntelliSense. */
+export function defineConfig(options: GatewayOptions): GatewayOptions {
+  return options;
+}
+
+export function resolveOptions(options: GatewayOptions): ResolvedOptions {
+  return {
+    site: options.site,
+    basePath: (options.basePath ?? '').replace(/\/+$/, ''),
+    a2a: options.a2a,
+    mcp: options.mcp,
+    aiCatalog: options.aiCatalog,
+    auth: options.auth,
+    rateLimit: options.rateLimit === false ? undefined : options.rateLimit,
+    cors: options.cors,
+    onEvent: options.onEvent,
+    surfaces: {
+      llmsTxt: options.surfaces?.llmsTxt ?? true,
+      aiCatalog: options.surfaces?.aiCatalog ?? true,
+      a2a: options.surfaces?.a2a ?? true,
+      mcp: options.surfaces?.mcp ?? true,
+    },
+  };
+}
+
+// ── Small HTTP helpers shared by every surface ────────────────────────
+
+export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
+  });
+}
+
+export function text(body: string, contentType = 'text/plain; charset=utf-8'): Response {
+  return new Response(body, { headers: { 'content-type': contentType } });
+}
+
+export function notFound(): Response {
+  return json({ error: 'not_found' }, 404);
+}
+
+/** Join URL path segments without doubling or dropping slashes. */
+export function joinPath(...parts: string[]): string {
+  const joined = parts.filter(Boolean).join('/');
+  return joined.startsWith('/') ? joined : '/' + joined;
+}

@@ -1,0 +1,114 @@
+import type { AgentGateway } from '../gateway.ts';
+import { json } from '../types.ts';
+
+// ── AI Catalog (https://ai-catalog.io/spec/) ─────────────────────────
+
+export interface CatalogEntry {
+  identifier: string;
+  type: string;
+  url?: string;
+  data?: unknown;
+  displayName?: string;
+  description?: string;
+  tags?: string[];
+  version?: string;
+}
+
+export interface CatalogDocument {
+  specVersion: string;
+  host: { displayName: string; identifier?: string; documentationUrl?: string; logoUrl?: string };
+  entries: CatalogEntry[];
+  [key: string]: unknown;
+}
+
+export const AI_CATALOG_TYPE = 'application/ai-catalog+json';
+export const MCP_SERVER_CARD_TYPE = 'application/mcp-server-card+json';
+export const A2A_AGENT_CARD_TYPE = 'application/a2a-agent-card+json';
+export const DEFAULT_AI_CATALOG_SPEC_VERSION = '0.9';
+
+/** The MCP Server Card: our own card schema for the MCP endpoint at /mcp. */
+export function buildMcpServerCard(gateway: AgentGateway): Record<string, unknown> {
+  const mcp = gateway.options.mcp ?? {};
+  return {
+    name: mcp.serverInfo?.name ?? gateway.options.site.name,
+    description: gateway.options.site.description ?? `MCP server for ${gateway.options.site.name}.`,
+    version: mcp.serverInfo?.version ?? '0.1.0',
+    protocolVersion: '2025-06-18',
+    transport: { type: 'streamable-http', url: gateway.absolutePath('/mcp') },
+    capabilities: {
+      ...(mcp.tools?.length ? { tools: { listChanged: false } } : {}),
+      ...(mcp.resources?.length ? { resources: { listChanged: false, subscribe: false } } : {}),
+      ...(mcp.prompts?.length ? { prompts: { listChanged: false } } : {}),
+    },
+    tools: (mcp.tools ?? []).map(({ handler, ...tool }) => tool),
+    resources: (mcp.resources ?? []).map(({ read, ...resource }) => resource),
+    prompts: (mcp.prompts ?? []).map(({ get, ...prompt }) => prompt),
+  };
+}
+
+/** Build the AI Catalog document from everything the gateway exposes. */
+export function buildAiCatalog(gateway: AgentGateway): CatalogDocument {
+  const site = gateway.options.site;
+  const hostname = new URL(site.url).hostname;
+  const options = gateway.options.aiCatalog ?? {};
+  const entries: CatalogEntry[] = [];
+
+  if (gateway.options.surfaces.mcp) {
+    entries.push({
+      identifier: `urn:air:${hostname}:gateway:mcp`,
+      displayName: `${site.name} MCP server`,
+      description: 'Model Context Protocol server (Streamable HTTP) exposing this site\'s tools.',
+      type: MCP_SERVER_CARD_TYPE,
+      url: gateway.absolutePath('/.well-known/mcp-server-card.json'),
+    });
+  }
+  if (gateway.options.surfaces.a2a) {
+    entries.push({
+      identifier: `urn:air:${hostname}:gateway:a2a`,
+      displayName: `${site.name} A2A agent`,
+      description: 'Agent-to-Agent endpoint for delegated tasks.',
+      type: A2A_AGENT_CARD_TYPE,
+      url: gateway.absolutePath('/.well-known/agent-card.json'),
+    });
+  }
+  if (gateway.options.surfaces.llmsTxt) {
+    entries.push({
+      identifier: `urn:air:${hostname}:gateway:llms-txt`,
+      displayName: 'llms.txt',
+      description: 'Markdown map of this site for language models.',
+      type: 'text/plain',
+      url: gateway.absolutePath('/llms.txt'),
+    });
+  }
+  entries.push(...(options.entries ?? []));
+
+  return {
+    specVersion: options.specVersion ?? DEFAULT_AI_CATALOG_SPEC_VERSION,
+    host: { displayName: site.name, identifier: hostname },
+    entries,
+  };
+}
+
+/** HTML <link> tag a site can drop into <head> so agents discover the catalog. */
+export function catalogLinkTag(gateway: AgentGateway): string {
+  return `<link rel="ai-catalog" href="${gateway.path('/.well-known/ai-catalog.json')}">`;
+}
+
+/** robots.txt lines advertising the catalog (Agentmap directive). */
+export function agentRobotsTxt(gateway: AgentGateway): string {
+  return `# Agent discovery\nAgentmap: ${gateway.absolutePath('/.well-known/ai-catalog.json')}\n`;
+}
+
+export function mountAiCatalog(gateway: AgentGateway): void {
+  const catalog = () => buildAiCatalog(gateway);
+
+  gateway.route('GET', '/.well-known/ai-catalog.json', () =>
+    json(catalog(), 200, { 'content-type': `${AI_CATALOG_TYPE}; charset=utf-8` }),
+  );
+
+  if (gateway.options.surfaces.mcp) {
+    gateway.route('GET', '/.well-known/mcp-server-card.json', () =>
+      json(buildMcpServerCard(gateway), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` }),
+    );
+  }
+}
