@@ -65,13 +65,23 @@ const TERMINAL_STATES = new Set<TaskState>(['completed', 'canceled', 'failed', '
 
 export interface A2AHandlers {
   /** Handle a message/send or message/stream JSON-RPC call. Return the result object, or an async iterable of events for streaming. */
-  onMessage?: (message: { role: string; parts: { kind: string; text?: string }[] }, ctx: A2ARequestContext) => Promise<unknown> | unknown;
+  onMessage?: (message: A2AMessage, ctx: A2ARequestContext) => Promise<unknown> | unknown;
   /** Handle tasks/get. Default: the task store. */
   onGetTask?: (taskId: string) => Promise<unknown> | unknown;
   /** Handle tasks/cancel. Default: cancel in the task store. */
   onCancelTask?: (taskId: string) => Promise<unknown> | unknown;
   /** Task persistence. Default: in-memory. */
   store?: A2ATaskStore;
+}
+
+/** A message/send payload: the text lives in parts, the conversation in contextId. */
+export interface A2AMessage {
+  role: string;
+  parts: { kind: string; text?: string; [key: string]: unknown }[];
+  messageId?: string;
+  contextId?: string;
+  taskId?: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface A2ARequestContext {

@@ -18,6 +18,25 @@ npm run showcase:test     # boots the server on :8799 and vets every surface (39
 
 Requires Node 22+ (uses `--experimental-strip-types`). No dependencies.
 
+### Smart chat
+
+The storefront chat runs a real tool-using model (`brain.ts` - SubQ Savant over
+its OpenAI-compatible API) when an inference client is configured, and falls
+back to keyword matching when it is not:
+
+- **Server:** set `SUBQ_API_KEY` (optionally `SUBQ_BASE_URL`, `SUBQ_MODEL`) and
+  the server holds the key - it never reaches the browser.
+- **Static build (GitHub Pages):** there is no server to hold a key, so the chat
+  panel offers "Use my SubQ key": the visitor pastes their own key, it stays in
+  their browser (session storage, or local storage with *remember*), and the
+  artifact ships with no key at all.
+
+The agent gets three tools (`search_products`, `get_product`, `list_categories`)
+through the same handlers the MCP surface exposes, remembers the conversation by
+`contextId`, and has its own inference budget (8 model round-trips per minute,
+tool rounds included) on top of the gateway's request rate limit - a chat that
+hits either one says so politely instead of failing.
+
 ## On GitHub Pages
 
 <https://bdbrown4.github.io/agentgate/> is the same app on static hosting, where
@@ -51,7 +70,8 @@ PKCE and token generation all run on the same code paths as under Node.
 ## Things to try
 
 - **Storefront chat**: ask "Do you have olive oil?" - the page talks to the A2A
-  endpoint, which answers from the catalog. Send `/report` to watch a long task
+  endpoint, which answers from the catalog (with a model key, it reasons over
+  the same tools in plain English instead). Send `/report` to watch a long task
   stream back its status updates.
 - **Console → MCP**: call `search_products`, or tick *stream progress* and call
   `restock_forecast` to see SSE `notifications/progress` events.
@@ -60,8 +80,9 @@ PKCE and token generation all run on the same code paths as under Node.
 - **Console → OAuth 2.1**: run the six-step flow - register, authorize (PKCE),
   exchange, use the token on a scoped tool, refresh, replay the old refresh
   token (rejected).
-- **Console → Rate limits**: fire 50 requests - the gateway's 40-per-10s window
-  answers 429s with `retry-after` and rate-limit headers.
+- **Console → Rate limits**: fire 50 requests (half MCP, half A2A) - the
+  gateway's 40-per-10s window answers 429s with `retry-after` and rate-limit
+  headers, proving one bucket covers every protocol surface.
 - **Console → Audit trail**: every gateway event appears live; tool calls, A2A
   messages and HTTP requests each land as a structured event (never credentials).
 
@@ -69,7 +90,9 @@ PKCE and token generation all run on the same code paths as under Node.
 
 - `gateway.ts` - the shop domain (catalog, quotes, orders, restock tasks, audit
   bus) and the agentgate configuration: keys, scopes, MCP tools, A2A skills,
-  resources, prompts, rate limits, OAuth.
+  resources, prompts, rate limits, OAuth. Also wires the chat agent's brain.
+- `brain.ts` - the tool-using chat loop (`ShopBrain`) and the SubQ inference
+  client; fetch-only, so it runs under Node and in the browser unchanged.
 - `server.ts` - a zero-dependency Node HTTP server: static storefront, shop API,
   SSE audit feed, OAuth flow runner, gateway mounted over its Fetch handler.
 - `public/` - storefront and console (plain HTML/CSS/JS).

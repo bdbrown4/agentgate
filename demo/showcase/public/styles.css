@@ -259,6 +259,15 @@ code, pre, .mono { font-family: var(--mono); }
 .msg.agent { background: var(--green-soft); border: 1px solid #cfe0d5; align-self: flex-start; border-bottom-left-radius: 4px; }
 .msg.user { background: var(--ink); color: var(--paper); align-self: flex-end; border-bottom-right-radius: 4px; }
 .msg.sys { align-self: center; background: transparent; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.chat-config { display: flex; align-items: center; gap: 8px; padding: 8px 16px 0; }
+.chat-mode { font-size: 11.5px; color: var(--muted); }
+.link-btn { margin-left: auto; border: 0; background: none; padding: 0; font: inherit; font-size: 11.5px; color: var(--green-deep); text-decoration: underline; cursor: pointer; }
+.chat-keyrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px 0; }
+.chat-keyrow input[type='password'] { flex: 1 1 160px; min-width: 0; font: inherit; font-size: 12px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.chat-remember { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.chat-keynote { padding: 4px 16px 0; font-size: 11.5px; color: var(--muted); }
+.chat-keynote:empty { display: none; }
+
 .chat-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
 .chat-form input { flex: 1; border: 1px solid var(--line-strong); background: var(--paper); border-radius: 999px; padding: 9px 14px; outline: none; }
 

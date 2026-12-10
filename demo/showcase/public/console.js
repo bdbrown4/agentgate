@@ -286,10 +286,14 @@ $('hammer').addEventListener('click', async () => {
   let ok = 0, limited = 0;
   let last = null;
   for (let i = 0; i < 50; i++) {
-    const res = await fetch('/mcp', {
+    // Alternate surfaces: one fixed-window bucket covers MCP and A2A alike.
+    const onA2A = i % 2 === 1;
+    const res = await fetch(onA2A ? '/a2a' : '/mcp', {
       method: 'POST',
       headers: agentHeaders(),
-      body: JSON.stringify({ jsonrpc: '2.0', id: i, method: 'tools/list' }),
+      body: onA2A
+        ? JSON.stringify({ jsonrpc: '2.0', id: `hammer-${i}`, method: 'tasks/get', params: { id: 'no-such-task' } })
+        : JSON.stringify({ jsonrpc: '2.0', id: i, method: 'tools/list' }),
     });
     last = res;
     if (res.status === 429) limited++; else ok++;
@@ -300,7 +304,7 @@ $('hammer').addEventListener('click', async () => {
   const remaining = Number(last.headers.get('x-ratelimit-remaining') ?? 0);
   $('limitNote').textContent = `limit ${limit} per window, ${remaining} remaining now`;
   $('meterFill').style.width = limit ? `${Math.max(0, (remaining / limit) * 100)}%` : '0%';
-  show('limitOut', `50 requests: ${ok} answered, ${limited} rate-limited (429).\nlast headers: limit=${limit} remaining=${remaining} retry-after=${last.headers.get('retry-after') ?? '-'}\n\nWait for the window to reset before hammering again - the bucket is shared with the panels above.`, limited > 0);
+  show('limitOut', `50 requests (25 MCP + 25 A2A): ${ok} answered, ${limited} rate-limited (429).\nlast headers: limit=${limit} remaining=${remaining} retry-after=${last.headers.get('retry-after') ?? '-'}\n\nWait for the window to reset before hammering again - MCP, A2A and the chat share one bucket.`, limited > 0);
 });
 
 // ── Audit trail ────────────────────────────────────

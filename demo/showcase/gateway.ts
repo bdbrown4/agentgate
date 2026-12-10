@@ -5,6 +5,7 @@ import {
   type A2ATask,
   type AuditEvent,
 } from '../../src/index.ts';
+import { ShopBrain, type InferFn, type ToolSpec } from './brain.ts';
 
 // ── The shop's data ──────────────────────────────────────────────────
 // One in-memory dataset shared by the storefront API and the agent
@@ -153,6 +154,83 @@ async function* followTask(id: string): AsyncGenerator<unknown> {
 const quotes = new Map<string, { lines: string[]; total: number }>();
 let quoteCounter = 0;
 
+// ── The chat agent's brain ──────────────────────────────────────────
+// The A2A chat runs a real tool-using model when an inference client is
+// configured - on the server from SUBQ_API_KEY, on the static build from
+// the visitor's own key - and falls back to keyword matching when not.
+
+export function searchCatalog(query?: string, maxPrice?: number): Product[] {
+  const q = String(query ?? '').toLowerCase();
+  return products.filter((p) =>
+    (!q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q) || p.blurb.toLowerCase().includes(q)) &&
+    (maxPrice === undefined || p.price <= maxPrice));
+}
+
+export function findProduct(id: string): Product | undefined {
+  return products.find((p) => p.id === id);
+}
+
+export function categoryCounts(): { name: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const p of products) counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+  return [...counts].map(([name, count]) => ({ name, count }));
+}
+
+const formatProduct = (p: Product): string =>
+  `${p.name} (${p.id}) - ${p.category} - ${money(p.price)}/${p.unit} - ${p.stock} in stock`;
+
+const chatTools: ToolSpec[] = [
+  {
+    name: 'search_products',
+    description: 'Search the catalog by name, category or keyword. Use it for anything about what the shop carries.',
+    parameters: { type: 'object', properties: { query: { type: 'string' }, maxPrice: { type: 'number' } } },
+    run: async (args) => {
+      const hits = searchCatalog(args.query as string | undefined, args.maxPrice as number | undefined);
+      return hits.length ? hits.map(formatProduct).join('\n') : 'No products match that search.';
+    },
+  },
+  {
+    name: 'get_product',
+    description: 'Get one product by id when you know the exact id.',
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    run: async (args) => {
+      const product = findProduct(String(args.id ?? ''));
+      return product ? formatProduct(product) : `No product with id ${String(args.id)}.`;
+    },
+  },
+  {
+    name: 'list_categories',
+    description: 'List the catalog categories with product counts.',
+    parameters: { type: 'object', properties: {} },
+    run: async () => categoryCounts().map((c) => `${c.name}: ${c.count}`).join('\n'),
+  },
+];
+
+const chatSystem = [
+  'You are the shop agent for Mentor Kitchen Supply, a commercial kitchen supply store in Mentor, Ohio.',
+  'You are chatting with a customer on the storefront site.',
+  'Use the tools for anything about products, prices or stock - never invent an item or a price.',
+  'Keep replies short (2-4 sentences), friendly and concrete. If something is out of scope, say what you can do.',
+  'A restock report is available by sending /report (optionally /report <threshold>).',
+].join(' ');
+
+let chatBrain: ShopBrain | null = null;
+
+/** Turn the smart chat on (with an inference client) or off (keyword mode). */
+export function configureChat(infer: InferFn | null): void {
+  chatBrain = infer
+    ? new ShopBrain({ infer, tools: chatTools, system: chatSystem, rateLimit: { windowMs: 60_000, max: 8 } })
+    : null;
+}
+
+export function chatEnabled(): boolean {
+  return chatBrain !== null;
+}
+
+export function chatLimit(): ReturnType<ShopBrain['limit']> | null {
+  return chatBrain?.limit() ?? null;
+}
+
 // ── The gateway ─────────────────────────────────────────────────────
 
 export const gateway = createAgentGateway(
@@ -188,17 +266,9 @@ export const gateway = createAgentGateway(
             },
           },
           handler: async ({ query, maxPrice }: { query?: string; maxPrice?: number }) => {
-            const q = String(query ?? '').toLowerCase();
-            const hits = products.filter((p) =>
-              (!q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q) || p.blurb.toLowerCase().includes(q)) &&
-              (maxPrice === undefined || p.price <= maxPrice));
+            const hits = searchCatalog(query, maxPrice);
             return {
-              content: [{
-                type: 'text',
-                text: hits.length
-                  ? hits.map((p) => `${p.name} (${p.id}) - ${p.category} - ${money(p.price)}/${p.unit} - ${p.stock} in stock`).join('\n')
-                  : 'No products match that search.',
-              }],
+              content: [{ type: 'text', text: hits.length ? hits.map(formatProduct).join('\n') : 'No products match that search.' }],
               structuredContent: { products: hits },
             };
           },
@@ -208,7 +278,7 @@ export const gateway = createAgentGateway(
           description: 'Get one product by id.',
           inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
           handler: async ({ id }: { id: string }) => {
-            const product = products.find((p) => p.id === id);
+            const product = findProduct(id);
             if (!product) return { content: [{ type: 'text', text: `No product with id ${id}.` }], isError: true };
             return { content: [{ type: 'text', text: `${product.name} - ${money(product.price)}/${product.unit}, ${product.stock} in stock.` }], structuredContent: product };
           },
@@ -218,10 +288,8 @@ export const gateway = createAgentGateway(
           description: 'List the catalog categories with product counts.',
           inputSchema: { type: 'object', properties: {} },
           handler: async () => {
-            const counts = new Map<string, number>();
-            for (const p of products) counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
-            const text = [...counts].map(([category, count]) => `${category}: ${count}`).join('\n');
-            return { content: [{ type: 'text', text }], structuredContent: { categories: [...counts].map(([name, count]) => ({ name, count })) } };
+            const categories = categoryCounts();
+            return { content: [{ type: 'text', text: categories.map((c) => `${c.name}: ${c.count}`).join('\n') }], structuredContent: { categories } };
           },
         },
         {
@@ -356,6 +424,12 @@ export const gateway = createAgentGateway(
           // The task itself is async-iterable: message/send gets the task
           // snapshot (persisted, pollable), message/stream follows it live.
           return Object.assign(task, { [Symbol.asyncIterator]: () => followTask(id) });
+        }
+
+        if (chatBrain) {
+          const contextId = (message as { contextId?: string }).contextId ?? 'storefront';
+          const reply = await chatBrain.reply(contextId, text);
+          return { kind: 'message', messageId: crypto.randomUUID(), role: 'agent', parts: [{ kind: 'text', text: reply.text }] };
         }
 
         const words = text.toLowerCase().split(/[^a-z0-9.]+/).filter((w) => w.length > 2);

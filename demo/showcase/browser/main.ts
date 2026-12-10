@@ -5,8 +5,26 @@
 // Nothing is mocked: the same gateway code that runs under Node runs
 // here on Fetch primitives.
 
-import { auditEvents, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from '../gateway.ts';
+import { subqInfer } from '../brain.ts';
+import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from '../gateway.ts';
 import { createHash } from './crypto-shim.ts';
+
+// Smart chat on the static build: there is no server to hold a key, so
+// the visitor pastes their own SubQ key and it stays in their browser
+// (sessionStorage by default, localStorage only if they tick remember).
+// Nothing is baked into this artifact.
+const KEY_STORE = 'mks-subq-key';
+const MODEL = 'subq-savant-1.4';
+
+function currentKey(): string {
+  return sessionStorage.getItem(KEY_STORE) || localStorage.getItem(KEY_STORE) || '';
+}
+
+function useKey(key: string): void {
+  configureChat(key.trim() ? subqInfer({ apiKey: key.trim(), model: MODEL }) : null);
+}
+
+useKey(currentKey());
 
 const origin = location.origin;
 
@@ -42,6 +60,28 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
       products: products.length,
       orders: orders.size,
     });
+  }
+
+  if (path === '/api/chat-status' && request.method === 'GET') {
+    return json(200, { smart: chatEnabled(), managed: false, model: MODEL, limit: chatLimit() });
+  }
+
+  if (path === '/api/chat-key' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({})) as { key?: string; remember?: boolean };
+    const key = String(body.key ?? '').trim();
+    if (!key) return json(400, { error: 'Paste a SubQ API key first.' });
+    sessionStorage.setItem(KEY_STORE, key);
+    if (body.remember) localStorage.setItem(KEY_STORE, key);
+    else localStorage.removeItem(KEY_STORE);
+    useKey(key);
+    return json(200, { smart: true, managed: false, model: MODEL, limit: chatLimit() });
+  }
+
+  if (path === '/api/chat-key' && request.method === 'DELETE') {
+    sessionStorage.removeItem(KEY_STORE);
+    localStorage.removeItem(KEY_STORE);
+    useKey('');
+    return json(200, { smart: false, managed: false, model: MODEL, limit: null });
   }
 
   if (path === '/api/products' && request.method === 'GET') return json(200, { products });

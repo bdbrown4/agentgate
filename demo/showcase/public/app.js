@@ -190,8 +190,53 @@ async function a2a(method, params) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }),
   });
-  return res.json();
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const retry = res.headers.get('retry-after');
+    return { error: { code: res.status, message: `${body.message ?? res.statusText}${retry ? ` - retry in ${retry}s` : ''}` } };
+  }
+  return body;
 }
+
+// One conversation per browser session: the agent remembers it by contextId.
+const chatContextId = (() => {
+  const existing = sessionStorage.getItem('mks-chat-ctx');
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  sessionStorage.setItem('mks-chat-ctx', id);
+  return id;
+})();
+
+async function refreshChatMode() {
+  const res = await fetch('/api/chat-status');
+  const status = await res.json();
+  const budget = status.limit ? ` - ${status.limit.max} requests/min` : '';
+  $('chatMode').textContent = status.smart ? `Smart replies - ${status.model}${budget}` : 'Keyword replies - add a model key for smart answers';
+  $('chatKeyToggle').hidden = status.managed;
+  if (status.managed) $('chatKeyRow').hidden = true;
+  return status;
+}
+
+$('chatKeyToggle').addEventListener('click', () => { $('chatKeyRow').hidden = !$('chatKeyRow').hidden; });
+$('chatKeySave').addEventListener('click', async () => {
+  const key = $('chatKey').value.trim();
+  const res = await fetch('/api/chat-key', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key, remember: $('chatRemember').checked }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) { $('chatKeyNote').textContent = body.error ?? 'Could not save the key.'; return; }
+  $('chatKey').value = '';
+  $('chatKeyRow').hidden = true;
+  $('chatKeyNote').textContent = $('chatRemember').checked ? 'Key saved on this device.' : 'Key saved for this browser session.';
+  refreshChatMode();
+});
+$('chatKeyClear').addEventListener('click', async () => {
+  await fetch('/api/chat-key', { method: 'DELETE' });
+  $('chatKeyNote').textContent = 'Key cleared.';
+  refreshChatMode();
+});
 
 $('chatForm').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -200,7 +245,9 @@ $('chatForm').addEventListener('submit', async (event) => {
   if (!text) return;
   input.value = '';
   chatLine('user', text);
-  const body = await a2a('message/send', { message: { role: 'user', parts: [{ kind: 'text', text }] } });
+  const pending = chatLine('sys', 'thinking...');
+  const body = await a2a('message/send', { message: { role: 'user', messageId: crypto.randomUUID(), contextId: chatContextId, parts: [{ kind: 'text', text }] } });
+  pending.remove();
   const result = body.result;
   if (body.error) { chatLine('sys', `error ${body.error.code}: ${body.error.message}`); return; }
 
@@ -230,3 +277,4 @@ $('chatForm').addEventListener('submit', async (event) => {
 // ── Boot ─────────────────────────────────────────────
 
 loadProducts().then(renderCart);
+refreshChatMode();

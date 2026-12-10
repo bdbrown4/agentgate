@@ -161,6 +161,16 @@ async function main(): Promise<void> {
     assert.deepEqual(body.surfaces, { llmsTxt: true, aiCatalog: true, a2a: true, mcp: true });
   });
 
+  await check('chat status reports the server-managed model', async () => {
+    const body = await json(await fetch(base + '/api/chat-status'));
+    assert.equal(typeof body.smart, 'boolean');
+    assert.equal(body.managed, true);
+    assert.equal(body.model, 'subq-savant-1.4');
+    // The server holds the key in its environment; the browser cannot set one.
+    const refused = await post('/api/chat-key', { key: 'nope' });
+    assert.equal(refused.status, 409);
+  });
+
   // ── MCP ─────────────────────────────────────────
   let sessionId = '';
 

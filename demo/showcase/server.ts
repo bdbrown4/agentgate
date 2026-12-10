@@ -3,7 +3,14 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { nodeHandler } from '../../src/index.ts';
-import { auditEvents, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from './gateway.ts';
+import { subqInfer } from './brain.ts';
+import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from './gateway.ts';
+
+// Smart chat: on when the server has a SubQ key. The key stays in the
+// server's environment - it is never sent to the browser.
+const subqKey = process.env.SUBQ_API_KEY?.trim();
+const subqModel = process.env.SUBQ_MODEL?.trim() || 'subq-savant-1.4';
+if (subqKey) configureChat(subqInfer({ apiKey: subqKey, baseUrl: process.env.SUBQ_BASE_URL?.trim(), model: subqModel }));
 
 const port = Number(process.env.PORT ?? 8789);
 const origin = `http://localhost:${port}`;
@@ -166,6 +173,16 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       return;
     }
 
+    if (path === '/api/chat-status' && req.method === 'GET') {
+      sendJson(res, 200, { smart: chatEnabled(), managed: true, model: subqModel, limit: chatLimit() });
+      return;
+    }
+
+    if (path === '/api/chat-key') {
+      sendJson(res, 409, { error: 'This server holds the key in its environment (SUBQ_API_KEY); the browser cannot change it.' });
+      return;
+    }
+
     if (path === '/api/products' && req.method === 'GET') {
       sendJson(res, 200, { products });
       return;
@@ -239,4 +256,5 @@ server.listen(port, () => {
   console.log(`  storefront  ${origin}/`);
   console.log(`  console     ${origin}/console`);
   console.log(`  agent       /llms.txt  /.well-known/ai-catalog.json  /mcp  /a2a  /webmcp.js`);
+  console.log(`  chat        ${subqKey ? `smart replies via ${subqModel}` : 'keyword mode (set SUBQ_API_KEY for smart replies)'}`);
 });

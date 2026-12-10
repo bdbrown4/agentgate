@@ -140,6 +140,11 @@ console that exercises every surface live. It is also deployed to GitHub Pages
 at <https://bdbrown4.github.io/agentgate/> - static hosting, so the gateway runs
 entirely in the browser there (same code, Fetch in / Fetch out).
 
+Its chat agent can run on a real model: set `SUBQ_API_KEY` for the server
+(`brain.ts` speaks the OpenAI-compatible SubQ API and gives the agent the shop's
+tools), or paste a key into the chat on the static site - there it stays in the
+visitor's browser and never ships in the artifact.
+
 Open it in a browser, then try:
 
 ```bash
