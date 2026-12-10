@@ -131,8 +131,14 @@ createAgentGateway({
 ## Demo
 
 ```bash
-npm run demo    # http://localhost:8787 - a small kitchen-supply store
+npm run demo      # http://localhost:8787 - a small kitchen-supply store
+npm run showcase  # http://localhost:8789 - the full app: storefront + Agent Console
 ```
+
+The showcase is Mentor Kitchen Supply, a working storefront with an operator
+console that exercises every surface live. It is also deployed to GitHub Pages
+at <https://bdbrown4.github.io/agentgate/> - static hosting, so the gateway runs
+entirely in the browser there (same code, Fetch in / Fetch out).
 
 Open it in a browser, then try:
 
@@ -153,9 +159,9 @@ npm run demo
 
 ## Status
 
-v0.1 - the foundation, verified end to end. Implemented spec versions:
+v0.2 - verified end to end. Implemented spec versions:
 AI Catalog **0.9** (RC of v1.0), MCP **2025-06-18**, A2A agent card shape
-**0.2.5**, WebMCP `registerTool`.
+**0.2.5**, A2A streaming + persisted tasks, MCP server-initiated SSE streams,
+OAuth 2.1 (authorization code + PKCE, refresh rotation), WebMCP `registerTool`.
 
-Not there yet: MCP server-initiated SSE streams, A2A streaming and task
-persistence, OAuth 2.1 authorization servers, and an Express/Next example repo.
+Adapters: Node, Express, Next.js. Examples live in `examples/`.

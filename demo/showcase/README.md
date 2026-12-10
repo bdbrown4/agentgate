@@ -18,6 +18,20 @@ npm run showcase:test     # boots the server on :8799 and vets every surface (39
 
 Requires Node 22+ (uses `--experimental-strip-types`). No dependencies.
 
+## On GitHub Pages
+
+<https://bdbrown4.github.io/agentgate/> is the same app on static hosting, where
+there is no Node server: the gateway runs inside the browser instead
+(`browser/main.ts` installs a fetch interceptor and an EventSource shim, and the
+same gateway code answers the same requests). `npm run pages:build` produces the
+static artifact in `pages/out/`; the `pages` workflow deploys it. Open the site
+with `?selftest` to run the in-browser checks (13 checks, results on
+`window.__selftest`).
+
+The browser build swaps `node:crypto` for `browser/crypto-shim.ts` (a sync
+SHA-256 plus `timingSafeEqual` / `randomBytes`), so the gateway's key hashing,
+PKCE and token generation all run on the same code paths as under Node.
+
 ## What's in the box
 
 | Surface | Where | What it demonstrates |

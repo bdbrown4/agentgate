@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": false,
+    "outDir": "demo/showcase/pages/out",
+    "rootDir": "."
+  },
+  "include": [
+    "src/**/*.ts",
+    "demo/showcase/gateway.ts",
+    "demo/showcase/browser/**/*.ts"
+  ]
+}
