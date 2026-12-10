@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Console - Mentor Kitchen Supply</title>
+  <link rel="ai-catalog" href="/.well-known/ai-catalog.json">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e5b45'/%3E%3Ctext x='16' y='22' font-family='Georgia' font-size='16' fill='%23f6f2e9' text-anchor='middle'%3EM%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="wordmark" href="/"><strong>Mentor Kitchen Supply</strong><span>Agent Console</span></a>
+    <nav class="topnav">
+      <a href="/">Shop</a>
+      <a href="/#orders">Orders</a>
+      <a href="/console" class="active">Agent Console</a>
+    </nav>
+  </div>
+</header>
+
+<main class="shell">
+  <div class="console-layout">
+
+    <nav class="console-nav" aria-label="Console sections">
+      <div class="nav-label">Gateway</div>
+      <a href="#overview" class="active">Overview</a>
+      <a href="#discovery">Discovery</a>
+      <a href="#mcp">MCP</a>
+      <a href="#a2a">A2A</a>
+      <a href="#oauth">OAuth 2.1</a>
+      <a href="#limits">Rate limits</a>
+      <a href="#audit">Audit trail</a>
+      <div class="nav-label">Elsewhere</div>
+      <a href="/">Storefront</a>
+      <a href="/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
+    </nav>
+
+    <div>
+      <div class="keybar">
+        <span class="label">Acting as</span>
+        <select id="keySelect">
+          <option value="none">anonymous (no key)</option>
+          <option value="public">shop-public - catalog:read</option>
+          <option value="operator" selected>shop-operator - catalog:read, quotes:write, orders:read</option>
+        </select>
+        <span class="hint">Keys are demo values, not secrets. Every call below really goes through the gateway.</span>
+      </div>
+
+      <!-- Overview -->
+      <section class="panel" id="overview">
+        <div class="panel-head"><h2>Overview</h2><span class="sub">what this deployment exposes</span></div>
+        <div class="panel-body">
+          <div class="stat-row" id="stats">
+            <div class="stat"><div class="k">Products</div><div class="v">-</div></div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <dl class="kv" id="overviewKv"></dl>
+        </div>
+        <div class="panel-body">
+          <div class="note">Every surface on this site is served by one <code>agentgate</code> gateway mounted beside the storefront's own routes. Nothing here is mocked: the buttons below call the live protocol endpoints.</div>
+        </div>
+      </section>
+
+      <!-- Discovery -->
+      <section class="panel" id="discovery">
+        <div class="panel-head"><h2>Discovery</h2><span class="sub">the documents agents read first</span></div>
+        <div class="panel-body">
+          <div class="discovery-list" id="discoveryList"></div>
+        </div>
+        <div class="panel-body">
+          <pre class="out" id="discoveryOut">Pick a document to view it.</pre>
+        </div>
+      </section>
+
+      <!-- MCP -->
+      <section class="panel" id="mcp">
+        <div class="panel-head"><h2>MCP playground</h2><span class="sub">Streamable HTTP at /mcp</span></div>
+        <div class="panel-body stack">
+          <div class="row">
+            <select id="toolSelect" style="min-width:220px"></select>
+            <label class="note"><input type="checkbox" id="streamProgress"> stream progress (SSE + progressToken)</label>
+            <button class="btn" id="toolRun">Call tool</button>
+          </div>
+          <textarea class="code" id="toolArgs" spellcheck="false" aria-label="Tool arguments JSON"></textarea>
+          <pre class="out" id="toolOut">tools/call output appears here.</pre>
+        </div>
+        <div class="panel-body stack">
+          <div class="row between"><strong style="font-size:13px">Resources</strong><span class="note">resources/list + resources/read</span></div>
+          <div class="row" id="resourceRow"></div>
+          <pre class="out" id="resourceOut">Read a resource to see its contents.</pre>
+        </div>
+        <div class="panel-body stack">
+          <div class="row between"><strong style="font-size:13px">Prompts</strong><span class="note">prompts/list + prompts/get</span></div>
+          <div class="row" id="promptRow"></div>
+          <pre class="out" id="promptOut">Fetch a prompt to see the messages it renders.</pre>
+        </div>
+      </section>
+
+      <!-- A2A -->
+      <section class="panel" id="a2a">
+        <div class="panel-head"><h2>A2A playground</h2><span class="sub">agent-to-agent messages, tasks and streaming</span></div>
+        <div class="panel-body stack">
+          <div class="row">
+            <input id="a2aInput" class="code" style="flex:1; min-width:240px" value="Do you have olive oil?">
+          </div>
+          <div class="row">
+            <button class="btn" id="a2aSend">message/send</button>
+            <button class="btn" id="a2aSendTask">message/send /report</button>
+            <button class="btn" id="a2aStream">message/stream /report</button>
+            <button class="btn ghost" id="a2aGet">tasks/get</button>
+            <button class="btn ghost" id="a2aCancel">tasks/cancel</button>
+            <input id="taskId" class="code" style="flex:1; min-width:200px" placeholder="task id (auto-filled)">
+          </div>
+          <div class="eventlog" id="a2aLog"></div>
+          <pre class="out" id="a2aOut">Send a message, or start a /report task.</pre>
+        </div>
+      </section>
+
+      <!-- OAuth -->
+      <section class="panel" id="oauth">
+        <div class="panel-head"><h2>OAuth 2.1</h2><span class="sub">PKCE code flow against this gateway's authorization server</span></div>
+        <div class="panel-body stack">
+          <div class="row between">
+            <div class="note">Runs the whole dance server-side - register, authorize, exchange, use the token, refresh, replay - and shows every step. Tokens are redacted in the output.</div>
+            <button class="btn green" id="oauthRun">Run the flow</button>
+          </div>
+          <div class="steps" id="oauthSteps"></div>
+        </div>
+        <div class="panel-body">
+          <div class="note">Metadata: <a href="/.well-known/oauth-authorization-server" target="_blank" rel="noreferrer">/.well-known/oauth-authorization-server</a> &middot; <a href="/.well-known/oauth-protected-resource" target="_blank" rel="noreferrer">/.well-known/oauth-protected-resource</a></div>
+        </div>
+      </section>
+
+      <!-- Limits -->
+      <section class="panel" id="limits">
+        <div class="panel-head"><h2>Rate limits</h2><span class="sub">fixed window, per key or IP</span></div>
+        <div class="panel-body stack">
+          <div class="row between">
+            <div class="note" id="limitNote">-</div>
+            <button class="btn" id="hammer">Fire 50 requests</button>
+          </div>
+          <div class="meter" aria-hidden="true"><div id="meterFill"></div></div>
+          <pre class="out" id="limitOut">Every gateway response carries x-ratelimit-limit / -remaining / -reset.</pre>
+        </div>
+      </section>
+
+      <!-- Audit -->
+      <section class="panel" id="audit">
+        <div class="panel-head"><h2>Audit trail</h2><span class="sub">live, structured, one event per request</span></div>
+        <div class="panel-body stack">
+          <div class="row">
+            <button class="btn ghost" id="auditPause">Pause</button>
+            <button class="btn ghost" id="auditClear">Clear</button>
+            <span class="note" id="auditState">listening...</span>
+          </div>
+          <div class="eventlog" id="auditLog"></div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="shell">
+    <span>Mentor Kitchen Supply &middot; Agent Console</span>
+    <a href="/">back to the shop</a>
+    <span class="powered">agent surfaces by agentgate</span>
+  </div>
+</footer>
+
+<script src="/console.js"></script>
+</body>
+</html>

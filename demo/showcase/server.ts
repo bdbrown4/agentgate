@@ -1,0 +1,242 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { nodeHandler } from '../../src/index.ts';
+import { auditEvents, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from './gateway.ts';
+
+const port = Number(process.env.PORT ?? 8789);
+const origin = `http://localhost:${port}`;
+const publicDir = new URL('./public/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const handleGateway = nodeHandler(gateway);
+
+// Paths the agent gateway owns. Everything else is the storefront app.
+const AGENT_PATHS = ['/llms.txt', '/.well-known', '/mcp', '/a2a', '/webmcp.js', '/health', '/oauth'];
+
+// ── Small HTTP helpers ──────────────────────────────────────────────
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.statusCode = status;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw) return {};
+  return JSON.parse(raw);
+}
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.md': 'text/markdown; charset=utf-8',
+};
+
+async function sendStatic(res: ServerResponse, urlPath: string): Promise<boolean> {
+  const clean = normalize(decodeURIComponent(urlPath)).replace(/^([/\\])+/, '');
+  if (clean.includes('..')) return false;
+  const file = join(publicDir, clean);
+  try {
+    const body = await readFile(file);
+    res.statusCode = 200;
+    res.setHeader('content-type', MIME[extname(file)] ?? 'application/octet-stream');
+    res.end(body);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ── OAuth demo: run a real PKCE flow against our own gateway ────────
+// The console shows each step; tokens are redacted on the way out.
+
+const OPERATOR_KEY = 'shop-operator-key';
+
+const redact = (value: string) => `${value.slice(0, 8)}...${value.slice(-4)} (${value.length} chars)`;
+
+function base64url(buffer: Buffer): string {
+  return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function oauthDemo(): Promise<unknown> {
+  const steps: { title: string; ok: boolean; detail: string }[] = [];
+  const step = (title: string, ok: boolean, detail: string) => steps.push({ title, ok, detail });
+  const verifier = base64url(createHash('sha256').update(String(Math.random())).digest());
+  const challenge = base64url(createHash('sha256').update(verifier).digest());
+  const redirectUri = `${origin}/oauth/callback`;
+
+  // 1. Dynamic client registration (RFC 7591).
+  const registered = await fetch(`${origin}/oauth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Showcase Console', redirect_uris: [redirectUri] }),
+  });
+  const client = await registered.json() as { client_id: string };
+  step('Register client', registered.ok, `POST /oauth/register -> ${registered.status}, client_id ${redact(client.client_id)}`);
+
+  // 2. Authorization request with PKCE S256, consented with the operator key.
+  const authorizeUrl = new URL(`${origin}/oauth/authorize`);
+  authorizeUrl.search = new URLSearchParams({
+    response_type: 'code',
+    client_id: client.client_id,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    scope: 'catalog:read quotes:write',
+    state: 'showcase',
+  }).toString();
+  const authorized = await fetch(authorizeUrl, { redirect: 'manual', headers: { 'x-api-key': OPERATOR_KEY } });
+  const location = authorized.headers.get('location') ?? '';
+  const code = new URL(location, origin).searchParams.get('code') ?? '';
+  step('Authorize (PKCE)', authorized.status === 302 && Boolean(code), `GET /oauth/authorize with x-api-key -> ${authorized.status}, code ${code ? redact(code) : 'missing'}`);
+
+  // 3. Exchange the code for tokens.
+  const tokenBody = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: client.client_id, redirect_uri: redirectUri, code_verifier: verifier });
+  const tokenResponse = await fetch(`${origin}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: tokenBody });
+  const tokens = await tokenResponse.json() as { access_token?: string; refresh_token?: string; scope?: string; error?: string };
+  step('Exchange code', tokenResponse.ok, `POST /oauth/token -> ${tokenResponse.status}, scope "${tokens.scope ?? tokens.error}", access ${tokens.access_token ? redact(tokens.access_token) : 'missing'}`);
+
+  // 4. Use the access token on a scoped tool.
+  const call = await fetch(`${origin}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${tokens.access_token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'oauth-demo', method: 'tools/call', params: { name: 'create_quote', arguments: { items: [{ id: 'olive-oil', qty: 2 }] } } }),
+  });
+  const callBody = await call.json() as any;
+  step('Use the token', call.ok && !callBody.error, `tools/call create_quote with the OAuth token -> ${callBody.result?.content?.[0]?.text ?? callBody.error?.message ?? 'no result'}`);
+
+  // 5. Refresh, with rotation.
+  const refresh = await fetch(`${origin}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token ?? '', client_id: client.client_id }),
+  });
+  const rotated = await refresh.json() as { refresh_token?: string };
+  step('Refresh (rotation)', refresh.ok, `POST /oauth/token grant_type=refresh_token -> ${refresh.status}, new refresh ${rotated.refresh_token ? redact(rotated.refresh_token) : 'missing'}`);
+
+  // 6. The old refresh token is dead after rotation.
+  const replay = await fetch(`${origin}/oauth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token ?? '', client_id: client.client_id }),
+  });
+  const replayBody = await replay.json() as { error?: string };
+  step('Replay old refresh', replay.status === 400, `reusing the rotated refresh token -> ${replay.status} ${replayBody.error ?? ''}`);
+
+  return { steps };
+}
+
+// ── The app ────────────────────────────────────────────────────────
+
+const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const url = new URL(req.url ?? '/', origin);
+  const path = url.pathname;
+
+  try {
+    // Agent surfaces: hand straight to the gateway.
+    if (AGENT_PATHS.some((prefix) => path === prefix || path.startsWith(prefix + '/') || path.startsWith(prefix + '.'))) {
+      await handleGateway(req, res);
+      return;
+    }
+
+    // Storefront API.
+    if (path === '/api/status' && req.method === 'GET') {
+      const options = gateway.options;
+      sendJson(res, 200, {
+        site: options.site,
+        basePath: options.basePath || '(root)',
+        surfaces: options.surfaces,
+        rateLimit: options.rateLimit ?? null,
+        keys: (options.auth?.keys ?? []).map((k) => ({ name: k.name, scopes: k.scopes })),
+        oauth: Boolean(gateway.oauth),
+        tools: (options.mcp?.tools ?? []).map((t) => ({ name: t.name, description: t.description, scopes: t.scopes ?? [] })),
+        resources: (options.mcp?.resources ?? []).map((r) => ({ uri: r.uri, name: r.name })),
+        prompts: (options.mcp?.prompts ?? []).map((p) => ({ name: p.name, description: p.description })),
+        skills: options.a2a?.skills ?? [],
+        mcpSessions: gateway.mcpRuntime?.ids().length ?? 0,
+        products: products.length,
+        orders: orders.size,
+      });
+      return;
+    }
+
+    if (path === '/api/products' && req.method === 'GET') {
+      sendJson(res, 200, { products });
+      return;
+    }
+
+    if (path === '/api/orders' && req.method === 'GET') {
+      const email = url.searchParams.get('email')?.toLowerCase();
+      const id = url.searchParams.get('id');
+      let list = [...orders.values()];
+      if (id) list = list.filter((o) => o.id.toLowerCase() === id.toLowerCase());
+      if (email) list = list.filter((o) => o.email.toLowerCase() === email);
+      sendJson(res, 200, { orders: list.sort((a, b) => b.id.localeCompare(a.id)) });
+      return;
+    }
+
+    if (path === '/api/orders' && req.method === 'POST') {
+      const body = await readJson(req);
+      const email = String(body.email ?? '').trim();
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!email.includes('@')) return sendJson(res, 400, { error: 'A valid email is required.' });
+      if (!items.length) return sendJson(res, 400, { error: 'The cart is empty.' });
+      const result = placeOrder(email, items);
+      if ('error' in result) return sendJson(res, 409, result);
+      sendJson(res, 201, { order: result });
+      return;
+    }
+
+    if (path === '/api/audit' && req.method === 'GET') {
+      sendJson(res, 200, { events: auditEvents.slice(-100) });
+      return;
+    }
+
+    if (path === '/api/audit/stream' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      res.write('retry: 2000\n\n');
+      const unsubscribe = subscribeAudit((event) => res.write(`data: ${JSON.stringify(event)}\n\n`));
+      const keepAlive = setInterval(() => res.write(': keep-alive\n\n'), 15_000);
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        unsubscribe();
+      });
+      return;
+    }
+
+    if (path === '/api/tasks' && req.method === 'GET') {
+      const id = url.searchParams.get('id') ?? '';
+      const task = await taskStore.get(id);
+      sendJson(res, task ? 200 : 404, task ?? { error: `No task ${id}.` });
+      return;
+    }
+
+    if (path === '/api/oauth-demo' && req.method === 'POST') {
+      sendJson(res, 200, await oauthDemo());
+      return;
+    }
+
+    // Pages and assets.
+    const page = path === '/' ? 'index.html' : path === '/console' || path === '/console/' ? 'console.html' : path.slice(1);
+    if (await sendStatic(res, page)) return;
+
+    res.statusCode = 404;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('Not found');
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+server.listen(port, () => {
+  console.log(`Mentor Kitchen Supply + agent gateway on ${origin}`);
+  console.log(`  storefront  ${origin}/`);
+  console.log(`  console     ${origin}/console`);
+  console.log(`  agent       /llms.txt  /.well-known/ai-catalog.json  /mcp  /a2a  /webmcp.js`);
+});

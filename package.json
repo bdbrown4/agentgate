@@ -41,7 +41,9 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
     "demo": "node --experimental-strip-types demo/server.ts",
-    "dev": "node --experimental-strip-types --watch demo/server.ts"
+    "dev": "node --experimental-strip-types --watch demo/server.ts",
+    "showcase": "node --experimental-strip-types demo/showcase/server.ts",
+    "showcase:test": "node --experimental-strip-types demo/showcase/e2e.ts"
   },
   "keywords": [
     "agents",
