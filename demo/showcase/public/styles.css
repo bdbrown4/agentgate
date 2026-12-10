@@ -372,6 +372,40 @@ pre.out.bad { border-left: 3px solid var(--bad); }
   .step .detail { grid-column: 2; }
 }
 
+/* ── Small screens ───────────────────────────────────── */
+@media (max-width: 720px) {
+  .topbar-inner { height: auto; flex-wrap: wrap; gap: 6px 10px; padding: 10px 16px; }
+  .wordmark { order: 1; flex: 1 1 auto; min-width: 0; }
+  .wordmark strong { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wordmark span { display: none; }
+  .cart-button { order: 2; margin-left: auto; }
+  .topnav { order: 3; flex-basis: 100%; margin-left: 0; gap: 2px; }
+  .topnav a { padding: 6px 10px; }
+
+  .shell { padding: 0 16px; }
+  .intro { padding: 24px 0 18px; gap: 20px; }
+  .intro h1 { font-size: clamp(29px, 8.6vw, 38px); }
+  .intro p { font-size: 14.5px; }
+  .search { padding: 9px 14px; }
+  .search kbd { display: none; }
+
+  .section-head { padding: 20px 0 12px; }
+  .grid { grid-template-columns: 1fr; gap: 14px; padding-bottom: 90px; }
+
+  .keybar select { width: 100%; min-width: 0; }
+  .console-layout > div { min-width: 0; }
+  .panel { min-width: 0; }
+  .kv { grid-template-columns: 1fr; gap: 0; }
+  .kv dt { margin-top: 8px; }
+  .kv dd { overflow-wrap: anywhere; }
+  .console-nav { gap: 0; }
+  .console-nav a { padding: 6px 9px; border-radius: 7px; }
+  .panel-head { flex-wrap: wrap; gap: 4px 12px; }
+  .panel-body { padding: 14px 14px; }
+  .step { grid-template-columns: 22px 1fr; }
+  .chat { right: 12px; bottom: 88px; height: min(520px, calc(100vh - 140px)); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   * { transition: none !important; animation: none !important; }
