@@ -3,9 +3,10 @@ import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Princip
 import { RateLimiter, rateLimitKey, authenticate } from './middleware.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { mountA2A } from './surfaces/a2a.ts';
-import { mountMcp } from './surfaces/mcp.ts';
+import { mountMcp, type McpRuntime } from './surfaces/mcp.ts';
 import { mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
+import { OAuthServer, mountOAuth } from './oauth.ts';
 
 interface Route {
   method: string;
@@ -20,17 +21,27 @@ interface Route {
  */
 export class AgentGateway {
   readonly options: ResolvedOptions;
+  /** The OAuth 2.1 authorization server, when auth.oauth is configured. */
+  readonly oauth?: OAuthServer;
+  /** Control over live MCP sessions and SSE streams (broadcast notifications, close sessions). */
+  mcpRuntime?: McpRuntime;
   private routes: Route[] = [];
   private limiter?: RateLimiter;
 
   constructor(options: GatewayOptions) {
     this.options = resolveOptions(options);
     if (this.options.rateLimit) this.limiter = new RateLimiter(this.options.rateLimit);
+    if (this.options.auth?.oauth) this.oauth = new OAuthServer(this, this.options.auth.oauth);
   }
 
   /** Authenticate a protocol request. Surfaces call this before doing work. */
   requireAuth(req: Request): { principal: Principal } | { response: Response } {
-    return authenticate(req, this.options.auth);
+    return authenticate(
+      req,
+      this.options.auth,
+      this.oauth ? (token) => this.oauth!.verify(token) : undefined,
+      this.oauth ? this.absolutePath('/.well-known/oauth-protected-resource') : undefined,
+    );
   }
 
   /** Emit a structured audit event. A faulty hook never breaks a request. */
@@ -133,11 +144,12 @@ export class AgentGateway {
 
 export function createAgentGateway(options: GatewayOptions): AgentGateway {
   const gateway = new AgentGateway(options);
-  gateway.route('GET', '/health', () => json({ ok: true, name: gateway.options.site.name }));
+  gateway.route('GET', gateway.path('/health'), () => json({ ok: true, name: gateway.options.site.name }));
+  if (gateway.oauth) mountOAuth(gateway, gateway.oauth);
   if (gateway.options.surfaces.llmsTxt) mountLlmsTxt(gateway);
   if (gateway.options.surfaces.aiCatalog) mountAiCatalog(gateway);
   if (gateway.options.surfaces.mcp) {
-    mountMcp(gateway, gateway.options.mcp ?? {});
+    gateway.mcpRuntime = mountMcp(gateway, gateway.options.mcp ?? {});
     mountWebMcp(gateway);
   }
   if (gateway.options.surfaces.a2a) {
@@ -146,6 +158,7 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
       onMessage: a2a.onMessage,
       onGetTask: a2a.onGetTask,
       onCancelTask: a2a.onCancelTask,
+      store: a2a.store,
     }, a2a.skills ?? []);
   }
   return gateway;

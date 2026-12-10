@@ -12,6 +12,8 @@ export type {
   SiteInfo,
   ApiKey,
   AuthOptions,
+  OAuthOptions,
+  AuthorizeRequest,
   RateLimitOptions,
   CorsOptions,
   Principal,
@@ -20,14 +22,17 @@ export type {
   ToolContext,
 } from './types.ts';
 
+export { OAuthServer } from './oauth.ts';
+export type { RegisteredClient } from './oauth.ts';
+
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';
 export { validateJsonSchema } from './validate.ts';
 export type { JsonSchema } from './validate.ts';
 
 export { buildAiCatalog, buildMcpServerCard, catalogLinkTag, agentRobotsTxt, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE } from './surfaces/ai-catalog.ts';
-export { buildAgentCard } from './surfaces/a2a.ts';
-export type { AgentSkill, AgentCard, A2AHandlers, A2ARequestContext } from './surfaces/a2a.ts';
-export type { McpHandlers, McpTool, McpToolResult, McpResource, McpPrompt } from './surfaces/mcp.ts';
+export { buildAgentCard, MemoryTaskStore } from './surfaces/a2a.ts';
+export type { AgentSkill, AgentCard, A2AHandlers, A2ARequestContext, A2ATask, A2ATaskStore, TaskState } from './surfaces/a2a.ts';
+export type { McpHandlers, McpTool, McpToolResult, McpResource, McpPrompt, McpRuntime } from './surfaces/mcp.ts';
 export { webMcpScript } from './surfaces/webmcp.ts';
 
 export { expressMiddleware } from './adapters/express.ts';

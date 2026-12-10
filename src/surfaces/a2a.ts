@@ -23,13 +23,55 @@ export interface AgentCard {
   defaultOutputModes: string[];
 }
 
+export type TaskState =
+  | 'submitted'
+  | 'working'
+  | 'input-required'
+  | 'completed'
+  | 'canceled'
+  | 'failed'
+  | 'rejected'
+  | 'auth-required'
+  | 'unknown';
+
+export interface A2ATask {
+  kind: 'task';
+  id: string;
+  contextId?: string;
+  status: { state: TaskState; timestamp: string; message?: unknown };
+  artifacts?: unknown[];
+  history?: unknown[];
+  [key: string]: unknown;
+}
+
+/** Where tasks live between calls. Return a promise for a database-backed store. */
+export interface A2ATaskStore {
+  get(id: string): A2ATask | undefined | Promise<A2ATask | undefined>;
+  set(task: A2ATask): void | Promise<void>;
+}
+
+/** Default store: tasks live as long as the gateway process. */
+export class MemoryTaskStore implements A2ATaskStore {
+  private tasks = new Map<string, A2ATask>();
+  get(id: string): A2ATask | undefined {
+    return this.tasks.get(id);
+  }
+  set(task: A2ATask): void {
+    this.tasks.set(task.id, task);
+  }
+}
+
+const TERMINAL_STATES = new Set<TaskState>(['completed', 'canceled', 'failed', 'rejected']);
+
 export interface A2AHandlers {
-  /** Handle a message/send or message/stream JSON-RPC call. Return the result object. */
+  /** Handle a message/send or message/stream JSON-RPC call. Return the result object, or an async iterable of events for streaming. */
   onMessage?: (message: { role: string; parts: { kind: string; text?: string }[] }, ctx: A2ARequestContext) => Promise<unknown> | unknown;
-  /** Handle tasks/get. */
+  /** Handle tasks/get. Default: the task store. */
   onGetTask?: (taskId: string) => Promise<unknown> | unknown;
-  /** Handle tasks/cancel. */
+  /** Handle tasks/cancel. Default: cancel in the task store. */
   onCancelTask?: (taskId: string) => Promise<unknown> | unknown;
+  /** Task persistence. Default: in-memory. */
+  store?: A2ATaskStore;
 }
 
 export interface A2ARequestContext {
@@ -48,7 +90,7 @@ export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = [])
     url: gateway.absolutePath('/a2a'),
     version: '1.0.0',
     protocolVersion: PROTOCOL_VERSION,
-    capabilities: { streaming: false, pushNotifications: false },
+    capabilities: { streaming: true, pushNotifications: false },
     skills,
     defaultInputModes: ['text/plain', 'application/json'],
     defaultOutputModes: ['text/plain', 'application/json'],
@@ -78,15 +120,68 @@ export const RPC = {
   methodNotFound: -32601,
   invalidParams: -32602,
   internalError: -32603,
+  // A2A-specific errors
+  taskNotFound: -32001,
+  taskNotCancelable: -32002,
 } as const;
 
 export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skills: AgentSkill[] = []): void {
   const card = buildAgentCard(gateway, skills);
+  const store = handlers.store ?? new MemoryTaskStore();
 
-  gateway.route('GET', '/.well-known/agent-card.json', () => json(card));
-  gateway.route('GET', '/.well-known/agent.json', () => json(card)); // legacy path
+  /** Keep the task store in step with what the handler returns or streams. */
+  async function persist(event: unknown): Promise<void> {
+    if (!event || typeof event !== 'object') return;
+    const value = event as { kind?: string; id?: string; taskId?: string; status?: A2ATask['status'] };
+    if (value.kind === 'task' && typeof value.id === 'string') {
+      await store.set(value as A2ATask);
+    } else if (value.kind === 'status-update' && typeof value.taskId === 'string' && value.status) {
+      const existing = await store.get(value.taskId);
+      if (existing) await store.set({ ...existing, status: value.status });
+    }
+  }
 
-  gateway.route('POST', '/a2a', async (req: Request) => {
+  /** SSE response: one JSON-RPC event per handler yield, or a single event. */
+  function streamResult(id: string | number | null, result: unknown): Response {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const write = (payload: unknown) => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          } catch {
+            /* client went away */
+          }
+        };
+        try {
+          const isIterable = typeof result === 'object' && result !== null && Symbol.asyncIterator in result;
+          if (isIterable) {
+            for await (const event of result as AsyncIterable<unknown>) {
+              await persist(event);
+              write({ jsonrpc: '2.0', id, result: event });
+            }
+          } else {
+            await persist(result);
+            write({ jsonrpc: '2.0', id, result });
+          }
+        } catch (err) {
+          write({ jsonrpc: '2.0', id, error: { code: RPC.internalError, message: err instanceof Error ? err.message : String(err) } });
+        } finally {
+          try {
+            controller.close();
+          } catch {
+            /* already closed */
+          }
+        }
+      },
+    });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+  }
+
+  gateway.route('GET', gateway.path('/.well-known/agent-card.json'), () => json(card));
+  gateway.route('GET', gateway.path('/.well-known/agent.json'), () => json(card)); // legacy path
+
+  gateway.route('POST', gateway.path('/a2a'), async (req: Request) => {
     const auth = gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     let body: any;
@@ -103,7 +198,16 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
     const params = body.params ?? {};
     try {
       switch (body.method) {
-        case A2A_METHODS.sendMessage:
+        case A2A_METHODS.sendMessage: {
+          if (!handlers.onMessage) return rpcError(id, RPC.methodNotFound, `Method not supported: ${body.method}`);
+          if (!params.message || !Array.isArray(params.message.parts)) {
+            return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
+          }
+          const result = await handlers.onMessage(params.message, ctx);
+          await persist(result);
+          gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
+          return rpcResult(id, result);
+        }
         case A2A_METHODS.streamMessage: {
           if (!handlers.onMessage) return rpcError(id, RPC.methodNotFound, `Method not supported: ${body.method}`);
           if (!params.message || !Array.isArray(params.message.parts)) {
@@ -111,17 +215,26 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           }
           const result = await handlers.onMessage(params.message, ctx);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-          return rpcResult(id, result);
+          return streamResult(id, result);
         }
         case A2A_METHODS.getTask: {
-          if (!handlers.onGetTask) return rpcError(id, RPC.methodNotFound, 'Method not supported: tasks/get');
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
-          return rpcResult(id, await handlers.onGetTask(params.id));
+          if (handlers.onGetTask) return rpcResult(id, await handlers.onGetTask(params.id));
+          const task = await store.get(params.id);
+          if (!task) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          return rpcResult(id, task);
         }
         case A2A_METHODS.cancelTask: {
-          if (!handlers.onCancelTask) return rpcError(id, RPC.methodNotFound, 'Method not supported: tasks/cancel');
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
-          return rpcResult(id, await handlers.onCancelTask(params.id));
+          if (handlers.onCancelTask) return rpcResult(id, await handlers.onCancelTask(params.id));
+          const task = await store.get(params.id);
+          if (!task) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          if (TERMINAL_STATES.has(task.status.state)) {
+            return rpcError(id, RPC.taskNotCancelable, `Task cannot be canceled (state: ${task.status.state})`);
+          }
+          task.status = { ...task.status, state: 'canceled', timestamp: new Date().toISOString() };
+          await store.set(task);
+          return rpcResult(id, task);
         }
         default:
           return rpcError(id, RPC.methodNotFound, `Method not found: ${body.method}`);

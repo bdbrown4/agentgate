@@ -102,12 +102,12 @@ export function agentRobotsTxt(gateway: AgentGateway): string {
 export function mountAiCatalog(gateway: AgentGateway): void {
   const catalog = () => buildAiCatalog(gateway);
 
-  gateway.route('GET', '/.well-known/ai-catalog.json', () =>
+  gateway.route('GET', gateway.path('/.well-known/ai-catalog.json'), () =>
     json(catalog(), 200, { 'content-type': `${AI_CATALOG_TYPE}; charset=utf-8` }),
   );
 
   if (gateway.options.surfaces.mcp) {
-    gateway.route('GET', '/.well-known/mcp-server-card.json', () =>
+    gateway.route('GET', gateway.path('/.well-known/mcp-server-card.json'), () =>
       json(buildMcpServerCard(gateway), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` }),
     );
   }

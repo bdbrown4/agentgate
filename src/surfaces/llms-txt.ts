@@ -31,7 +31,7 @@ export function mountLlmsTxt(gateway: AgentGateway): void {
   if (gateway.options.surfaces.a2a) links.push({ title: 'A2A agent', url: gateway.absolutePath('/a2a'), note: 'delegate tasks to our agent' });
   if (gateway.options.surfaces.aiCatalog) links.push({ title: 'AI Catalog', url: gateway.absolutePath('/.well-known/ai-catalog.json'), note: 'machine-readable index of everything we expose' });
 
-  gateway.route('GET', '/llms.txt', () =>
+  gateway.route('GET', gateway.path('/llms.txt'), () =>
     text(
       renderLlmsTxt({
         name: gateway.options.site.name,

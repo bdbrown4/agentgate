@@ -1,0 +1,13 @@
+{
+  "name": "agentgate-express-example",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types server.ts"
+  },
+  "dependencies": {
+    "agentgate": "file:../../agentgate-0.1.0.tgz",
+    "express": "^5.1.0"
+  }
+}

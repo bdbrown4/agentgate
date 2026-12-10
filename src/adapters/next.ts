@@ -10,8 +10,9 @@ export interface NextRouteHandlers {
 /**
  * Next.js App Router handlers. In a catch-all route file:
  *
- *   import { gateway } from '@/agentgate';
- *   export const { GET, POST, DELETE, OPTIONS } = gateway.next();
+ *   import { nextHandlers } from 'agentgate';
+ *   const handlers = nextHandlers(gateway);
+ *   export const GET = handlers.GET; // ...and POST, DELETE, OPTIONS
  */
 export function nextHandlers(gateway: AgentGateway): NextRouteHandlers {
   const handle = (req: Request) => gateway.handle(req);

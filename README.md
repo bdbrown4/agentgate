@@ -82,11 +82,17 @@ import { expressMiddleware } from 'agentgate';
 app.use(expressMiddleware(gateway));
 ```
 
-**Next.js App Router** - `app/[...agent]/route.ts`
+**Next.js App Router** - `app/agent/[...path]/route.ts` (with `basePath: '/agent'`)
 
 ```ts
+import { nextHandlers } from 'agentgate';
 import { gateway } from '@/agentgate';
-export const { GET, POST, DELETE, OPTIONS } = gateway.next();
+
+const handlers = nextHandlers(gateway);
+export const GET = handlers.GET;
+export const POST = handlers.POST;
+export const DELETE = handlers.DELETE;
+export const OPTIONS = handlers.OPTIONS;
 ```
 
 **node:http**

@@ -18,10 +18,37 @@ export interface ApiKey {
   scopes?: string[];
 }
 
+export interface AuthorizeRequest {
+  clientId: string;
+  clientName?: string;
+  redirectUri: string;
+  scopes: string[];
+  request: Request;
+}
+
+export interface OAuthOptions {
+  /** Issuer identifier. Default: the site URL. */
+  issuer?: string;
+  /** Access token lifetime in ms. Default 1 hour. */
+  accessTokenTtlMs?: number;
+  /** Refresh token lifetime in ms. Default 30 days. */
+  refreshTokenTtlMs?: number;
+  /** Authorization code lifetime in ms. Default 5 minutes. */
+  codeTtlMs?: number;
+  /**
+   * Consent decision at /oauth/authorize: true grants, false denies
+   * (access_denied), a Response takes over (e.g. redirect to your login).
+   * When omitted, a valid API key is required if keys are configured.
+   */
+  onAuthorize?: (request: AuthorizeRequest) => boolean | Response | Promise<boolean | Response>;
+}
+
 export interface AuthOptions {
   /** Reject requests without a valid key on protocol endpoints (MCP, A2A). */
   required?: boolean;
   keys?: ApiKey[];
+  /** OAuth 2.1 authorization server: PKCE code flow + dynamic client registration. */
+  oauth?: OAuthOptions;
 }
 
 export interface RateLimitOptions {
@@ -62,6 +89,11 @@ export type OnEvent = (event: AuditEvent) => void;
 export interface ToolContext {
   principal: Principal;
   request: Request;
+  /**
+   * Emit a progress notification while a tool runs. Only delivered when the
+   * client sent _meta.progressToken and accepts an SSE response.
+   */
+  progress?: (progress: number, total?: number, message?: string) => void;
 }
 
 export interface GatewayOptions {
@@ -96,6 +128,7 @@ export interface GatewayOptions {
     onMessage?: import('./surfaces/a2a.ts').A2AHandlers['onMessage'];
     onGetTask?: import('./surfaces/a2a.ts').A2AHandlers['onGetTask'];
     onCancelTask?: import('./surfaces/a2a.ts').A2AHandlers['onCancelTask'];
+    store?: import('./surfaces/a2a.ts').A2ATaskStore;
   };
   /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
   basePath?: string;
@@ -165,6 +198,10 @@ export function notFound(): Response {
 
 /** Join URL path segments without doubling or dropping slashes. */
 export function joinPath(...parts: string[]): string {
-  const joined = parts.filter(Boolean).join('/');
-  return joined.startsWith('/') ? joined : '/' + joined;
+  const joined = parts
+    .filter(Boolean)
+    .map((part) => part.replace(/^\/+|\/+$/g, ''))
+    .filter(Boolean)
+    .join('/');
+  return '/' + joined;
 }

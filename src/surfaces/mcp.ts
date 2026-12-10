@@ -37,6 +37,29 @@ export interface McpPrompt {
   get: (args: Record<string, string>) => Promise<{ messages: { role: string; content: { type: string; text: string } }[] }> | { messages: { role: string; content: { type: string; text: string } }[] };
 }
 
+/** Server-side control over open MCP sessions and streams. */
+export interface McpRuntime {
+  /** Live session ids. */
+  ids(): string[];
+  /** Send a JSON-RPC message to every open stream of one session. */
+  send(sessionId: string, message: unknown): boolean;
+  /** Send a message to every open stream of every session; returns streams written. */
+  broadcast(message: unknown): number;
+  /** Close a session and all its streams. */
+  close(sessionId: string): boolean;
+}
+
+interface ActiveStream {
+  write: (message: string) => void;
+  close: () => void;
+}
+
+interface Session {
+  id: string;
+  streams: Set<ActiveStream>;
+  createdAt: number;
+}
+
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
   tools?: McpTool[];
@@ -56,20 +79,69 @@ function negotiateVersion(requested: unknown): string {
 
 // ── JSON-RPC helpers ─────────────────────────────────────────────────
 
-function result(id: string | number | null, value: unknown): Response {
-  return json({ jsonrpc: '2.0', id, result: value });
+function result(id: string | number | null, value: unknown, headers: Record<string, string> = {}): Response {
+  return json({ jsonrpc: '2.0', id, result: value }, 200, headers);
+}
+
+/** One SSE frame carrying a JSON-RPC message (MCP Streamable HTTP). */
+function frame(message: unknown): string {
+  return `event: message\ndata: ${JSON.stringify(message)}\n\n`;
+}
+
+function sessionNotFound(): Response {
+  return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Session not found' } }, 404);
+}
+
+function badRequest(message: string): Response {
+  return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message } }, 400);
 }
 
 function error(id: string | number | null, code: number, message: string, data?: unknown): Response {
   return json({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
 }
 
-export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): void {
+export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
   const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: '0.1.0' };
   const tools = handlers.tools ?? [];
   const resources = handlers.resources ?? [];
   const prompts = handlers.prompts ?? [];
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  const sessions = new Map<string, Session>();
+
+  function pruneSessions(): void {
+    if (sessions.size < 1000) return;
+    const cutoff = Date.now() - 3_600_000;
+    for (const [id, session] of sessions) {
+      if (!session.streams.size && session.createdAt < cutoff) sessions.delete(id);
+    }
+  }
+
+  const runtime: McpRuntime = {
+    ids: () => [...sessions.keys()],
+    send(sessionId, message) {
+      const session = sessions.get(sessionId);
+      if (!session) return false;
+      for (const stream of session.streams) stream.write(frame(message));
+      return true;
+    },
+    broadcast(message) {
+      let written = 0;
+      for (const session of sessions.values()) {
+        for (const stream of session.streams) {
+          stream.write(frame(message));
+          written += 1;
+        }
+      }
+      return written;
+    },
+    close(sessionId) {
+      const session = sessions.get(sessionId);
+      if (!session) return false;
+      for (const stream of session.streams) stream.close();
+      sessions.delete(sessionId);
+      return true;
+    },
+  };
 
   const capabilities = {
     ...(tools.length ? { tools: { listChanged: false } } : {}),
@@ -77,7 +149,12 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
     ...(prompts.length ? { prompts: { listChanged: false } } : {}),
   };
 
-  async function dispatch(body: any, principal: import('../types.ts').Principal, request: Request): Promise<Response> {
+  async function dispatch(
+    body: any,
+    principal: import('../types.ts').Principal,
+    request: Request,
+    progress: (progress: number, total?: number, message?: string) => void = () => {},
+  ): Promise<Response> {
     const id = typeof body?.id === 'string' || typeof body?.id === 'number' ? body.id : null;
 
     // Notifications carry no id and expect no JSON-RPC response.
@@ -90,13 +167,20 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
     }
 
     switch (body.method) {
-      case 'initialize':
+      case 'initialize': {
+        const header = request.headers.get('mcp-session-id') ?? undefined;
+        const sessionId = header && sessions.has(header) ? header : crypto.randomUUID();
+        if (!sessions.has(sessionId)) {
+          sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now() });
+          pruneSessions();
+        }
         return result(id, {
           protocolVersion: negotiateVersion(body.params?.protocolVersion),
           capabilities,
           serverInfo,
           instructions: `Agent endpoint for ${gateway.options.site.name}.`,
-        });
+        }, { 'mcp-session-id': sessionId });
+      }
       case 'ping':
         return result(id, {});
       case 'tools/list':
@@ -118,7 +202,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
           });
         }
         try {
-          const out = await tool.handler(args, { principal, request });
+          const out = await tool.handler(args, { principal, request, progress });
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !out.isError });
           return result(id, out);
         } catch (err) {
@@ -154,16 +238,58 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
     }
   }
 
-  // Streamable HTTP transport: POST carries every client message.
-  gateway.route('POST', '/mcp', async (req: Request) => {
+  // Streamable HTTP transport: POST carries every client message. The
+  // response is JSON, or an SSE stream when the client accepts one.
+  gateway.route('POST', gateway.path('/mcp'), async (req: Request) => {
     const auth = gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
+    const sessionHeader = req.headers.get('mcp-session-id');
+    if (sessionHeader && !sessions.has(sessionHeader)) return sessionNotFound();
     let body: any;
     try {
       body = await req.json();
     } catch {
       return error(null, -32700, 'Parse error');
     }
+
+    const progressToken = !Array.isArray(body) ? body?.params?._meta?.progressToken : undefined;
+    // The client accepts either content type; stream only when there is
+    // something to stream (progress notifications for a long-running call).
+    if (progressToken !== undefined && (req.headers.get('accept') ?? '').includes('text/event-stream')) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const write = (payload: unknown) => {
+            try {
+              controller.enqueue(encoder.encode(frame(payload)));
+            } catch {
+              /* client went away */
+            }
+          };
+          const progress = (value: number, total?: number, message?: string) => {
+            if (progressToken === undefined) return;
+            write({
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: { progressToken, progress: value, ...(total === undefined ? {} : { total }), ...(message ? { message } : {}) },
+            });
+          };
+          for (const item of Array.isArray(body) ? body : [body]) {
+            const response = await dispatch(item, auth.principal, req, progress);
+            if (response.status !== 202) write(await response.json());
+          }
+          try {
+            controller.close();
+          } catch {
+            /* already closed */
+          }
+        },
+      });
+      return new Response(stream, {
+        headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+      });
+    }
+
     if (Array.isArray(body)) {
       const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req)));
       const payloads = [];
@@ -175,6 +301,59 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
     return dispatch(body, auth.principal, req);
   });
 
-  // No server-initiated SSE stream (capability not offered): GET is rejected.
-  gateway.route('GET', '/mcp', () => new Response('Method Not Allowed: this server does not offer an SSE stream', { status: 405 }));
+  // Server-initiated messages: one long-lived SSE stream per session.
+  gateway.route('GET', gateway.path('/mcp'), (req: Request) => {
+    const sessionId = req.headers.get('mcp-session-id');
+    if (!sessionId) return badRequest('Mcp-Session-Id header is required for the SSE stream');
+    if (!(req.headers.get('accept') ?? '').includes('text/event-stream')) {
+      return badRequest('Accept must include text/event-stream');
+    }
+    const session = sessions.get(sessionId);
+    if (!session) return sessionNotFound();
+
+    const encoder = new TextEncoder();
+    let ping: ReturnType<typeof setInterval> | undefined;
+    let entry: ActiveStream | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        entry = {
+          write(message) {
+            try {
+              controller.enqueue(encoder.encode(message));
+            } catch {
+              /* stream already closed */
+            }
+          },
+          close() {
+            try {
+              controller.close();
+            } catch {
+              /* already closed */
+            }
+          },
+        };
+        session.streams.add(entry);
+        entry.write(': connected\n\n');
+        ping = setInterval(() => entry!.write(': ping\n\n'), 15_000);
+        (ping as unknown as { unref?: () => void }).unref?.();
+      },
+      cancel() {
+        if (ping) clearInterval(ping);
+        if (entry) session.streams.delete(entry);
+      },
+    });
+    return new Response(stream, {
+      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
+    });
+  });
+
+  // Clients may end their session explicitly.
+  gateway.route('DELETE', gateway.path('/mcp'), (req: Request) => {
+    const sessionId = req.headers.get('mcp-session-id');
+    if (!sessionId || !sessions.has(sessionId)) return sessionNotFound();
+    runtime.close(sessionId);
+    return new Response(null, { status: 204 });
+  });
+
+  return runtime;
 }

@@ -43,5 +43,5 @@ export function webMcpScript(gateway: AgentGateway): string {
 }
 
 export function mountWebMcp(gateway: AgentGateway): void {
-  gateway.route('GET', '/webmcp.js', () => text(webMcpScript(gateway), 'text/javascript; charset=utf-8'));
+  gateway.route('GET', gateway.path('/webmcp.js'), () => text(webMcpScript(gateway), 'text/javascript; charset=utf-8'));
 }

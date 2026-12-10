@@ -13,12 +13,21 @@ export function extractApiKey(req: Request): string | undefined {
   return req.headers.get('x-api-key')?.trim() || undefined;
 }
 
-export function unauthorized(): Response {
+export function unauthorized(resourceMetadata?: string): Response {
+  const challenge = resourceMetadata
+    ? `Bearer realm="agentgate", resource_metadata="${resourceMetadata}"`
+    : 'Bearer realm="agentgate"';
   return json(
-    { error: 'unauthorized', message: 'Provide an API key: Authorization: Bearer <key> or X-Api-Key: <key>' },
+    { error: 'unauthorized', message: 'Provide an API key: Authorization: Bearer *** or X-Api-Key: ***>' },
     401,
-    { 'www-authenticate': 'Bearer realm="agentgate"' },
+    { 'www-authenticate': challenge },
   );
+}
+
+/** Constant-time lookup of an API key in the configured list. */
+export function matchApiKey(provided: string, keys: AuthOptions['keys'] = []): import('./types.ts').ApiKey | undefined {
+  const candidate = digest(provided);
+  return keys.find((key) => timingSafeEqual(digest(key.key), candidate));
 }
 
 /**
@@ -27,17 +36,23 @@ export function unauthorized(): Response {
  * - keys configured, nothing presented → anonymous with no scopes (or 401 if required)
  * - a key presented → must be valid; scopes come from that key
  */
-export function authenticate(req: Request, options: AuthOptions | undefined): { principal: Principal } | { response: Response } {
+export function authenticate(
+  req: Request,
+  options: AuthOptions | undefined,
+  verifyToken?: (token: string) => Principal | undefined,
+  resourceMetadata?: string,
+): { principal: Principal } | { response: Response } {
   const keys = options?.keys ?? [];
   const provided = extractApiKey(req);
   if (!provided) {
-    if (options?.required && keys.length) return { response: unauthorized() };
-    return { principal: { name: 'anonymous', scopes: keys.length ? [] : ['*'], anonymous: true } };
+    if (options?.required && (keys.length || verifyToken)) return { response: unauthorized(resourceMetadata) };
+    return { principal: { name: 'anonymous', scopes: keys.length || verifyToken ? [] : ['*'], anonymous: true } };
   }
-  const candidate = digest(provided);
-  const match = keys.find((key) => timingSafeEqual(digest(key.key), candidate));
-  if (!match) return { response: unauthorized() };
-  return { principal: { name: match.name ?? 'api-key', scopes: match.scopes ?? ['*'], anonymous: false } };
+  const match = matchApiKey(provided, keys);
+  if (match) return { principal: { name: match.name ?? 'api-key', scopes: match.scopes ?? ['*'], anonymous: false } };
+  const viaOauth = verifyToken?.(provided);
+  if (viaOauth) return { principal: viaOauth };
+  return { response: unauthorized(resourceMetadata) };
 }
 
 /** Check a principal against the scopes a tool declares. */

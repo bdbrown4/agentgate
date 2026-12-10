@@ -76,7 +76,7 @@ test('tools/call on an unknown tool is a JSON-RPC error', async () => {
   assert.equal(body.error.code, -32602);
 });
 
-test('a GET to /mcp is rejected: no server-initiated stream yet', async () => {
+test('a GET to /mcp without a session is rejected', async () => {
   const res = await gatewayWithTool().handle(new Request('http://localhost/mcp', { method: 'GET' }));
-  assert.equal(res.status, 405);
+  assert.equal(res.status, 400);
 });
