@@ -36,6 +36,7 @@ test('preflight answers with CORS for the allowed origin', async () => {
   assert.equal(res.status, 204);
   assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
   assert.match(res.headers.get('access-control-allow-headers') ?? '', /content-type/);
+  assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/);
 });
 
 test('a foreign origin is refused', async () => {

@@ -5,3 +5,4 @@ dist/
 .next/
 *.tsbuildinfo
 demo/showcase/pages/out/
+demo/showcase/sidecar/bin/

@@ -17,25 +17,52 @@ const KEY_STORE = 'mks-subq-key';
 const MODEL = 'subq-savant-1.4';
 
 // When the chat is proxied through the sidecar (sidecar/worker.ts), that
-// proxy holds the key and the browser needs none. Leave empty to use the
-// paste-a-key flow below.
-const SIDECAR_URL: string = '';
+// proxy holds the key and the browser needs none. If it is unreachable the
+// page falls back to keyword replies and the paste-a-key flow.
+const SIDECAR_URL: string = 'https://relevance-son-peripheral-satin.trycloudflare.com';
+
+const sidecarBase = SIDECAR_URL.replace(/\/+$/, '');
+const sidecarInfer = (): ReturnType<typeof subqInfer> => subqInfer({ apiKey: 'sidecar', baseUrl: `${sidecarBase}/v1`, model: MODEL });
+
+let sidecarReady: boolean | null = null;
+let sidecarCheckedAt = 0;
+
+/** Is the sidecar answering? Cached for 30s so chat traffic does not re-probe. */
+async function sidecarUp(): Promise<boolean> {
+  if (!SIDECAR_URL) return false;
+  if (sidecarReady !== null && Date.now() - sidecarCheckedAt < 30_000) return sidecarReady;
+  try {
+    const res = await fetch(`${sidecarBase}/health`, { signal: AbortSignal.timeout(4000) });
+    const body = await res.json() as { ok?: boolean; configured?: boolean };
+    sidecarReady = Boolean(res.ok && body.ok && body.configured);
+  } catch {
+    sidecarReady = false;
+  }
+  sidecarCheckedAt = Date.now();
+  return sidecarReady;
+}
+
+/** Match the brain to the sidecar's state: smart when it is up, keyword when not. */
+async function syncSidecar(): Promise<void> {
+  if (!SIDECAR_URL) return;
+  const up = await sidecarUp();
+  if (up && !chatEnabled()) configureChat(sidecarInfer());
+  else if (!up && chatEnabled()) configureChat(null);
+}
 
 function currentKey(): string {
   return sessionStorage.getItem(KEY_STORE) || localStorage.getItem(KEY_STORE) || '';
 }
 
 function useKey(key: string): void {
-  if (SIDECAR_URL) {
-    // Sidecar mode: the key lives server-side; a pasted key only overrides it.
-    if (!key.trim()) return;
+  if (key.trim()) {
+    // A pasted key always wins - it works even when the sidecar is down.
     configureChat(subqInfer({ apiKey: key.trim(), model: MODEL }));
     return;
   }
-  configureChat(key.trim() ? subqInfer({ apiKey: key.trim(), model: MODEL }) : null);
+  configureChat(SIDECAR_URL ? sidecarInfer() : null);
 }
 
-if (SIDECAR_URL) configureChat(subqInfer({ apiKey: 'sidecar', baseUrl: `${SIDECAR_URL.replace(/\/+$/, '')}/v1`, model: MODEL }));
 useKey(currentKey());
 
 const origin = location.origin;
@@ -75,7 +102,8 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
   }
 
   if (path === '/api/chat-status' && request.method === 'GET') {
-    return json(200, { smart: chatEnabled(), managed: Boolean(SIDECAR_URL), model: MODEL, limit: chatLimit() });
+    await syncSidecar();
+    return json(200, { smart: chatEnabled(), managed: Boolean(SIDECAR_URL) && !currentKey(), model: MODEL, limit: chatLimit() });
   }
 
   // Streaming chat: SSE frames of {"token"} while the agent thinks, then
@@ -85,6 +113,7 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
     const body = await request.json().catch(() => ({})) as { text?: string; contextId?: string };
     const text = String(body.text ?? '').trim();
     if (!text) return json(400, { error: 'text is required' });
+    await syncSidecar();
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {

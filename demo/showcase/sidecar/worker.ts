@@ -67,7 +67,7 @@ function cors(origin: string | null, allowed: string[]): Record<string, string> 
   return {
     'access-control-allow-origin': ok,
     'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'content-type',
+    'access-control-allow-headers': 'content-type, authorization',
     'access-control-max-age': '86400',
     vary: 'origin',
   };

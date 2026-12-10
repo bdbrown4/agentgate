@@ -75,6 +75,16 @@ npx wrangler secret put SUBQ_API_KEY
 Then set `SIDECAR_URL` in `browser/main.ts` (or `SUBQ_SIDECAR_URL` for the Node
 server) to its URL and rebuild the pages artifact.
 
+The live demo's sidecar runs on Ben's PC (`dev-server.ts` with the key from the
+environment) and is published with a cloudflared quick tunnel
+(`cloudflared tunnel --url http://localhost:8791`); `SIDECAR_URL` points at it.
+The page probes `/health` and falls back to keyword replies plus the
+paste-a-key flow whenever the sidecar is unreachable, so a changed tunnel URL
+degrades the demo instead of breaking it. For a stable URL, either enable
+Tailscale Funnel on the tailnet (one click in the admin console) and use
+`https://<machine>.<tailnet>.ts.net`, or deploy the Worker to Cloudflare with
+an API token.
+
 ## On GitHub Pages
 
 <https://bdbrown4.github.io/agentgate/> is the same app on static hosting, where
