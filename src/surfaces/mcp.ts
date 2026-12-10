@@ -1,13 +1,16 @@
 import type { AgentGateway } from '../gateway.ts';
 import { json, type ToolContext } from '../types.ts';
 import { hasScopes } from '../middleware.ts';
+import { validateJsonSchema } from '../validate.ts';
 
 // ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
+
+import type { JsonSchema } from '../validate.ts';
 
 export interface McpTool {
   name: string;
   description?: string;
-  inputSchema: { type: 'object'; properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown };
+  inputSchema: JsonSchema & { type: 'object' };
   /** Scopes the caller's API key must carry, e.g. ['orders:read']. */
   scopes?: string[];
   handler: (args: any, ctx: ToolContext) => Promise<McpToolResult> | McpToolResult;
@@ -104,6 +107,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
         const name = body.params?.name;
         const tool = typeof name === 'string' ? byName.get(name) : undefined;
         if (!tool) return error(id, -32602, `Unknown tool: ${String(name)}`);
+        const args = body.params?.arguments ?? {};
+        const problem = validateJsonSchema(tool.inputSchema, args);
+        if (problem) return error(id, -32602, `Invalid arguments for ${tool.name}: ${problem}`);
         if (!hasScopes(principal, tool.scopes)) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
           return result(id, {
@@ -112,7 +118,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): voi
           });
         }
         try {
-          const out = await tool.handler(body.params?.arguments ?? {}, { principal, request });
+          const out = await tool.handler(args, { principal, request });
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !out.isError });
           return result(id, out);
         } catch (err) {

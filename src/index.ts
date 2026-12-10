@@ -21,6 +21,8 @@ export type {
 } from './types.ts';
 
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';
+export { validateJsonSchema } from './validate.ts';
+export type { JsonSchema } from './validate.ts';
 
 export { buildAiCatalog, buildMcpServerCard, catalogLinkTag, agentRobotsTxt, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE } from './surfaces/ai-catalog.ts';
 export { buildAgentCard } from './surfaces/a2a.ts';

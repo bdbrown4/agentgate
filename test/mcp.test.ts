@@ -54,6 +54,21 @@ test('tools/call invokes the handler with its arguments', async () => {
   assert.deepEqual(body.result, { content: [{ type: 'text', text: 'found: salt' }] });
 });
 
+test('tools/call rejects arguments missing a required field', async () => {
+  const body = await (await rpc(gatewayWithTool(), {
+    jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'lookup_product', arguments: {} },
+  })).json();
+  assert.equal(body.error.code, -32602);
+  assert.match(body.error.message, /name/);
+});
+
+test('tools/call rejects arguments of the wrong type', async () => {
+  const body = await (await rpc(gatewayWithTool(), {
+    jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'lookup_product', arguments: { name: 42 } },
+  })).json();
+  assert.equal(body.error.code, -32602);
+});
+
 test('tools/call on an unknown tool is a JSON-RPC error', async () => {
   const body = await (await rpc(gatewayWithTool(), {
     jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'nope', arguments: {} },
