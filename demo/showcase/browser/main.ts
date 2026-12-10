@@ -6,7 +6,7 @@
 // here on Fetch primitives.
 
 import { subqInfer } from '../brain.ts';
-import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from '../gateway.ts';
+import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, streamChat, subscribeAudit, taskStore } from '../gateway.ts';
 import { createHash } from './crypto-shim.ts';
 
 // Smart chat on the static build: there is no server to hold a key, so
@@ -16,14 +16,26 @@ import { createHash } from './crypto-shim.ts';
 const KEY_STORE = 'mks-subq-key';
 const MODEL = 'subq-savant-1.4';
 
+// When the chat is proxied through the sidecar (sidecar/worker.ts), that
+// proxy holds the key and the browser needs none. Leave empty to use the
+// paste-a-key flow below.
+const SIDECAR_URL: string = '';
+
 function currentKey(): string {
   return sessionStorage.getItem(KEY_STORE) || localStorage.getItem(KEY_STORE) || '';
 }
 
 function useKey(key: string): void {
+  if (SIDECAR_URL) {
+    // Sidecar mode: the key lives server-side; a pasted key only overrides it.
+    if (!key.trim()) return;
+    configureChat(subqInfer({ apiKey: key.trim(), model: MODEL }));
+    return;
+  }
   configureChat(key.trim() ? subqInfer({ apiKey: key.trim(), model: MODEL }) : null);
 }
 
+if (SIDECAR_URL) configureChat(subqInfer({ apiKey: 'sidecar', baseUrl: `${SIDECAR_URL.replace(/\/+$/, '')}/v1`, model: MODEL }));
 useKey(currentKey());
 
 const origin = location.origin;
@@ -63,7 +75,32 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
   }
 
   if (path === '/api/chat-status' && request.method === 'GET') {
-    return json(200, { smart: chatEnabled(), managed: false, model: MODEL, limit: chatLimit() });
+    return json(200, { smart: chatEnabled(), managed: Boolean(SIDECAR_URL), model: MODEL, limit: chatLimit() });
+  }
+
+  // Streaming chat: SSE frames of {"token"} while the agent thinks, then
+  // {"done": true, "text"}. Runs entirely in this tab; the A2A endpoint
+  // remains the non-streaming path.
+  if (path === '/api/chat' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({})) as { text?: string; contextId?: string };
+    const text = String(body.text ?? '').trim();
+    if (!text) return json(400, { error: 'text is required' });
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const frame = (payload: unknown) => {
+          try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); } catch { /* closed */ }
+        };
+        try {
+          const reply = await streamChat(String(body.contextId ?? 'storefront'), text, (token) => frame({ token }));
+          frame({ done: true, text: reply });
+        } catch (err) {
+          frame({ error: err instanceof Error ? err.message : String(err) });
+        }
+        controller.close();
+      },
+    });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } });
   }
 
   if (path === '/api/chat-key' && request.method === 'POST') {

@@ -4,13 +4,15 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { nodeHandler } from '../../src/index.ts';
 import { subqInfer } from './brain.ts';
-import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, subscribeAudit, taskStore } from './gateway.ts';
+import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, streamChat, subscribeAudit, taskStore } from './gateway.ts';
 
 // Smart chat: on when the server has a SubQ key. The key stays in the
 // server's environment - it is never sent to the browser.
 const subqKey = process.env.SUBQ_API_KEY?.trim();
+const subqSidecar = process.env.SUBQ_SIDECAR_URL?.trim();
 const subqModel = process.env.SUBQ_MODEL?.trim() || 'subq-savant-1.4';
 if (subqKey) configureChat(subqInfer({ apiKey: subqKey, baseUrl: process.env.SUBQ_BASE_URL?.trim(), model: subqModel }));
+else if (subqSidecar) configureChat(subqInfer({ apiKey: 'sidecar', baseUrl: `${subqSidecar.replace(/\/+$/, '')}/v1`, model: subqModel }));
 
 const port = Number(process.env.PORT ?? 8789);
 const origin = `http://localhost:${port}`;
@@ -178,6 +180,27 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       return;
     }
 
+    // Streaming chat: SSE frames of {"token"} while the agent thinks, then
+    // {"done": true, "text"}. The A2A endpoint stays the non-streaming path.
+    if (path === '/api/chat' && req.method === 'POST') {
+      const body = await readJson(req).catch(() => ({}));
+      const text = String(body.text ?? '').trim();
+      if (!text) {
+        sendJson(res, 400, { error: 'text is required' });
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      const frame = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      try {
+        const reply = await streamChat(String(body.contextId ?? 'storefront'), text, (token) => frame({ token }));
+        frame({ done: true, text: reply });
+      } catch (err) {
+        frame({ error: err instanceof Error ? err.message : String(err) });
+      }
+      res.end();
+      return;
+    }
+
     if (path === '/api/chat-key') {
       sendJson(res, 409, { error: 'This server holds the key in its environment (SUBQ_API_KEY); the browser cannot change it.' });
       return;
@@ -256,5 +279,5 @@ server.listen(port, () => {
   console.log(`  storefront  ${origin}/`);
   console.log(`  console     ${origin}/console`);
   console.log(`  agent       /llms.txt  /.well-known/ai-catalog.json  /mcp  /a2a  /webmcp.js`);
-  console.log(`  chat        ${subqKey ? `smart replies via ${subqModel}` : 'keyword mode (set SUBQ_API_KEY for smart replies)'}`);
+  console.log(`  chat        ${subqKey || subqSidecar ? `smart replies via ${subqSidecar && !subqKey ? `sidecar ${subqSidecar}` : subqModel}` : 'keyword mode (set SUBQ_API_KEY for smart replies)'}`);
 });

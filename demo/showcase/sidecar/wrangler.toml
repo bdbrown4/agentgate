@@ -1,0 +1,12 @@
+name = "mentor-kitchen-chat"
+main = "worker.ts"
+compatibility_date = "2026-12-10"
+
+# The key is a secret, never a var:
+#   npx wrangler secret put SUBQ_API_KEY
+[vars]
+ALLOWED_ORIGINS = "https://bdbrown4.github.io,http://localhost:8789,http://localhost:8890"
+SUBQ_MODEL = "subq-savant-1.4"
+PER_MINUTE = "6"
+DAILY_BUDGET = "300"
+MAX_TOKENS = "700"

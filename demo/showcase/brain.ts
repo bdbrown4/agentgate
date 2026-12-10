@@ -28,7 +28,7 @@ export interface ToolSpec {
 }
 
 /** One round-trip to the model: messages in, one assistant message out. */
-export type InferFn = (messages: ChatMessage[], tools: ToolSpec[]) => Promise<ChatMessage>;
+export type InferFn = (messages: ChatMessage[], tools: ToolSpec[], onToken?: (token: string) => void) => Promise<ChatMessage>;
 
 export interface SubQOptions {
   apiKey: string;
@@ -42,7 +42,7 @@ export interface SubQOptions {
 export function subqInfer(options: SubQOptions): InferFn {
   const baseUrl = (options.baseUrl ?? 'https://api.subq.ai/v1').replace(/\/+$/, '');
   const model = options.model ?? 'subq-savant-1.4';
-  return async (messages, tools) => {
+  return async (messages, tools, onToken) => {
     const body: Record<string, unknown> = {
       model,
       messages: messages.map((m) => ({
@@ -55,6 +55,7 @@ export function subqInfer(options: SubQOptions): InferFn {
       reasoning_effort: options.effort ?? 'low',
       max_tokens: options.maxTokens ?? 700,
     };
+    if (onToken) body.stream = true;
     if (tools.length) {
       body.tools = tools.map((t) => ({
         type: 'function',
@@ -66,6 +67,7 @@ export function subqInfer(options: SubQOptions): InferFn {
       headers: { 'content-type': 'application/json', authorization: `Bearer ${options.apiKey}` },
       body: JSON.stringify(body),
     });
+    if (onToken && res.ok && res.body) return readStream(res, onToken);
     const payload = (await res.json().catch(() => ({}))) as {
       error?: { message?: string } | string;
       choices?: { message?: ChatMessage }[];
@@ -82,6 +84,55 @@ export function subqInfer(options: SubQOptions): InferFn {
     if (!message) throw new Error('subq returned no message');
     return message;
   };
+}
+
+/** Read an OpenAI-compatible SSE stream, reporting tokens as they land. */
+async function readStream(res: Response, onToken: (token: string) => void): Promise<ChatMessage> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  const toolCalls: ChatToolCall[] = [];
+
+  const handle = (data: string): void => {
+    if (data === '[DONE]') return;
+    let frame: { choices?: { delta?: { content?: string | null; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] };
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const delta = frame.choices?.[0]?.delta;
+    if (!delta) return;
+    if (delta.content) {
+      content += delta.content;
+      onToken(delta.content);
+    }
+    for (const part of delta.tool_calls ?? []) {
+      const index = part.index ?? 0;
+      const call = (toolCalls[index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } });
+      if (part.id) call.id = part.id;
+      if (part.function?.name) call.function.name += part.function.name;
+      if (part.function?.arguments) call.function.arguments += part.function.arguments;
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split: number;
+    while ((split = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, split).trimEnd();
+      buffer = buffer.slice(split + 1);
+      if (line.startsWith('data:')) handle(line.slice(5).trim());
+    }
+  }
+  if (buffer.startsWith('data:')) handle(buffer.slice(5).trim());
+
+  const message: ChatMessage = { role: 'assistant', content: content || null };
+  if (toolCalls.length) message.tool_calls = toolCalls.filter((call) => call.function.name);
+  return message;
 }
 
 export interface BrainOptions {
@@ -161,7 +212,7 @@ export class ShopBrain {
     while (this.history.size > 50) this.history.delete(this.history.keys().next().value as string);
   }
 
-  async reply(contextId: string, text: string): Promise<BrainReply> {
+  async reply(contextId: string, text: string, onToken?: (token: string) => void): Promise<BrainReply> {
     const first = this.spend();
     if (!first.ok) {
       return { limited: true, retryAfterMs: first.retryAfterMs, text: limitedText(first.retryAfterMs) };
@@ -176,7 +227,7 @@ export class ShopBrain {
 
     try {
       for (let round = 0; round <= this.maxToolRounds; round++) {
-        const message = await this.infer(messages, this.tools);
+        const message = await this.infer(messages, this.tools, onToken);
         messages.push(message);
         const calls = message.tool_calls ?? [];
         if (!calls.length) {

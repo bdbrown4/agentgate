@@ -37,6 +37,44 @@ through the same handlers the MCP surface exposes, remembers the conversation by
 tool rounds included) on top of the gateway's request rate limit - a chat that
 hits either one says so politely instead of failing.
 
+Replies stream: `POST /api/chat` answers with SSE frames of `{"token": "..."}`
+as the model produces them, then `{"done": true, "text": "..."}`. The storefront
+renders tokens as they arrive; `/report` still goes through A2A as a persisted
+task.
+
+### Chat sidecar
+
+`sidecar/worker.ts` is a small proxy that lets the **static** site offer smart
+chat without shipping a key: it holds `SUBQ_API_KEY` in its environment and the
+browser calls it instead. It is a plain fetch handler (Cloudflare Workers, Deno
+Deploy, or the bundled Node dev server), locked down for public use:
+
+- the model is pinned and the tools are an allowlist with canonical schemas -
+  a client cannot widen them or change the system prompt budget
+- `max_tokens` is capped, conversations are size-checked, and oversized bodies
+  are rejected
+- per-client requests/minute and a daily budget are metered, with `429` +
+  `retry-after` when spent
+- CORS is an origin allowlist, upstream errors are opaque, and the response is
+  re-emitted with only `role`/`content`/`tool_calls` - never the reasoning trace
+
+Run it locally:
+
+```sh
+SUBQ_API_KEY=... node --experimental-strip-types demo/showcase/sidecar/dev-server.ts
+```
+
+Deploy it (Cloudflare Workers shown - `wrangler.toml` is included):
+
+```sh
+cd demo/showcase/sidecar
+npx wrangler deploy
+npx wrangler secret put SUBQ_API_KEY
+```
+
+Then set `SIDECAR_URL` in `browser/main.ts` (or `SUBQ_SIDECAR_URL` for the Node
+server) to its URL and rebuild the pages artifact.
+
 ## On GitHub Pages
 
 <https://bdbrown4.github.io/agentgate/> is the same app on static hosting, where

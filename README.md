@@ -143,7 +143,10 @@ entirely in the browser there (same code, Fetch in / Fetch out).
 Its chat agent can run on a real model: set `SUBQ_API_KEY` for the server
 (`brain.ts` speaks the OpenAI-compatible SubQ API and gives the agent the shop's
 tools), or paste a key into the chat on the static site - there it stays in the
-visitor's browser and never ships in the artifact.
+visitor's browser and never ships in the artifact. Replies stream token by token
+(`POST /api/chat`, SSE), and for the static site a locked-down chat sidecar
+(`demo/showcase/sidecar/`) can hold the key server-side instead: pinned model,
+tool allowlist, capped tokens, per-client and daily budgets, origin allowlist.
 
 Open it in a browser, then try:
 

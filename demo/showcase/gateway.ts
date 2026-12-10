@@ -231,6 +231,30 @@ export function chatLimit(): ReturnType<ShopBrain['limit']> | null {
   return chatBrain?.limit() ?? null;
 }
 
+/** The no-model fallback: match catalog words in the question. */
+export function keywordReply(text: string): string {
+  const words = text.toLowerCase().split(/[^a-z0-9.]+/).filter((w) => w.length > 2);
+  const hits = products.filter((p) => words.some((w) => p.name.toLowerCase().includes(w) || p.category.toLowerCase().includes(w)));
+  return hits.length
+    ? `Yes - we carry ${hits.map((p) => `${p.name} (${money(p.price)}/${p.unit}, ${p.stock} in stock)`).join('; ')}. Ask for a quote if you want one.`
+    : 'I could not find that in the catalog. I can look up products or prepare a quote - try "Do you have olive oil?" or send /report for a restock report.';
+}
+
+/**
+ * Answer one chat turn, reporting partial text as it arrives. With the
+ * smart chat configured this streams model tokens; in keyword mode the
+ * whole reply is reported in one call. Returns the final text.
+ */
+export async function streamChat(contextId: string, text: string, onToken?: (token: string) => void): Promise<string> {
+  if (chatBrain) {
+    const reply = await chatBrain.reply(contextId, text, onToken);
+    return reply.text;
+  }
+  const reply = keywordReply(text);
+  onToken?.(reply);
+  return reply;
+}
+
 // ── The gateway ─────────────────────────────────────────────────────
 
 export const gateway = createAgentGateway(
@@ -426,17 +450,8 @@ export const gateway = createAgentGateway(
           return Object.assign(task, { [Symbol.asyncIterator]: () => followTask(id) });
         }
 
-        if (chatBrain) {
-          const contextId = (message as { contextId?: string }).contextId ?? 'storefront';
-          const reply = await chatBrain.reply(contextId, text);
-          return { kind: 'message', messageId: crypto.randomUUID(), role: 'agent', parts: [{ kind: 'text', text: reply.text }] };
-        }
-
-        const words = text.toLowerCase().split(/[^a-z0-9.]+/).filter((w) => w.length > 2);
-        const hits = products.filter((p) => words.some((w) => p.name.toLowerCase().includes(w) || p.category.toLowerCase().includes(w)));
-        const reply = hits.length
-          ? `Yes - we carry ${hits.map((p) => `${p.name} (${money(p.price)}/${p.unit}, ${p.stock} in stock)`).join('; ')}. Ask for a quote if you want one.`
-          : 'I could not find that in the catalog. I can look up products or prepare a quote - try "Do you have olive oil?" or send /report for a restock report.';
+        const contextId = (message as { contextId?: string }).contextId ?? 'storefront';
+        const reply = await streamChat(contextId, text);
         return { kind: 'message', messageId: crypto.randomUUID(), role: 'agent', parts: [{ kind: 'text', text: reply }] };
       },
     },

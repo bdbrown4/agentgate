@@ -238,6 +238,45 @@ $('chatKeyClear').addEventListener('click', async () => {
   refreshChatMode();
 });
 
+// Plain chat streams token-by-token from /api/chat when the server offers
+// it; /report and anything else goes through A2A as before.
+async function streamChatText(text) {
+  let res;
+  try {
+    res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ contextId: chatContextId, text }),
+    });
+  } catch {
+    return false;
+  }
+  if (!res.ok || !res.body || !(res.headers.get('content-type') ?? '').includes('text/event-stream')) return false;
+  const node = chatLine('agent', '');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split;
+    while ((split = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      const data = frame.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
+      if (!data) continue;
+      let evt;
+      try { evt = JSON.parse(data); } catch { continue; }
+      if (evt.token) node.textContent += evt.token;
+      else if (evt.error) node.textContent += `${node.textContent ? '\n' : ''}error: ${evt.error}`;
+      $('chatLog').scrollTop = $('chatLog').scrollHeight;
+    }
+  }
+  if (!node.textContent) node.textContent = '(no reply)';
+  return true;
+}
+
 $('chatForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = $('chatInput');
@@ -245,6 +284,7 @@ $('chatForm').addEventListener('submit', async (event) => {
   if (!text) return;
   input.value = '';
   chatLine('user', text);
+  if (!/^\/report(\s|$)/i.test(text) && await streamChatText(text)) return;
   const pending = chatLine('sys', 'thinking...');
   const body = await a2a('message/send', { message: { role: 'user', messageId: crypto.randomUUID(), contextId: chatContextId, parts: [{ kind: 'text', text }] } });
   pending.remove();

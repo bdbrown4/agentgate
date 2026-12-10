@@ -171,6 +171,19 @@ async function main(): Promise<void> {
     assert.equal(refused.status, 409);
   });
 
+  await check('chat streams SSE frames and ends with the final text', async () => {
+    const res = await post('/api/chat', { contextId: 'e2e', text: 'Do you have olive oil?' });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
+    const frames = (await (await res.text()).split('\n\n').filter(Boolean))
+      .map((frame) => JSON.parse(frame.replace(/^data: /, '')));
+    const tokens = frames.filter((f) => f.token).map((f) => f.token).join('');
+    const last = frames.at(-1);
+    assert.equal(last.done, true);
+    assert.equal(tokens, last.text);
+    assert.match(last.text, /olive oil|Olive/i);
+  });
+
   // ── MCP ─────────────────────────────────────────
   let sessionId = '';
 

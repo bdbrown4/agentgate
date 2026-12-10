@@ -126,3 +126,29 @@ test('subqInfer surfaces API errors, and the brain turns 401 into a readable rep
     globalThis.fetch = realFetch;
   }
 });
+
+test('subqInfer streams tokens through the callback and reassembles the message', async () => {
+  const realFetch = globalThis.fetch;
+  let sent: Record<string, unknown> = {};
+  const frames = [
+    'data: {"choices":[{"delta":{"content":"Kosher "}}]}',
+    'data: {"choices":[{"delta":{"content":"Salt is $4.99."}}]}',
+    'data: [DONE]',
+    '',
+  ].join('\n\n');
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    sent = JSON.parse(String(init?.body));
+    return new Response(frames, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  try {
+    const tokens: string[] = [];
+    const infer = subqInfer({ apiKey: 'k' });
+    const message = await infer([{ role: 'user', content: 'salt?' }], [], (t) => tokens.push(t));
+    assert.equal(sent.stream, true);
+    assert.deepEqual(tokens, ['Kosher ', 'Salt is $4.99.']);
+    assert.equal(message.role, 'assistant');
+    assert.equal(message.content, 'Kosher Salt is $4.99.');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
