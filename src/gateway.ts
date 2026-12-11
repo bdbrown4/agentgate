@@ -1,7 +1,7 @@
 import type { GatewayOptions, InputSchema } from './types.ts';
 import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions } from './types.ts';
 import { RateLimiter, rateLimitKey, authenticate, matchApiKey } from './middleware.ts';
-import { Registry } from './registry.ts';
+import { Registry, type ToolProvider } from './registry.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
 import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
@@ -62,8 +62,8 @@ export class AgentGateway {
   mcpRuntime?: McpRuntime;
   /**
    * The live registry every surface reads from. The config fills it at
-   * startup; anything can add to it later (the public API for that lands in
-   * 0.5). Duplicate keys fail loudly.
+   * startup; anything can add to it later through plugins or the gateway's
+   * own API. Duplicate keys fail loudly.
    */
   readonly registry: {
     tools: Registry<McpTool<any>>;
@@ -73,6 +73,18 @@ export class AgentGateway {
   };
   private routes: Route[] = [];
   private limiter?: RateLimiter;
+
+  /** Read-only view of the live tool set, for handlers, plugins and hosts. */
+  get tools(): ToolProvider<McpTool<any>> {
+    const registry = this.registry.tools;
+    return {
+      get revision() { return registry.revision; },
+      get: (key) => registry.get(key),
+      has: (key) => registry.has(key),
+      list: () => registry.list(),
+      ownerOf: (key) => registry.ownerOf(key),
+    };
+  }
 
   constructor(options: GatewayOptions) {
     this.options = resolveOptions(options);

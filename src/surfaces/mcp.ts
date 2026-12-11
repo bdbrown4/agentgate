@@ -322,12 +322,31 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           }
           return new Response(null, { status: 202 });
         };
+        const hookCtx = { tool: tool.name, args: checked.value, principal };
+        const hookError = (err: unknown): Response => {
+          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+          console.error(`[agentgate] hook for ${tool.name} threw:`, err);
+          const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Hook failed';
+          return result(id, { content: [{ type: 'text', text }], isError: true });
+        };
         try {
-          const out = await tool.handler(checked.value, { principal, request, progress, signal: controller.signal });
+          let early: McpToolResult | void;
+          try {
+            early = await gateway.options.hooks?.beforeToolCall?.(hookCtx);
+          } catch (err) {
+            return hookError(err);
+          }
+          const out = early ?? await tool.handler(checked.value, { principal, request, progress, signal: controller.signal });
           const aborted = afterAbort();
           if (aborted) return aborted;
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !out.isError });
-          return result(id, out);
+          let final = out;
+          try {
+            final = (await gateway.options.hooks?.afterToolCall?.(hookCtx, final)) ?? final;
+          } catch (err) {
+            return hookError(err);
+          }
+          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError });
+          return result(id, final);
         } catch (err) {
           const aborted = afterAbort();
           if (aborted) return aborted;

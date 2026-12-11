@@ -182,8 +182,36 @@ export interface ToolContext {
   progress?: (progress: number, total?: number, message?: string) => void;
 }
 
+/** A tool result as hooks see it (structurally what MCP returns). */
+export interface HookToolResult {
+  content: { type: string; text?: string; [key: string]: unknown }[];
+  isError?: boolean;
+  [key: string]: unknown;
+}
+
+/** What a hook learns about the call it is wrapping. */
+export interface ToolCallHookContext {
+  tool: string;
+  /** The validated arguments the handler will receive. */
+  args: unknown;
+  principal: Principal;
+}
+
+/**
+ * Lifecycle hooks around every MCP tool call, applied in this order:
+ * beforeToolCall -> handler -> afterToolCall. A before hook that returns a
+ * result short-circuits the handler; an after hook that returns one replaces
+ * the result. Throwing turns the call into an isError result.
+ */
+export interface GatewayHooks {
+  beforeToolCall?: (ctx: ToolCallHookContext) => HookToolResult | void | Promise<HookToolResult | void>;
+  afterToolCall?: (ctx: ToolCallHookContext, result: HookToolResult) => HookToolResult | void | Promise<HookToolResult | void>;
+}
+
 export interface GatewayOptions {
   site: SiteInfo;
+  /** Lifecycle hooks around tool calls (policy, caching, audit). */
+  hooks?: GatewayHooks;
   /**
    * Validate plain JSON Schema tool arguments. Default: the built-in subset in
    * validate.ts. A Standard Schema on a tool always validates itself.
@@ -248,6 +276,7 @@ export interface GatewayOptions {
 
 export interface ResolvedOptions {
   site: SiteInfo;
+  hooks?: GatewayOptions['hooks'];
   validator?: GatewayOptions['validator'];
   basePath: string;
   surfaces: { llmsTxt: boolean; aiCatalog: boolean; a2a: boolean; mcp: boolean };
@@ -310,6 +339,7 @@ export function defineConfig(options: GatewayOptions): GatewayOptions {
 export function resolveOptions(options: GatewayOptions): ResolvedOptions {
   return {
     site: options.site,
+    hooks: options.hooks,
     validator: options.validator,
     basePath: (options.basePath ?? '').replace(/\/+$/, ''),
     a2a: options.a2a,

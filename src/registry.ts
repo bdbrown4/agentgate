@@ -22,7 +22,22 @@ export class RegistryConflictError extends Error {
   }
 }
 
-export class Registry<T> {
+/**
+ * A read-only view of a live registry: what handlers, plugins and hosts see.
+ * Registration stays behind the owning surface so ownership is always recorded.
+ */
+export interface ToolProvider<T> {
+  /** Bumped on every change, so listChanged notifications can follow it. */
+  readonly revision: number;
+  get(key: string): T | undefined;
+  has(key: string): boolean;
+  /** Every entry, in registration order. */
+  list(): T[];
+  /** Who registered an entry (for error messages and audits). */
+  ownerOf(key: string): string | undefined;
+}
+
+export class Registry<T> implements ToolProvider<T> {
   private items = new Map<string, T>();
   private owners = new Map<string, string>();
   private revisionCounter = 0;

@@ -10,6 +10,9 @@ export {
 } from './types.ts';
 export type {
   GatewayOptions,
+  GatewayHooks,
+  ToolCallHookContext,
+  HookToolResult,
   ResolvedOptions,
   SiteInfo,
   ApiKey,
@@ -32,6 +35,9 @@ export type {
 
 export { OAuthServer } from './oauth.ts';
 export type { RegisteredClient } from './oauth.ts';
+
+export { Registry, RegistryConflictError } from './registry.ts';
+export type { ToolProvider } from './registry.ts';
 
 export type { Authenticator } from './types.ts';
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';
