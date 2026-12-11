@@ -42,7 +42,12 @@ current directory.
 - ~123k characters (35,466 real prompt tokens) of blog posts, site source
   and docs answered in a single request, with per-document citations.
 - The answer quality depends on *everything* being present: the model
-  reconciles documents that never co-occur in a search result.
+  reconciles documents that never co-occur in a search result. A real run
+  over 29 documents (35,334 prompt tokens) asked "where do these documents
+  contradict each other?" and found that the blog says WebMCP registers
+  tools on `navigator.modelContext` while the agentgate README says
+  `document.modelContext` - a discrepancy no single-document lookup would
+  surface, because the two halves live in different files.
 - Token accounting is honest - `usage.prompt_tokens` from the API, not an
   estimate.
 

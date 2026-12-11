@@ -18,7 +18,7 @@ Next.js, or anything that speaks `Request`/`Response`.
 | A2A agent card | `/.well-known/agent-card.json` (+ legacy `agent.json`) | Who your agent is and what skills it has |
 | MCP | `POST /mcp` | JSON-RPC over Streamable HTTP: initialize, tools, resources, prompts |
 | A2A | `POST /a2a` | JSON-RPC: `message/send`, `tasks/get`, `tasks/cancel` |
-| WebMCP | `/webmcp.js` | Registers your tools with in-browser agents via `document.modelContext` |
+| WebMCP | `/webmcp.js` | Registers your tools with in-browser agents via `document.modelContext` (falling back to `navigator.modelContext`) |
 | Health | `/health` | Liveness for your load balancer |
 
 Every response also carries `Link: <.../ai-catalog.json>; rel="ai-catalog"`, so
