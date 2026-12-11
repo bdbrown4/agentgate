@@ -69,6 +69,12 @@ interface Session {
 
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
+  /**
+   * Extra protocol revisions to serve, newest first, ahead of the built-in
+   * MCP_PROTOCOL_VERSIONS. Lets a host adopt a new revision without forking
+   * the surface; unknown requested versions still fall back to the default.
+   */
+  protocolVersions?: string[];
   /** Registered into the gateway registry at startup (see AgentGateway.registry). */
   tools?: McpTool<any>[];
   resources?: McpResource[];
@@ -121,9 +127,10 @@ export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardS
 export const MCP_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export const MCP_DEFAULT_VERSION = MCP_PROTOCOL_VERSIONS[0];
 
-function negotiateVersion(requested: unknown): string {
-  if (typeof requested === 'string' && (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requested)) return requested;
-  return MCP_DEFAULT_VERSION;
+function negotiateVersion(requested: unknown, extra: string[] = []): string {
+  const versions = [...extra, ...MCP_PROTOCOL_VERSIONS] as readonly string[];
+  if (typeof requested === 'string' && versions.includes(requested)) return requested;
+  return extra[0] ?? MCP_DEFAULT_VERSION;
 }
 
 // ── JSON-RPC helpers ─────────────────────────────────────────────────
@@ -259,7 +266,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.id });
         pruneSessions();
         return result(id, {
-          protocolVersion: negotiateVersion(body.params?.protocolVersion),
+          protocolVersion: negotiateVersion(body.params?.protocolVersion, gateway.options.mcp?.protocolVersions),
           capabilities: capabilities(),
           serverInfo,
           instructions: `Agent endpoint for ${gateway.options.site.name}.`,
