@@ -30,12 +30,34 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+// Request/chat caps: the live demo is public, so every body is bounded.
+const MAX_BODY = 16 * 1024;
+const MAX_CHAT_TEXT = 2000;
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function readJson(req: IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    size += buf.length;
+    if (size > MAX_BODY) throw new HttpError(413, 'Request body too large.');
+    chunks.push(buf);
+  }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return {};
-  return JSON.parse(raw);
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body.');
+  }
 }
 
 const MIME: Record<string, string> = {
@@ -143,7 +165,10 @@ async function oauthDemo(): Promise<unknown> {
 
 // ── The app ────────────────────────────────────────────────────────
 
-const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+const server = createServer(handle);
+
+/** The showcase app's HTTP handler (exported so tests can boot it on a random port). */
+export async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', origin);
   const path = url.pathname;
 
@@ -196,10 +221,21 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     // Streaming chat: SSE frames of {"token"} while the agent thinks, then
     // {"done": true, "text"}. The A2A endpoint stays the non-streaming path.
     if (path === '/api/chat' && req.method === 'POST') {
-      const body = await readJson(req).catch(() => ({}));
+      let body: any;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        const status = err instanceof HttpError ? err.status : 400;
+        sendJson(res, status, { error: err instanceof HttpError ? err.message : 'Invalid request body.' });
+        return;
+      }
       const text = String(body.text ?? '').trim();
       if (!text) {
         sendJson(res, 400, { error: 'text is required' });
+        return;
+      }
+      if (text.length > MAX_CHAT_TEXT) {
+        sendJson(res, 400, { error: `text is limited to ${MAX_CHAT_TEXT} characters.` });
         return;
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -225,17 +261,33 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     }
 
     if (path === '/api/orders' && req.method === 'GET') {
-      const email = url.searchParams.get('email')?.toLowerCase();
-      const id = url.searchParams.get('id');
-      let list = [...orders.values()];
-      if (id) list = list.filter((o) => o.id.toLowerCase() === id.toLowerCase());
-      if (email) list = list.filter((o) => o.email.toLowerCase() === email);
-      sendJson(res, 200, { orders: list.sort((a, b) => b.id.localeCompare(a.id)) });
+      // Order lookup needs BOTH the order id and the checkout email, and the
+      // response never echoes the email: one order, no PII, no enumeration.
+      const id = url.searchParams.get('id')?.trim() ?? '';
+      const email = url.searchParams.get('email')?.trim().toLowerCase() ?? '';
+      if (!id || !email) {
+        sendJson(res, 400, { error: 'Both the order id and the checkout email are required.' });
+        return;
+      }
+      const order = [...orders.values()].find((o) => o.id.toLowerCase() === id.toLowerCase() && o.email.toLowerCase() === email);
+      if (!order) {
+        sendJson(res, 404, { error: 'No order matches that id and email.' });
+        return;
+      }
+      const { email: _omit, ...publicOrder } = order;
+      sendJson(res, 200, { order: publicOrder });
       return;
     }
 
     if (path === '/api/orders' && req.method === 'POST') {
-      const body = await readJson(req);
+      let body: any;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        const status = err instanceof HttpError ? err.status : 400;
+        sendJson(res, status, { error: err instanceof HttpError ? err.message : 'Invalid request body.' });
+        return;
+      }
       const email = String(body.email ?? '').trim();
       const items = Array.isArray(body.items) ? body.items : [];
       if (!email.includes('@')) return sendJson(res, 400, { error: 'A valid email is required.' });
@@ -283,9 +335,16 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     res.setHeader('content-type', 'text/plain; charset=utf-8');
     res.end('Not found');
   } catch (err) {
+    if (err instanceof HttpError) {
+      sendJson(res, err.status, { error: err.message });
+      return;
+    }
     sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
   }
-});
+}
+
+// Tests import the handler; only a direct run starts listening.
+if (import.meta.main) {
 
 server.listen(port, () => {
   console.log(`Mentor Kitchen Supply + agent gateway on ${origin}`);
@@ -294,3 +353,4 @@ server.listen(port, () => {
   console.log(`  agent       /llms.txt  /.well-known/ai-catalog.json  /mcp  /a2a  /webmcp.js`);
   console.log(`  chat        ${subqKey || subqSidecar ? `smart replies via ${subqSidecar && !subqKey ? `sidecar ${subqSidecar}` : subqModel}` : 'keyword mode (set SUBQ_API_KEY for smart replies)'}`);
 });
+}

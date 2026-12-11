@@ -152,3 +152,15 @@ test('subqInfer streams tokens through the callback and reassembles the message'
     globalThis.fetch = realFetch;
   }
 });
+
+test('history is bounded by characters, not just message count', async () => {
+  const script = scripted([answer('b'.repeat(30)), answer('c'.repeat(30)), answer('d'.repeat(30))]);
+  const brain = new ShopBrain({ infer: script.infer, system: 'sys', maxHistoryChars: 40 });
+  await brain.reply('c1', 'a'.repeat(30));
+  await brain.reply('c1', 'e'.repeat(30));
+  await brain.reply('c1', 'f'.repeat(5));
+  // The oldest long pair was dropped; only the most recent pair survives the cap.
+  const last = script.seen[2].messages;
+  assert.equal(last.some((m) => m.content?.startsWith('aaaa') || m.content?.startsWith('bbbb')), false);
+  assert.equal(last.some((m) => m.content?.startsWith('eeee')), true);
+});

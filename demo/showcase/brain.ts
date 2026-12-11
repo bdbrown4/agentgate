@@ -143,6 +143,8 @@ export interface BrainOptions {
   rateLimit?: { windowMs?: number; max?: number };
   maxToolRounds?: number;
   maxHistory?: number;
+  /** Cap on total characters of remembered history per conversation. */
+  maxHistoryChars?: number;
 }
 
 export interface BrainReply {
@@ -174,6 +176,7 @@ export class ShopBrain {
   private readonly max: number;
   private readonly maxToolRounds: number;
   private readonly maxHistory: number;
+  private readonly maxHistoryChars: number;
   private readonly history = new Map<string, ChatMessage[]>();
   private window = { count: 0, resetAt: 0 };
 
@@ -185,6 +188,7 @@ export class ShopBrain {
     this.max = options.rateLimit?.max ?? 8;
     this.maxToolRounds = options.maxToolRounds ?? 4;
     this.maxHistory = options.maxHistory ?? 12;
+    this.maxHistoryChars = options.maxHistoryChars ?? 6000;
   }
 
   /** Current inference budget for the panel and the chat UI. */
@@ -206,6 +210,10 @@ export class ShopBrain {
     const list = this.history.get(contextId) ?? [];
     list.push({ role: 'user', content: user }, { role: 'assistant', content: assistant });
     while (list.length > this.maxHistory) list.shift();
+    // Bound the re-sent history by characters too: long turns would otherwise
+    // be replayed on every later call in the conversation.
+    const chars = () => list.reduce((n, m) => n + (m.content ?? '').length, 0);
+    while (chars() > this.maxHistoryChars && list.length > 2) list.shift();
     this.history.delete(contextId);
     this.history.set(contextId, list);
     // Bound memory: forget the oldest conversations first.

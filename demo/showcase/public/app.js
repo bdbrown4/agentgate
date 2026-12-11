@@ -165,19 +165,19 @@ $('checkout').addEventListener('click', async () => {
 // ── Orders ────────────────────────────────────────────
 
 async function lookupOrders() {
+  const id = $('orderId').value.trim();
   const email = $('orderEmail').value.trim();
   const list = $('ordersList');
-  if (!email) { list.replaceChildren(el('div', { class: 'empty' }, 'Enter the email you ordered with.')); return; }
-  const res = await fetch(api(`/api/orders?email=${encodeURIComponent(email)}`));
-  const { orders } = await res.json();
+  if (!id || !email) { list.replaceChildren(el('div', { class: 'empty' }, 'Enter the order number and the email you ordered with.')); return; }
+  const res = await fetch(api(`/api/orders?id=${encodeURIComponent(id)}&email=${encodeURIComponent(email)}`));
+  const body = await res.json();
   list.replaceChildren();
-  if (!orders.length) { list.append(el('div', { class: 'empty' }, 'No orders for that email yet.')); return; }
-  for (const order of orders) {
-    list.append(el('div', { class: 'order-card' },
-      el('div', { class: 'row1' }, el('span', { class: 'id' }, order.id), el('span', { class: 'pill ' + order.status }, order.status)),
-      el('div', { class: 'meta' }, `${order.items.length} line${order.items.length > 1 ? 's' : ''} - ${money(order.total)} - placed ${order.createdAt} - ETA ${order.eta}`),
-    ));
-  }
+  if (!res.ok) { list.append(el('div', { class: 'empty' }, body.error ?? 'Lookup failed.')); return; }
+  const order = body.order;
+  list.append(el('div', { class: 'order-card' },
+    el('div', { class: 'row1' }, el('span', { class: 'id' }, order.id), el('span', { class: 'pill ' + order.status }, order.status)),
+    el('div', { class: 'meta' }, `${order.items.length} line${order.items.length > 1 ? 's' : ''} - ${money(order.total)} - placed ${order.createdAt} - ETA ${order.eta}`),
+  ));
 }
 $('orderLookup').addEventListener('click', lookupOrders);
 $('orderEmail').addEventListener('keydown', (event) => { if (event.key === 'Enter') lookupOrders(); });

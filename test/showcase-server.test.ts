@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { handle } from '../demo/showcase/server.ts';
+
+async function serve() {
+  const server = createServer((req, res) => void handle(req, res));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+test('order lookup needs both id and email, and never returns the email', async () => {
+  const app = await serve();
+  try {
+    // Place an order so there is something to find.
+    const placed = await fetch(`${app.url}/api/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'real.visitor@example.com', items: [{ id: 'salt', qty: 1 }] }),
+    });
+    assert.equal(placed.status, 201);
+    const { order } = await placed.json();
+
+    // No parameters: nothing is listed.
+    const bare = await fetch(`${app.url}/api/orders`);
+    assert.equal(bare.status, 400);
+    assert.equal(JSON.stringify(await bare.json()).includes('real.visitor'), false);
+
+    // Email alone is not enough.
+    const emailOnly = await fetch(`${app.url}/api/orders?email=real.visitor@example.com`);
+    assert.equal(emailOnly.status, 400);
+
+    // A wrong pair finds nothing.
+    const wrong = await fetch(`${app.url}/api/orders?id=${order.id}&email=someone-else@example.com`);
+    assert.equal(wrong.status, 404);
+
+    // The right pair returns exactly that order, without the email.
+    const ok = await fetch(`${app.url}/api/orders?id=${order.id}&email=real.visitor@example.com`);
+    assert.equal(ok.status, 200);
+    const body = await ok.json();
+    assert.equal(body.order.id, order.id);
+    assert.equal(body.order.email, undefined);
+    assert.equal(JSON.stringify(body).includes('real.visitor'), false);
+  } finally {
+    await app.close();
+  }
+});
+
+test('chat text and request bodies are capped', async () => {
+  const app = await serve();
+  try {
+    // Over the 2000-char text limit.
+    const longText = await fetch(`${app.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(2001) }),
+    });
+    assert.equal(longText.status, 400);
+
+    // Over the 16 KB body limit.
+    const bigBody = await fetch(`${app.url}/api/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'a@example.com', pad: 'x'.repeat(20_000) }),
+    });
+    assert.equal(bigBody.status, 413);
+
+    // Malformed JSON is a 400, not a 500.
+    const bad = await fetch(`${app.url}/api/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{not json',
+    });
+    assert.equal(bad.status, 400);
+  } finally {
+    await app.close();
+  }
+});

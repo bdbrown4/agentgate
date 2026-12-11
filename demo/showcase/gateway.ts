@@ -340,9 +340,10 @@ export const gateway = createAgentGateway(
           handler: async ({ orderId }: { orderId: string }) => {
             const order = orders.get(orderId);
             if (!order) return { content: [{ type: 'text', text: `No order ${orderId}.` }], isError: true };
+            const { email: _omit, ...publicOrder } = order;
             return {
               content: [{ type: 'text', text: `${order.id}: ${order.status}, ETA ${order.eta}, total ${money(order.total)}.` }],
-              structuredContent: order,
+              structuredContent: publicOrder,
             };
           },
         },

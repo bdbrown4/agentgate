@@ -170,12 +170,13 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
   if (path === '/api/products' && request.method === 'GET') return json(200, { products });
 
   if (path === '/api/orders' && request.method === 'GET') {
-    const email = url.searchParams.get('email')?.toLowerCase();
-    const id = url.searchParams.get('id');
-    let list = [...orders.values()];
-    if (id) list = list.filter((o) => o.id.toLowerCase() === id.toLowerCase());
-    if (email) list = list.filter((o) => o.email.toLowerCase() === email);
-    return json(200, { orders: list.sort((a, b) => b.id.localeCompare(a.id)) });
+    const id = url.searchParams.get('id')?.trim() ?? '';
+    const email = url.searchParams.get('email')?.trim().toLowerCase() ?? '';
+    if (!id || !email) return json(400, { error: 'Both the order id and the checkout email are required.' });
+    const order = [...orders.values()].find((o) => o.id.toLowerCase() === id.toLowerCase() && o.email.toLowerCase() === email);
+    if (!order) return json(404, { error: 'No order matches that id and email.' });
+    const { email: _omit, ...publicOrder } = order;
+    return json(200, { order: publicOrder });
   }
 
   if (path === '/api/orders' && request.method === 'POST') {
