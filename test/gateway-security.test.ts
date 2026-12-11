@@ -85,10 +85,29 @@ test('audit events record the tool call and never leak the key', async () => {
   assert.ok(!JSON.stringify(events).includes('sk_test_123'), 'the key never appears in audit events');
 });
 
-test('OPTIONS preflight is CORS-friendly', async () => {
+test('OPTIONS preflight answers, but cross-origin is off by default', async () => {
   const res = await make().handle(new Request('http://localhost/mcp', { method: 'OPTIONS' }));
   assert.equal(res.status, 204);
-  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.equal(res.headers.get('access-control-allow-origin'), null);
   assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/);
   assert.match(res.headers.get('access-control-allow-headers') ?? '', /mcp-protocol-version/);
+});
+
+test('CORS: "*" on request, or the matching origin echoed with Vary', async () => {
+  const any = createAgentGateway({
+    site: { name: 'S', url: 'https://s.example' },
+    cors: { origins: ['*'] },
+  });
+  const open = await any.handle(new Request('http://localhost/llms.txt', { headers: { origin: 'https://evil.example' } }));
+  assert.equal(open.headers.get('access-control-allow-origin'), '*');
+
+  const listed = createAgentGateway({
+    site: { name: 'S', url: 'https://s.example' },
+    cors: { origins: ['https://a.example', 'https://b.example'] },
+  });
+  const fromB = await listed.handle(new Request('http://localhost/llms.txt', { headers: { origin: 'https://b.example' } }));
+  assert.equal(fromB.headers.get('access-control-allow-origin'), 'https://b.example');
+  assert.match(fromB.headers.get('vary') ?? '', /Origin/i);
+  const fromC = await listed.handle(new Request('http://localhost/llms.txt', { headers: { origin: 'https://c.example' } }));
+  assert.equal(fromC.headers.get('access-control-allow-origin'), null);
 });

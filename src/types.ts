@@ -65,10 +65,16 @@ export interface RateLimitOptions {
   windowMs?: number;
   /** Requests allowed per window per key/IP. Default 120. */
   max?: number;
+  /**
+   * Trust X-Forwarded-For / X-Real-IP for the client IP. Default false:
+   * only a proxy you control should set those, otherwise rotating the
+   * header gives every request a fresh bucket.
+   */
+  trustProxy?: boolean;
 }
 
 export interface CorsOptions {
-  /** Allowed origins. Default '*' (any). */
+  /** Allowed origins. Default: none (no cross-origin access; pass ['*'] to opt in). */
   origins?: string[];
 }
 

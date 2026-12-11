@@ -63,7 +63,7 @@ export async function writeWebResponse(response: Response, res: ServerResponse):
 export function nodeHandler(gateway: AgentGateway) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
-      const response = await gateway.handle(await toWebRequest(req));
+      const response = await gateway.handle(await toWebRequest(req), { remoteAddress: req.socket.remoteAddress });
       await writeWebResponse(response, res);
     } catch (err) {
       res.statusCode = 500;

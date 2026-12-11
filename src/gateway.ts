@@ -64,7 +64,7 @@ export class AgentGateway {
     return this.routes.some((route) => route.path === path);
   }
 
-  async handle(req: Request): Promise<Response> {
+  async handle(req: Request, context: { remoteAddress?: string } = {}): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const started = Date.now();
@@ -79,12 +79,14 @@ export class AgentGateway {
           'access-control-max-age': '86400',
         },
       });
-      return this.cors(preflight);
+      return this.cors(preflight, req);
     }
 
     let limit: ReturnType<RateLimiter['check']> | undefined;
     if (this.limiter) {
-      limit = this.limiter.check(rateLimitKey(req));
+      limit = this.limiter.check(
+        rateLimitKey(req, { trustProxy: this.options.rateLimit?.trustProxy, remoteAddress: context.remoteAddress }),
+      );
       if (!limit.ok) {
         const retryAfterMs = Math.max(0, limit.resetAt - Date.now());
         const response = json(
@@ -93,7 +95,7 @@ export class AgentGateway {
           { 'retry-after': String(Math.max(1, Math.ceil(retryAfterMs / 1000))), ...this.rateHeaders(limit) },
         );
         this.emit({ type: 'request', method: req.method, path, status: 429, durationMs: Date.now() - started });
-        return this.cors(response);
+        return this.cors(response, req);
       }
     }
 
@@ -118,7 +120,7 @@ export class AgentGateway {
     if (limit) for (const [header, value] of Object.entries(this.rateHeaders(limit))) response.headers.set(header, value);
 
     this.emit({ type: 'request', method: req.method, path, status: response.status, durationMs: Date.now() - started });
-    return this.cors(this.advertise(response));
+    return this.cors(this.advertise(response), req);
   }
 
   private rateHeaders(limit: { limit: number; remaining: number; resetAt: number }): Record<string, string> {
@@ -129,9 +131,15 @@ export class AgentGateway {
     };
   }
 
-  private cors(response: Response): Response {
-    const origin = this.options.cors?.origins?.length ? this.options.cors.origins[0] : '*';
-    if (!response.headers.has('access-control-allow-origin')) response.headers.set('access-control-allow-origin', origin);
+  private cors(response: Response, req?: Request): Response {
+    const allowed = this.options.cors?.origins ?? [];
+    if (!response.headers.has('access-control-allow-origin') && allowed.length) {
+      const requestOrigin = req?.headers.get('origin');
+      // '*' if allowed, else echo the caller's origin when it is on the list.
+      const origin = allowed.includes('*') ? '*' : requestOrigin && allowed.includes(requestOrigin) ? requestOrigin : undefined;
+      if (origin) response.headers.set('access-control-allow-origin', origin);
+      response.headers.append('vary', 'Origin');
+    }
     if (!response.headers.has('access-control-expose-headers')) {
       response.headers.set('access-control-expose-headers', 'link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset');
     }

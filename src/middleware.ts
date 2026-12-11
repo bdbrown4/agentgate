@@ -46,7 +46,9 @@ export function authenticate(
   const provided = extractApiKey(req);
   if (!provided) {
     if (options?.required && (keys.length || verifyToken)) return { response: unauthorized(resourceMetadata) };
-    return { principal: { name: 'anonymous', scopes: keys.length || verifyToken ? [] : ['*'], anonymous: true } };
+    // Open gateways get no scopes: tools that declare scopes stay closed to
+    // anonymous callers. Unscoped tools remain callable.
+    return { principal: { name: 'anonymous', scopes: [], anonymous: true } };
   }
   const match = matchApiKey(provided, keys);
   if (match) return { principal: { name: match.name ?? 'api-key', scopes: match.scopes ?? ['*'], anonymous: false } };
@@ -86,6 +88,14 @@ export class RateLimiter {
     bucket.count += 1;
     if (this.buckets.size > 10_000) {
       for (const [k, v] of this.buckets) if (v.resetAt <= now) this.buckets.delete(k);
+      // Still over the cap (a flood inside one window): drop oldest-inserted
+      // buckets down to the cap instead of growing without bound.
+      if (this.buckets.size > 10_000) {
+        for (const k of this.buckets.keys()) {
+          if (this.buckets.size <= 10_000) break;
+          if (k !== key) this.buckets.delete(k);
+        }
+      }
     }
     return {
       ok: bucket.count <= this.max,
@@ -96,10 +106,16 @@ export class RateLimiter {
   }
 }
 
-/** Limit per API key when one is presented, otherwise per client IP. */
-export function rateLimitKey(req: Request): string {
+/**
+ * Limit per API key when one is presented, otherwise per client IP.
+ * Forwarded headers are only believed when trustProxy is on, and the
+ * socket address (passed by the adapter) wins over 'unknown'.
+ */
+export function rateLimitKey(req: Request, options: { trustProxy?: boolean; remoteAddress?: string } = {}): string {
   const key = extractApiKey(req);
   if (key) return `key:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
-  const forwarded = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  return `ip:${forwarded || req.headers.get('x-real-ip') || 'unknown'}`;
+  const forwarded = options.trustProxy
+    ? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip')?.trim()
+    : undefined;
+  return `ip:${forwarded || options.remoteAddress || 'unknown'}`;
 }
