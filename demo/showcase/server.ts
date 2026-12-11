@@ -147,6 +147,19 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   const url = new URL(req.url ?? '/', origin);
   const path = url.pathname;
 
+  // The static Pages demo calls this deployment cross-origin. The API is
+  // public and carries no cookies, so a wildcard origin is safe.
+  if (path.startsWith('/api/')) {
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('access-control-allow-headers', 'content-type, accept');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+  }
+
   try {
     // Agent surfaces: hand straight to the gateway.
     if (AGENT_PATHS.some((prefix) => path === prefix || path.startsWith(prefix + '/') || path.startsWith(prefix + '.'))) {

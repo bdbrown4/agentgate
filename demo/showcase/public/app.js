@@ -1,6 +1,16 @@
 // Storefront logic for the agentgate showcase.
 // The agent chat talks to the same A2A endpoint an outside agent would.
 
+// The static demo (GitHub Pages) has no backend of its own; it talks to
+// the public deployment of this same showcase when that is reachable, and
+// falls back to the browser-held model key when it is not.
+const API_BASE = (() => {
+  const host = location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.ts.net')) return '';
+  return 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
+})();
+const api = (path) => `${API_BASE}${path}`;
+
 const state = {
   products: [],
   cart: JSON.parse(localStorage.getItem('mks-cart') ?? '{}'),
@@ -26,7 +36,7 @@ function el(tag, attrs = {}, ...children) {
 // ── Catalog ────────────────────────────────────────────
 
 async function loadProducts() {
-  const res = await fetch('/api/products');
+  const res = await fetch(api('/api/products'));
   state.products = (await res.json()).products;
   renderChips();
   renderGrid();
@@ -135,7 +145,7 @@ $('checkout').addEventListener('click', async () => {
   const email = $('checkoutEmail').value.trim();
   const note = $('checkoutNote');
   note.textContent = '';
-  const res = await fetch('/api/orders', {
+  const res = await fetch(api('/api/orders'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email, items: Object.entries(state.cart).map(([id, qty]) => ({ id, qty })) }),
@@ -158,7 +168,7 @@ async function lookupOrders() {
   const email = $('orderEmail').value.trim();
   const list = $('ordersList');
   if (!email) { list.replaceChildren(el('div', { class: 'empty' }, 'Enter the email you ordered with.')); return; }
-  const res = await fetch(`/api/orders?email=${encodeURIComponent(email)}`);
+  const res = await fetch(api(`/api/orders?email=${encodeURIComponent(email)}`));
   const { orders } = await res.json();
   list.replaceChildren();
   if (!orders.length) { list.append(el('div', { class: 'empty' }, 'No orders for that email yet.')); return; }
@@ -208,8 +218,17 @@ const chatContextId = (() => {
 })();
 
 async function refreshChatMode() {
-  const res = await fetch('/api/chat-status');
-  const status = await res.json();
+  let status;
+  try {
+    const res = await fetch(api('/api/chat-status'));
+    status = await res.json();
+    if (!res.ok) throw new Error(status?.error ?? res.statusText);
+  } catch {
+    // No backend reachable: fall back to a browser-held key, keyword replies without one.
+    $('chatMode').textContent = 'Keyword replies - backend unreachable, add a model key for smart answers';
+    $('chatKeyToggle').hidden = false;
+    return { smart: false, managed: false };
+  }
   const budget = status.limit ? ` - ${status.limit.max} requests/min` : '';
   $('chatMode').textContent = status.smart ? `Smart replies - ${status.model}${budget}` : 'Keyword replies - add a model key for smart answers';
   $('chatKeyToggle').hidden = status.managed;
@@ -220,7 +239,7 @@ async function refreshChatMode() {
 $('chatKeyToggle').addEventListener('click', () => { $('chatKeyRow').hidden = !$('chatKeyRow').hidden; });
 $('chatKeySave').addEventListener('click', async () => {
   const key = $('chatKey').value.trim();
-  const res = await fetch('/api/chat-key', {
+  const res = await fetch(api('/api/chat-key'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ key, remember: $('chatRemember').checked }),
@@ -233,7 +252,7 @@ $('chatKeySave').addEventListener('click', async () => {
   refreshChatMode();
 });
 $('chatKeyClear').addEventListener('click', async () => {
-  await fetch('/api/chat-key', { method: 'DELETE' });
+  await fetch(api('/api/chat-key'), { method: 'DELETE' });
   $('chatKeyNote').textContent = 'Key cleared.';
   refreshChatMode();
 });
@@ -243,7 +262,7 @@ $('chatKeyClear').addEventListener('click', async () => {
 async function streamChatText(text) {
   let res;
   try {
-    res = await fetch('/api/chat', {
+    res = await fetch(api('/api/chat'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ contextId: chatContextId, text }),
