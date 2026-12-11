@@ -26,6 +26,8 @@ export { OAuthServer } from './oauth.ts';
 export type { RegisteredClient } from './oauth.ts';
 
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';
+export { MemoryStore } from './state.ts';
+export type { StateStore } from './state.ts';
 export { validateJsonSchema } from './validate.ts';
 export type { JsonSchema } from './validate.ts';
 

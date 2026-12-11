@@ -38,6 +38,18 @@
     "./node": {
       "types": "./dist/adapters/node.d.ts",
       "import": "./dist/adapters/node.js"
+    },
+    "./state/redis": {
+      "types": "./dist/state/redis.d.ts",
+      "import": "./dist/state/redis.js"
+    },
+    "./state/postgres": {
+      "types": "./dist/state/postgres.d.ts",
+      "import": "./dist/state/postgres.js"
+    },
+    "./state/sqlite": {
+      "types": "./dist/state/sqlite.d.ts",
+      "import": "./dist/state/sqlite.js"
     }
   },
   "bin": {

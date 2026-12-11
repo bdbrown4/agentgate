@@ -1,0 +1,98 @@
+/**
+ * One small state interface for everything the gateway keeps between
+ * requests: OAuth codes and tokens, MCP sessions, rate-limit counters,
+ * A2A tasks and approval decisions.
+ *
+ * The in-memory default lives in this file; Redis, Postgres and SQLite
+ * adapters are subpath exports (`@bdbrown4/agentgate/state/redis`, ...) that
+ * take a client you already own - the core never imports a driver.
+ *
+ * Values must be JSON-serializable. All methods are async so a networked
+ * backend can implement the same contract.
+ */
+export interface StateStore {
+  /** The stored value, or undefined when missing or expired. */
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  /** Store a value, optionally expiring after ttlSeconds. */
+  set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void>;
+  delete(key: string): Promise<void>;
+  /**
+   * Atomic increment (creates at 1). ttlSeconds applies only when the key is
+   * created, so a fixed window is not extended by later increments.
+   */
+  incr(key: string, ttlSeconds?: number): Promise<number>;
+  /** Atomic get-and-delete: single-use codes and approvals are handed out once. */
+  take<T = unknown>(key: string): Promise<T | undefined>;
+  /** Live keys, optionally filtered by prefix, sorted. */
+  list(prefix?: string): Promise<string[]>;
+  clear(): Promise<void>;
+}
+
+interface Entry {
+  value: unknown;
+  expiresAt?: number;
+}
+
+/**
+ * The default backend: one process, no dependencies. Good for a single
+ * instance; use Redis/Postgres/SQLite when several instances must share state.
+ */
+export class MemoryStore implements StateStore {
+  private readonly entries = new Map<string, Entry>();
+  private readonly now: () => number;
+
+  constructor(options: { now?: () => number } = {}) {
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Drop the entry if it has expired. Every operation goes through this. */
+  private live(key: string): Entry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt !== undefined && entry.expiresAt <= this.now()) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  async get<T = unknown>(key: string): Promise<T | undefined> {
+    return this.live(key)?.value as T | undefined;
+  }
+
+  async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    this.entries.set(key, { value, expiresAt: ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined });
+  }
+
+  async delete(key: string): Promise<void> {
+    this.entries.delete(key);
+  }
+
+  async incr(key: string, ttlSeconds?: number): Promise<number> {
+    const entry = this.live(key);
+    const next = (entry ? Number(entry.value) : 0) + 1;
+    this.entries.set(key, {
+      value: next,
+      expiresAt: entry?.expiresAt ?? (ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined),
+    });
+    return next;
+  }
+
+  async take<T = unknown>(key: string): Promise<T | undefined> {
+    const entry = this.live(key);
+    this.entries.delete(key);
+    return entry?.value as T | undefined;
+  }
+
+  async list(prefix = ''): Promise<string[]> {
+    const keys: string[] = [];
+    for (const key of this.entries.keys()) {
+      if (this.live(key) && key.startsWith(prefix)) keys.push(key);
+    }
+    return keys.sort();
+  }
+
+  async clear(): Promise<void> {
+    this.entries.clear();
+  }
+}
