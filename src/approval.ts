@@ -49,7 +49,8 @@ const matchKey = (principalId: string, tool: string, argsHash: string) =>
 export class ApprovalGate {
   private readonly store: StateStore;
   private readonly ttlMs: number;
-  private readonly url: (id: string) => string;
+  /** Absolute URL of an approval's page (the id is the only input). */
+  readonly url: (id: string) => string;
   private readonly onRequest?: (request: ApprovalRequest) => void;
   private readonly require?: string[] | ((tool: string, principal: Principal) => boolean);
 

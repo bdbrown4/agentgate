@@ -45,7 +45,7 @@ export { MemoryStore } from './state.ts';
 export type { StateStore } from './state.ts';
 export { ApprovalGate, hashArguments, stableStringify } from './approval.ts';
 export type { ApprovalRecord, ApprovalOutcome } from './approval.ts';
-export type { ApprovalOptions, ApprovalRequest } from './types.ts';
+export type { ApprovalOptions, ApprovalRequest, ApprovalChannel, ApprovalDelivery, ApprovalNotice } from './types.ts';
 export { importOpenApiTools } from './importers/openapi.ts';
 export type { OpenApiDocument, OpenApiImportOptions, OpenApiOperation, OpenApiParameter } from './importers/openapi.ts';
 export { validateJsonSchema } from './validate.ts';

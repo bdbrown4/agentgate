@@ -1,5 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
-import { json, isStandardSchema, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
+import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { hasScopes } from '../middleware.ts';
 import { validateJsonSchema } from '../validate.ts';
 
@@ -290,16 +290,40 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           const approval = await gateway.approvals.check(principal, tool.name, checked.value);
           if (approval.kind === 'pending') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            return result(id, {
+            const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };
+            let delivered: McpToolResult | void = undefined;
+            for (const channel of gateway.options.approvals?.channels ?? []) {
+              try {
+                delivered = await channel.deliver({ id: approval.id, url: approval.url, tool: tool.name, principal, arguments: checked.value });
+              } catch (err) {
+                console.error(`[agentgate] approval channel ${channel.name} threw:`, err);
+                delivered = undefined;
+              }
+              if (delivered) {
+                notice.channel = channel.name;
+                break;
+              }
+            }
+            const base = delivered ?? {
               content: [{ type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` }],
               isError: true,
-            });
+            };
+            const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
+            return result(id, { ...base, structuredContent: structured });
           }
           if (approval.kind === 'denied') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            const notice: ApprovalNotice = {
+              id: approval.id,
+              url: gateway.approvals.url(approval.id),
+              tool: tool.name,
+              status: 'denied',
+              channel: 'link',
+            };
             return result(id, {
               content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
               isError: true,
+              structuredContent: { approval: notice },
             });
           }
         }

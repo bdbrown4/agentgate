@@ -155,6 +155,36 @@ export interface ApprovalRequest {
   expiresAt: number;
 }
 
+/** What a delivery channel learns about a pending approval. */
+export interface ApprovalDelivery {
+  id: string;
+  /** Absolute URL of the approval page. */
+  url: string;
+  tool: string;
+  principal: Principal;
+  arguments: unknown;
+}
+
+/**
+ * Consumer-defined delivery of an approval request (a Slack ping, an email,
+ * a native MCP elicitation, ...). Return a tool result to control what the
+ * agent sees next; return nothing to fall back to the approval link.
+ */
+export interface ApprovalChannel {
+  name: string;
+  deliver: (request: ApprovalDelivery) => HookToolResult | void | Promise<HookToolResult | void>;
+}
+
+/** Machine-readable approval state attached to a tool result's structuredContent. */
+export interface ApprovalNotice {
+  id: string;
+  url: string;
+  tool: string;
+  status: 'pending' | 'denied';
+  /** The channel that delivered it ('link' is the built-in fallback). */
+  channel: string;
+}
+
 export interface ApprovalOptions {
   /** Tools that need a human's approval first: names, ['*'], or a matcher. */
   require?: string[] | ((tool: string, principal: Principal) => boolean);
@@ -164,6 +194,11 @@ export interface ApprovalOptions {
   path?: string;
   /** Called when a new approval is needed - deliver request.url to a human. */
   onRequest?: (request: ApprovalRequest) => void;
+  /**
+   * Where to deliver pending approvals, tried in order until one returns a
+   * result. The agent always gets the approval link as the fallback.
+   */
+  channels?: ApprovalChannel[];
 }
 
 export interface ToolContext {
