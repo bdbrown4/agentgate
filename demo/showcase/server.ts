@@ -292,7 +292,8 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         const reply = await streamChat(conversationId(body.contextId), text, (token) => frame({ token }));
         frame({ done: true, text: reply });
       } catch (err) {
-        frame({ error: err instanceof Error ? err.message : String(err) });
+        console.error('[showcase] chat stream failed:', err instanceof Error ? err.message : err);
+        frame({ error: 'The chat failed - try again in a moment.' });
       }
       res.end();
       return;
@@ -387,7 +388,9 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       sendJson(res, err.status, { error: err.message });
       return;
     }
-    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    // Internal detail stays in the log; the client gets a fixed message.
+    console.error('[showcase] request failed:', err instanceof Error ? err.message : err);
+    sendJson(res, 500, { error: 'Something went wrong - try again.' });
   }
 }
 

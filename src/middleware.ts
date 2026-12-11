@@ -51,7 +51,12 @@ export function authenticate(
     return { principal: { name: 'anonymous', scopes: [], anonymous: true } };
   }
   const match = matchApiKey(provided, keys);
-  if (match) return { principal: { name: match.name ?? 'api-key', scopes: match.scopes ?? ['*'], anonymous: false } };
+  if (match) {
+    // Ownership checks key on this name, so an unnamed key must still be unique:
+    // derive it from the key itself instead of sharing 'api-key' with every other.
+    const name = match.name ?? `key-${createHash('sha256').update(provided).digest('hex').slice(0, 8)}`;
+    return { principal: { name, scopes: match.scopes ?? ['*'], anonymous: false } };
+  }
   const viaOauth = verifyToken?.(provided);
   if (viaOauth) return { principal: viaOauth };
   return { response: unauthorized(resourceMetadata) };

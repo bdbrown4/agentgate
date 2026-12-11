@@ -280,7 +280,9 @@ export class ShopBrain {
         return { limited: true, retryAfterMs: retry, text: `The inference API is rate limiting me. Try again in ${Math.ceil(retry / 1000)}s.` };
       }
       if (e.status === 401) return { text: 'The SubQ API key was rejected (401). Check the key and try again.' };
-      return { text: `The model call failed: ${e.message}` };
+      // Log the detail here; never hand the upstream error body to the browser.
+      console.error('[showcase] model call failed:', e.message);
+      return { text: 'The model call failed - try again in a moment.' };
     }
   }
 }
