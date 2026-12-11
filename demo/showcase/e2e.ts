@@ -371,8 +371,9 @@ async function main(): Promise<void> {
     const body = await json(placed);
     assert.equal(placed.status, 201);
     assert.equal(body.order.total, 9.98);
-    const mine = await json(await fetch(base + '/api/orders?email=e2e%40example.com'));
-    assert.equal(mine.orders.length, 1);
+    const mine = await json(await fetch(base + `/api/orders?id=${encodeURIComponent(body.order.id)}&email=e2e%40example.com`));
+    assert.equal(mine.order.id, body.order.id);
+    assert.equal(mine.order.email, undefined, 'the lookup must not echo the email');
     const salt = await json(await tool('get_product', { id: 'salt' }, OPERATOR));
     assert.equal(salt.result.structuredContent.stock, 22);
   });
