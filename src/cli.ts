@@ -10,11 +10,11 @@ Usage:
 Then mount the gateway in your app:
 
   Express:  app.use(expressMiddleware(gateway))
-  Next.js:  export const { GET, POST, OPTIONS, DELETE } = gateway.next()
+  Next.js:  export const { GET, POST, OPTIONS, DELETE } = nextHandlers(gateway)
   node:http createServer(nodeHandler(gateway))
 `;
 
-const TEMPLATE = `import { createAgentGateway } from 'agentgate';
+const TEMPLATE = `import { createAgentGateway } from '@bdbrown4/agentgate';
 
 // Every surface is on by default: llms.txt, ai-catalog.json, A2A and MCP.
 export const gateway = createAgentGateway({
@@ -25,9 +25,11 @@ export const gateway = createAgentGateway({
   },
 
   // API keys for agents. Keep real keys in the environment, never in git.
+  // No fallback key on purpose: an unset AGENT_API_KEY must fail loudly, not
+  // ship a well-known key with full access.
   auth: {
-    required: false,
-    keys: [{ key: process.env.AGENT_API_KEY ?? 'dev-key', name: 'default', scopes: ['*'] }],
+    required: Boolean(process.env.AGENT_API_KEY),
+    keys: process.env.AGENT_API_KEY ? [{ key: process.env.AGENT_API_KEY, name: 'default', scopes: ['*'] }] : [],
   },
 
   // Tools agents can call over MCP (and WebMCP in the browser).

@@ -26,6 +26,17 @@ function actualType(value: unknown): string {
   return typeof value;
 }
 
+/** Key-order-insensitive structural equality (enum values are JSON). */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a as object);
+  const kb = Object.keys(b as object);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
 function matchesType(value: unknown, type: string): boolean {
   switch (type) {
     case 'object': return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -43,7 +54,7 @@ function matchesType(value: unknown, type: string): boolean {
 export function validateJsonSchema(schema: JsonSchema | undefined, value: unknown, path = '$'): string | null {
   if (!schema) return null;
 
-  if (schema.enum && !schema.enum.some((option) => JSON.stringify(option) === JSON.stringify(value))) {
+  if (schema.enum && !schema.enum.some((option) => deepEqual(option, value))) {
     return `${path}: must be one of ${schema.enum.map((o) => JSON.stringify(o)).join(', ')}`;
   }
 
@@ -78,7 +89,8 @@ export function validateJsonSchema(schema: JsonSchema | undefined, value: unknow
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
     const record = value as Record<string, unknown>;
     for (const key of schema.required ?? []) {
-      if (!(key in record)) return `${path}.${key}: required`;
+      // hasOwn, not `in`: `required: ['constructor']` must not pass on {}.
+      if (!Object.hasOwn(record, key)) return `${path}.${key}: required`;
     }
     for (const [key, child] of Object.entries(record)) {
       const childSchema = schema.properties?.[key];

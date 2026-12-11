@@ -176,6 +176,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     if (typeof body?.method === 'string' && body.id === undefined) {
       return new Response(null, { status: 202 });
     }
+    // A client sending us a JSON-RPC response (e.g. to sampling) has nothing
+    // to answer: 202, no body.
+    if (body && body.jsonrpc === '2.0' && typeof body.method !== 'string' && ('result' in body || 'error' in body)) {
+      return new Response(null, { status: 202 });
+    }
 
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return error(id, -32600, 'Invalid Request');
@@ -268,6 +273,10 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     if ('response' in auth) return auth.response;
     const sessionHeader = req.headers.get('mcp-session-id');
     if (sessionHeader && !ownsSession(sessionHeader, auth.principal.name)) return sessionNotFound();
+    const versionHeader = req.headers.get('mcp-protocol-version');
+    if (versionHeader && !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(versionHeader)) {
+      return badRequest(`Unsupported MCP-Protocol-Version: ${versionHeader}`);
+    }
     let body: any;
     try {
       body = await req.json();
@@ -314,11 +323,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     }
 
     if (Array.isArray(body)) {
+      if (!body.length) return error(null, -32600, 'Invalid Request');
       const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req)));
       const payloads = [];
       for (const res of responses) {
         if (res.status !== 202) payloads.push(await res.json());
       }
+      // Only notifications/responses in the batch: 202, no body (spec).
+      if (!payloads.length) return new Response(null, { status: 202 });
       return json(payloads);
     }
     return dispatch(body, auth.principal, req);

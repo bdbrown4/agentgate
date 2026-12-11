@@ -33,7 +33,13 @@ const random = (prefix: string) => prefix + randomBytes(32).toString('base64url'
 const sha256 = (value: string) => createHash('sha256').update(value).digest('base64url');
 
 function oauthError(error: string, description?: string): Response {
-  return json({ error, ...(description ? { error_description: description } : {}) }, 400);
+  const body = { error, ...(description ? { error_description: description } : {}) };
+  // RFC 6749 §5.2: invalid_client is a 401 and the token endpoint answers
+  // must never be cached.
+  if (error === 'invalid_client') {
+    return json(body, 401, { 'www-authenticate': 'Basic realm="agentgate"', 'cache-control': 'no-store' });
+  }
+  return json(body, 400, { 'cache-control': 'no-store' });
 }
 
 export class OAuthServer {
@@ -115,6 +121,20 @@ export class OAuthServer {
     if (!redirectUris.length) return oauthError('invalid_redirect_uri', 'redirect_uris is required');
     if (redirectUris.length > OAuthServer.MAX_REDIRECT_URIS || redirectUris.some((uri: string) => uri.length > 2048)) {
       return oauthError('invalid_redirect_uri', `At most ${OAuthServer.MAX_REDIRECT_URIS} redirect_uris of 2048 chars each`);
+    }
+    // OAuth 2.1: https, or http only for loopback. No fragments.
+    for (const uri of redirectUris) {
+      let parsed: URL;
+      try {
+        parsed = new URL(uri);
+      } catch {
+        return oauthError('invalid_redirect_uri', `Not an absolute URL: ${uri}`);
+      }
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+      if (parsed.hash) return oauthError('invalid_redirect_uri', `redirect_uri must not have a fragment: ${uri}`);
+      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+        return oauthError('invalid_redirect_uri', `redirect_uri must be https (or http on loopback): ${uri}`);
+      }
     }
 
     const client: RegisteredClient = {
@@ -221,10 +241,12 @@ export class OAuthServer {
       this.codes.delete(code); // single use, success or not
       if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
       if (params.get('redirect_uri') !== record.redirectUri) return oauthError('invalid_grant', 'redirect_uri mismatch');
-      if (sha256(params.get('code_verifier') ?? '') !== record.codeChallenge) {
+      const verifier = params.get('code_verifier') ?? '';
+      if (verifier.length < 43 || verifier.length > 128) return oauthError('invalid_grant', 'code_verifier must be 43-128 characters');
+      if (sha256(verifier) !== record.codeChallenge) {
         return oauthError('invalid_grant', 'PKCE verification failed');
       }
-      return json(this.issue(record.clientId, record.scopes));
+      return json(this.issue(record.clientId, record.scopes), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
     }
 
     if (grant === 'refresh_token') {
@@ -233,7 +255,7 @@ export class OAuthServer {
       if (!record || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired refresh token');
       this.refreshTokens.delete(value); // rotation
       if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
-      return json(this.issue(record.clientId, record.scopes));
+      return json(this.issue(record.clientId, record.scopes), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
     }
 
     return oauthError('unsupported_grant_type', `Unsupported grant_type: ${String(grant)}`);
@@ -279,6 +301,16 @@ export class OAuthServer {
 export function mountOAuth(gateway: AgentGateway, oauth: OAuthServer): void {
   gateway.route('GET', gateway.path('/.well-known/oauth-authorization-server'), () => json(oauth.authorizationServerMetadata()));
   gateway.route('GET', gateway.path('/.well-known/oauth-protected-resource'), () => json(oauth.protectedResourceMetadata()));
+  // RFC 8414 / RFC 9728 also define the path-INSERTED form, which is what
+  // clients use when they discover from an issuer that has a path.
+  const basePath = gateway.options.basePath;
+  if (basePath) {
+    const inserted = (name: string) => `/.well-known/${name}${basePath}`, suffixed = (name: string) => `${basePath}/.well-known/${name}`;
+    gateway.route('GET', inserted('oauth-authorization-server'), () => json(oauth.authorizationServerMetadata()));
+    gateway.route('GET', inserted('oauth-protected-resource'), () => json(oauth.protectedResourceMetadata()));
+    gateway.route('GET', suffixed('oauth-authorization-server'), () => json(oauth.authorizationServerMetadata()));
+    gateway.route('GET', suffixed('oauth-protected-resource'), () => json(oauth.protectedResourceMetadata()));
+  }
   gateway.route('POST', gateway.path('/oauth/register'), (req) => oauth.register(req));
   gateway.route('GET', gateway.path('/oauth/authorize'), (req) => oauth.authorize(req));
   gateway.route('POST', gateway.path('/oauth/token'), (req) => oauth.token(req));

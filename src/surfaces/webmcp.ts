@@ -26,9 +26,13 @@ export function webMcpScript(gateway: AgentGateway): string {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
-      async execute(args) {
+      async execute(args, options) {
+        // Honour the caller's AbortSignal, and send cookies so a gateway
+        // behind the same origin can authenticate the user.
         const res = await fetch(endpoint, {
           method: 'POST',
+          credentials: 'same-origin',
+          signal: options && options.signal,
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method: 'tools/call', params: { name: tool.name, arguments: args ?? {} } }),
         });
