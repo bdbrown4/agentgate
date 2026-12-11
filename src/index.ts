@@ -1,5 +1,6 @@
 // Public API of agentgate.
 export { AgentGateway, createAgentGateway } from './gateway.ts';
+export type { PluginApi, GatewayPlugin } from './gateway.ts';
 export {
   defineConfig,
   isStandardSchema,

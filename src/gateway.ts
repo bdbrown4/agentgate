@@ -1,4 +1,4 @@
-import type { GatewayOptions } from './types.ts';
+import type { GatewayOptions, InputSchema } from './types.ts';
 import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions } from './types.ts';
 import { RateLimiter, rateLimitKey, authenticate, matchApiKey } from './middleware.ts';
 import { Registry } from './registry.ts';
@@ -13,6 +13,37 @@ interface Route {
   method: string;
   path: string;
   handler: (req: Request) => Promise<Response> | Response;
+}
+
+/**
+ * What a plugin sees while it sets itself up. Registrations go through these
+ * methods (never the raw registry) so the plugin's name is recorded as owner
+ * and its namespace, when it opted into one, is applied.
+ */
+export interface PluginApi {
+  /** The gateway being extended. */
+  readonly gateway: AgentGateway;
+  /** The plugin's name, as recorded in the registry. */
+  readonly name: string;
+  /** The prefix applied to registered names, when the plugin opted in. */
+  readonly namespace?: string;
+  tool<S extends InputSchema>(tool: McpTool<S>): void;
+  /** Resource URIs are identity - they are never prefixed, only clashes fail. */
+  resource(resource: McpResource): void;
+  prompt(prompt: McpPrompt): void;
+  skill(skill: AgentSkill): void;
+}
+
+/** A unit of extra functionality: gateway.use({ name, setup }) at startup or later. */
+export interface GatewayPlugin {
+  /** Owner name recorded in the registry and shown in conflict errors. */
+  name: string;
+  /**
+   * Opt into a prefix instead of failing on a name clash: everything the
+   * plugin registers lands as `<namespace>__<name>`.
+   */
+  namespace?: string;
+  setup(api: PluginApi): void;
 }
 
 /**
@@ -32,7 +63,7 @@ export class AgentGateway {
    * 0.5). Duplicate keys fail loudly.
    */
   readonly registry: {
-    tools: Registry<McpTool>;
+    tools: Registry<McpTool<any>>;
     resources: Registry<McpResource>;
     prompts: Registry<McpPrompt>;
     skills: Registry<AgentSkill>;
@@ -54,6 +85,39 @@ export class AgentGateway {
     for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
     if (this.options.rateLimit) this.limiter = new RateLimiter(this.options.rateLimit);
     if (this.options.auth?.oauth) this.oauth = new OAuthServer(this, this.options.auth.oauth);
+  }
+
+  /**
+   * Extend the gateway with a plugin. Safe to call at any time: surfaces read
+   * the registry per request, so registrations made later appear on the next
+   * request. A name clash throws RegistryConflictError unless the plugin
+   * opted into a namespace.
+   */
+  use(plugin: GatewayPlugin): this {
+    plugin.setup(this.pluginApi(plugin));
+    return this;
+  }
+
+  private pluginApi(plugin: GatewayPlugin): PluginApi {
+    const prefix = plugin.namespace ? `${plugin.namespace}__` : '';
+    const prefixed = <T extends { name: string }>(item: T): T => (prefix ? { ...item, name: prefix + item.name } : item);
+    return {
+      gateway: this,
+      name: plugin.name,
+      namespace: plugin.namespace,
+      tool: (tool) => {
+        this.registry.tools.register(prefixed(tool), plugin.name);
+      },
+      resource: (resource) => {
+        this.registry.resources.register(resource, plugin.name);
+      },
+      prompt: (prompt) => {
+        this.registry.prompts.register(prefixed(prompt), plugin.name);
+      },
+      skill: (skill) => {
+        this.registry.skills.register(prefix ? { ...skill, id: prefix + skill.id } : skill, plugin.name);
+      },
+    };
   }
 
   /** Authenticate a protocol request. Surfaces call this before doing work. */
