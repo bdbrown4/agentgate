@@ -38,6 +38,13 @@ export interface OpenApiDocument {
   components?: Record<string, unknown>;
 }
 
+export interface UpstreamAuth {
+  /** Header to set. Default 'authorization'. */
+  header?: string;
+  /** Header value, or a function that produces it (may be async, e.g. fetch a secret). */
+  value: string | (() => string | Promise<string>);
+}
+
 export interface OpenApiImportOptions {
   /**
    * The OpenAPI document: parsed, or raw text when `parseDocument` is given
@@ -61,6 +68,14 @@ export interface OpenApiImportOptions {
   includeSensitiveHeaders?: boolean;
   /** fetch to use. Default: globalThis.fetch. */
   fetch?: typeof fetch;
+  /**
+   * Credential the host attaches to every upstream call, e.g.
+   * `{ value: () => getVaultSecret('orders-api') }`. The agent's own token is
+   * never forwarded upstream: only what the host configures here is sent.
+   */
+  upstreamAuth?: UpstreamAuth;
+  /** Mark imported tools that need a human's approval, per operation. */
+  requireApproval?: (operation: { method: string; path: string; operationId?: string }) => boolean;
 }
 
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
@@ -170,6 +185,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
         name,
         description,
         inputSchema,
+        ...(options.requireApproval?.({ method, path, operationId: operation.operationId }) ? { requiresApproval: true } : {}),
         handler: async (args: Record<string, unknown>, context) => {
           let resolvedPath = path;
           const query = new URLSearchParams();
@@ -189,6 +205,11 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
             }
           }
           const qs = query.toString();
+          if (options.upstreamAuth) {
+            const upstream = options.upstreamAuth;
+            const value = typeof upstream.value === 'function' ? await upstream.value() : upstream.value;
+            headers[(upstream.header ?? 'authorization').toLowerCase()] = value;
+          }
           const url = `${base}${resolvedPath}${qs ? `?${qs}` : ''}`;
           const init: RequestInit = { method: method.toUpperCase(), headers, signal: context.signal };
           if (args?.body !== undefined) {

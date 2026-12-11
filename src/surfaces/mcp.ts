@@ -16,6 +16,8 @@ export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }
   scopes?: string[];
   /** Abort the handler (via ctx.signal) after this many ms. Default 30000. */
   timeoutMs?: number;
+  /** This tool always needs a human's approval, whatever the gateway matcher says. */
+  requiresApproval?: boolean;
   handler: (args: InferToolArgs<S>, ctx: ToolContext) => Promise<McpToolResult> | McpToolResult;
 }
 
@@ -286,7 +288,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             isError: true,
           });
         }
-        if (gateway.approvals?.isRequired(tool.name, principal)) {
+        if (gateway.approvals && (tool.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
           const approval = await gateway.approvals.check(principal, tool.name, checked.value);
           if (approval.kind === 'pending') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
