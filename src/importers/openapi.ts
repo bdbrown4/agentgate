@@ -1,0 +1,200 @@
+// ── OpenAPI importer ─────────────────────────────────────────────────
+//
+// Turns a parsed OpenAPI 3.x document into MCP tools - zero dependencies,
+// so YAML parsing stays with the host (pass in the parsed object).
+//
+// SECURITY: the caller's credentials are NEVER forwarded upstream. The
+// only headers sent are the ones the host configures here (or that the
+// document itself declares as ordinary header parameters, which are
+// skipped for authorization/cookie unless explicitly opted in).
+
+import type { McpTool } from '../surfaces/mcp.ts';
+import type { JsonSchema } from '../validate.ts';
+
+export interface OpenApiParameter {
+  name: string;
+  in: 'path' | 'query' | 'header' | 'cookie' | string;
+  required?: boolean;
+  description?: string;
+  schema?: JsonSchema;
+  $ref?: string;
+}
+
+export interface OpenApiOperation {
+  operationId?: string;
+  summary?: string;
+  description?: string;
+  parameters?: unknown[];
+  requestBody?: unknown;
+  responses?: Record<string, unknown>;
+}
+
+export interface OpenApiDocument {
+  openapi?: string;
+  swagger?: string;
+  info?: { title?: string; version?: string };
+  servers?: { url: string }[];
+  paths?: Record<string, Record<string, unknown> | undefined>;
+  components?: Record<string, unknown>;
+}
+
+export interface OpenApiImportOptions {
+  /** The parsed OpenAPI document. */
+  document: OpenApiDocument;
+  /** Override the document's server URL (e.g. an internal address). */
+  baseUrl?: string;
+  /** Only import operations this returns true for. */
+  filter?: (operation: { method: string; path: string; operationId?: string }) => boolean;
+  /** Rename a tool. Default: operationId, else a slug of method + path. */
+  name?: (operation: { method: string; path: string; operationId?: string }) => string;
+  /**
+   * Headers added to every upstream request - the only way upstream
+   * credentials are supplied. Never the calling agent's token.
+   */
+  headers?: Record<string, string> | ((operation: { method: string; path: string }) => Record<string, string>);
+  /** Import declared authorization/cookie header parameters too. Default false. */
+  includeSensitiveHeaders?: boolean;
+  /** fetch to use. Default: globalThis.fetch. */
+  fetch?: typeof fetch;
+}
+
+const METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
+const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'set-cookie']);
+
+const sanitize = (name: string) =>
+  name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'tool';
+
+/** Resolve a local JSON pointer like '#/components/schemas/Pet'. */
+function resolvePointer(root: unknown, ref: string): unknown {
+  let current: unknown = root;
+  for (const raw of ref.replace(/^#\//, '').split('/')) {
+    const key = raw.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!current || typeof current !== 'object') return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
+/** Inline every local $ref, breaking cycles with an empty schema. */
+function inlineRefs(value: unknown, root: unknown, stack: string[] = []): unknown {
+  if (Array.isArray(value)) return value.map((entry) => inlineRefs(entry, root, stack));
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  if (typeof record.$ref === 'string' && record.$ref.startsWith('#/')) {
+    if (stack.includes(record.$ref)) return {};
+    const target = resolvePointer(root, record.$ref);
+    if (target === undefined) return record;
+    const { $ref: _ref, ...siblings } = record;
+    return inlineRefs({ ...(target as Record<string, unknown>), ...siblings }, root, [...stack, record.$ref]);
+  }
+  return Object.fromEntries(Object.entries(record).map(([key, entry]) => [key, inlineRefs(entry, root, stack)]));
+}
+
+export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
+  const { document } = options;
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const base = (options.baseUrl ?? document.servers?.[0]?.url ?? '').replace(/\/+$/, '');
+  const tools: McpTool[] = [];
+  const names = new Set<string>();
+
+  for (const [path, item] of Object.entries(document.paths ?? {})) {
+    if (!item || typeof item !== 'object') continue;
+    const sharedParameters = (item as { parameters?: unknown[] }).parameters ?? [];
+    for (const method of METHODS) {
+      const operation = (item as Record<string, unknown>)[method] as OpenApiOperation | undefined;
+      if (!operation || typeof operation !== 'object') continue;
+      const operationId = operation.operationId;
+      if (options.filter && !options.filter({ method, path, operationId })) continue;
+
+      const name = sanitize(options.name?.({ method, path, operationId }) ?? operationId ?? `${method}_${path}`);
+      if (names.has(name)) throw new Error(`duplicate tool name: ${name}`);
+      names.add(name);
+
+      // Parameters: operation-level wins over path-level, refs inlined.
+      const seenParams = new Set<string>();
+      const parameters = [...sharedParameters, ...(operation.parameters ?? [])]
+        .map((parameter) => inlineRefs(parameter, document) as OpenApiParameter)
+        .filter((parameter) => parameter && typeof parameter.name === 'string')
+        .filter((parameter) => {
+          const key = `${parameter.in}:${parameter.name}`;
+          if (seenParams.has(key)) return false;
+          seenParams.add(key);
+          return true;
+        })
+        .filter((parameter) => parameter.in !== 'cookie')
+        .filter(
+          (parameter) =>
+            !(parameter.in === 'header' && SENSITIVE_HEADERS.has(parameter.name.toLowerCase())) ||
+            options.includeSensitiveHeaders === true,
+        );
+
+      const properties: Record<string, JsonSchema> = {};
+      const required: string[] = [];
+      for (const parameter of parameters) {
+        properties[parameter.name] = {
+          ...(inlineRefs(parameter.schema ?? { type: 'string' }, document) as JsonSchema),
+          ...(parameter.description ? { description: parameter.description } : {}),
+        } as JsonSchema;
+        if (parameter.required || parameter.in === 'path') required.push(parameter.name);
+      }
+
+      // Request body: JSON goes under `body` (no collisions with parameters).
+      const requestBody = operation.requestBody
+        ? (inlineRefs(operation.requestBody, document) as {
+            required?: boolean;
+            description?: string;
+            content?: Record<string, { schema?: JsonSchema }>;
+          })
+        : undefined;
+      const media = requestBody?.content?.['application/json'] ?? Object.values(requestBody?.content ?? {})[0];
+      if (media) {
+        properties.body = inlineRefs(media.schema ?? { type: 'object' }, document) as JsonSchema;
+        if (requestBody?.required) required.push('body');
+      }
+
+      const description = operation.summary ?? operation.description ?? `${method.toUpperCase()} ${path}`;
+
+      const inputSchema: JsonSchema & { type: 'object' } = { type: 'object', properties, ...(required.length ? { required } : {}) };
+
+      tools.push({
+        name,
+        description,
+        inputSchema,
+        handler: async (args: Record<string, unknown>, context) => {
+          let resolvedPath = path;
+          const query = new URLSearchParams();
+          const headers: Record<string, string> = {
+            ...(typeof options.headers === 'function' ? options.headers({ method, path }) : options.headers),
+          };
+          for (const parameter of parameters) {
+            const value = args?.[parameter.name];
+            if (value === undefined || value === null) continue;
+            if (parameter.in === 'path') {
+              resolvedPath = resolvedPath.replace(`{${parameter.name}}`, encodeURIComponent(String(value)));
+            } else if (parameter.in === 'query') {
+              if (Array.isArray(value)) for (const entry of value) query.append(parameter.name, String(entry));
+              else query.set(parameter.name, String(value));
+            } else if (parameter.in === 'header') {
+              headers[parameter.name.toLowerCase()] = String(value);
+            }
+          }
+          const qs = query.toString();
+          const url = `${base}${resolvedPath}${qs ? `?${qs}` : ''}`;
+          const init: RequestInit = { method: method.toUpperCase(), headers, signal: context.signal };
+          if (args?.body !== undefined) {
+            headers['content-type'] ??= 'application/json';
+            init.body = typeof args.body === 'string' ? args.body : JSON.stringify(args.body);
+          }
+          const response = await doFetch(url, init);
+          const text = await response.text();
+          return {
+            content: [{ type: 'text', text: response.ok ? text : `HTTP ${response.status} ${response.statusText}\n\n${text}` }],
+            ...(response.ok ? {} : { isError: true }),
+          };
+        },
+      });
+    }
+  }
+
+  return tools;
+}
