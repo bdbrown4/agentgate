@@ -225,44 +225,20 @@ async function refreshChatMode() {
     if (!res.ok) throw new Error(status?.error ?? res.statusText);
   } catch {
     // No backend reachable: fall back to a browser-held key, keyword replies without one.
-    $('chatMode').textContent = 'Keyword replies - backend unreachable, add a model key for smart answers';
+    $('chatMode').textContent = 'Keyword replies - backend unreachable';
     if (API_BASE) {
       const link = document.createElement('a');
       link.href = API_BASE + '/';
-      link.textContent = ' Open the live deployment';
-      link.style.cssText = 'display:inline-block;margin-top:6px;color:#b45309;text-decoration:underline;';
-      $('chatMode').after(link);
+      link.textContent = ' - open the live deployment for smart replies';
+      link.style.cssText = 'color:#b45309;text-decoration:underline;';
+      $('chatMode').append(link);
     }
-    $('chatKeyToggle').hidden = false;
     return { smart: false, managed: false };
   }
   const budget = status.limit ? ` - ${status.limit.max} requests/min` : '';
   $('chatMode').textContent = status.smart ? `Smart replies - ${status.model}${budget}` : 'Keyword replies - add a model key for smart answers';
-  $('chatKeyToggle').hidden = status.managed;
-  if (status.managed) $('chatKeyRow').hidden = true;
   return status;
 }
-
-$('chatKeyToggle').addEventListener('click', () => { $('chatKeyRow').hidden = !$('chatKeyRow').hidden; });
-$('chatKeySave').addEventListener('click', async () => {
-  const key = $('chatKey').value.trim();
-  const res = await fetch(api('/api/chat-key'), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key, remember: $('chatRemember').checked }),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) { $('chatKeyNote').textContent = body.error ?? 'Could not save the key.'; return; }
-  $('chatKey').value = '';
-  $('chatKeyRow').hidden = true;
-  $('chatKeyNote').textContent = $('chatRemember').checked ? 'Key saved on this device.' : 'Key saved for this browser session.';
-  refreshChatMode();
-});
-$('chatKeyClear').addEventListener('click', async () => {
-  await fetch(api('/api/chat-key'), { method: 'DELETE' });
-  $('chatKeyNote').textContent = 'Key cleared.';
-  refreshChatMode();
-});
 
 // Plain chat streams token-by-token from /api/chat when the server offers
 // it; /report and anything else goes through A2A as before.
