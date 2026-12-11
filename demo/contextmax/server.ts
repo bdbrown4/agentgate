@@ -1,6 +1,6 @@
 // Serve the whole-corpus agent over HTTP.
 //
-//   CORPUS_ROOTS="C:/dev/bens-blog/src/content/blog,C:/dev/portfolio-site/src" npm run contextmax
+//   CORPUS_ROOTS="/path/to/blog/content,/path/to/portfolio/src" npm run contextmax
 //
 // The gateway exposes /llms.txt, the AI Catalog, /mcp (ask_corpus,
 // corpus_stats), /a2a and /webmcp.js exactly like any other agentgate app.

@@ -1,6 +1,6 @@
 // Ask questions against a whole corpus from the command line.
 //
-//   CORPUS_ROOTS="C:/dev/bens-blog/src/content/blog,C:/dev/portfolio-site/src" \
+//   CORPUS_ROOTS="/path/to/blog/content,/path/to/portfolio/src" \
 //     npm run contextmax:ask -- "What have I written about agents?"
 //
 // Each question is ONE Savant request carrying every document - the

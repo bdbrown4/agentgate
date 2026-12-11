@@ -19,7 +19,7 @@ documents it used.
 
 ```bash
 # ask from the CLI - one Savant request per question
-CORPUS_ROOTS="C:/dev/bens-blog/src/content/blog,C:/dev/portfolio-site/src" \
+CORPUS_ROOTS="/path/to/blog/content,/path/to/portfolio/src" \
 SUBQ_API_KEY=... npm run contextmax:ask -- "What have I written about agents?"
 
 # or serve it as a full agent gateway (llms.txt, AI Catalog, /mcp, /a2a, /webmcp.js)

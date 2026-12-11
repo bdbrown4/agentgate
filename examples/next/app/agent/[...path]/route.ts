@@ -1,4 +1,4 @@
-import { nextHandlers } from 'agentgate';
+import { nextHandlers } from '@bdbrown4/agentgate';
 import { gateway } from '../../../agentgate.config';
 
 const handlers = nextHandlers(gateway);

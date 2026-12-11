@@ -1,4 +1,4 @@
-import { createAgentGateway } from 'agentgate';
+import { createAgentGateway } from '@bdbrown4/agentgate';
 
 const todos: { id: string; title: string; done: boolean }[] = [{ id: 't1', title: 'Buy tortillas', done: false }];
 

@@ -1,6 +1,6 @@
 // A tiny todo app that is also a full agent gateway, in one file.
 import express from 'express';
-import { createAgentGateway, expressMiddleware } from 'agentgate';
+import { createAgentGateway, expressMiddleware } from '@bdbrown4/agentgate';
 
 declare const process: { env: Record<string, string | undefined> };
 

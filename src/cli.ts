@@ -47,7 +47,7 @@ export const gateway = createAgentGateway({
   // Skills an agent can delegate to over A2A.
   a2a: {
     skills: [
-      // { id: 'catalog', name: 'Catalog', description: 'Answer questions about our products.' },
+      // { id: 'catalog', name: 'Catalog', description: 'Answer questions about our products.', tags: ['catalog'] },
     ],
     onMessage: async (message) => ({
       kind: 'message',
