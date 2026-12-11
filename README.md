@@ -27,14 +27,14 @@ an agent that hits any endpoint can find the catalog.
 ## Quick start
 
 ```bash
-npm install agentgate
-npx agentgate init      # writes agentgate.config.ts
+npm install @bdbrown4/agentgate
+npx @bdbrown4/agentgate init      # writes agentgate.config.ts
 ```
 
 Define your gateway:
 
 ```ts
-import { createAgentGateway } from 'agentgate';
+import { createAgentGateway } from '@bdbrown4/agentgate';
 
 export const gateway = createAgentGateway({
   site: {
@@ -78,14 +78,14 @@ export const gateway = createAgentGateway({
 **Express / Connect**
 
 ```ts
-import { expressMiddleware } from 'agentgate';
+import { expressMiddleware } from '@bdbrown4/agentgate';
 app.use(expressMiddleware(gateway));
 ```
 
 **Next.js App Router** - `app/agent/[...path]/route.ts` (with `basePath: '/agent'`)
 
 ```ts
-import { nextHandlers } from 'agentgate';
+import { nextHandlers } from '@bdbrown4/agentgate';
 import { gateway } from '@/agentgate';
 
 const handlers = nextHandlers(gateway);
@@ -98,7 +98,7 @@ export const OPTIONS = handlers.OPTIONS;
 **node:http**
 
 ```ts
-import { nodeHandler } from 'agentgate';
+import { nodeHandler } from '@bdbrown4/agentgate';
 createServer(nodeHandler(gateway)).listen(3000);
 ```
 

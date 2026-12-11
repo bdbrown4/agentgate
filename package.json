@@ -1,6 +1,6 @@
 {
-  "name": "agentgate",
-  "version": "0.1.0",
+  "name": "@bdbrown4/agentgate",
+  "version": "0.2.0",
   "description": "The agent-consumer surface for your web app: llms.txt, ai-catalog.json, A2A, MCP/WebMCP, auth and rate limits in one install.",
   "type": "module",
   "license": "MIT",
@@ -8,7 +8,20 @@
     "node": ">=22.6"
   },
   "main": "./dist/index.js",
+  "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bdbrown4/agentgate.git"
+  },
+  "homepage": "https://bdbrown4.github.io/agentgate/",
+  "bugs": {
+    "url": "https://github.com/bdbrown4/agentgate/issues"
+  },
+  "author": "Ben Brown",
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -40,6 +53,7 @@
     "test": "node --experimental-strip-types --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "demo": "node --experimental-strip-types demo/server.ts",
     "dev": "node --experimental-strip-types --watch demo/server.ts",
     "showcase": "node --experimental-strip-types demo/showcase/server.ts",
