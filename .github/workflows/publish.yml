@@ -18,6 +18,7 @@ jobs:
           node-version: 22
           registry-url: 'https://registry.npmjs.org'
       - run: npm ci
+      - run: npm install -g npm@latest
       - run: npm run typecheck
       - run: npm test
       - run: npm stage publish
