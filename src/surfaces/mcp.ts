@@ -285,6 +285,23 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             isError: true,
           });
         }
+        if (gateway.approvals?.isRequired(tool.name, principal)) {
+          const approval = await gateway.approvals.check(principal, tool.name, checked.value);
+          if (approval.kind === 'pending') {
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            return result(id, {
+              content: [{ type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` }],
+              isError: true,
+            });
+          }
+          if (approval.kind === 'denied') {
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            return result(id, {
+              content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
+              isError: true,
+            });
+          }
+        }
         const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
         const controller = new AbortController();
         const abort = (reason: string) => {

@@ -1,6 +1,7 @@
 // ── Public configuration ─────────────────────────────────────────────
 
 import type { JsonSchema } from './validate.ts';
+import { MemoryStore, type StateStore } from './state.ts';
 
 export interface SiteInfo {
   /** Human name of the company or app, shown in llms.txt and ai-catalog.json. */
@@ -135,7 +136,28 @@ export interface AuditEvent {
 
 export type OnEvent = (event: AuditEvent) => void;
 
-/** Context handed to tool handlers. */
+/** A tool call waiting on (or carrying) a human's decision. */
+export interface ApprovalRequest {
+  id: string;
+  /** Absolute URL of the approval page - send this to a human. */
+  url: string;
+  tool: string;
+  principal: Principal;
+  arguments: unknown;
+  expiresAt: number;
+}
+
+export interface ApprovalOptions {
+  /** Tools that need a human's approval first: names, ['*'], or a matcher. */
+  require?: string[] | ((tool: string, principal: Principal) => boolean);
+  /** How long an approval lives, in ms. Default 5 minutes. */
+  ttlMs?: number;
+  /** Path prefix of the approval page. Default '/approvals'. */
+  path?: string;
+  /** Called when a new approval is needed - deliver request.url to a human. */
+  onRequest?: (request: ApprovalRequest) => void;
+}
+
 export interface ToolContext {
   principal: Principal;
   request: Request;
@@ -196,6 +218,10 @@ export interface GatewayOptions {
     /** Who owns a task: callers can only read or cancel their own. */
     taskOwner?: (task: import('./surfaces/a2a.ts').A2ATask) => string | undefined;
   };
+  /** Where state lives (sessions, approvals, rate counters...). Default: in-memory. */
+  state?: StateStore;
+  /** Gate tools behind a human approval before they run. */
+  approvals?: ApprovalOptions;
   /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
   basePath?: string;
   /** Turn individual surfaces off. Everything is on by default. */
@@ -217,6 +243,8 @@ export interface ResolvedOptions {
   auth?: AuthOptions;
   rateLimit?: RateLimitOptions;
   cors?: CorsOptions;
+  state: StateStore;
+  approvals?: ApprovalOptions;
   /**
    * Return raw error messages to clients (tool errors, internal errors).
    * Default false: clients get a generic message so internal details
@@ -275,6 +303,8 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     auth: options.auth,
     rateLimit: options.rateLimit === false ? undefined : options.rateLimit,
     cors: options.cors,
+    state: options.state ?? new MemoryStore(),
+    approvals: options.approvals,
     exposeErrors: options.exposeErrors === true,
     onEvent: options.onEvent,
     surfaces: {

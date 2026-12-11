@@ -1,0 +1,165 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAgentGateway } from '../src/gateway.ts';
+import { MemoryStore } from '../src/state.ts';
+import type { McpTool } from '../src/surfaces/mcp.ts';
+
+let runs = 0;
+const chargeTool: McpTool = {
+  name: 'charge_card',
+  inputSchema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] },
+  handler: (args: { amount: number }) => {
+    runs += 1;
+    return { content: [{ type: 'text', text: `charged ${args.amount}` }] };
+  },
+};
+
+const makeGateway = (approvals: Record<string, unknown> = {}) => {
+  runs = 0;
+  return createAgentGateway({
+    site: { name: 'Approvals Inc', url: 'https://approve.example' },
+    auth: { keys: [{ key: 'ben-key', name: 'ben' }, { key: 'mallory-key', name: 'mallory' }] },
+    mcp: { tools: [chargeTool] },
+    approvals: { require: ['charge_card'], ...approvals },
+  });
+};
+
+const call = (gateway: ReturnType<typeof makeGateway>, key: string | undefined, args: unknown, tool = 'charge_card') =>
+  gateway.handle(new Request('http://localhost/mcp', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...(key ? { authorization: `Bearer ${key}` } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
+  }));
+
+const callText = async (gateway: ReturnType<typeof makeGateway>, key: string | undefined, args: unknown, tool = 'charge_card') => {
+  const body = await (await call(gateway, key, args, tool)).json();
+  return { text: body.result?.content?.[0]?.text ?? body.error?.message, isError: Boolean(body.result?.isError) };
+};
+
+const approvalIdFrom = (text: string): string => {
+  const match = /\/approvals\/([A-Za-z0-9_-]+)/.exec(text);
+  assert.ok(match, `no approval link in: ${text}`);
+  return match[1];
+};
+
+const decide = (gateway: ReturnType<typeof makeGateway>, id: string, decision: 'approve' | 'deny') =>
+  gateway.handle(new Request(`https://approve.example/approvals/${id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: `decision=${decision}`,
+  }));
+
+test('a tool nobody gated runs without an approval', async () => {
+  const gateway = makeGateway({ require: [] });
+  assert.equal((await callText(gateway, undefined, { amount: 1 })).text, 'charged 1');
+  assert.equal(runs, 1);
+});
+
+test('a gated tool answers with an approval link instead of running', async () => {
+  const gateway = makeGateway();
+  const { text, isError } = await callText(gateway, 'ben-key', { amount: 5 });
+  assert.equal(isError, true);
+  assert.match(text, /Approval required/);
+  assert.match(text, /https:\/\/approve\.example\/approvals\/[A-Za-z0-9_-]+/);
+  assert.equal(runs, 0);
+});
+
+test('after a human approves on the page, the retry runs - exactly once', async () => {
+  const gateway = makeGateway();
+  const id = approvalIdFrom((await callText(gateway, 'ben-key', { amount: 5 })).text);
+
+  const page = await gateway.handle(new Request(`https://approve.example/approvals/${id}`));
+  const html = await page.text();
+  assert.match(html, /charge_card/);
+  assert.match(html, /name="decision" value="approve"/);
+
+  const posted = await decide(gateway, id, 'approve');
+  assert.equal(posted.status, 200);
+
+  assert.equal((await callText(gateway, 'ben-key', { amount: 5 })).text, 'charged 5');
+  assert.equal(runs, 1);
+
+  // Single use: the same approval must not unlock a second run.
+  const again = await callText(gateway, 'ben-key', { amount: 5 });
+  assert.equal(again.isError, true);
+  assert.match(again.text, /Approval required/);
+  assert.equal(runs, 1);
+});
+
+test('a denied approval blocks the call', async () => {
+  const gateway = makeGateway();
+  const id = approvalIdFrom((await callText(gateway, 'ben-key', { amount: 5 })).text);
+  await decide(gateway, id, 'deny');
+  const { text, isError } = await callText(gateway, 'ben-key', { amount: 5 });
+  assert.equal(isError, true);
+  assert.match(text, /denied/i);
+  assert.equal(runs, 0);
+});
+
+test('an approval is bound to the principal that asked', async () => {
+  const gateway = makeGateway();
+  const id = approvalIdFrom((await callText(gateway, 'ben-key', { amount: 5 })).text);
+  await decide(gateway, id, 'approve');
+  const shot = await callText(gateway, 'mallory-key', { amount: 5 });
+  assert.equal(shot.isError, true);
+  assert.match(shot.text, /Approval required/);
+  assert.equal(runs, 0);
+});
+
+test('an approval is bound to the exact arguments', async () => {
+  const gateway = makeGateway();
+  const id = approvalIdFrom((await callText(gateway, 'ben-key', { amount: 5 })).text);
+  await decide(gateway, id, 'approve');
+  const shot = await callText(gateway, 'ben-key', { amount: 500 });
+  assert.equal(shot.isError, true);
+  assert.match(shot.text, /Approval required/);
+  assert.equal(runs, 0);
+});
+
+test('an expired approval is no longer usable', async () => {
+  const gateway = makeGateway({ ttlMs: 0 });
+  const first = approvalIdFrom((await callText(gateway, 'ben-key', { amount: 5 })).text);
+  await decide(gateway, first, 'approve');
+  const second = await callText(gateway, 'ben-key', { amount: 5 });
+  assert.equal(second.isError, true);
+  const nextId = approvalIdFrom(second.text);
+  assert.notEqual(nextId, first, 'a fresh approval should have been created');
+  assert.equal(runs, 0);
+});
+
+test('onRequest is told about a new approval with its link', async () => {
+  const seen: { tool: string; url: string }[] = [];
+  const gateway = makeGateway({ onRequest: (request: { tool: string; url: string }) => seen.push(request) });
+  await callText(gateway, 'ben-key', { amount: 5 });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].tool, 'charge_card');
+  assert.match(seen[0].url, /^https:\/\/approve\.example\/approvals\//);
+});
+
+test('the approval page escapes the arguments it shows', async () => {
+  const gateway = createAgentGateway({
+    site: { name: 'Approvals Inc', url: 'https://approve.example' },
+    mcp: {
+      tools: [{
+        name: 'echo_tool',
+        inputSchema: { type: 'object' },
+        handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
+      }],
+    },
+    approvals: { require: ['echo_tool'] },
+  });
+  const text = (await callText(gateway as ReturnType<typeof makeGateway>, undefined, { note: '<script>alert(1)</script>' }, 'echo_tool')).text;
+  const html = await (await gateway.handle(new Request(`https://approve.example/approvals/${approvalIdFrom(text)}`))).text();
+  assert.ok(!html.includes('<script>alert(1)</script>'), 'raw script tag leaked into the page');
+  assert.match(html, /&lt;script&gt;/);
+});
+
+test('an unknown approval id is a 404', async () => {
+  const gateway = makeGateway();
+  const res = await gateway.handle(new Request('https://approve.example/approvals/nope'));
+  assert.equal(res.status, 404);
+});

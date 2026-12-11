@@ -8,6 +8,7 @@ import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTo
 import { mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
 import { OAuthServer, mountOAuth } from './oauth.ts';
+import { ApprovalGate, mountApprovals } from './approval.ts';
 
 interface Route {
   method: string;
@@ -55,6 +56,8 @@ export class AgentGateway {
   readonly options: ResolvedOptions;
   /** The OAuth 2.1 authorization server, when auth.oauth is configured. */
   readonly oauth?: OAuthServer;
+  /** The human-approval gate, when approvals are configured. */
+  readonly approvals?: ApprovalGate;
   /** Control over live MCP sessions and SSE streams (broadcast notifications, close sessions). */
   mcpRuntime?: McpRuntime;
   /**
@@ -85,6 +88,16 @@ export class AgentGateway {
     for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
     if (this.options.rateLimit) this.limiter = new RateLimiter(this.options.rateLimit);
     if (this.options.auth?.oauth) this.oauth = new OAuthServer(this, this.options.auth.oauth);
+    if (this.options.approvals) {
+      const approvalPath = this.options.approvals.path ?? '/approvals';
+      this.approvals = new ApprovalGate({
+        store: this.options.state,
+        ttlMs: this.options.approvals.ttlMs,
+        url: (id) => this.absolutePath(approvalPath, id),
+        onRequest: this.options.approvals.onRequest,
+        require: this.options.approvals.require,
+      });
+    }
   }
 
   /**
@@ -147,7 +160,14 @@ export class AgentGateway {
   /** Whether a pathname belongs to the gateway. Adapters check this before taking over a request. */
   matchesPath(pathname: string): boolean {
     const path = new URL(pathname, 'http://gateway.invalid').pathname.replace(/\/+$/, '') || '/';
-    return this.routes.some((route) => route.path === path);
+    return this.routes.some((route) => this.matches(route, 'GET', path) || this.matches(route, 'POST', path) || this.matches(route, 'DELETE', path) || this.matches(route, 'ANY', path));
+  }
+
+  /** Exact match, or a prefix match when the route path ends with '/*'. */
+  private matches(route: Route, method: string, path: string): boolean {
+    if (route.method !== method && route.method !== 'ANY') return false;
+    if (route.path.endsWith('/*')) return path.startsWith(route.path.slice(0, -1));
+    return route.path === path;
   }
 
   async handle(req: Request, context: { remoteAddress?: string } = {}): Promise<Response> {
@@ -192,10 +212,9 @@ export class AgentGateway {
     let response: Response | undefined;
     try {
       for (const route of this.routes) {
-        if (route.path === path && (route.method === req.method || route.method === 'ANY')) {
-          response = await route.handler(req);
-          break;
-        }
+        if (!this.matches(route, req.method, path)) continue;
+        response = await route.handler(req);
+        break;
       }
     } catch (err) {
       // A throwing surface must not escape the gateway (or leak its message).
@@ -259,6 +278,7 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
   const gateway = new AgentGateway(options);
   gateway.route('GET', gateway.path('/health'), () => json({ ok: true, name: gateway.options.site.name }));
   if (gateway.oauth) mountOAuth(gateway, gateway.oauth);
+  if (gateway.approvals) mountApprovals(gateway, gateway.approvals, gateway.options.approvals?.path ?? '/approvals');
   if (gateway.options.surfaces.llmsTxt) mountLlmsTxt(gateway);
   if (gateway.options.surfaces.aiCatalog) mountAiCatalog(gateway);
   if (gateway.options.surfaces.mcp) {
