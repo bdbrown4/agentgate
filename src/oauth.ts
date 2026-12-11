@@ -149,8 +149,14 @@ export class OAuthServer {
       return redirect({ error: 'invalid_request', error_description: 'Only code_challenge_method=S256 is supported' });
     }
 
+    // Never grant more than the server supports, and never '*' unless the
+    // host opted in - a client asking for '*' must not widen every scope check.
     const supported = this.supportedScopes();
-    const requested = (params.get('scope') ?? supported.join(' ')).split(/\s+/).filter(Boolean);
+    const allowWildcard = this.options.allowWildcardScope === true;
+    const narrow = (scopes: string[]) =>
+      scopes.filter((scope) => (scope === '*' ? allowWildcard && supported.includes('*') : supported.includes(scope)));
+    const requested = narrow((params.get('scope') ?? supported.join(' ')).split(/\s+/).filter(Boolean));
+    let granted = requested;
 
     if (this.options.onAuthorize) {
       const decision = await this.options.onAuthorize({
@@ -162,16 +168,22 @@ export class OAuthServer {
       });
       if (decision instanceof Response) return decision;
       if (!decision) return redirect({ error: 'access_denied' });
+      if (Array.isArray(decision)) granted = narrow(decision);
     } else {
       const keys = this.gateway.options.auth?.keys ?? [];
-      if (keys.length) {
-        const provided = extractApiKey(req);
-        const match = provided ? matchApiKey(provided, keys) : undefined;
-        if (!match) return unauthorized(this.gateway.absolutePath('/.well-known/oauth-protected-resource'));
-        const allowed = match.scopes ?? ['*'];
-        const outside = requested.filter((scope) => !allowed.includes('*') && !allowed.includes(scope));
-        if (outside.length) return redirect({ error: 'invalid_scope', error_description: `Not allowed: ${outside.join(' ')}` });
+      if (!keys.length) {
+        // No keys and no consent hook: there is nobody who could have said yes.
+        return redirect({ error: 'access_denied', error_description: 'OAuth is not configured to grant access: no API keys and no onAuthorize' });
       }
+      const provided = extractApiKey(req);
+      const match = provided ? matchApiKey(provided, keys) : undefined;
+      if (!match) return unauthorized(this.gateway.absolutePath('/.well-known/oauth-protected-resource'));
+      const allowed = match.scopes ?? ['*'];
+      const outside = granted.filter((scope) => !allowed.includes('*') && !allowed.includes(scope));
+      if (outside.length) return redirect({ error: 'invalid_scope', error_description: `Not allowed: ${outside.join(' ')}` });
+    }
+    if (!granted.length) {
+      return redirect({ error: 'invalid_scope', error_description: 'No supported scope was requested' });
     }
 
     const code = random('agcode_');
@@ -179,7 +191,7 @@ export class OAuthServer {
       clientId,
       redirectUri,
       codeChallenge,
-      scopes: requested,
+      scopes: granted,
       expiresAt: Date.now() + (this.options.codeTtlMs ?? 300_000),
     });
     return redirect({ code });

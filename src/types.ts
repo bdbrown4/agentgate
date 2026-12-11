@@ -36,11 +36,20 @@ export interface OAuthOptions {
   /** Authorization code lifetime in ms. Default 5 minutes. */
   codeTtlMs?: number;
   /**
-   * Consent decision at /oauth/authorize: true grants, false denies
+   * Consent decision at /oauth/authorize: true grants the requested scopes
+   * (already intersected with the server's supported scopes), a string[]
+   * grants exactly those scopes (each must be supported), false denies
    * (access_denied), a Response takes over (e.g. redirect to your login).
-   * When omitted, a valid API key is required if keys are configured.
+   * When omitted, a valid API key is required - and with no keys at all the
+   * request is denied: OAuth never grants access by default.
    */
-  onAuthorize?: (request: AuthorizeRequest) => boolean | Response | Promise<boolean | Response>;
+  onAuthorize?: (request: AuthorizeRequest) => boolean | string[] | Response | Promise<boolean | string[] | Response>;
+  /**
+   * Allow the wildcard '*' scope to be granted. Default false: '*' is only
+   * meaningful to API keys that carry it, and handing it to OAuth clients
+   * would silently widen every tool's scope check.
+   */
+  allowWildcardScope?: boolean;
 }
 
 export interface AuthOptions {

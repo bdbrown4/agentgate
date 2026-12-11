@@ -58,6 +58,12 @@ export class AgentGateway {
     this.routes.push({ method: method.toUpperCase(), path: path.replace(/\/+$/, '') || '/', handler });
   }
 
+  /** Whether a pathname belongs to the gateway. Adapters check this before taking over a request. */
+  matchesPath(pathname: string): boolean {
+    const path = new URL(pathname, 'http://gateway.invalid').pathname.replace(/\/+$/, '') || '/';
+    return this.routes.some((route) => route.path === path);
+  }
+
   async handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';

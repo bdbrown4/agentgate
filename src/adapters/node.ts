@@ -9,7 +9,9 @@ export async function toWebRequest(req: IncomingMessage): Promise<Request> {
   };
   const proto = header('x-forwarded-proto') ?? 'http';
   const host = header('host') ?? 'localhost';
-  const url = new URL(`${proto}://${host}${req.url ?? '/'}`);
+  // Express rewrites req.url when mounted under a prefix; originalUrl keeps
+  // the path the gateway's basePath expects.
+  const url = new URL(`${proto}://${host}${(req as IncomingMessage & { originalUrl?: string }).originalUrl ?? req.url ?? '/'}`);
 
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
@@ -32,11 +34,29 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-/** Write a Fetch Response back to the Node response stream. */
+/** Write a Fetch Response back to the Node response stream, streaming the body. */
 export async function writeWebResponse(response: Response, res: ServerResponse): Promise<void> {
   res.statusCode = response.status;
   response.headers.forEach((value, name) => res.setHeader(name, value));
-  res.end(Buffer.from(await response.arrayBuffer()));
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const reader = response.body.getReader();
+  // A client disconnect must reach the gateway's stream so its cancel() runs.
+  const onClose = () => void reader.cancel().catch(() => {});
+  res.on('close', onClose);
+  try {
+    res.flushHeaders();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(Buffer.from(value))) await new Promise<void>((resolve) => res.once('drain', resolve));
+    }
+    res.end();
+  } finally {
+    res.off('close', onClose);
+  }
 }
 
 /** Drop-in handler for node:http createServer(). */

@@ -46,6 +46,61 @@ test('the node handler round-trips a JSON-RPC body', async () => {
   }
 });
 
+test('the Express middleware calls next() for paths the gateway does not own', async () => {
+  const middleware = expressMiddleware(gateway());
+  const app = await serve((req, res) => {
+    void middleware(req, res, () => {
+      res.statusCode = 200;
+      res.setHeader('content-type', 'text/plain');
+      res.end('host app route');
+    });
+  });
+  try {
+    const host = await fetch(`${app.url}/not-a-gateway-path`);
+    assert.equal(host.status, 200);
+    assert.equal(await host.text(), 'host app route');
+
+    const gw = await fetch(`${app.url}/health`);
+    assert.equal(gw.status, 200);
+    assert.deepEqual(await gw.json(), { ok: true, name: 'Mentor Kitchen Supply' });
+
+    // A gateway path with a query string still belongs to the gateway.
+    const query = await fetch(`${app.url}/llms.txt?utm=1`);
+    assert.equal(query.status, 200);
+    assert.match(await query.text(), /Mentor Kitchen Supply/);
+  } finally {
+    await app.close();
+  }
+});
+
+test('the node handler streams an SSE body', async () => {
+  const gatewayWithStream = () => createAgentGateway({
+    site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' },
+    a2a: {
+      onMessage: async (m) => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return { kind: 'message', messageId: 'r', role: 'agent', parts: [{ kind: 'text', text: `got ${m.parts[0]?.text}` }] };
+      },
+    },
+  });
+  const app = await serve(nodeHandler(gatewayWithStream()));
+  try {
+    const res = await fetch(`${app.url}/a2a`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/stream', params: { message: { role: 'user', parts: [{ kind: 'text', text: 'ping' }] } } }),
+    });
+    assert.equal(res.status, 200);
+    // The first bytes arrive before the handler finishes -> it streams.
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    await reader.cancel();
+  } finally {
+    await app.close();
+  }
+});
+
 test('nextHandlers exposes GET/POST/OPTIONS/DELETE as Fetch handlers', async () => {
   const handlers = nextHandlers(gateway());
   const res = await handlers.GET(new Request('http://localhost/llms.txt'));

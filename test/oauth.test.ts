@@ -229,3 +229,48 @@ test('a token carries only its granted scopes', async () => {
   // echo has no scopes -> allowed
   assert.equal((await (await call('echo')).json()).result.content[0].text, 'hi');
 });
+
+test('no keys and no onAuthorize never yields a token', async () => {
+  const gw = makeGateway({ keys: [] });
+  const client = await register(gw);
+  const res = await authorize(gw, client.client_id, '', {});
+  const location = new URL(res.headers.get('location')!);
+  assert.equal(location.searchParams.get('error'), 'access_denied');
+  assert.equal(location.searchParams.get('code'), null);
+});
+
+test('onAuthorize can narrow the granted scopes', async () => {
+  const gw = createAgentGateway({
+    site: { name: 'Test Co', url: 'https://test.example', description: 'A test site.' },
+    auth: {
+      keys: [{ key: 'secret-key', name: 'admin', scopes: ['orders:read', 'quotes:write'] }],
+      oauth: { onAuthorize: () => ['orders:read'] },
+    },
+    mcp: {
+      tools: [
+        { name: 'read-orders', description: 'x', inputSchema: { type: 'object', properties: {} }, scopes: ['orders:read'], handler: () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+        { name: 'write-quotes', description: 'x', inputSchema: { type: 'object', properties: {} }, scopes: ['quotes:write'], handler: () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      ],
+    },
+  });
+  const client = await register(gw);
+  const res = await authorize(gw, client.client_id, '&scope=orders:read%20quotes:write', {});
+  const code = new URL(res.headers.get('location')!).searchParams.get('code')!;
+  const body = await (await get(gw, '/oauth/token', form({ grant_type: 'authorization_code', code, code_verifier: VERIFIER, client_id: client.client_id, redirect_uri: REDIRECT }))).json();
+  const call = (name: string) => get(gw, '/mcp', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${body.access_token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+  });
+  assert.equal((await (await call('read-orders')).json()).result.content[0].text, 'ok');
+  const denied = await (await call('write-quotes')).json();
+  assert.equal(denied.result?.isError, true, 'a scope that onAuthorize dropped must be refused');
+});
+
+test('a wildcard request is dropped unless the host opts in', async () => {
+  const gw = makeGateway({ oauth: { onAuthorize: () => true } });
+  const client = await register(gw);
+  const res = await authorize(gw, client.client_id, '&scope=*', {});
+  // '*' alone narrows to nothing -> invalid_scope, never a token carrying '*'.
+  assert.equal(new URL(res.headers.get('location')!).searchParams.get('error'), 'invalid_scope');
+});

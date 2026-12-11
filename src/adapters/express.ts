@@ -11,6 +11,16 @@ export type NextFunction = (err?: unknown) => void;
  */
 export function expressMiddleware(gateway: AgentGateway) {
   return async (req: IncomingMessage, res: ServerResponse, next?: NextFunction): Promise<void> => {
+    // Only gateway paths are ours: everything else belongs to the host app,
+    // and answering it here would 404 every route registered after us.
+    if (!gateway.matchesPath((req as IncomingMessage & { originalUrl?: string }).originalUrl ?? req.url ?? '/')) {
+      if (next) next();
+      else {
+        res.statusCode = 404;
+        res.end();
+      }
+      return;
+    }
     try {
       const response = await gateway.handle(await toWebRequest(req));
       await writeWebResponse(response, res);
