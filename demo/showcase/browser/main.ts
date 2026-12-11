@@ -19,7 +19,7 @@ const MODEL = 'subq-savant-1.4';
 // When the chat is proxied through the sidecar (sidecar/worker.ts), that
 // proxy holds the key and the browser needs none. If it is unreachable the
 // page falls back to keyword replies and the paste-a-key flow.
-const SIDECAR_URL: string = 'https://relevance-son-peripheral-satin.trycloudflare.com';
+const SIDECAR_URL: string = 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
 
 const sidecarBase = SIDECAR_URL.replace(/\/+$/, '');
 const sidecarInfer = (): ReturnType<typeof subqInfer> => subqInfer({ apiKey: 'sidecar', baseUrl: `${sidecarBase}/v1`, model: MODEL });
