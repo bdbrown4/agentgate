@@ -226,6 +226,13 @@ async function refreshChatMode() {
   } catch {
     // No backend reachable: fall back to a browser-held key, keyword replies without one.
     $('chatMode').textContent = 'Keyword replies - backend unreachable, add a model key for smart answers';
+    if (API_BASE) {
+      const link = document.createElement('a');
+      link.href = API_BASE + '/';
+      link.textContent = ' Open the live deployment';
+      link.style.cssText = 'display:inline-block;margin-top:6px;color:#b45309;text-decoration:underline;';
+      $('chatMode').after(link);
+    }
     $('chatKeyToggle').hidden = false;
     return { smart: false, managed: false };
   }
