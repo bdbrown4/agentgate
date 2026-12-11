@@ -115,11 +115,19 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     return Boolean(session && session.principal === principal);
   }
 
+  const MAX_SESSIONS = 1000;
+  const SESSION_IDLE_MS = 3_600_000;
+  const MAX_STREAMS_PER_SESSION = 5;
+
   function pruneSessions(): void {
-    if (sessions.size < 1000) return;
-    const cutoff = Date.now() - 3_600_000;
+    const cutoff = Date.now() - SESSION_IDLE_MS;
     for (const [id, session] of sessions) {
       if (!session.streams.size && session.createdAt < cutoff) sessions.delete(id);
+    }
+    // Still over the cap: drop the oldest idle sessions.
+    for (const id of sessions.keys()) {
+      if (sessions.size <= MAX_SESSIONS) break;
+      if (!sessions.get(id)!.streams.size) sessions.delete(id);
     }
   }
 
@@ -327,6 +335,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     }
     if (!ownsSession(sessionId, auth.principal.name)) return sessionNotFound();
     const session = sessions.get(sessionId)!;
+    if (session.streams.size >= MAX_STREAMS_PER_SESSION) return badRequest('Too many open streams for this session');
 
     const encoder = new TextEncoder();
     let ping: ReturnType<typeof setInterval> | undefined;

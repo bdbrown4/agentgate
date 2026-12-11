@@ -37,7 +37,11 @@ function oauthError(error: string, description?: string): Response {
 }
 
 export class OAuthServer {
-  private clients = new Map<string, RegisteredClient>();
+  private clients = new Map<string, RegisteredClient & { registeredAt: number }>();
+  /** Dynamic client registration is open, so bound what it can consume. */
+  private static readonly MAX_CLIENTS = 1000;
+  private static readonly CLIENT_TTL_MS = 24 * 3_600_000;
+  private static readonly MAX_REDIRECT_URIS = 5;
   private codes = new Map<string, AuthorizationCode>();
   private accessTokens = new Map<string, TokenRecord>();
   private refreshTokens = new Map<string, TokenRecord>();
@@ -109,6 +113,9 @@ export class OAuthServer {
       ? body.redirect_uris.filter((uri: unknown): uri is string => typeof uri === 'string')
       : [];
     if (!redirectUris.length) return oauthError('invalid_redirect_uri', 'redirect_uris is required');
+    if (redirectUris.length > OAuthServer.MAX_REDIRECT_URIS || redirectUris.some((uri: string) => uri.length > 2048)) {
+      return oauthError('invalid_redirect_uri', `At most ${OAuthServer.MAX_REDIRECT_URIS} redirect_uris of 2048 chars each`);
+    }
 
     const client: RegisteredClient = {
       client_id: random('agc_'),
@@ -118,13 +125,15 @@ export class OAuthServer {
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
     };
-    this.clients.set(client.client_id, client);
+    this.clients.set(client.client_id, { ...client, registeredAt: Date.now() });
+    this.pruneClients();
     return json(client, 201);
   }
 
   async authorize(req: Request): Promise<Response> {
     const params = new URL(req.url).searchParams;
     const clientId = params.get('client_id') ?? '';
+    this.sweep();
     const client = this.clients.get(clientId);
     if (!client) {
       return oauthError('invalid_client', `Unknown client_id. Register at ${this.gateway.absolutePath('/oauth/register')}`);
@@ -245,6 +254,18 @@ export class OAuthServer {
       refresh_token: refresh,
       scope: scopes.join(' '),
     };
+  }
+
+  private pruneClients(): void {
+    const now = Date.now();
+    for (const [id, client] of this.clients) {
+      if (now - client.registeredAt > OAuthServer.CLIENT_TTL_MS) this.clients.delete(id);
+    }
+    // Oldest first (Map preserves insertion order) until under the cap.
+    for (const id of this.clients.keys()) {
+      if (this.clients.size <= OAuthServer.MAX_CLIENTS) break;
+      this.clients.delete(id);
+    }
   }
 
   private sweep(): void {

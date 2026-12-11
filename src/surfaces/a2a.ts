@@ -54,11 +54,21 @@ export interface A2ATaskStore {
 /** Default store: tasks live as long as the gateway process. */
 export class MemoryTaskStore implements A2ATaskStore {
   private tasks = new Map<string, A2ATask>();
+  private readonly max: number;
+  /** Bounded like everything else that lives in process memory. */
+  constructor(max = 1000) {
+    this.max = max;
+  }
   get(id: string): A2ATask | undefined {
     return this.tasks.get(id);
   }
   set(task: A2ATask): void {
+    this.tasks.delete(task.id);
     this.tasks.set(task.id, task);
+    for (const id of this.tasks.keys()) {
+      if (this.tasks.size <= this.max) break;
+      this.tasks.delete(id);
+    }
   }
 }
 

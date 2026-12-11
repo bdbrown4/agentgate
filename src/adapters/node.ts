@@ -28,9 +28,22 @@ export async function toWebRequest(req: IncomingMessage): Promise<Request> {
   });
 }
 
-async function readBody(req: IncomingMessage): Promise<Buffer> {
+const MAX_BODY_BYTES = 1024 * 1024;
+
+class BodyTooLarge extends Error {}
+
+async function readBody(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<Buffer> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    size += buf.length;
+    if (size > max) {
+      req.destroy();
+      throw new BodyTooLarge(`Request body exceeds ${max} bytes`);
+    }
+    chunks.push(buf);
+  }
   return Buffer.concat(chunks);
 }
 
@@ -66,6 +79,13 @@ export function nodeHandler(gateway: AgentGateway) {
       const response = await gateway.handle(await toWebRequest(req), { remoteAddress: req.socket.remoteAddress });
       await writeWebResponse(response, res);
     } catch (err) {
+      if (err instanceof BodyTooLarge) {
+        res.statusCode = 413;
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.setHeader('connection', 'close');
+        res.end(JSON.stringify({ error: 'payload_too_large', message: err.message }));
+        return;
+      }
       res.statusCode = 500;
       res.setHeader('content-type', 'application/json; charset=utf-8');
       const message = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error';
