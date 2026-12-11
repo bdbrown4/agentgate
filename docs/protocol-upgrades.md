@@ -30,6 +30,12 @@ answered from the registry plus the StateStore (the Streamable HTTP
 stateless mode). That is what makes multi-instance deployment work - any
 instance can serve any request.
 
+Landed seams in 1.0.0: a session-less POST is already served, the
+version list is host-extendable (`mcp.protocolVersions`, newest first),
+approval delivery is a consumer-defined channel list (`approvals.channels`)
+with the link as the always-present fallback, and OAuth clients can be
+metadata documents (CIMD) so any client can integrate without DCR.
+
 ## A2A 1.0
 
 What changes for us:
