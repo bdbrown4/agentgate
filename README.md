@@ -133,7 +133,25 @@ createAgentGateway({
 ```bash
 npm run demo      # http://localhost:8787 - a small kitchen-supply store
 npm run showcase  # http://localhost:8789 - the full app: storefront + Agent Console
+npm run contextmax # http://localhost:8792 - whole-corpus agent (see below)
 ```
+
+### Whole-corpus agent (built with SubQ Savant)
+
+`demo/contextmax/` is a zero-RAG agent gateway: every question sends the
+**entire corpus** - a whole site, repo or document set - to
+[SubQ Savant](https://subq.ai) in a single request, so answers can span
+documents that a retrieval pipeline would never return together. The gateway
+still speaks the standard surfaces (`/mcp` with `ask_corpus` and
+`corpus_stats`, `/a2a`, llms.txt, AI Catalog, WebMCP), and the CLI prints the
+real `usage.prompt_tokens` for each question - the honest measure of how much
+context the model actually saw.
+
+```bash
+CORPUS_ROOTS="path/to/site,path/to/repo" SUBQ_API_KEY=... npm run contextmax:ask -- "question"
+```
+
+See [`demo/contextmax/README.md`](demo/contextmax/README.md) for details.
 
 The showcase is Mentor Kitchen Supply, a working storefront with an operator
 console that exercises every surface live. It is also deployed to GitHub Pages
