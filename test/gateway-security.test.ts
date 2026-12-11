@@ -111,3 +111,30 @@ test('CORS: "*" on request, or the matching origin echoed with Vary', async () =
   const fromC = await listed.handle(new Request('http://localhost/llms.txt', { headers: { origin: 'https://c.example' } }));
   assert.equal(fromC.headers.get('access-control-allow-origin'), null);
 });
+
+test('a made-up bearer token does not buy a fresh rate-limit bucket', async () => {
+  const gateway = make({ rateLimit: { windowMs: 60_000, max: 2 } });
+  // Same client, a different junk token each time: none is accepted, so all share
+  // one address bucket - after max requests the next junk token gets 429, not 401.
+  assert.equal((await rpc(gateway, init, { authorization: 'Bearer junk-0' })).status, 401);
+  assert.equal((await rpc(gateway, init, { authorization: 'Bearer junk-1' })).status, 401);
+  assert.equal((await rpc(gateway, init, { authorization: 'Bearer junk-2' })).status, 429);
+});
+
+test('trustProxy uses the rightmost forwarded address, not the client-supplied leftmost', async () => {
+  const gateway = createAgentGateway({
+    site: { name: 'Proxy Co', url: 'https://proxy.example' },
+    rateLimit: { windowMs: 60_000, max: 1, trustProxy: true },
+    a2a: { onMessage: async () => ({ kind: 'message', messageId: 'm', role: 'agent', parts: [{ kind: 'text', text: 'ok' }] }) },
+  });
+  const call = (xff: string) => gateway.handle(new Request('https://proxy.example/a2a', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': xff },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: { role: 'user', parts: [{ kind: 'text', text: 'hi' }] } } }),
+  }));
+  // One real client behind the proxy: rotating the leftmost entry must not reset the bucket.
+  assert.equal((await call('1.1.1.1, 203.0.113.7')).status, 200);
+  assert.equal((await call('2.2.2.2, 203.0.113.7')).status, 429);
+  // A different real client gets its own bucket.
+  assert.equal((await call('1.1.1.1, 203.0.113.8')).status, 200);
+});

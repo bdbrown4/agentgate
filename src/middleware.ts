@@ -110,12 +110,21 @@ export class RateLimiter {
  * Limit per API key when one is presented, otherwise per client IP.
  * Forwarded headers are only believed when trustProxy is on, and the
  * socket address (passed by the adapter) wins over 'unknown'.
+ * Only a token the auth layer would accept gets its own bucket: otherwise a
+ * made-up bearer string would buy a fresh bucket per request.
  */
-export function rateLimitKey(req: Request, options: { trustProxy?: boolean; remoteAddress?: string } = {}): string {
+export function rateLimitKey(
+  req: Request,
+  options: { trustProxy?: boolean; remoteAddress?: string; isKnownToken?: (token: string) => boolean } = {},
+): string {
   const key = extractApiKey(req);
-  if (key) return `key:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+  if (key && (!options.isKnownToken || options.isKnownToken(key))) {
+    return `key:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+  }
+  // Proxies APPEND the address they saw, so the rightmost entry is the one the
+  // nearest trusted proxy wrote; the leftmost is client-controlled.
   const forwarded = options.trustProxy
-    ? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip')?.trim()
+    ? req.headers.get('x-forwarded-for')?.split(',').map((s) => s.trim()).filter(Boolean).pop() || req.headers.get('x-real-ip')?.trim()
     : undefined;
   return `ip:${forwarded || options.remoteAddress || 'unknown'}`;
 }

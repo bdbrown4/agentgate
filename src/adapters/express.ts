@@ -22,7 +22,7 @@ export function expressMiddleware(gateway: AgentGateway) {
       return;
     }
     try {
-      const response = await gateway.handle(await toWebRequest(req));
+      const response = await gateway.handle(await toWebRequest(req), { remoteAddress: req.socket.remoteAddress });
       await writeWebResponse(response, res);
     } catch (err) {
       if (next) next(err);

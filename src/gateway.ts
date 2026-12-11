@@ -1,6 +1,6 @@
 import type { GatewayOptions } from './types.ts';
 import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions } from './types.ts';
-import { RateLimiter, rateLimitKey, authenticate } from './middleware.ts';
+import { RateLimiter, rateLimitKey, authenticate, matchApiKey } from './middleware.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { mountA2A } from './surfaces/a2a.ts';
 import { mountMcp, type McpRuntime } from './surfaces/mcp.ts';
@@ -85,7 +85,11 @@ export class AgentGateway {
     let limit: ReturnType<RateLimiter['check']> | undefined;
     if (this.limiter) {
       limit = this.limiter.check(
-        rateLimitKey(req, { trustProxy: this.options.rateLimit?.trustProxy, remoteAddress: context.remoteAddress }),
+        rateLimitKey(req, {
+          trustProxy: this.options.rateLimit?.trustProxy,
+          remoteAddress: context.remoteAddress,
+          isKnownToken: (token) => Boolean(matchApiKey(token, this.options.auth?.keys ?? [])),
+        }),
       );
       if (!limit.ok) {
         const retryAfterMs = Math.max(0, limit.resetAt - Date.now());
