@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { nodeHandler } from '../../src/index.ts';
@@ -33,6 +33,36 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 // Request/chat caps: the live demo is public, so every body is bounded.
 const MAX_BODY = 16 * 1024;
 const MAX_CHAT_TEXT = 2000;
+
+// Per-visitor chat budget: the brain's own limit stays as a global backstop.
+const CHAT_PER_MINUTE = 4;
+const CHAT_DAILY = 300;
+const chatBuckets = new Map<string, { count: number; resetAt: number }>();
+let chatDay = { day: '', count: 0 };
+
+function chatBudget(address: string): { ok: true } | { ok: false; retryAfter: number; scope: 'minute' | 'day' } {
+  const now = Date.now();
+  const day = new Date(now).toISOString().slice(0, 10);
+  if (chatDay.day !== day) chatDay = { day, count: 0 };
+  if (chatDay.count >= CHAT_DAILY) return { ok: false, retryAfter: 60, scope: 'day' };
+  const current = chatBuckets.get(address);
+  const bucket = !current || current.resetAt <= now ? { count: 0, resetAt: now + 60_000 } : current;
+  bucket.count += 1;
+  chatBuckets.delete(address);
+  chatBuckets.set(address, bucket);
+  // Bound the map: forget the oldest client first.
+  while (chatBuckets.size > 1000) chatBuckets.delete(chatBuckets.keys().next().value as string);
+  if (bucket.count > CHAT_PER_MINUTE) return { ok: false, retryAfter: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)), scope: 'minute' };
+  chatDay.count += 1;
+  return { ok: true };
+}
+
+// Conversation ids are client-supplied keys into shared memory: accept only
+// UUID-shaped ones, otherwise mint a fresh one (never a shared fallback).
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function conversationId(value: unknown): string {
+  return typeof value === 'string' && UUID_RE.test(value) ? value : randomUUID();
+}
 
 class HttpError extends Error {
   status: number;
@@ -173,9 +203,21 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
   const path = url.pathname;
 
   // The static Pages demo calls this deployment cross-origin. The API is
-  // public and carries no cookies, so a wildcard origin is safe.
+  // public and carries no cookies, so a wildcard origin is safe - except on
+  // /api/chat, which spends an inference budget: only the demo's own origins.
   if (path.startsWith('/api/')) {
-    res.setHeader('access-control-allow-origin', '*');
+    const reqOrigin = req.headers.origin;
+    if (path === '/api/chat') {
+      const allowed = [`https://bdbrown4.github.io`, `http://localhost:${port}`, `http://127.0.0.1:${port}`];
+      if (reqOrigin && !allowed.includes(reqOrigin)) {
+        sendJson(res, 403, { error: 'Origin not allowed.' });
+        return;
+      }
+      if (reqOrigin) res.setHeader('access-control-allow-origin', reqOrigin);
+      res.setHeader('vary', 'origin');
+    } else {
+      res.setHeader('access-control-allow-origin', '*');
+    }
     res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('access-control-allow-headers', 'content-type, accept');
     if (req.method === 'OPTIONS') {
@@ -238,10 +280,16 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         sendJson(res, 400, { error: `text is limited to ${MAX_CHAT_TEXT} characters.` });
         return;
       }
+      const budget = chatBudget(req.socket.remoteAddress ?? 'unknown');
+      if (!budget.ok) {
+        res.setHeader('retry-after', String(budget.retryAfter));
+        sendJson(res, 429, { error: budget.scope === 'day' ? 'The demo chat is done for today - come back tomorrow.' : 'Too many messages in a minute - try again in a moment.' });
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
       const frame = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
       try {
-        const reply = await streamChat(String(body.contextId ?? 'storefront'), text, (token) => frame({ token }));
+        const reply = await streamChat(conversationId(body.contextId), text, (token) => frame({ token }));
         frame({ done: true, text: reply });
       } catch (err) {
         frame({ error: err instanceof Error ? err.message : String(err) });

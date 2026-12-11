@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { handle } from '../demo/showcase/server.ts';
+import { configureChat } from '../demo/showcase/gateway.ts';
+import { subqInfer } from '../demo/showcase/brain.ts';
 
 async function serve() {
   const server = createServer((req, res) => void handle(req, res));
@@ -74,6 +76,47 @@ test('chat text and request bodies are capped', async () => {
     });
     assert.equal(bad.status, 400);
   } finally {
+    await app.close();
+  }
+});
+
+test('chat is origin-locked and per-visitor budgeted, and conversations are not shared', async () => {
+  const app = await serve();
+  const realFetch = globalThis.fetch;
+  const seen: { messages: { content: string }[] }[] = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    seen.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    configureChat(subqInfer({ apiKey: 'test' }));
+
+    // A foreign origin cannot spend the budget.
+    const foreign = await realFetch(`${app.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify({ text: 'hi' }),
+    });
+    assert.equal(foreign.status, 403);
+
+    // Two requests without a contextId must land in two conversations.
+    await (await realFetch(`${app.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'first-secret' }) })).text();
+    await (await realFetch(`${app.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'second' }) })).text();
+    assert.equal(seen.length, 2);
+    assert.equal(JSON.stringify(seen[1].messages).includes('first-secret'), false);
+
+    // The per-visitor minute budget answers 429 with retry-after once spent.
+    let limited: Response | undefined;
+    for (let i = 0; i < 8 && !limited; i++) {
+      const r = await realFetch(`${app.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'again' }) });
+      await r.text();
+      if (r.status === 429) limited = r;
+    }
+    assert.ok(limited, 'expected a 429 after the per-visitor budget');
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    configureChat(null);
     await app.close();
   }
 });

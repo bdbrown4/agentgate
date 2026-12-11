@@ -109,3 +109,38 @@ test('message/stream with a plain result sends a single event', async () => {
   assert.equal(events.length, 1);
   assert.equal(events[0].result.kind, 'message');
 });
+
+test('naming someone else\'s taskId in a message cannot take the task over', async () => {
+  const gw = createAgentGateway({
+    site: { name: 'Task Co', url: 'https://task.example' },
+    auth: { required: true, keys: [
+      { key: 'alice-key', name: 'alice', scopes: ['*'] },
+      { key: 'eve-key', name: 'eve', scopes: ['*'] },
+    ] },
+    a2a: { onMessage: () => task('task-1') },
+  });
+  const as = (who: string, body: unknown) => gw.handle(new Request('https://task.example/a2a', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${who}` },
+    body: JSON.stringify(body),
+  }));
+
+  // Alice creates task-1 and becomes its owner.
+  await as('alice-key', send);
+
+  // Eve names Alice's taskId in a message: refused, and not handed over.
+  const eve = await (await as('eve-key', rpc(9, 'message/send', { message: { role: 'user', parts: [{ kind: 'text', text: 'mine now' }], taskId: 'task-1' } }))).json();
+  assert.equal(eve.error?.code, -32001);
+
+  // Alice still owns it; Eve still cannot read it.
+  const alice = await (await as('alice-key', rpc(10, 'tasks/get', { id: 'task-1' }))).json();
+  assert.equal(alice.result.id, 'task-1');
+  const eveGet = await (await as('eve-key', rpc(11, 'tasks/get', { id: 'task-1' }))).json();
+  assert.equal(eveGet.error?.code, -32001);
+
+  // Alice may continue her own task, and it stays hers.
+  const cont = await (await as('alice-key', rpc(12, 'message/send', { message: { role: 'user', parts: [{ kind: 'text', text: 'more' }], taskId: 'task-1' } }))).json();
+  assert.equal(cont.result.id, 'task-1');
+  const steal = await (await as('eve-key', rpc(13, 'tasks/get', { id: 'task-1' }))).json();
+  assert.equal(steal.error?.code, -32001);
+});

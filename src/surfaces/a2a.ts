@@ -173,7 +173,10 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
     const value = event as { kind?: string; id?: string; taskId?: string; status?: A2ATask['status'] };
     if (value.kind === 'task' && typeof value.id === 'string') {
       const task = value as A2ATask;
-      await store.set({ ...task, metadata: { ...(task.metadata as object | undefined), owner } });
+      // A handler that continues an existing task must not re-stamp its owner.
+      const existing = await store.get(task.id);
+      const keptOwner = (existing?.metadata as { owner?: string } | undefined)?.owner ?? owner;
+      await store.set({ ...task, metadata: { ...(existing?.metadata as object | undefined), ...(task.metadata as object | undefined), owner: keptOwner } });
     } else if (value.kind === 'status-update' && typeof value.taskId === 'string' && value.status) {
       const existing = await store.get(value.taskId);
       if (existing) await store.set({ ...existing, status: value.status });
@@ -251,6 +254,11 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
           }
+          // Continuing a task by naming its taskId must not hand it over.
+          if (typeof params.message.taskId === 'string') {
+            const existing = await store.get(params.message.taskId);
+            if (existing && !ownsTask(existing, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
+          }
           const result = await handlers.onMessage(params.message, ctx);
           await persist(result, auth.principal.name);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
@@ -261,6 +269,10 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/stream');
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
+          }
+          if (typeof params.message.taskId === 'string') {
+            const existing = await store.get(params.message.taskId);
+            if (existing && !ownsTask(existing, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
           }
           const result = await handlers.onMessage(params.message, ctx);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });

@@ -130,6 +130,11 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
     const body = await request.json().catch(() => ({})) as { text?: string; contextId?: string };
     const text = String(body.text ?? '').trim();
     if (!text) return json(400, { error: 'text is required' });
+    if (text.length > 2000) return json(400, { error: 'text is limited to 2000 characters.' });
+    // Only UUID-shaped context ids are honoured; anything else gets a fresh
+    // conversation, never a shared fallback.
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const contextId = typeof body.contextId === 'string' && UUID_RE.test(body.contextId) ? body.contextId : crypto.randomUUID();
     await syncSidecar();
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -138,7 +143,7 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
           try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); } catch { /* closed */ }
         };
         try {
-          const reply = await streamChat(String(body.contextId ?? 'storefront'), text, (token) => frame({ token }));
+          const reply = await streamChat(contextId, text, (token) => frame({ token }));
           frame({ done: true, text: reply });
         } catch (err) {
           frame({ error: err instanceof Error ? err.message : String(err) });
