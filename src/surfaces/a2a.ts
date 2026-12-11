@@ -80,9 +80,9 @@ export interface A2AHandlers {
   /** Handle a message/send or message/stream JSON-RPC call. Return the result object, or an async iterable of events for streaming. */
   onMessage?: (message: A2AMessage, ctx: A2ARequestContext) => Promise<unknown> | unknown;
   /** Handle tasks/get. Default: the task store. */
-  onGetTask?: (taskId: string) => Promise<unknown> | unknown;
+  onGetTask?: (taskId: string, ctx: A2ARequestContext) => Promise<unknown> | unknown;
   /** Handle tasks/cancel. Default: cancel in the task store. */
-  onCancelTask?: (taskId: string) => Promise<unknown> | unknown;
+  onCancelTask?: (taskId: string, ctx: A2ARequestContext) => Promise<unknown> | unknown;
   /** Task persistence. Default: in-memory. */
   store?: A2ATaskStore;
   /** Scopes a caller needs for message/send and message/stream. Default: none. */
@@ -280,7 +280,14 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
         }
         case A2A_METHODS.getTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
-          if (handlers.onGetTask) return rpcResult(id, await handlers.onGetTask(params.id));
+          if (handlers.onGetTask) {
+            const found = await handlers.onGetTask(params.id, ctx);
+            // Custom stores get the same ownership gate as the built-in one.
+            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal.name)) {
+              return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+            }
+            return rpcResult(id, found);
+          }
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           const historyLength = typeof params.historyLength === 'number' ? params.historyLength : undefined;
@@ -291,7 +298,13 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
         }
         case A2A_METHODS.cancelTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
-          if (handlers.onCancelTask) return rpcResult(id, await handlers.onCancelTask(params.id));
+          if (handlers.onCancelTask) {
+            const found = await handlers.onCancelTask(params.id, ctx);
+            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal.name)) {
+              return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+            }
+            return rpcResult(id, found);
+          }
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           if (TERMINAL_STATES.has(task.status.state)) {

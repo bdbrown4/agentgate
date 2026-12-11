@@ -110,14 +110,23 @@ test('authorize refuses without a credential, with a bad redirect_uri, or withou
   );
   assert.equal(badRedirect.status, 400);
 
+  // A never-used client gets an error page, never a redirect to its own URI.
   const noPkce = await get(
     gw,
     `/oauth/authorize?response_type=code&client_id=${client.client_id}&redirect_uri=${encodeURIComponent(REDIRECT)}`,
     { headers: { authorization: 'Bearer secret-key' } },
   );
-  assert.equal(noPkce.status, 302);
-  assert.equal(new URL(noPkce.headers.get('location')!).searchParams.get('error'), 'invalid_request');
+  assert.equal(noPkce.status, 400);
+  assert.equal(noPkce.headers.get('location'), null);
+  assert.match(await noPkce.text(), /invalid_request/);
 
+  // Once the client has completed a real flow, errors may redirect to it.
+  const firstFlow = await get(
+    gw,
+    `/oauth/authorize?response_type=code&client_id=${client.client_id}&redirect_uri=${encodeURIComponent(REDIRECT)}&code_challenge=${pkce(VERIFIER)}&code_challenge_method=S256`,
+    { headers: { authorization: 'Bearer secret-key' } },
+  );
+  assert.equal(firstFlow.status, 302);
   const plain = await get(
     gw,
     `/oauth/authorize?response_type=code&client_id=${client.client_id}&redirect_uri=${encodeURIComponent(REDIRECT)}&code_challenge=x&code_challenge_method=plain`,
@@ -130,7 +139,8 @@ test('requesting a scope the key does not have is invalid_scope', async () => {
   const gw = makeGateway();
   const client = await register(gw);
   const res = await authorize(gw, client.client_id, '&scope=admin:everything');
-  assert.equal(new URL(res.headers.get('location')!).searchParams.get('error'), 'invalid_scope');
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /invalid_scope/);
 });
 
 test('PKCE code exchange issues a working access token', async () => {
@@ -234,9 +244,11 @@ test('no keys and no onAuthorize never yields a token', async () => {
   const gw = makeGateway({ keys: [] });
   const client = await register(gw);
   const res = await authorize(gw, client.client_id, '', {});
-  const location = new URL(res.headers.get('location')!);
-  assert.equal(location.searchParams.get('error'), 'access_denied');
-  assert.equal(location.searchParams.get('code'), null);
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get('location'), null);
+  const page = await res.text();
+  assert.match(page, /access_denied/);
+  assert.equal(page.includes('code='), false);
 });
 
 test('onAuthorize can narrow the granted scopes', async () => {
@@ -272,5 +284,6 @@ test('a wildcard request is dropped unless the host opts in', async () => {
   const client = await register(gw);
   const res = await authorize(gw, client.client_id, '&scope=*', {});
   // '*' alone narrows to nothing -> invalid_scope, never a token carrying '*'.
-  assert.equal(new URL(res.headers.get('location')!).searchParams.get('error'), 'invalid_scope');
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /invalid_scope/);
 });

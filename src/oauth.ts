@@ -43,7 +43,7 @@ function oauthError(error: string, description?: string): Response {
 }
 
 export class OAuthServer {
-  private clients = new Map<string, RegisteredClient & { registeredAt: number }>();
+  private clients = new Map<string, RegisteredClient & { registeredAt: number; usedAt?: number }>();
   /** Dynamic client registration is open, so bound what it can consume. */
   private static readonly MAX_CLIENTS = 1000;
   private static readonly CLIENT_TTL_MS = 24 * 3_600_000;
@@ -170,12 +170,26 @@ export class OAuthServer {
       if (state !== null) location.searchParams.set('state', state);
       return new Response(null, { status: 302, headers: { location: location.toString() } });
     };
+    // Error redirects go to the client's redirect_uri - which a freshly
+    // registered client controls. Only redirect errors for a client that has
+    // completed a real flow before; a first-time client gets a plain error
+    // page, so this endpoint can never bounce anyone to an attacker's site.
+    const errorRedirect = (extra: Record<string, string>): Response => {
+      if (!client.usedAt) {
+        const detail = Object.entries(extra).map(([k, v]) => `${k}: ${v}`).join(' - ');
+        return new Response(`<!doctype html><title>Authorization error</title><h1>Authorization error</h1><p>${detail.replace(/[<>&]/g, '')}</p>`, {
+          status: 400,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return redirect(extra);
+    };
 
-    if (params.get('response_type') !== 'code') return redirect({ error: 'unsupported_response_type' });
+    if (params.get('response_type') !== 'code') return errorRedirect({ error: 'unsupported_response_type' });
     const codeChallenge = params.get('code_challenge');
-    if (!codeChallenge) return redirect({ error: 'invalid_request', error_description: 'PKCE code_challenge is required' });
+    if (!codeChallenge) return errorRedirect({ error: 'invalid_request', error_description: 'PKCE code_challenge is required' });
     if (params.get('code_challenge_method') !== 'S256') {
-      return redirect({ error: 'invalid_request', error_description: 'Only code_challenge_method=S256 is supported' });
+      return errorRedirect({ error: 'invalid_request', error_description: 'Only code_challenge_method=S256 is supported' });
     }
 
     // Never grant more than the server supports, and never '*' unless the
@@ -196,23 +210,23 @@ export class OAuthServer {
         request: req,
       });
       if (decision instanceof Response) return decision;
-      if (!decision) return redirect({ error: 'access_denied' });
+      if (!decision) return errorRedirect({ error: 'access_denied' });
       if (Array.isArray(decision)) granted = narrow(decision);
     } else {
       const keys = this.gateway.options.auth?.keys ?? [];
       if (!keys.length) {
         // No keys and no consent hook: there is nobody who could have said yes.
-        return redirect({ error: 'access_denied', error_description: 'OAuth is not configured to grant access: no API keys and no onAuthorize' });
+        return errorRedirect({ error: 'access_denied', error_description: 'OAuth is not configured to grant access: no API keys and no onAuthorize' });
       }
       const provided = extractApiKey(req);
       const match = provided ? matchApiKey(provided, keys) : undefined;
       if (!match) return unauthorized(this.gateway.absolutePath('/.well-known/oauth-protected-resource'));
       const allowed = match.scopes ?? ['*'];
       const outside = granted.filter((scope) => !allowed.includes('*') && !allowed.includes(scope));
-      if (outside.length) return redirect({ error: 'invalid_scope', error_description: `Not allowed: ${outside.join(' ')}` });
+      if (outside.length) return errorRedirect({ error: 'invalid_scope', error_description: `Not allowed: ${outside.join(' ')}` });
     }
     if (!granted.length) {
-      return redirect({ error: 'invalid_scope', error_description: 'No supported scope was requested' });
+      return errorRedirect({ error: 'invalid_scope', error_description: 'No supported scope was requested' });
     }
 
     const code = random('agcode_');
@@ -223,6 +237,7 @@ export class OAuthServer {
       scopes: granted,
       expiresAt: Date.now() + (this.options.codeTtlMs ?? 300_000),
     });
+    client.usedAt = Date.now();
     return redirect({ code });
   }
 

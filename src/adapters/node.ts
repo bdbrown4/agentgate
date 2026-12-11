@@ -33,18 +33,39 @@ const MAX_BODY_BYTES = 1024 * 1024;
 class BodyTooLarge extends Error {}
 
 async function readBody(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-    size += buf.length;
-    if (size > max) {
-      req.destroy();
-      throw new BodyTooLarge(`Request body exceeds ${max} bytes`);
-    }
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks);
+  // Not `for await`: breaking out of an async iterator destroys the stream,
+  // and we want the socket alive so nodeHandler can still answer 413.
+  return await new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+    };
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      size += buf.length;
+      if (size > max) {
+        req.pause();
+        settle(() => reject(new BodyTooLarge(`Request body exceeds ${max} bytes`)));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => settle(() => resolve(Buffer.concat(chunks)));
+    const onError = (err: Error) => settle(() => reject(err));
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+  });
 }
 
 /** Write a Fetch Response back to the Node response stream, streaming the body. */
@@ -64,7 +85,19 @@ export async function writeWebResponse(response: Response, res: ServerResponse):
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (!res.write(Buffer.from(value))) await new Promise<void>((resolve) => res.once('drain', resolve));
+      if (!res.write(Buffer.from(value))) {
+        // Wait for the buffer to drain, but give up if the client goes away.
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            res.off('drain', done);
+            res.off('close', done);
+            resolve();
+          };
+          res.once('drain', done);
+          res.once('close', done);
+        });
+        if (res.destroyed) break;
+      }
     }
     res.end();
   } finally {
@@ -80,6 +113,29 @@ export function nodeHandler(gateway: AgentGateway) {
       await writeWebResponse(response, res);
     } catch (err) {
       if (err instanceof BodyTooLarge) {
+        // Finish reading (discarding) so the client can complete its upload,
+        // then answer - a response sent mid-upload just resets the socket.
+        // Bounded so a hostile client cannot stream forever.
+        let drained = 0;
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            req.off('data', onData);
+            req.off('end', finish);
+            req.off('close', finish);
+            resolve();
+          };
+          const onData = (chunk: Buffer) => {
+            drained += chunk.length;
+            if (drained > 64 * 1024 * 1024) {
+              req.destroy();
+              finish();
+            }
+          };
+          req.on('data', onData);
+          req.on('end', finish);
+          req.on('close', finish);
+          req.resume();
+        });
         res.statusCode = 413;
         res.setHeader('content-type', 'application/json; charset=utf-8');
         res.setHeader('connection', 'close');

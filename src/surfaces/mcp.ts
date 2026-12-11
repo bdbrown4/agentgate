@@ -323,6 +323,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     }
 
     if (Array.isArray(body)) {
+      // JSON-RPC batching was removed in MCP 2025-06-18: refuse it once the
+      // client has negotiated that version or later.
+      if (versionHeader === '2025-06-18') {
+        return error(null, -32600, `JSON-RPC batches are not supported in MCP ${versionHeader}`);
+      }
       if (!body.length) return error(null, -32600, 'Invalid Request');
       const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req)));
       const payloads = [];

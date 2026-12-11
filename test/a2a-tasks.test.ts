@@ -144,3 +144,22 @@ test('naming someone else\'s taskId in a message cannot take the task over', asy
   const steal = await (await as('eve-key', rpc(13, 'tasks/get', { id: 'task-1' }))).json();
   assert.equal(steal.error?.code, -32001);
 });
+
+test('a custom onGetTask is gated by task ownership too', async () => {
+  const gw = createAgentGateway({
+    site: { name: 'Task Co', url: 'https://task.example' },
+    auth: { keys: [{ key: 'k-alice', name: 'alice' }, { key: 'k-eve', name: 'eve' }] },
+    a2a: {
+      onMessage: () => task('task-1'),
+      onGetTask: (id: string) => ({ ...task(id), metadata: { owner: 'alice' } }),
+    },
+  });
+  const get = (key: string) => gw.handle(new Request('https://task.example/a2a', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { id: 'task-1' } }),
+  }));
+  assert.equal((await (await get('k-alice')).json()).result.id, 'task-1');
+  const denied = await (await get('k-eve')).json();
+  assert.equal(denied.error.code, -32001);
+});

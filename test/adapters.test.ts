@@ -108,3 +108,19 @@ test('nextHandlers exposes GET/POST/OPTIONS/DELETE as Fetch handlers', async () 
   const options = await handlers.OPTIONS(new Request('http://localhost/mcp', { method: 'OPTIONS' }));
   assert.equal(options.status, 204);
 });
+
+test('an oversized body gets a 413 response, not a dropped socket', async () => {
+  const handler = nodeHandler(gateway());
+  const app = await serve(handler);
+  try {
+    const res = await fetch(`${app.url}/a2a`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'x'.repeat(2 * 1024 * 1024),
+    });
+    assert.equal(res.status, 413);
+    await res.text();
+  } finally {
+    await app.close();
+  }
+});
