@@ -22,6 +22,8 @@ export interface AgentCard {
   skills: AgentSkill[];
   defaultInputModes: string[];
   defaultOutputModes: string[];
+  securitySchemes?: Record<string, unknown>;
+  security?: Record<string, string[]>[];
 }
 
 export type TaskState =
@@ -119,6 +121,16 @@ export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = [])
     skills,
     defaultInputModes: ['text/plain', 'application/json'],
     defaultOutputModes: ['text/plain', 'application/json'],
+    ...(gateway.options.auth?.keys?.length
+      ? {
+          // So A2A clients can discover how to authenticate.
+          securitySchemes: {
+            apiKey: { type: 'apiKey', in: 'header', name: 'Authorization', description: 'Bearer <api key>' },
+            bearer: { type: 'http', scheme: 'bearer' },
+          },
+          security: [{ apiKey: [] }, { bearer: [] }],
+        }
+      : {}),
   };
 }
 
@@ -148,6 +160,7 @@ export const RPC = {
   // A2A-specific errors
   taskNotFound: -32001,
   taskNotCancelable: -32002,
+  unsupportedOperation: -32004,
 } as const;
 
 export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skills: AgentSkill[] = []): void {
@@ -164,6 +177,9 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
     } else if (value.kind === 'status-update' && typeof value.taskId === 'string' && value.status) {
       const existing = await store.get(value.taskId);
       if (existing) await store.set({ ...existing, status: value.status });
+    } else if (value.kind === 'artifact-update' && typeof value.taskId === 'string' && (value as { artifact?: unknown }).artifact) {
+      const existing = await store.get(value.taskId);
+      if (existing) await store.set({ ...existing, artifacts: [...(existing.artifacts ?? []), (value as { artifact: unknown }).artifact] });
     }
   }
 
@@ -230,7 +246,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
     try {
       switch (body.method) {
         case A2A_METHODS.sendMessage: {
-          if (!handlers.onMessage) return rpcError(id, RPC.methodNotFound, `Method not supported: ${body.method}`);
+          if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
           if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/send');
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
@@ -241,7 +257,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           return rpcResult(id, result);
         }
         case A2A_METHODS.streamMessage: {
-          if (!handlers.onMessage) return rpcError(id, RPC.methodNotFound, `Method not supported: ${body.method}`);
+          if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
           if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/stream');
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
@@ -255,6 +271,10 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           if (handlers.onGetTask) return rpcResult(id, await handlers.onGetTask(params.id));
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          const historyLength = typeof params.historyLength === 'number' ? params.historyLength : undefined;
+          if (historyLength !== undefined && Array.isArray(task.history)) {
+            return rpcResult(id, { ...task, history: historyLength > 0 ? task.history.slice(-historyLength) : undefined });
+          }
           return rpcResult(id, task);
         }
         case A2A_METHODS.cancelTask: {

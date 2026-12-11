@@ -445,7 +445,9 @@ export const gateway = createAgentGateway(
           return Object.assign(task, { [Symbol.asyncIterator]: () => followTask(id) });
         }
 
-        const contextId = (message as { contextId?: string }).contextId ?? 'storefront';
+        // No shared fallback: a client that omits contextId gets its own
+        // conversation instead of joining everyone else's.
+        const contextId = (message as { contextId?: string }).contextId ?? crypto.randomUUID();
         const reply = await streamChat(contextId, text);
         return { kind: 'message', messageId: crypto.randomUUID(), role: 'agent', parts: [{ kind: 'text', text: reply }] };
       },
