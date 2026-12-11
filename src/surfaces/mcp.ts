@@ -58,6 +58,8 @@ interface Session {
   id: string;
   streams: Set<ActiveStream>;
   createdAt: number;
+  /** Principal that initialized the session. Requests must present the same one. */
+  principal: string;
 }
 
 export interface McpHandlers {
@@ -107,6 +109,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   const prompts = handlers.prompts ?? [];
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const sessions = new Map<string, Session>();
+
+  function ownsSession(sessionId: string, principal: string): boolean {
+    const session = sessions.get(sessionId);
+    return Boolean(session && session.principal === principal);
+  }
 
   function pruneSessions(): void {
     if (sessions.size < 1000) return;
@@ -168,12 +175,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
     switch (body.method) {
       case 'initialize': {
-        const header = request.headers.get('mcp-session-id') ?? undefined;
-        const sessionId = header && sessions.has(header) ? header : crypto.randomUUID();
-        if (!sessions.has(sessionId)) {
-          sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now() });
-          pruneSessions();
-        }
+        // Always mint a new id: a client-supplied one could address (or probe)
+        // another caller's session.
+        const sessionId = crypto.randomUUID();
+        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.name });
+        pruneSessions();
         return result(id, {
           protocolVersion: negotiateVersion(body.params?.protocolVersion),
           capabilities,
@@ -207,10 +213,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           return result(id, out);
         } catch (err) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          return result(id, {
-            content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
-            isError: true,
-          });
+          console.error(`[agentgate] tool ${tool.name} threw:`, err);
+          const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool failed';
+          return result(id, { content: [{ type: 'text', text }], isError: true });
         }
       }
       case 'resources/list':
@@ -221,7 +226,12 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const uri = body.params?.uri;
         const resource = resources.find((r) => r.uri === uri);
         if (!resource) return error(id, -32602, `Unknown resource: ${String(uri)}`);
-        return result(id, await resource.read());
+        try {
+          return result(id, await resource.read());
+        } catch (err) {
+          console.error(`[agentgate] resource ${uri} threw:`, err);
+          return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
+        }
       }
       case 'prompts/list':
         return result(id, {
@@ -231,7 +241,12 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const name = body.params?.name;
         const prompt = prompts.find((p) => p.name === name);
         if (!prompt) return error(id, -32602, `Unknown prompt: ${String(name)}`);
-        return result(id, await prompt.get(body.params?.arguments ?? {}));
+        try {
+          return result(id, await prompt.get(body.params?.arguments ?? {}));
+        } catch (err) {
+          console.error(`[agentgate] prompt ${name} threw:`, err);
+          return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
+        }
       }
       default:
         return error(id, -32601, `Method not found: ${body.method}`);
@@ -244,7 +259,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const auth = gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionHeader = req.headers.get('mcp-session-id');
-    if (sessionHeader && !sessions.has(sessionHeader)) return sessionNotFound();
+    if (sessionHeader && !ownsSession(sessionHeader, auth.principal.name)) return sessionNotFound();
     let body: any;
     try {
       body = await req.json();
@@ -303,13 +318,15 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
   // Server-initiated messages: one long-lived SSE stream per session.
   gateway.route('GET', gateway.path('/mcp'), (req: Request) => {
+    const auth = gateway.requireAuth(req);
+    if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
     if (!sessionId) return badRequest('Mcp-Session-Id header is required for the SSE stream');
     if (!(req.headers.get('accept') ?? '').includes('text/event-stream')) {
       return badRequest('Accept must include text/event-stream');
     }
-    const session = sessions.get(sessionId);
-    if (!session) return sessionNotFound();
+    if (!ownsSession(sessionId, auth.principal.name)) return sessionNotFound();
+    const session = sessions.get(sessionId)!;
 
     const encoder = new TextEncoder();
     let ping: ReturnType<typeof setInterval> | undefined;
@@ -349,8 +366,10 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
   // Clients may end their session explicitly.
   gateway.route('DELETE', gateway.path('/mcp'), (req: Request) => {
+    const auth = gateway.requireAuth(req);
+    if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
-    if (!sessionId || !sessions.has(sessionId)) return sessionNotFound();
+    if (!sessionId || !ownsSession(sessionId, auth.principal.name)) return sessionNotFound();
     runtime.close(sessionId);
     return new Response(null, { status: 204 });
   });

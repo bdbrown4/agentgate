@@ -68,7 +68,8 @@ export function nodeHandler(gateway: AgentGateway) {
     } catch (err) {
       res.statusCode = 500;
       res.setHeader('content-type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ error: 'internal_error', message: err instanceof Error ? err.message : String(err) }));
+      const message = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error';
+      res.end(JSON.stringify({ error: 'internal_error', message }));
     }
   };
 }

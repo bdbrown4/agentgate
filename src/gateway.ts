@@ -98,11 +98,20 @@ export class AgentGateway {
     }
 
     let response: Response | undefined;
-    for (const route of this.routes) {
-      if (route.path === path && (route.method === req.method || route.method === 'ANY')) {
-        response = await route.handler(req);
-        break;
+    try {
+      for (const route of this.routes) {
+        if (route.path === path && (route.method === req.method || route.method === 'ANY')) {
+          response = await route.handler(req);
+          break;
+        }
       }
+    } catch (err) {
+      // A throwing surface must not escape the gateway (or leak its message).
+      console.error(`[agentgate] ${req.method} ${path} threw:`, err);
+      response = json(
+        { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } },
+        500,
+      );
     }
     response ??= notFound();
 
@@ -165,6 +174,8 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
       onGetTask: a2a.onGetTask,
       onCancelTask: a2a.onCancelTask,
       store: a2a.store,
+      scopes: a2a.scopes,
+      taskOwner: a2a.taskOwner,
     }, a2a.skills ?? []);
   }
   return gateway;

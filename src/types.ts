@@ -113,6 +113,12 @@ export interface GatewayOptions {
   rateLimit?: RateLimitOptions | false;
   /** CORS policy for browser agents (WebMCP). Default: allow any origin. */
   cors?: CorsOptions;
+  /**
+   * Return raw error messages to clients (tool errors, internal errors).
+   * Default false: clients get a generic message so internal details
+   * (hosts, paths, credentials in connection strings) never leak.
+   */
+  exposeErrors?: boolean;
   /** Audit hook: every request, tool call and A2A message, structured. */
   onEvent?: OnEvent;
   /** AI Catalog surface (https://ai-catalog.io): extra entries and a spec version override. */
@@ -138,6 +144,10 @@ export interface GatewayOptions {
     onGetTask?: import('./surfaces/a2a.ts').A2AHandlers['onGetTask'];
     onCancelTask?: import('./surfaces/a2a.ts').A2AHandlers['onCancelTask'];
     store?: import('./surfaces/a2a.ts').A2ATaskStore;
+    /** Scopes a caller needs for message/send and message/stream. */
+    scopes?: string[];
+    /** Who owns a task: callers can only read or cancel their own. */
+    taskOwner?: (task: import('./surfaces/a2a.ts').A2ATask) => string | undefined;
   };
   /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
   basePath?: string;
@@ -160,6 +170,12 @@ export interface ResolvedOptions {
   auth?: AuthOptions;
   rateLimit?: RateLimitOptions;
   cors?: CorsOptions;
+  /**
+   * Return raw error messages to clients (tool errors, internal errors).
+   * Default false: clients get a generic message so internal details
+   * (hosts, paths, credentials in connection strings) never leak.
+   */
+  exposeErrors?: boolean;
   onEvent?: OnEvent;
 }
 
@@ -178,6 +194,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     auth: options.auth,
     rateLimit: options.rateLimit === false ? undefined : options.rateLimit,
     cors: options.cors,
+    exposeErrors: options.exposeErrors === true,
     onEvent: options.onEvent,
     surfaces: {
       llmsTxt: options.surfaces?.llmsTxt ?? true,

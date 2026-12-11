@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { hasScopes } from '../middleware.ts';
 import { json } from '../types.ts';
 
 // ── Minimal A2A shapes (https://a2a-protocol.org) ─────────────────────
@@ -72,6 +73,10 @@ export interface A2AHandlers {
   onCancelTask?: (taskId: string) => Promise<unknown> | unknown;
   /** Task persistence. Default: in-memory. */
   store?: A2ATaskStore;
+  /** Scopes a caller needs for message/send and message/stream. Default: none. */
+  scopes?: string[];
+  /** Who owns a task: callers can only read or cancel their own. Default: the principal that created it. */
+  taskOwner?: (task: A2ATask) => string | undefined;
 }
 
 /** A message/send payload: the text lives in parts, the conversation in contextId. */
@@ -140,19 +145,25 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
   const store = handlers.store ?? new MemoryTaskStore();
 
   /** Keep the task store in step with what the handler returns or streams. */
-  async function persist(event: unknown): Promise<void> {
+  async function persist(event: unknown, owner: string): Promise<void> {
     if (!event || typeof event !== 'object') return;
     const value = event as { kind?: string; id?: string; taskId?: string; status?: A2ATask['status'] };
     if (value.kind === 'task' && typeof value.id === 'string') {
-      await store.set(value as A2ATask);
+      const task = value as A2ATask;
+      await store.set({ ...task, metadata: { ...(task.metadata as object | undefined), owner } });
     } else if (value.kind === 'status-update' && typeof value.taskId === 'string' && value.status) {
       const existing = await store.get(value.taskId);
       if (existing) await store.set({ ...existing, status: value.status });
     }
   }
 
+  function ownsTask(task: A2ATask, principal: string): boolean {
+    const owner = handlers.taskOwner ? handlers.taskOwner(task) : (task.metadata as { owner?: string } | undefined)?.owner;
+    return owner === undefined || owner === principal;
+  }
+
   /** SSE response: one JSON-RPC event per handler yield, or a single event. */
-  function streamResult(id: string | number | null, result: unknown): Response {
+  function streamResult(id: string | number | null, result: unknown, owner: string): Response {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -167,11 +178,11 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           const isIterable = typeof result === 'object' && result !== null && Symbol.asyncIterator in result;
           if (isIterable) {
             for await (const event of result as AsyncIterable<unknown>) {
-              await persist(event);
+              await persist(event, owner);
               write({ jsonrpc: '2.0', id, result: event });
             }
           } else {
-            await persist(result);
+            await persist(result, owner);
             write({ jsonrpc: '2.0', id, result });
           }
         } catch (err) {
@@ -210,35 +221,37 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
       switch (body.method) {
         case A2A_METHODS.sendMessage: {
           if (!handlers.onMessage) return rpcError(id, RPC.methodNotFound, `Method not supported: ${body.method}`);
+          if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/send');
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
           }
           const result = await handlers.onMessage(params.message, ctx);
-          await persist(result);
+          await persist(result, auth.principal.name);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
           return rpcResult(id, result);
         }
         case A2A_METHODS.streamMessage: {
           if (!handlers.onMessage) return rpcError(id, RPC.methodNotFound, `Method not supported: ${body.method}`);
+          if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/stream');
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
           }
           const result = await handlers.onMessage(params.message, ctx);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-          return streamResult(id, result);
+          return streamResult(id, result, auth.principal.name);
         }
         case A2A_METHODS.getTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
           if (handlers.onGetTask) return rpcResult(id, await handlers.onGetTask(params.id));
           const task = await store.get(params.id);
-          if (!task) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           return rpcResult(id, task);
         }
         case A2A_METHODS.cancelTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
           if (handlers.onCancelTask) return rpcResult(id, await handlers.onCancelTask(params.id));
           const task = await store.get(params.id);
-          if (!task) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           if (TERMINAL_STATES.has(task.status.state)) {
             return rpcError(id, RPC.taskNotCancelable, `Task cannot be canceled (state: ${task.status.state})`);
           }
@@ -250,7 +263,9 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           return rpcError(id, RPC.methodNotFound, `Method not found: ${body.method}`);
       }
     } catch (err) {
-      return rpcError(id, RPC.internalError, `Internal error: ${err instanceof Error ? err.message : String(err)}`);
+      console.error('[agentgate] a2a threw:', err);
+      const message = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error';
+      return rpcError(id, RPC.internalError, message);
     }
   });
 }
