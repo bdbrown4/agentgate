@@ -89,6 +89,7 @@ function formatIssuePath(path: ReadonlyArray<PropertyKey | { readonly key: Prope
 async function validateToolArguments(
   schema: InputSchema,
   args: unknown,
+  jsonValidator: (schema: JsonSchema, value: unknown) => string | null = validateJsonSchema,
 ): Promise<{ ok: true; value: unknown } | { ok: false; message: string }> {
   if (isStandardSchema(schema)) {
     const outcome = await schema['~standard'].validate(args);
@@ -100,7 +101,7 @@ async function validateToolArguments(
     }
     return { ok: true, value: outcome.value };
   }
-  const problem = validateJsonSchema(schema, args);
+  const problem = jsonValidator(schema, args);
   return problem ? { ok: false, message: problem } : { ok: true, value: args };
 }
 
@@ -276,7 +277,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const tool = typeof name === 'string' ? gateway.registry.tools.get(name) : undefined;
         if (!tool) return error(id, -32602, `Unknown tool: ${String(name)}`);
         const args = body.params?.arguments ?? {};
-        const checked = await validateToolArguments(tool.inputSchema, args);
+        const checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
         if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
         if (!hasScopes(principal, tool.scopes)) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });

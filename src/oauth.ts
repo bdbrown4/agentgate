@@ -374,3 +374,24 @@ export function mountOAuth(gateway: AgentGateway, oauth: OAuthServer): void {
   gateway.route('GET', gateway.path('/oauth/authorize'), (req) => oauth.authorize(req));
   gateway.route('POST', gateway.path('/oauth/token'), (req) => oauth.token(req));
 }
+
+/**
+ * Serve RFC 9728 protected-resource metadata for a host that brings its own
+ * authorization server: agent clients discover where to get a token without
+ * agentgate ever issuing one.
+ */
+export function mountResourceMetadata(gateway: AgentGateway): void {
+  const auth = gateway.options.auth;
+  const servers = auth?.authorizationServer;
+  if (!servers) return;
+  const list = Array.isArray(servers) ? servers : [servers];
+  const audience = auth?.audience;
+  const resource = (Array.isArray(audience) ? audience[0] : audience) ?? gateway.options.site.url;
+  const metadata = () => json({ resource, authorization_servers: list, bearer_methods_supported: ['header'] });
+  gateway.route('GET', gateway.path('/.well-known/oauth-protected-resource'), metadata);
+  const basePath = gateway.options.basePath;
+  if (basePath) {
+    gateway.route('GET', `/.well-known/oauth-protected-resource${basePath}`, metadata);
+    gateway.route('GET', `${basePath}/.well-known/oauth-protected-resource`, metadata);
+  }
+}

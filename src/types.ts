@@ -77,6 +77,14 @@ export interface AuthOptions {
    * outside the list. Default: the server's own issuer URL.
    */
   audience?: string | string[];
+  /**
+   * Authorization server(s) you already run (Entra, Okta, Keycloak, ...).
+   * Advertised in /.well-known/oauth-protected-resource (RFC 9728) so agent
+   * clients discover them; tokens from them are accepted through
+   * `authenticators` (JWT via JWKS, introspection, ...). The built-in OAuth
+   * server is a demo convenience - production deployments point here.
+   */
+  authorizationServer?: string | string[];
 }
 
 /**
@@ -176,6 +184,11 @@ export interface ToolContext {
 
 export interface GatewayOptions {
   site: SiteInfo;
+  /**
+   * Validate plain JSON Schema tool arguments. Default: the built-in subset in
+   * validate.ts. A Standard Schema on a tool always validates itself.
+   */
+  validator?: (schema: JsonSchema, value: unknown) => string | null;
   /** API keys and whether protocol endpoints require one. */
   auth?: AuthOptions;
   /** Per-client request limit. Off unless set. */
@@ -235,6 +248,7 @@ export interface GatewayOptions {
 
 export interface ResolvedOptions {
   site: SiteInfo;
+  validator?: GatewayOptions['validator'];
   basePath: string;
   surfaces: { llmsTxt: boolean; aiCatalog: boolean; a2a: boolean; mcp: boolean };
   a2a?: GatewayOptions['a2a'];
@@ -296,6 +310,7 @@ export function defineConfig(options: GatewayOptions): GatewayOptions {
 export function resolveOptions(options: GatewayOptions): ResolvedOptions {
   return {
     site: options.site,
+    validator: options.validator,
     basePath: (options.basePath ?? '').replace(/\/+$/, ''),
     a2a: options.a2a,
     mcp: options.mcp,

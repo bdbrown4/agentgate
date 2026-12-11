@@ -39,8 +39,13 @@ export interface OpenApiDocument {
 }
 
 export interface OpenApiImportOptions {
-  /** The parsed OpenAPI document. */
-  document: OpenApiDocument;
+  /**
+   * The OpenAPI document: parsed, or raw text when `parseDocument` is given
+   * (agentgate is zero-dependency, so YAML parsing is the host's choice).
+   */
+  document: OpenApiDocument | string;
+  /** Parse a raw document (e.g. with a YAML parser). Required for string documents. */
+  parseDocument?: (raw: string) => OpenApiDocument;
   /** Override the document's server URL (e.g. an internal address). */
   baseUrl?: string;
   /** Only import operations this returns true for. */
@@ -91,7 +96,12 @@ function inlineRefs(value: unknown, root: unknown, stack: string[] = []): unknow
 }
 
 export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
-  const { document } = options;
+  const { document: source } = options;
+  const document = typeof source === 'string'
+    ? options.parseDocument
+      ? options.parseDocument(source)
+      : (() => { throw new Error('document is a raw string: pass parseDocument (e.g. a YAML parser) or hand in the parsed object'); })()
+    : source;
   const doFetch = options.fetch ?? globalThis.fetch;
   const base = (options.baseUrl ?? document.servers?.[0]?.url ?? '').replace(/\/+$/, '');
   const tools: McpTool[] = [];

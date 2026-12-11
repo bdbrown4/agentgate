@@ -7,7 +7,7 @@ import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
 import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
 import { mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
-import { OAuthServer, mountOAuth } from './oauth.ts';
+import { OAuthServer, mountOAuth, mountResourceMetadata } from './oauth.ts';
 import { ApprovalGate, mountApprovals } from './approval.ts';
 
 interface Route {
@@ -106,18 +106,19 @@ export class AgentGateway {
    * request. A name clash throws RegistryConflictError unless the plugin
    * opted into a namespace.
    */
-  use(plugin: GatewayPlugin): this {
-    plugin.setup(this.pluginApi(plugin));
+  use(plugin: GatewayPlugin, options: { namespace?: string | false } = {}): this {
+    const namespace = options.namespace === undefined ? plugin.namespace : options.namespace === false ? undefined : options.namespace;
+    plugin.setup(this.pluginApi(plugin, namespace));
     return this;
   }
 
-  private pluginApi(plugin: GatewayPlugin): PluginApi {
-    const prefix = plugin.namespace ? `${plugin.namespace}__` : '';
+  private pluginApi(plugin: GatewayPlugin, namespace?: string): PluginApi {
+    const prefix = namespace ? `${namespace}__` : '';
     const prefixed = <T extends { name: string }>(item: T): T => (prefix ? { ...item, name: prefix + item.name } : item);
     return {
       gateway: this,
       name: plugin.name,
-      namespace: plugin.namespace,
+      namespace,
       tool: (tool) => {
         this.registry.tools.register(prefixed(tool), plugin.name);
       },
@@ -135,11 +136,12 @@ export class AgentGateway {
 
   /** Authenticate a protocol request. Surfaces call this before doing work. */
   async requireAuth(req: Request): Promise<{ principal: Principal } | { response: Response }> {
+    const hasMetadata = this.oauth || this.options.auth?.authorizationServer;
     return authenticate(
       req,
       this.options.auth,
       this.oauth ? (token) => this.oauth!.verify(token) : undefined,
-      this.oauth ? this.absolutePath('/.well-known/oauth-protected-resource') : undefined,
+      hasMetadata ? this.absolutePath('/.well-known/oauth-protected-resource') : undefined,
     );
   }
 
@@ -278,6 +280,7 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
   const gateway = new AgentGateway(options);
   gateway.route('GET', gateway.path('/health'), () => json({ ok: true, name: gateway.options.site.name }));
   if (gateway.oauth) mountOAuth(gateway, gateway.oauth);
+  else mountResourceMetadata(gateway);
   if (gateway.approvals) mountApprovals(gateway, gateway.approvals, gateway.options.approvals?.path ?? '/approvals');
   if (gateway.options.surfaces.llmsTxt) mountLlmsTxt(gateway);
   if (gateway.options.surfaces.aiCatalog) mountAiCatalog(gateway);
