@@ -105,6 +105,8 @@ export interface A2ARequestContext {
   requestId: string | number | null;
   gateway: AgentGateway;
   principal: import('../types.ts').Principal;
+  /** Aborted when the task is cancelled (tasks/cancel) or the stream disconnects. */
+  signal: AbortSignal;
 }
 
 const PROTOCOL_VERSION = '0.2.5';
@@ -163,9 +165,10 @@ export const RPC = {
   unsupportedOperation: -32004,
 } as const;
 
-export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skills: AgentSkill[] = []): void {
-  const card = buildAgentCard(gateway, skills);
+export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): void {
   const store = handlers.store ?? new MemoryTaskStore();
+  /** In-flight handlers a tasks/cancel can reach. Key: task id. */
+  const inflight = new Map<string, AbortController>();
 
   /** Keep the task store in step with what the handler returns or streams. */
   async function persist(event: unknown, owner: string): Promise<void> {
@@ -186,13 +189,19 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
     }
   }
 
-  function ownsTask(task: A2ATask, principal: string): boolean {
+  /**
+   * A task belongs to the principal whose id was stamped on it. Tasks written
+   * by v0.3 handlers or custom stores may still carry a display name as the
+   * owner, so that form keeps working - but a name can't tell two same-named
+   * keys apart, which is why the gateway itself now stamps ids.
+   */
+  function ownsTask(task: A2ATask, principal: { id: string; name: string }): boolean {
     const owner = handlers.taskOwner ? handlers.taskOwner(task) : (task.metadata as { owner?: string } | undefined)?.owner;
-    return owner === undefined || owner === principal;
+    return owner === undefined || owner === principal.id || owner === principal.name;
   }
 
   /** SSE response: one JSON-RPC event per handler yield, or a single event. */
-  function streamResult(id: string | number | null, result: unknown, owner: string): Response {
+  function streamResult(id: string | number | null, result: unknown, owner: string, controller?: AbortController, taskId?: string): Response {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -217,6 +226,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
         } catch (err) {
           write({ jsonrpc: '2.0', id, error: { code: RPC.internalError, message: err instanceof Error ? err.message : String(err) } });
         } finally {
+          if (taskId) inflight.delete(taskId);
           try {
             controller.close();
           } catch {
@@ -224,12 +234,17 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           }
         }
       },
+      cancel() {
+        controller?.abort('disconnect');
+      },
     });
     return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
   }
 
-  gateway.route('GET', gateway.path('/.well-known/agent-card.json'), () => json(card));
-  gateway.route('GET', gateway.path('/.well-known/agent.json'), () => json(card)); // legacy path
+  // Built per request: skills registered after startup appear immediately.
+  const card = () => buildAgentCard(gateway, gateway.registry.skills.list());
+  gateway.route('GET', gateway.path('/.well-known/agent-card.json'), () => json(card()));
+  gateway.route('GET', gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
 
   gateway.route('POST', gateway.path('/a2a'), async (req: Request) => {
     const auth = gateway.requireAuth(req);
@@ -244,7 +259,9 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return rpcError(id, RPC.invalidRequest, 'Invalid Request: expected a JSON-RPC 2.0 object with a method');
     }
-    const ctx: A2ARequestContext = { requestId: id, gateway, principal: auth.principal };
+    const controller = new AbortController();
+    req.signal?.addEventListener('abort', () => controller.abort('disconnect'), { once: true });
+    const ctx: A2ARequestContext = { requestId: id, gateway, principal: auth.principal, signal: controller.signal };
     const params = body.params ?? {};
     try {
       switch (body.method) {
@@ -257,12 +274,18 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           // Continuing a task by naming its taskId must not hand it over.
           if (typeof params.message.taskId === 'string') {
             const existing = await store.get(params.message.taskId);
-            if (existing && !ownsTask(existing, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
+            if (existing && !ownsTask(existing, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
           }
-          const result = await handlers.onMessage(params.message, ctx);
-          await persist(result, auth.principal.name);
-          gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-          return rpcResult(id, result);
+          const taskId = typeof params.message.taskId === 'string' ? params.message.taskId : undefined;
+          if (taskId) inflight.set(taskId, controller);
+          try {
+            const result = await handlers.onMessage(params.message, ctx);
+            await persist(result, auth.principal.id);
+            gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
+            return rpcResult(id, result);
+          } finally {
+            if (taskId) inflight.delete(taskId);
+          }
         }
         case A2A_METHODS.streamMessage: {
           if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
@@ -272,24 +295,26 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           }
           if (typeof params.message.taskId === 'string') {
             const existing = await store.get(params.message.taskId);
-            if (existing && !ownsTask(existing, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
+            if (existing && !ownsTask(existing, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
           }
+          const streamTaskId = typeof params.message.taskId === 'string' ? params.message.taskId : undefined;
+          if (streamTaskId) inflight.set(streamTaskId, controller);
           const result = await handlers.onMessage(params.message, ctx);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-          return streamResult(id, result, auth.principal.name);
+          return streamResult(id, result, auth.principal.id, controller, streamTaskId);
         }
         case A2A_METHODS.getTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
           if (handlers.onGetTask) {
             const found = await handlers.onGetTask(params.id, ctx);
             // Custom stores get the same ownership gate as the built-in one.
-            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal.name)) {
+            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
               return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
             }
             return rpcResult(id, found);
           }
           const task = await store.get(params.id);
-          if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           const historyLength = typeof params.historyLength === 'number' ? params.historyLength : undefined;
           if (historyLength !== undefined && Array.isArray(task.history)) {
             return rpcResult(id, { ...task, history: historyLength > 0 ? task.history.slice(-historyLength) : undefined });
@@ -300,16 +325,18 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}, skil
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
           if (handlers.onCancelTask) {
             const found = await handlers.onCancelTask(params.id, ctx);
-            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal.name)) {
+            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
               return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
             }
+            inflight.get(params.id)?.abort('cancelled');
             return rpcResult(id, found);
           }
           const task = await store.get(params.id);
-          if (!task || !ownsTask(task, auth.principal.name)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+          if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           if (TERMINAL_STATES.has(task.status.state)) {
             return rpcError(id, RPC.taskNotCancelable, `Task cannot be canceled (state: ${task.status.state})`);
           }
+          inflight.get(params.id)?.abort('cancelled');
           task.status = { ...task.status, state: 'canceled', timestamp: new Date().toISOString() };
           await store.set(task);
           return rpcResult(id, task);

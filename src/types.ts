@@ -78,8 +78,15 @@ export interface CorsOptions {
   origins?: string[];
 }
 
-/** Who is calling, resolved from the API key. */
+/** Who is calling, resolved from the API key or token. */
 export interface Principal {
+  /**
+   * Stable identity for ownership and quota checks: `key:<hash8>`,
+   * `oauth:<clientId>`, `jwt:<iss>#<sub>` or `anon`. Keys never collide the
+   * way display names can; never key a security check on `name`.
+   */
+  id: string;
+  /** Human display name for audit events. Not an identity. */
   name: string;
   scopes: string[];
   anonymous: boolean;
@@ -104,6 +111,12 @@ export type OnEvent = (event: AuditEvent) => void;
 export interface ToolContext {
   principal: Principal;
   request: Request;
+  /**
+   * Aborted when the caller cancels the request (MCP notifications/cancelled),
+   * the connection drops, or the tool exceeds its timeoutMs. Long-running
+   * handlers should pass it to fetch/db calls and stop on abort.
+   */
+  signal: AbortSignal;
   /**
    * Emit a progress notification while a tool runs. Only delivered when the
    * client sent _meta.progressToken and accepts an SSE response.

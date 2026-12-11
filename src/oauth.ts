@@ -82,7 +82,7 @@ export class OAuthServer {
       this.accessTokens.delete(accessToken);
       return undefined;
     }
-    return { name: `oauth:${record.clientId}`, scopes: record.scopes, anonymous: false };
+    return { id: `oauth:${record.clientId}`, name: `oauth:${record.clientId}`, scopes: record.scopes, anonymous: false };
   }
 
   authorizationServerMetadata(): Record<string, unknown> {

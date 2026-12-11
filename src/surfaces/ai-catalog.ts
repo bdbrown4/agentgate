@@ -29,6 +29,9 @@ export const DEFAULT_AI_CATALOG_SPEC_VERSION = '0.9';
 /** The MCP Server Card: our own card schema for the MCP endpoint at /mcp. */
 export function buildMcpServerCard(gateway: AgentGateway): Record<string, unknown> {
   const mcp = gateway.options.mcp ?? {};
+  const tools = gateway.registry.tools.list();
+  const resources = gateway.registry.resources.list();
+  const prompts = gateway.registry.prompts.list();
   return {
     name: mcp.serverInfo?.name ?? gateway.options.site.name,
     description: gateway.options.site.description ?? `MCP server for ${gateway.options.site.name}.`,
@@ -36,13 +39,13 @@ export function buildMcpServerCard(gateway: AgentGateway): Record<string, unknow
     protocolVersion: '2025-06-18',
     transport: { type: 'streamable-http', url: gateway.absolutePath('/mcp') },
     capabilities: {
-      ...(mcp.tools?.length ? { tools: { listChanged: false } } : {}),
-      ...(mcp.resources?.length ? { resources: { listChanged: false, subscribe: false } } : {}),
-      ...(mcp.prompts?.length ? { prompts: { listChanged: false } } : {}),
+      ...(tools.length ? { tools: { listChanged: false } } : {}),
+      ...(resources.length ? { resources: { listChanged: false, subscribe: false } } : {}),
+      ...(prompts.length ? { prompts: { listChanged: false } } : {}),
     },
-    tools: (mcp.tools ?? []).map(({ handler, ...tool }) => tool),
-    resources: (mcp.resources ?? []).map(({ read, ...resource }) => resource),
-    prompts: (mcp.prompts ?? []).map(({ get, ...prompt }) => prompt),
+    tools: tools.map(({ handler, ...tool }) => tool),
+    resources: resources.map(({ read, ...resource }) => resource),
+    prompts: prompts.map(({ get, ...prompt }) => prompt),
   };
 }
 

@@ -1,9 +1,10 @@
 import type { GatewayOptions } from './types.ts';
 import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions } from './types.ts';
 import { RateLimiter, rateLimitKey, authenticate, matchApiKey } from './middleware.ts';
+import { Registry } from './registry.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
-import { mountA2A } from './surfaces/a2a.ts';
-import { mountMcp, type McpRuntime } from './surfaces/mcp.ts';
+import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
+import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
 import { mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
 import { OAuthServer, mountOAuth } from './oauth.ts';
@@ -25,11 +26,32 @@ export class AgentGateway {
   readonly oauth?: OAuthServer;
   /** Control over live MCP sessions and SSE streams (broadcast notifications, close sessions). */
   mcpRuntime?: McpRuntime;
+  /**
+   * The live registry every surface reads from. The config fills it at
+   * startup; anything can add to it later (the public API for that lands in
+   * 0.5). Duplicate keys fail loudly.
+   */
+  readonly registry: {
+    tools: Registry<McpTool>;
+    resources: Registry<McpResource>;
+    prompts: Registry<McpPrompt>;
+    skills: Registry<AgentSkill>;
+  };
   private routes: Route[] = [];
   private limiter?: RateLimiter;
 
   constructor(options: GatewayOptions) {
     this.options = resolveOptions(options);
+    this.registry = {
+      tools: new Registry((tool) => tool.name),
+      resources: new Registry((resource) => resource.uri),
+      prompts: new Registry((prompt) => prompt.name),
+      skills: new Registry((skill) => skill.id),
+    };
+    for (const tool of this.options.mcp?.tools ?? []) this.registry.tools.register(tool, 'config');
+    for (const resource of this.options.mcp?.resources ?? []) this.registry.resources.register(resource, 'config');
+    for (const prompt of this.options.mcp?.prompts ?? []) this.registry.prompts.register(prompt, 'config');
+    for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
     if (this.options.rateLimit) this.limiter = new RateLimiter(this.options.rateLimit);
     if (this.options.auth?.oauth) this.oauth = new OAuthServer(this, this.options.auth.oauth);
   }
@@ -188,7 +210,7 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
       store: a2a.store,
       scopes: a2a.scopes,
       taskOwner: a2a.taskOwner,
-    }, a2a.skills ?? []);
+    });
   }
   return gateway;
 }

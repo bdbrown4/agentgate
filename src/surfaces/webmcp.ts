@@ -10,7 +10,7 @@ import { text } from '../types.ts';
  */
 export function webMcpScript(gateway: AgentGateway): string {
   const endpoint = gateway.path('/mcp');
-  const tools = (gateway.options.mcp?.tools ?? []).map((tool) => ({
+  const tools = gateway.registry.tools.list().map((tool) => ({
     name: tool.name,
     description: tool.description ?? '',
     inputSchema: tool.inputSchema,

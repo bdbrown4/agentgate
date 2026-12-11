@@ -13,6 +13,8 @@ export interface McpTool {
   inputSchema: JsonSchema & { type: 'object' };
   /** Scopes the caller's API key must carry, e.g. ['orders:read']. */
   scopes?: string[];
+  /** Abort the handler (via ctx.signal) after this many ms. Default 30000. */
+  timeoutMs?: number;
   handler: (args: any, ctx: ToolContext) => Promise<McpToolResult> | McpToolResult;
 }
 
@@ -64,6 +66,7 @@ interface Session {
 
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
+  /** Registered into the gateway registry at startup (see AgentGateway.registry). */
   tools?: McpTool[];
   resources?: McpResource[];
   prompts?: McpPrompt[];
@@ -104,11 +107,14 @@ function error(id: string | number | null, code: number, message: string, data?:
 
 export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
   const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: '0.1.0' };
-  const tools = handlers.tools ?? [];
-  const resources = handlers.resources ?? [];
-  const prompts = handlers.prompts ?? [];
-  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  // Tools, resources and prompts live in the gateway registry (the config is
+  // registered at startup) and every surface reads it per request, so
+  // registrations made after startup are served immediately.
   const sessions = new Map<string, Session>();
+  /** In-flight tool calls a notifications/cancelled can reach. Key: `${sessionId}|${requestId}`. */
+  const inflight = new Map<string, AbortController>();
+  const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+  const inflightKey = (sessionId: string | undefined, id: string | number | null) => `${sessionId ?? ''}|${String(id)}`;
 
   function ownsSession(sessionId: string, principal: string): boolean {
     const session = sessions.get(sessionId);
@@ -158,19 +164,34 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     },
   };
 
-  const capabilities = {
-    ...(tools.length ? { tools: { listChanged: false } } : {}),
-    ...(resources.length ? { resources: { listChanged: false, subscribe: false } } : {}),
-    ...(prompts.length ? { prompts: { listChanged: false } } : {}),
-  };
+  const capabilities = () => ({
+    ...(gateway.registry.tools.size ? { tools: { listChanged: false } } : {}),
+    ...(gateway.registry.resources.size ? { resources: { listChanged: false, subscribe: false } } : {}),
+    ...(gateway.registry.prompts.size ? { prompts: { listChanged: false } } : {}),
+  });
 
   async function dispatch(
     body: any,
     principal: import('../types.ts').Principal,
     request: Request,
     progress: (progress: number, total?: number, message?: string) => void = () => {},
+    sessionId?: string,
+    scope?: AbortSignal,
   ): Promise<Response> {
     const id = typeof body?.id === 'string' || typeof body?.id === 'number' ? body.id : null;
+
+    // Cancellation: abort the matching in-flight call; its own dispatch will
+    // then answer 202 (a cancelled request gets no response, per MCP).
+    if (body?.method === 'notifications/cancelled') {
+      const requestId = body.params?.requestId;
+      if (requestId !== undefined) {
+        const controller =
+          inflight.get(inflightKey(sessionId, requestId)) ??
+          (sessionId ? undefined : [...inflight].find(([key]) => key.endsWith(`|${String(requestId)}`))?.[1]);
+        if (controller && !controller.signal.aborted) controller.abort('cancelled');
+      }
+      return new Response(null, { status: 202 });
+    }
 
     // Notifications carry no id and expect no JSON-RPC response.
     if (typeof body?.method === 'string' && body.id === undefined) {
@@ -191,11 +212,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         // Always mint a new id: a client-supplied one could address (or probe)
         // another caller's session.
         const sessionId = crypto.randomUUID();
-        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.name });
+        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.id });
         pruneSessions();
         return result(id, {
           protocolVersion: negotiateVersion(body.params?.protocolVersion),
-          capabilities,
+          capabilities: capabilities(),
           serverInfo,
           instructions: `Agent endpoint for ${gateway.options.site.name}.`,
         }, { 'mcp-session-id': sessionId });
@@ -204,11 +225,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return result(id, {});
       case 'tools/list':
         return result(id, {
-          tools: tools.map(({ handler, ...tool }) => tool),
+          tools: gateway.registry.tools.list().map(({ handler, ...tool }) => tool),
         });
       case 'tools/call': {
         const name = body.params?.name;
-        const tool = typeof name === 'string' ? byName.get(name) : undefined;
+        const tool = typeof name === 'string' ? gateway.registry.tools.get(name) : undefined;
         if (!tool) return error(id, -32602, `Unknown tool: ${String(name)}`);
         const args = body.params?.arguments ?? {};
         const problem = validateJsonSchema(tool.inputSchema, args);
@@ -220,24 +241,52 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             isError: true,
           });
         }
+        const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+        const controller = new AbortController();
+        const abort = (reason: string) => {
+          if (!controller.signal.aborted) controller.abort(reason);
+        };
+        const timer = setTimeout(() => abort('timeout'), timeoutMs);
+        const onDisconnect = () => abort('disconnect');
+        request.signal?.addEventListener('abort', onDisconnect, { once: true });
+        scope?.addEventListener('abort', onDisconnect, { once: true });
+        inflight.set(inflightKey(sessionId, id), controller);
+        /** Set once the call was aborted: a timeout becomes an error result, a cancel gets no response. */
+        const afterAbort = (): Response | undefined => {
+          if (!controller.signal.aborted) return undefined;
+          if (controller.signal.reason === 'timeout') {
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            return result(id, { content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
+          }
+          return new Response(null, { status: 202 });
+        };
         try {
-          const out = await tool.handler(args, { principal, request, progress });
+          const out = await tool.handler(args, { principal, request, progress, signal: controller.signal });
+          const aborted = afterAbort();
+          if (aborted) return aborted;
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !out.isError });
           return result(id, out);
         } catch (err) {
+          const aborted = afterAbort();
+          if (aborted) return aborted;
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
           console.error(`[agentgate] tool ${tool.name} threw:`, err);
           const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool failed';
           return result(id, { content: [{ type: 'text', text }], isError: true });
+        } finally {
+          clearTimeout(timer);
+          request.signal?.removeEventListener('abort', onDisconnect);
+          scope?.removeEventListener('abort', onDisconnect);
+          inflight.delete(inflightKey(sessionId, id));
         }
       }
       case 'resources/list':
         return result(id, {
-          resources: resources.map(({ read, ...resource }) => resource),
+          resources: gateway.registry.resources.list().map(({ read, ...resource }) => resource),
         });
       case 'resources/read': {
         const uri = body.params?.uri;
-        const resource = resources.find((r) => r.uri === uri);
+        const resource = typeof uri === 'string' ? gateway.registry.resources.get(uri) : undefined;
         if (!resource) return error(id, -32602, `Unknown resource: ${String(uri)}`);
         try {
           return result(id, await resource.read());
@@ -248,11 +297,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       }
       case 'prompts/list':
         return result(id, {
-          prompts: prompts.map(({ get, ...prompt }) => prompt),
+          prompts: gateway.registry.prompts.list().map(({ get, ...prompt }) => prompt),
         });
       case 'prompts/get': {
         const name = body.params?.name;
-        const prompt = prompts.find((p) => p.name === name);
+        const prompt = typeof name === 'string' ? gateway.registry.prompts.get(name) : undefined;
         if (!prompt) return error(id, -32602, `Unknown prompt: ${String(name)}`);
         try {
           return result(id, await prompt.get(body.params?.arguments ?? {}));
@@ -272,7 +321,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const auth = gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionHeader = req.headers.get('mcp-session-id');
-    if (sessionHeader && !ownsSession(sessionHeader, auth.principal.name)) return sessionNotFound();
+    if (sessionHeader && !ownsSession(sessionHeader, auth.principal.id)) return sessionNotFound();
     const versionHeader = req.headers.get('mcp-protocol-version');
     if (versionHeader && !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(versionHeader)) {
       return badRequest(`Unsupported MCP-Protocol-Version: ${versionHeader}`);
@@ -289,6 +338,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     // something to stream (progress notifications for a long-running call).
     if (progressToken !== undefined && (req.headers.get('accept') ?? '').includes('text/event-stream')) {
       const encoder = new TextEncoder();
+      // One abort scope per POST: a cancelled stream aborts the calls it started.
+      const scope = new AbortController();
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const write = (payload: unknown) => {
@@ -307,7 +358,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             });
           };
           for (const item of Array.isArray(body) ? body : [body]) {
-            const response = await dispatch(item, auth.principal, req, progress);
+            const response = await dispatch(item, auth.principal, req, progress, sessionHeader ?? undefined, scope.signal);
             if (response.status !== 202) write(await response.json());
           }
           try {
@@ -315,6 +366,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           } catch {
             /* already closed */
           }
+        },
+        cancel() {
+          scope.abort('disconnect');
         },
       });
       return new Response(stream, {
@@ -329,7 +383,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return error(null, -32600, `JSON-RPC batches are not supported in MCP ${versionHeader}`);
       }
       if (!body.length) return error(null, -32600, 'Invalid Request');
-      const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req)));
+      const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req, undefined, sessionHeader ?? undefined)));
       const payloads = [];
       for (const res of responses) {
         if (res.status !== 202) payloads.push(await res.json());
@@ -338,7 +392,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       if (!payloads.length) return new Response(null, { status: 202 });
       return json(payloads);
     }
-    return dispatch(body, auth.principal, req);
+    return dispatch(body, auth.principal, req, undefined, sessionHeader ?? undefined);
   });
 
   // Server-initiated messages: one long-lived SSE stream per session.
@@ -350,7 +404,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     if (!(req.headers.get('accept') ?? '').includes('text/event-stream')) {
       return badRequest('Accept must include text/event-stream');
     }
-    if (!ownsSession(sessionId, auth.principal.name)) return sessionNotFound();
+    if (!ownsSession(sessionId, auth.principal.id)) return sessionNotFound();
     const session = sessions.get(sessionId)!;
     if (session.streams.size >= MAX_STREAMS_PER_SESSION) return badRequest('Too many open streams for this session');
 
@@ -395,7 +449,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const auth = gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
-    if (!sessionId || !ownsSession(sessionId, auth.principal.name)) return sessionNotFound();
+    if (!sessionId || !ownsSession(sessionId, auth.principal.id)) return sessionNotFound();
     runtime.close(sessionId);
     return new Response(null, { status: 204 });
   });
