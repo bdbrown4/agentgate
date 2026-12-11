@@ -8,10 +8,10 @@ const env = (over: Env = {}): Env => ({ SUBQ_API_KEY: 'test-subq-key', ALLOWED_O
 
 const call = (body: unknown, init: RequestInit = {}, e: Env = env()): Promise<Response> =>
   worker.fetch(new Request('https://sidecar.example/v1/chat/completions', {
+    ...init,
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: ORIGIN, ...(init.headers as Record<string, string> ?? {}) },
     body: typeof body === 'string' ? body : JSON.stringify(body),
-    ...init,
   }), e);
 
 const goodBody = { messages: [{ role: 'user', content: 'Do you have salt?' }] };
@@ -159,7 +159,7 @@ test('the per-client budget answers 429 with retry-after, and the day cap is the
   try {
     const tight = env({ PER_MINUTE: '2' });
     // own client id: other tests share the 'local' bucket
-    const me = { headers: { 'x-forwarded-for': '198.51.100.7' } };
+    const me = { headers: { 'cf-connecting-ip': '198.51.100.7' } };
     assert.equal((await call(goodBody, me, tight)).status, 200);
     assert.equal((await call(goodBody, me, tight)).status, 200);
     const third = await call(goodBody, me, tight);
@@ -167,9 +167,9 @@ test('the per-client budget answers 429 with retry-after, and the day cap is the
     assert.ok(Number(third.headers.get('retry-after')) >= 1);
     assert.equal(third.headers.get('access-control-allow-origin'), ORIGIN);
     // A different client has its own bucket.
-    assert.equal((await call(goodBody, { headers: { 'x-forwarded-for': '203.0.113.9' } }, tight)).status, 200);
+    assert.equal((await call(goodBody, { headers: { 'cf-connecting-ip': '203.0.113.9' } }, tight)).status, 200);
     // Daily cap: the shared day counter already exceeds 1.
-    const dayLimited = await call(goodBody, { headers: { 'x-forwarded-for': '198.51.100.8' } }, env({ PER_MINUTE: '100', DAILY_BUDGET: '1' }));
+    const dayLimited = await call(goodBody, { headers: { 'cf-connecting-ip': '198.51.100.8' } }, env({ PER_MINUTE: '100', DAILY_BUDGET: '1' }));
     assert.equal(dayLimited.status, 429);
     assert.equal((await dayLimited.json()).scope, 'day');
   } finally {

@@ -9,6 +9,8 @@
 // canonical schemas, the token cap is enforced, and the caller's budget
 // is metered per client. The key lives only in the environment.
 
+import { chatSystem } from '../prompt.ts';
+
 export interface Env {
   SUBQ_API_KEY?: string;
   SUBQ_BASE_URL?: string;
@@ -21,6 +23,8 @@ export interface Env {
   DAILY_BUDGET?: string;
   /** Cap on max_tokens for any single reply. */
   MAX_TOKENS?: string;
+  /** Optional KV namespace: makes the daily budget shared across isolates. */
+  CHAT_KV?: { get(key: string): Promise<string | null>; put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> };
 }
 
 const DEFAULT_ORIGIN = 'https://bdbrown4.github.io';
@@ -80,14 +84,27 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
 
 function clientId(request: Request): string {
-  return request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local';
+  // Only Cloudflare's own header is trustworthy; X-Forwarded-For is
+  // client-writable and would give every request a fresh bucket.
+  return request.headers.get('cf-connecting-ip') ?? 'local';
 }
 
-/** Fixed-window meter. Per isolate, so treat it as a speed bump, not a wall. */
-function meter(id: string, perMinute: number, dailyBudget: number): { ok: true; remaining: number; resetAt: number } | { ok: false; retryAfterMs: number; scope: 'minute' | 'day' } {
+/**
+ * Fixed-window meter. The per-minute bucket is per isolate (a speed bump);
+ * the daily budget is shared through KV when the binding exists, so it is a
+ * real cap across isolates.
+ */
+async function meter(id: string, perMinute: number, dailyBudget: number, env: Env): Promise<{ ok: true; remaining: number; resetAt: number } | { ok: false; retryAfterMs: number; scope: 'minute' | 'day' }> {
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
-  if (daily.day !== day) daily = { day, count: 0 };
+  const kv = env.CHAT_KV;
+  let dailyCount = daily.count;
+  if (kv) {
+    const stored = await kv.get(`daily:${day}`);
+    dailyCount = stored ? Number(stored) : 0;
+  } else if (daily.day !== day) {
+    daily = { day, count: 0 };
+  }
 
   let bucket = perClient.get(id);
   if (!bucket || bucket.resetAt <= now) {
@@ -95,10 +112,14 @@ function meter(id: string, perMinute: number, dailyBudget: number): { ok: true; 
     perClient.set(id, bucket);
   }
   if (bucket.count >= perMinute) return { ok: false, retryAfterMs: bucket.resetAt - now, scope: 'minute' };
-  if (daily.count >= dailyBudget) return { ok: false, retryAfterMs: 60_000, scope: 'day' };
+  if (dailyCount >= dailyBudget) return { ok: false, retryAfterMs: 60_000, scope: 'day' };
 
   bucket.count += 1;
-  daily.count += 1;
+  if (kv) {
+    await kv.put(`daily:${day}`, String(dailyCount + 1), { expirationTtl: 2 * 86_400 });
+  } else {
+    daily = { day, count: dailyCount + 1 };
+  }
   if (perClient.size > 2000) {
     for (const [key, value] of perClient) if (value.resetAt <= now) perClient.delete(key);
   }
@@ -113,10 +134,13 @@ function buildUpstream(body: ChatBody, model: string, maxTokens: number): { ok: 
   if (body.messages.length > LIMITS.maxMessages) return { ok: false, error: `at most ${LIMITS.maxMessages} messages` };
 
   let total = 0;
-  const messages: Record<string, unknown>[] = [];
+  // The system prompt is ours. A caller-supplied one is dropped, otherwise
+  // anyone could turn the shop agent into a general-purpose relay.
+  const messages: Record<string, unknown>[] = [{ role: 'system', content: chatSystem }];
   for (const raw of body.messages as Record<string, unknown>[]) {
     const role = String(raw?.role ?? '');
     if (!ROLES.has(role)) return { ok: false, error: `bad role ${role}` };
+    if (role === 'system') continue;
     const content = raw?.content;
     if (content !== null && typeof content !== 'string') return { ok: false, error: 'content must be text' };
     if (typeof content === 'string') {
@@ -186,12 +210,14 @@ export default {
     }
     if (request.method !== 'POST') return json(405, { error: 'method_not_allowed' }, headers);
 
-    // Browsers send Origin; require an allowed one when present.
-    if (origin && !allowed.includes(origin)) return json(403, { error: 'origin_not_allowed' }, headers);
+    // Every caller must come from an allowed origin (browsers always send
+    // one). This is a speed bump, not authentication - the real limits are
+    // the pinned model, the tool allowlist and the meter.
+    if (!origin || !allowed.includes(origin)) return json(403, { error: 'origin_not_allowed' }, headers);
 
     if (!env.SUBQ_API_KEY) return json(503, { error: 'not_configured' }, headers);
 
-    const limited = meter(clientId(request), num(env.PER_MINUTE, 6), num(env.DAILY_BUDGET, 300));
+    const limited = await meter(clientId(request), num(env.PER_MINUTE, 6), num(env.DAILY_BUDGET, 300), env);
     const limitHeaders = {
       ...headers,
       'x-ratelimit-limit': String(num(env.PER_MINUTE, 6)),
