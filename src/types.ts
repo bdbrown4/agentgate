@@ -39,6 +39,15 @@ export interface OAuthOptions {
   /** Authorization code lifetime in ms. Default 5 minutes. */
   codeTtlMs?: number;
   /**
+   * Accept client metadata documents (CIMD): a client_id that is an https URL
+   * is fetched, and the JSON document it serves (whose client_id must equal
+   * the URL) supplies redirect_uris and client_name. Public clients only -
+   * PKCE is still required. Default true.
+   */
+  allowClientMetadataDocuments?: boolean;
+  /** Fetch used to retrieve metadata documents (tests, proxies). Default globalThis.fetch. */
+  fetch?: typeof fetch;
+  /**
    * Consent decision at /oauth/authorize: true grants the requested scopes
    * (already intersected with the server's supported scopes), a string[]
    * grants exactly those scopes (each must be supported), false denies

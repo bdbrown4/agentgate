@@ -141,6 +141,77 @@ export class OAuthServer {
     };
   }
 
+  /** A client_id that could name a metadata document: https, no fragment, no credentials. */
+  private looksLikeMetadataUrl(clientId: string): boolean {
+    if (this.options.allowClientMetadataDocuments === false) return false;
+    try {
+      const url = new URL(clientId);
+      return url.protocol === 'https:' && !url.hash && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Resolve a CIMD client_id: fetch the https URL and accept it only when the
+   * document names itself as the client. Cached like a registered client.
+   */
+  private async resolveClientMetadata(clientId: string): Promise<(RegisteredClient & { registeredAt: number }) | Response> {
+    const url = new URL(clientId);
+    const host = url.hostname.toLowerCase();
+    const privateHost =
+      host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+      host === '[::1]' || host === '::1' || /^127\./.test(host) || /^10\./.test(host) ||
+      /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    if (privateHost) {
+      return oauthError('invalid_client', 'client metadata must be served from a public https host');
+    }
+    const doFetch = this.options.fetch ?? globalThis.fetch;
+    let doc: any;
+    try {
+      const res = await doFetch(clientId, { headers: { accept: 'application/json' }, redirect: 'error' });
+      if (!res.ok) return oauthError('invalid_client', `Could not fetch client metadata (${res.status})`);
+      doc = await res.json();
+    } catch {
+      return oauthError('invalid_client', 'Could not fetch client metadata');
+    }
+    if (doc?.client_id !== clientId) {
+      return oauthError('invalid_client', 'The metadata document must name itself as client_id');
+    }
+    const redirectUris = Array.isArray(doc.redirect_uris)
+      ? doc.redirect_uris.filter((uri: unknown): uri is string => typeof uri === 'string')
+      : [];
+    if (!redirectUris.length) return oauthError('invalid_redirect_uri', 'redirect_uris is required');
+    if (redirectUris.length > OAuthServer.MAX_REDIRECT_URIS || redirectUris.some((uri: string) => uri.length > 2048)) {
+      return oauthError('invalid_redirect_uri', `At most ${OAuthServer.MAX_REDIRECT_URIS} redirect_uris of 2048 chars each`);
+    }
+    for (const uri of redirectUris) {
+      let parsed: URL;
+      try {
+        parsed = new URL(uri);
+      } catch {
+        return oauthError('invalid_redirect_uri', `Not an absolute URL: ${uri}`);
+      }
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+      if (parsed.hash) return oauthError('invalid_redirect_uri', `redirect_uri must not have a fragment: ${uri}`);
+      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+        return oauthError('invalid_redirect_uri', `redirect_uri must be https (or http on loopback): ${uri}`);
+      }
+    }
+    const client: RegisteredClient & { registeredAt: number } = {
+      client_id: clientId,
+      client_name: typeof doc.client_name === 'string' ? doc.client_name : undefined,
+      redirect_uris: redirectUris,
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      registeredAt: Date.now(),
+    };
+    this.clients.set(clientId, client);
+    this.pruneClients();
+    return client;
+  }
+
   async register(req: Request): Promise<Response> {
     let body: any;
     try {
@@ -187,7 +258,12 @@ export class OAuthServer {
     const params = new URL(req.url).searchParams;
     const clientId = params.get('client_id') ?? '';
     this.sweep();
-    const client = this.clients.get(clientId);
+    let client = this.clients.get(clientId);
+    if (!client && this.looksLikeMetadataUrl(clientId)) {
+      const resolved = await this.resolveClientMetadata(clientId);
+      if (resolved instanceof Response) return resolved;
+      client = resolved;
+    }
     if (!client) {
       return oauthError('invalid_client', `Unknown client_id. Register at ${this.gateway.absolutePath('/oauth/register')}`);
     }
