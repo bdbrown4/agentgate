@@ -20,12 +20,16 @@ interface AuthorizationCode {
   redirectUri: string;
   codeChallenge: string;
   scopes: string[];
+  /** Resource identifiers this code was issued for (RFC 8707). */
+  audience: string[];
   expiresAt: number;
 }
 
 interface TokenRecord {
   clientId: string;
   scopes: string[];
+  /** Resource identifiers the token is valid for (RFC 8707). */
+  audience: string[];
   expiresAt: number;
 }
 
@@ -64,14 +68,28 @@ export class OAuthServer {
     return (this.options.issuer ?? root).replace(/\/+$/, '');
   }
 
-  /** Scopes the server knows about: everything any API key can do. */
-  supportedScopes(): string[] {
-    const scopes = new Set<string>();
-    for (const key of this.gateway.options.auth?.keys ?? []) {
-      for (const scope of key.scopes ?? ['*']) scopes.add(scope);
-    }
-    if (!scopes.size) scopes.add('*');
-    return [...scopes];
+  /**
+   * Resource identifiers this server answers for (RFC 8707). Tokens are bound
+   * to them, and a `resource` parameter outside the list is invalid_target.
+   * Default: the issuer URL.
+   */
+  get audience(): string[] {
+    const configured = this.gateway.options.auth?.audience;
+    const list = configured === undefined ? [this.issuer] : Array.isArray(configured) ? configured : [configured];
+    return list.map((value) => value.replace(/\/+$/, ''));
+  }
+
+  /**
+   * Resolve the `resource` parameters on a request against what this server
+   * serves (and, at the token endpoint, what the code was already bound to).
+   */
+  private bindAudience(params: URLSearchParams, base?: string[]): { audience: string[] } | { error: string } {
+    const allowed = this.audience;
+    const requested = params.getAll('resource').map((value) => value.replace(/\/+$/, ''));
+    const outside = requested.filter((value) => !allowed.includes(value) || (base && !base.includes(value)));
+    if (outside.length) return { error: outside.join(' ') };
+    if (requested.length) return { audience: requested };
+    return { audience: base ?? allowed };
   }
 
   /** Resolve an access token to a principal. Expired tokens are dropped. */
@@ -82,7 +100,22 @@ export class OAuthServer {
       this.accessTokens.delete(accessToken);
       return undefined;
     }
+    // A token is only good at the resource(s) it was minted for. Within one
+    // process this always holds; the check is what keeps it true if token
+    // records ever live in a shared store.
+    const allowed = this.audience;
+    if (!record.audience.some((value) => allowed.includes(value))) return undefined;
     return { id: `oauth:${record.clientId}`, name: `oauth:${record.clientId}`, scopes: record.scopes, anonymous: false };
+  }
+
+  /** Scopes the server knows about: everything any API key can do. */
+  supportedScopes(): string[] {
+    const scopes = new Set<string>();
+    for (const key of this.gateway.options.auth?.keys ?? []) {
+      for (const scope of key.scopes ?? ['*']) scopes.add(scope);
+    }
+    if (!scopes.size) scopes.add('*');
+    return [...scopes];
   }
 
   authorizationServerMetadata(): Record<string, unknown> {
@@ -101,7 +134,7 @@ export class OAuthServer {
 
   protectedResourceMetadata(): Record<string, unknown> {
     return {
-      resource: this.issuer,
+      resource: this.audience[0],
       authorization_servers: [this.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: this.supportedScopes(),
@@ -191,6 +224,11 @@ export class OAuthServer {
     if (params.get('code_challenge_method') !== 'S256') {
       return errorRedirect({ error: 'invalid_request', error_description: 'Only code_challenge_method=S256 is supported' });
     }
+    // RFC 8707: a client must not obtain a code for a resource we don't serve.
+    const binding = this.bindAudience(params);
+    if ('error' in binding) {
+      return errorRedirect({ error: 'invalid_target', error_description: `Unknown resource: ${binding.error}` });
+    }
 
     // Never grant more than the server supports, and never '*' unless the
     // host opted in - a client asking for '*' must not widen every scope check.
@@ -235,6 +273,7 @@ export class OAuthServer {
       redirectUri,
       codeChallenge,
       scopes: granted,
+      audience: binding.audience,
       expiresAt: Date.now() + (this.options.codeTtlMs ?? 300_000),
     });
     client.usedAt = Date.now();
@@ -261,7 +300,10 @@ export class OAuthServer {
       if (sha256(verifier) !== record.codeChallenge) {
         return oauthError('invalid_grant', 'PKCE verification failed');
       }
-      return json(this.issue(record.clientId, record.scopes), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
+      // A resource named here must match the one the code was bound to.
+      const binding = this.bindAudience(params, record.audience);
+      if ('error' in binding) return oauthError('invalid_target', `Unknown resource: ${binding.error}`);
+      return json(this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
     }
 
     if (grant === 'refresh_token') {
@@ -270,19 +312,21 @@ export class OAuthServer {
       if (!record || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired refresh token');
       this.refreshTokens.delete(value); // rotation
       if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
-      return json(this.issue(record.clientId, record.scopes), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
+      const binding = this.bindAudience(params, record.audience);
+      if ('error' in binding) return oauthError('invalid_target', `Unknown resource: ${binding.error}`);
+      return json(this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
     }
 
     return oauthError('unsupported_grant_type', `Unsupported grant_type: ${String(grant)}`);
   }
 
-  private issue(clientId: string, scopes: string[]) {
+  private issue(clientId: string, scopes: string[], audience: string[]) {
     const accessTtl = this.options.accessTokenTtlMs ?? 3_600_000;
     const refreshTtl = this.options.refreshTokenTtlMs ?? 30 * 86_400_000;
     const access = random('agt_');
     const refresh = random('agr_');
-    this.accessTokens.set(access, { clientId, scopes, expiresAt: Date.now() + accessTtl });
-    this.refreshTokens.set(refresh, { clientId, scopes, expiresAt: Date.now() + refreshTtl });
+    this.accessTokens.set(access, { clientId, scopes, audience, expiresAt: Date.now() + accessTtl });
+    this.refreshTokens.set(refresh, { clientId, scopes, audience, expiresAt: Date.now() + refreshTtl });
     this.sweep();
     return {
       access_token: access,

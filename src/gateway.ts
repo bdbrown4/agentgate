@@ -57,7 +57,7 @@ export class AgentGateway {
   }
 
   /** Authenticate a protocol request. Surfaces call this before doing work. */
-  requireAuth(req: Request): { principal: Principal } | { response: Response } {
+  async requireAuth(req: Request): Promise<{ principal: Principal } | { response: Response }> {
     return authenticate(
       req,
       this.options.auth,

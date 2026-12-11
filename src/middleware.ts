@@ -35,17 +35,20 @@ export function matchApiKey(provided: string, keys: AuthOptions['keys'] = []): i
  * - no keys configured → anonymous with full access (open gateway)
  * - keys configured, nothing presented → anonymous with no scopes (or 401 if required)
  * - a key presented → must be valid; scopes come from that key
+ * - a bearer token → the built-in OAuth server first, then `verify`, then
+ *   each configured authenticator in order
  */
-export function authenticate(
+export async function authenticate(
   req: Request,
   options: AuthOptions | undefined,
   verifyToken?: (token: string) => Principal | undefined,
   resourceMetadata?: string,
-): { principal: Principal } | { response: Response } {
+): Promise<{ principal: Principal } | { response: Response }> {
   const keys = options?.keys ?? [];
   const provided = extractApiKey(req);
   if (!provided) {
-    if (options?.required && (keys.length || verifyToken)) return { response: unauthorized(resourceMetadata) };
+    if (options?.required && (keys.length || verifyToken || options.authenticators?.length))
+      return { response: unauthorized(resourceMetadata) };
     // Open gateways get no scopes: tools that declare scopes stay closed to
     // anonymous callers. Unscoped tools remain callable.
     return { principal: { id: 'anon', name: 'anonymous', scopes: [], anonymous: true } };
@@ -60,6 +63,12 @@ export function authenticate(
   }
   const viaOauth = verifyToken?.(provided);
   if (viaOauth) return { principal: viaOauth };
+  const viaHook = await options?.verify?.(provided, req);
+  if (viaHook) return { principal: viaHook };
+  for (const authenticator of options?.authenticators ?? []) {
+    const principal = await authenticator.authenticate(req);
+    if (principal) return { principal };
+  }
   return { response: unauthorized(resourceMetadata) };
 }
 

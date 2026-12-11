@@ -318,7 +318,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   // Streamable HTTP transport: POST carries every client message. The
   // response is JSON, or an SSE stream when the client accepts one.
   gateway.route('POST', gateway.path('/mcp'), async (req: Request) => {
-    const auth = gateway.requireAuth(req);
+    const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionHeader = req.headers.get('mcp-session-id');
     if (sessionHeader && !ownsSession(sessionHeader, auth.principal.id)) return sessionNotFound();
@@ -396,8 +396,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   });
 
   // Server-initiated messages: one long-lived SSE stream per session.
-  gateway.route('GET', gateway.path('/mcp'), (req: Request) => {
-    const auth = gateway.requireAuth(req);
+  gateway.route('GET', gateway.path('/mcp'), async (req: Request) => {
+    const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
     if (!sessionId) return badRequest('Mcp-Session-Id header is required for the SSE stream');
@@ -445,8 +445,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   });
 
   // Clients may end their session explicitly.
-  gateway.route('DELETE', gateway.path('/mcp'), (req: Request) => {
-    const auth = gateway.requireAuth(req);
+  gateway.route('DELETE', gateway.path('/mcp'), async (req: Request) => {
+    const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
     if (!sessionId || !ownsSession(sessionId, auth.principal.id)) return sessionNotFound();

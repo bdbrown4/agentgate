@@ -58,6 +58,32 @@ export interface AuthOptions {
   keys?: ApiKey[];
   /** OAuth 2.1 authorization server: PKCE code flow + dynamic client registration. */
   oauth?: OAuthOptions;
+  /**
+   * Your own bearer-token check, tried after API keys and the built-in OAuth
+   * server. Return a Principal to accept, undefined to pass to the next step.
+   */
+  verify?: (token: string, req: Request) => Principal | undefined | Promise<Principal | undefined>;
+  /**
+   * Additional authenticators (JWT via JWKS, RFC 7662 introspection, anything
+   * else) tried after `verify`, in order. The first principal wins.
+   */
+  authenticators?: Authenticator[];
+  /**
+   * This server's canonical resource URL(s) (RFC 8707 / RFC 9728). The built-in
+   * OAuth server binds issued tokens to it and rejects `resource` parameters
+   * outside the list. Default: the server's own issuer URL.
+   */
+  audience?: string | string[];
+}
+
+/**
+ * One way to resolve a caller from a request. Return a Principal to accept the
+ * request, or undefined to let the next authenticator try.
+ */
+export interface Authenticator {
+  /** Short name for logs and audit events. */
+  name?: string;
+  authenticate(req: Request): Principal | undefined | Promise<Principal | undefined>;
 }
 
 export interface RateLimitOptions {

@@ -33,32 +33,32 @@ const initialize = async (gateway: ReturnType<typeof createAgentGateway>, key?: 
 
 // ── slice 1: Principal.id ────────────────────────────────────────────
 
-test('API key principals get an id derived from the key, never the display name', () => {
+test('API key principals get an id derived from the key, never the display name', async () => {
   const keys = [
     { key: 'alpha', name: 'acme' },
     { key: 'beta', name: 'acme' },
   ];
-  const resolve = (key: string) => {
-    const out = authenticate(new Request('http://localhost/', { headers: { authorization: `Bearer ${key}` } }), { keys });
+  const resolve = async (key: string) => {
+    const out = await authenticate(new Request('http://localhost/', { headers: { authorization: `Bearer ${key}` } }), { keys });
     assert.ok('principal' in out);
     return out.principal;
   };
-  const a = resolve('alpha');
-  const b = resolve('beta');
+  const a = await resolve('alpha');
+  const b = await resolve('beta');
   assert.equal(a.name, 'acme');
   assert.equal(a.id, `key:${createHash('sha256').update('alpha').digest('hex').slice(0, 8)}`);
   assert.notEqual(a.id, b.id);
 });
 
-test('anonymous principals get a fixed id', () => {
-  const out = authenticate(new Request('http://localhost/'), undefined);
+test('anonymous principals get a fixed id', async () => {
+  const out = await authenticate(new Request('http://localhost/'), undefined);
   assert.ok('principal' in out);
   assert.equal(out.principal.id, 'anon');
   assert.equal(out.principal.anonymous, true);
 });
 
-test('an authenticator-provided id passes through the chain', () => {
-  const out = authenticate(
+test('an authenticator-provided id passes through the chain', async () => {
+  const out = await authenticate(
     new Request('http://localhost/', { headers: { authorization: 'Bearer tok' } }),
     {},
     () => ({ id: 'oauth:client-1', name: 'oauth:client-1', scopes: ['*'], anonymous: false }),

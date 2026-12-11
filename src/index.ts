@@ -25,6 +25,7 @@ export type {
 export { OAuthServer } from './oauth.ts';
 export type { RegisteredClient } from './oauth.ts';
 
+export type { Authenticator } from './types.ts';
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';
 export { MemoryStore } from './state.ts';
 export type { StateStore } from './state.ts';
