@@ -76,11 +76,14 @@ Then set `SIDECAR_URL` in `browser/main.ts` (or `SUBQ_SIDECAR_URL` for the Node
 server) to its URL and rebuild the pages artifact.
 
 The live demo's sidecar runs on Ben's PC (`dev-server.ts` with the key from the
-environment) and is published over Tailscale Funnel at
-`https://desktop-47ngaff-1.tailf6d0bf.ts.net` (`tailscale funnel --bg 8791`);
-`SIDECAR_URL` points at it. The page probes `/health` and falls back to keyword
-replies plus the paste-a-key flow whenever the sidecar is unreachable, so an
-outage degrades the demo instead of breaking it.
+environment), published over Tailscale Funnel at
+`https://desktop-47ngaff-1.tailf6d0bf.ts.net` (`tailscale funnel --bg 8791`), with
+a cloudflared quick tunnel as the second endpoint - `SIDECAR_URLS` in
+`browser/main.ts` lists both and the page probes `/health` in order. Browsers on
+the tailnet cannot use the funnel URL (the name resolves to the private tailnet
+IP, and Chrome blocks public pages reaching private addresses), so they use the
+tunnel. When nothing answers, the page falls back to keyword replies plus the
+paste-a-key flow, so an outage degrades the demo instead of breaking it.
 
 ## On GitHub Pages
 

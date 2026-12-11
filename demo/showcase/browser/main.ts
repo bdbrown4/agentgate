@@ -19,35 +19,55 @@ const MODEL = 'subq-savant-1.4';
 // When the chat is proxied through the sidecar (sidecar/worker.ts), that
 // proxy holds the key and the browser needs none. If it is unreachable the
 // page falls back to keyword replies and the paste-a-key flow.
-const SIDECAR_URL: string = 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
+//
+// Two endpoints, probed in order: the stable Tailscale Funnel URL, then the
+// cloudflared tunnel. Browsers on the tailnet itself cannot use the funnel -
+// the name resolves to the tailnet's private IP and Chrome blocks public pages
+// reaching private addresses - so they fall through to the tunnel.
+const SIDECAR_URLS: string[] = [
+  'https://desktop-47ngaff-1.tailf6d0bf.ts.net',
+  'https://relevance-son-peripheral-satin.trycloudflare.com',
+];
 
-const sidecarBase = SIDECAR_URL.replace(/\/+$/, '');
-const sidecarInfer = (): ReturnType<typeof subqInfer> => subqInfer({ apiKey: 'sidecar', baseUrl: `${sidecarBase}/v1`, model: MODEL });
+const sidecarInfer = (base: string): ReturnType<typeof subqInfer> => subqInfer({ apiKey: 'sidecar', baseUrl: `${base}/v1`, model: MODEL });
 
-let sidecarReady: boolean | null = null;
+let sidecarBase = '';
+let configuredBase = '';
 let sidecarCheckedAt = 0;
 
-/** Is the sidecar answering? Cached for 30s so chat traffic does not re-probe. */
+/** Which sidecar endpoint answers? Cached for 30s so chat traffic does not re-probe. */
 async function sidecarUp(): Promise<boolean> {
-  if (!SIDECAR_URL) return false;
-  if (sidecarReady !== null && Date.now() - sidecarCheckedAt < 30_000) return sidecarReady;
-  try {
-    const res = await fetch(`${sidecarBase}/health`, { signal: AbortSignal.timeout(4000) });
-    const body = await res.json() as { ok?: boolean; configured?: boolean };
-    sidecarReady = Boolean(res.ok && body.ok && body.configured);
-  } catch {
-    sidecarReady = false;
-  }
+  if (!SIDECAR_URLS.length) return false;
+  if (sidecarBase && Date.now() - sidecarCheckedAt < 30_000) return true;
   sidecarCheckedAt = Date.now();
-  return sidecarReady;
+  for (const url of SIDECAR_URLS) {
+    const base = url.replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(4000) });
+      const body = await res.json() as { ok?: boolean; configured?: boolean };
+      if (res.ok && body.ok && body.configured) {
+        sidecarBase = base;
+        return true;
+      }
+    } catch {
+      // try the next endpoint
+    }
+  }
+  sidecarBase = '';
+  return false;
 }
 
 /** Match the brain to the sidecar's state: smart when it is up, keyword when not. */
 async function syncSidecar(): Promise<void> {
-  if (!SIDECAR_URL) return;
+  if (!SIDECAR_URLS.length) return;
   const up = await sidecarUp();
-  if (up && !chatEnabled()) configureChat(sidecarInfer());
-  else if (!up && chatEnabled()) configureChat(null);
+  if (up && configuredBase !== sidecarBase) {
+    configureChat(sidecarInfer(sidecarBase));
+    configuredBase = sidecarBase;
+  } else if (!up && chatEnabled()) {
+    configureChat(null);
+    configuredBase = '';
+  }
 }
 
 function currentKey(): string {
@@ -55,12 +75,9 @@ function currentKey(): string {
 }
 
 function useKey(key: string): void {
-  if (key.trim()) {
-    // A pasted key always wins - it works even when the sidecar is down.
-    configureChat(subqInfer({ apiKey: key.trim(), model: MODEL }));
-    return;
-  }
-  configureChat(SIDECAR_URL ? sidecarInfer() : null);
+  // A pasted key always wins - it works even when the sidecar is down.
+  // Without one, syncSidecar() turns the sidecar on once one answers.
+  if (key.trim()) configureChat(subqInfer({ apiKey: key.trim(), model: MODEL }));
 }
 
 useKey(currentKey());
@@ -103,7 +120,7 @@ async function shopApi(request: Request, url: URL): Promise<Response | null> {
 
   if (path === '/api/chat-status' && request.method === 'GET') {
     await syncSidecar();
-    return json(200, { smart: chatEnabled(), managed: Boolean(SIDECAR_URL) && !currentKey(), model: MODEL, limit: chatLimit() });
+    return json(200, { smart: chatEnabled(), managed: Boolean(sidecarBase) && !currentKey(), model: MODEL, limit: chatLimit() });
   }
 
   // Streaming chat: SSE frames of {"token"} while the agent thinks, then

@@ -39,6 +39,17 @@ test('preflight answers with CORS for the allowed origin', async () => {
   assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/);
 });
 
+test('a private-network preflight is acknowledged', async () => {
+  const res = await worker.fetch(new Request('https://sidecar.example/v1/chat/completions', {
+    method: 'OPTIONS',
+    headers: { origin: ORIGIN, 'access-control-request-private-network': 'true' },
+  }), env());
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-private-network'), 'true');
+  const plain = await worker.fetch(new Request('https://sidecar.example/v1/chat/completions', { method: 'OPTIONS', headers: { origin: ORIGIN } }), env());
+  assert.equal(plain.headers.get('access-control-allow-private-network'), null);
+});
+
 test('a foreign origin is refused', async () => {
   const res = await call(goodBody, { headers: { origin: 'https://evil.example' } });
   assert.equal(res.status, 403);

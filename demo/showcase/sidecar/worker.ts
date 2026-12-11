@@ -62,12 +62,15 @@ const num = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
 
-function cors(origin: string | null, allowed: string[]): Record<string, string> {
+function cors(origin: string | null, allowed: string[], pna = false): Record<string, string> {
   const ok = origin && allowed.includes(origin) ? origin : allowed[0] ?? DEFAULT_ORIGIN;
   return {
     'access-control-allow-origin': ok,
     'access-control-allow-methods': 'GET, POST, OPTIONS',
     'access-control-allow-headers': 'content-type, authorization',
+    // Chrome asks first when a public page calls a private-network address
+    // (e.g. the ts.net name resolving to the tailnet IP on a tailnet device).
+    ...(pna ? { 'access-control-allow-private-network': 'true' } : {}),
     'access-control-max-age': '86400',
     vary: 'origin',
   };
@@ -163,7 +166,10 @@ export default {
     const headers = cors(origin, allowed);
     const model = env.SUBQ_MODEL ?? 'subq-savant-1.4';
 
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+    if (request.method === 'OPTIONS') {
+      const pna = request.headers.get('access-control-request-private-network') === 'true';
+      return new Response(null, { status: 204, headers: cors(origin, allowed, pna) });
+    }
 
     if (url.pathname === '/health') {
       return json(200, {
