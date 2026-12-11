@@ -2,6 +2,7 @@
 export { AgentGateway, createAgentGateway } from './gateway.ts';
 export {
   defineConfig,
+  isStandardSchema,
   resolveOptions,
   json,
   text,
@@ -20,6 +21,12 @@ export type {
   AuditEvent,
   OnEvent,
   ToolContext,
+  StandardSchemaV1,
+  StandardSchemaProps,
+  StandardSchemaIssue,
+  StandardSchemaResult,
+  InputSchema,
+  InferToolArgs,
 } from './types.ts';
 
 export { OAuthServer } from './oauth.ts';

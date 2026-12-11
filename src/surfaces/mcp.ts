@@ -1,21 +1,22 @@
 import type { AgentGateway } from '../gateway.ts';
-import { json, type ToolContext } from '../types.ts';
+import { json, isStandardSchema, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { hasScopes } from '../middleware.ts';
 import { validateJsonSchema } from '../validate.ts';
 
 // ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
 
 import type { JsonSchema } from '../validate.ts';
+import type { StandardSchemaV1 } from '../types.ts';
 
-export interface McpTool {
+export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }> {
   name: string;
   description?: string;
-  inputSchema: JsonSchema & { type: 'object' };
+  inputSchema: S;
   /** Scopes the caller's API key must carry, e.g. ['orders:read']. */
   scopes?: string[];
   /** Abort the handler (via ctx.signal) after this many ms. Default 30000. */
   timeoutMs?: number;
-  handler: (args: any, ctx: ToolContext) => Promise<McpToolResult> | McpToolResult;
+  handler: (args: InferToolArgs<S>, ctx: ToolContext) => Promise<McpToolResult> | McpToolResult;
 }
 
 export interface McpToolResult {
@@ -67,9 +68,49 @@ interface Session {
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
   /** Registered into the gateway registry at startup (see AgentGateway.registry). */
-  tools?: McpTool[];
+  tools?: McpTool<any>[];
   resources?: McpResource[];
   prompts?: McpPrompt[];
+  /**
+   * Convert a Standard Schema to JSON Schema for tools/list advertisement.
+   * Optional: without it a Standard Schema is advertised as `{ type: 'object' }`
+   * and arguments are still validated against the original schema.
+   */
+  jsonSchema?: (schema: StandardSchemaV1) => JsonSchema;
+}
+
+function formatIssuePath(path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string {
+  return path
+    .map((segment) => String(typeof segment === 'object' && segment !== null && 'key' in segment ? segment.key : segment))
+    .join('.');
+}
+
+/** Validate tool arguments against either kind of schema; returns the parsed value on success. */
+async function validateToolArguments(
+  schema: InputSchema,
+  args: unknown,
+): Promise<{ ok: true; value: unknown } | { ok: false; message: string }> {
+  if (isStandardSchema(schema)) {
+    const outcome = await schema['~standard'].validate(args);
+    if (outcome.issues) {
+      const message = outcome.issues
+        .map((issue) => (issue.path?.length ? `${formatIssuePath(issue.path)}: ${issue.message}` : issue.message))
+        .join('; ');
+      return { ok: false, message };
+    }
+    return { ok: true, value: outcome.value };
+  }
+  const problem = validateJsonSchema(schema, args);
+  return problem ? { ok: false, message: problem } : { ok: true, value: args };
+}
+
+/**
+ * The JSON Schema to advertise in tools/list. A Standard Schema is converted
+ * with the mcp.jsonSchema option when provided, else advertised permissively.
+ */
+export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardSchemaV1) => JsonSchema): JsonSchema {
+  if (!isStandardSchema(schema)) return schema;
+  return convert?.(schema) ?? { type: 'object' };
 }
 
 // ── Version negotiation ──────────────────────────────────────────────
@@ -225,15 +266,18 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return result(id, {});
       case 'tools/list':
         return result(id, {
-          tools: gateway.registry.tools.list().map(({ handler, ...tool }) => tool),
+          tools: gateway.registry.tools.list().map(({ handler, ...tool }) => ({
+            ...tool,
+            inputSchema: toolJsonSchema(tool.inputSchema, handlers.jsonSchema),
+          })),
         });
       case 'tools/call': {
         const name = body.params?.name;
         const tool = typeof name === 'string' ? gateway.registry.tools.get(name) : undefined;
         if (!tool) return error(id, -32602, `Unknown tool: ${String(name)}`);
         const args = body.params?.arguments ?? {};
-        const problem = validateJsonSchema(tool.inputSchema, args);
-        if (problem) return error(id, -32602, `Invalid arguments for ${tool.name}: ${problem}`);
+        const checked = await validateToolArguments(tool.inputSchema, args);
+        if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
         if (!hasScopes(principal, tool.scopes)) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
           return result(id, {
@@ -261,7 +305,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           return new Response(null, { status: 202 });
         };
         try {
-          const out = await tool.handler(args, { principal, request, progress, signal: controller.signal });
+          const out = await tool.handler(checked.value, { principal, request, progress, signal: controller.signal });
           const aborted = afterAbort();
           if (aborted) return aborted;
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !out.isError });

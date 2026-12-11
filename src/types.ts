@@ -1,5 +1,7 @@
 // ── Public configuration ─────────────────────────────────────────────
 
+import type { JsonSchema } from './validate.ts';
+
 export interface SiteInfo {
   /** Human name of the company or app, shown in llms.txt and ai-catalog.json. */
   name: string;
@@ -225,6 +227,40 @@ export interface ResolvedOptions {
 }
 
 /** Identity helper for typed configs: defineConfig({ ... }) gives full IntelliSense. */
+// ── Standard Schema (https://standardschema.dev) ──────────────────────
+// Structural types only: nothing here depends on Zod, Valibot, ArkType or
+// any other library. A schema from any of them satisfies StandardSchemaV1.
+
+export interface StandardSchemaIssue {
+  readonly message: string;
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
+}
+
+export type StandardSchemaResult<Output> =
+  | { readonly value: Output; readonly issues?: undefined }
+  | { readonly issues: ReadonlyArray<StandardSchemaIssue> };
+
+export interface StandardSchemaProps<Input = unknown, Output = Input> {
+  readonly version: 1;
+  readonly vendor: string;
+  readonly validate: (value: unknown) => StandardSchemaResult<Output> | Promise<StandardSchemaResult<Output>>;
+  readonly types?: { readonly input: Input; readonly output: Output } | undefined;
+}
+
+export interface StandardSchemaV1<Input = unknown, Output = Input> {
+  readonly '~standard': StandardSchemaProps<Input, Output>;
+}
+
+/** What a tool's inputSchema may be: plain JSON Schema or a Standard Schema. */
+export type InputSchema = JsonSchema | StandardSchemaV1;
+
+export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
+  return typeof value === 'object' && value !== null && '~standard' in value;
+}
+
+/** Handler args for a tool: the Standard Schema's output type, or `any` for JSON Schema. */
+export type InferToolArgs<S> = S extends StandardSchemaV1<unknown, infer Output> ? Output : any;
+
 export function defineConfig(options: GatewayOptions): GatewayOptions {
   return options;
 }
