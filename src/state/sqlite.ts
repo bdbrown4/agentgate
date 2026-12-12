@@ -23,6 +23,9 @@ export interface SqliteStoreOptions {
   table?: string;
 }
 
+/** JSON text for a stored value; undefined is a valid expectation and binds as SQL NULL. */
+const jsonOrNull = (value: unknown): string | null => (value === undefined ? null : JSON.stringify(value));
+
 export function createSqliteStore(client: SqliteLike, options: SqliteStoreOptions = {}): StateStore {
   const table = options.table ?? 'agentgate_state';
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) throw new Error(`Invalid state table name: ${table}`);
@@ -105,8 +108,8 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
     async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
       const t = now();
       const result = ttlSeconds !== undefined
-        ? casTtl.run(JSON.stringify(next), t + ttlSeconds * 1000, key, JSON.stringify(expected), t)
-        : cas.run(JSON.stringify(next), key, JSON.stringify(expected), t);
+        ? casTtl.run(JSON.stringify(next), t + ttlSeconds * 1000, key, jsonOrNull(expected), t)
+        : cas.run(JSON.stringify(next), key, jsonOrNull(expected), t);
       return Number((result as { changes?: number }).changes ?? 0) > 0;
     },
   };

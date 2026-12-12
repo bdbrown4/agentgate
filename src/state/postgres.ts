@@ -18,6 +18,9 @@ export interface PostgresStoreOptions {
   table?: string;
 }
 
+/** JSON text for a stored value; undefined is a valid expectation and binds as SQL NULL. */
+const jsonOrNull = (value: unknown): string | null => (value === undefined ? null : JSON.stringify(value));
+
 export function createPostgresStore(client: PostgresLike, options: PostgresStoreOptions = {}): StateStore {
   const table = options.table ?? 'agentgate_state';
   // The table name is interpolated, so it must be a plain identifier.
@@ -105,7 +108,7 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
     async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
       await ensureTable();
       const t = now();
-      const params: unknown[] = [key, JSON.stringify(expected), JSON.stringify(next), t];
+      const params: unknown[] = [key, jsonOrNull(expected), JSON.stringify(next), t];
       let sql = `UPDATE ${table} SET value = $3 WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > $4)`;
       if (ttlSeconds !== undefined) {
         params.push(t + ttlSeconds * 1000);

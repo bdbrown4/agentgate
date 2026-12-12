@@ -88,7 +88,7 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
       ? {
           async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
             const ttl = ttlSeconds !== undefined ? String(Math.max(1, Math.round(ttlSeconds * 1000))) : '';
-            const done = await client.eval!(CAS_SCRIPT, [k(key)], [JSON.stringify(expected), JSON.stringify(next), ttl]);
+            const done = await client.eval!(CAS_SCRIPT, [k(key)], [JSON.stringify(expected) ?? 'null', JSON.stringify(next) ?? 'null', ttl]);
             return Number(done) === 1;
           },
         }
