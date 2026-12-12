@@ -128,7 +128,7 @@ export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardS
 
 // ── Version negotiation ──────────────────────────────────────────────
 
-export const MCP_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
+export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export const MCP_DEFAULT_VERSION = MCP_PROTOCOL_VERSIONS[0];
 
 function negotiateVersion(requested: unknown, extra: string[] = []): string {
@@ -508,7 +508,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     if (Array.isArray(body)) {
       // JSON-RPC batching was removed in MCP 2025-06-18: refuse it once the
       // client has negotiated that version or later.
-      if (versionHeader === '2025-06-18') {
+      if (versionHeader && versionHeader >= '2025-06-18') {
         return error(null, -32600, `JSON-RPC batches are not supported in MCP ${versionHeader}`);
       }
       if (!body.length) return error(null, -32600, 'Invalid Request');

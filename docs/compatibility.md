@@ -8,9 +8,10 @@ tested at.
 
 | Protocol | Version | Served | Verified with | Status |
 |---|---|---|---|---|
-| MCP | `2025-06-18` (default) | yes | official `@modelcontextprotocol/sdk` 1.32.2 client | verified: catalog journey anonymously, quote journey with an API key |
+| MCP | `2025-11-25` (default) | yes | official `@modelcontextprotocol/sdk` 1.32.2 (its latest revision) | served: version negotiates, batches refused; unit-tested in `test/mcp.test.ts` |
+| MCP | `2025-06-18` | yes | official `@modelcontextprotocol/sdk` 1.32.2 client | verified: catalog journey anonymously, quote journey with an API key |
 | MCP | `2025-03-26`, `2024-11-05` | yes | - | served for backward compatibility; no independent client run |
-| MCP | `2026-07-28` | **no** | - | not implemented (sessions, elicitation / `InputRequiredResult`, negotiation, list changes) - see `docs/protocol-upgrades.md` |
+| MCP | `2026-07-28` | **no** | - | not implemented: no released SDK or independent client supports it yet (sessions, elicitation / `InputRequiredResult`, negotiation, list changes) - see `docs/protocol-upgrades.md` |
 | A2A | `0.3.0` (legacy card) | yes | official `@a2a-js/sdk` 1.3.0 (legacy compat client) | verified: `message/send` and `tasks/get` |
 | A2A | `1.0` | **no** | - | not implemented; an `A2A-Version: 1.x` request is rejected with JSON-RPC `-32004` |
 | WebMCP | proposal (`document.modelContext`) | script served | a real browser with the proposal API provided by the page | verified: tools register and execute through `/mcp` |

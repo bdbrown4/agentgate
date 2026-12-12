@@ -47,6 +47,8 @@ export { ApprovalGate, hashArguments, stableStringify } from './approval.ts';
 export type { ApprovalRecord, ApprovalOutcome } from './approval.ts';
 export { ToolPolicy, policyPresets } from './policy.ts';
 export type { PolicyDecision, PolicyEffect, PolicyOptions, PolicyRule } from './policy.ts';
+export { OperationJournal, OperationConflictError, OperationTransitionError } from './operations.ts';
+export type { BeginOperationInput, OperationRecord, OperationStatus, RetryOutcome } from './operations.ts';
 export type { ApprovalOptions, ApprovalRequest, ApprovalChannel, ApprovalDelivery, ApprovalNotice, Approver, ApprovableRecord } from './types.ts';
 export { importOpenApiTools } from './importers/openapi.ts';
 export type { OpenApiDocument, OpenApiImportOptions, OpenApiOperation, OpenApiParameter } from './importers/openapi.ts';

@@ -39,6 +39,24 @@ test('notifications/initialized is accepted with 202', async () => {
   assert.equal(res.status, 202);
 });
 
+test('the 2025-11-25 revision negotiates and refuses JSON-RPC batches', async () => {
+  const gateway = gatewayWithTool();
+  const init = await rpc(gateway, {
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+  });
+  const body = await init.json();
+  assert.equal(body.result.protocolVersion, '2025-11-25');
+  const batched = await gateway.handle(new Request('http://localhost/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-11-25' },
+    body: JSON.stringify([{ jsonrpc: '2.0', id: 2, method: 'tools/list' }]),
+  }));
+  const refused = await batched.json();
+  assert.equal(refused.error.code, -32600);
+  assert.match(refused.error.message, /2025-11-25/);
+});
+
 test('tools/list returns the declared tools', async () => {
   const body = await (await rpc(gatewayWithTool(), { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json();
   assert.equal(body.result.tools.length, 1);
