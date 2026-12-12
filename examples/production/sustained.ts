@@ -121,7 +121,7 @@ async function runLoad(kind: 'mixed' | 'upstream', seconds: number, record: bool
   let dispatched = 0;
   let index = 0;
   const started = performance.now();
-  let next = started;
+  const total = Math.round(seconds * rate);
 
   const task = async (isQuote: boolean): Promise<void> => {
     const begun = performance.now();
@@ -154,20 +154,27 @@ async function runLoad(kind: 'mixed' | 'upstream', seconds: number, record: bool
     }
   };
 
-  while (performance.now() - started < wallMs) {
-    const now = performance.now();
-    if (now < next) await sleep(Math.min(next - now, 5));
-    next += interval;
-    if (performance.now() - next > 1000) next = performance.now(); // resync after a stall
-    if (inFlight.size >= concurrency) {
-      await Promise.race(inFlight);
-      continue;
+  // Open-loop schedule: every tick due at an absolute time is dispatched, so
+  // a stall is repaid as debt instead of silently dropping load. If
+  // concurrency stays saturated the debt cannot be repaid before the window
+  // closes, and the achieved-rate criterion fails - which is exactly what it
+  // should measure. The old loop dispatched at most one tick per iteration
+  // and reset the schedule after a >1s stall, so it lost load invisibly.
+  while (dispatched < total && performance.now() - started < wallMs + 250) {
+    const due = Math.min(total, Math.floor((performance.now() - started) / interval) + 1);
+    while (dispatched < due && inFlight.size < concurrency) {
+      const isQuote = index % 10 === 0;
+      index += 1;
+      dispatched += 1;
+      const pending: Promise<void> = task(isQuote).finally(() => inFlight.delete(pending));
+      inFlight.add(pending);
     }
-    const isQuote = index % 10 === 0;
-    index += 1;
-    dispatched += 1;
-    const pending: Promise<void> = task(isQuote).finally(() => inFlight.delete(pending));
-    inFlight.add(pending);
+    if (dispatched < due) {
+      await Promise.race(inFlight); // saturated: wait for a slot
+    } else if (dispatched < total) {
+      const wait = started + dispatched * interval - performance.now();
+      if (wait > 0) await sleep(Math.min(wait, 5));
+    }
   }
   await Promise.all(inFlight);
   const wall = performance.now() - started;
@@ -236,6 +243,7 @@ const summary = {
     errors: measured.errors,
     errorRate,
     dispatched: measured.dispatched,
+    scheduled: durationS * rate,
     achievedRate: Number(measured.achievedRate.toFixed(1)),
     wallSec: Number((measured.wallMs / 1000).toFixed(1)),
     memoryAtEnd: {
@@ -246,7 +254,10 @@ const summary = {
   criteria: {
     addedP95AtMost50ms: addedP95 <= 50,
     unexpectedErrorRateBelow0_1pct: errorRate < 0.001,
-    achievedFullRate: measured.achievedRate >= rate,
+    // The offered load must equal the schedule (100/s x 30 min). achievedRate
+    // (dispatched / wall) includes the final drain and can never reach 100 by
+    // construction, so it is reported for transparency but not judged.
+    achievedFullRate: measured.dispatched >= durationS * rate,
   },
   upstreamHandlerMs: Number(catalog.stats().handlerMs.toFixed(1)),
   upstreamHandlerRequests: catalog.stats().requests,
@@ -255,7 +266,7 @@ const summary = {
 console.log(`upstream   p50 ${summary.upstreamDirect.p50.toFixed(2)}  p95 ${summary.upstreamDirect.p95.toFixed(2)}  p99 ${summary.upstreamDirect.p99.toFixed(2)} ms`);
 console.log(`gateway    p50 ${summary.gateway.p50.toFixed(2)}  p95 ${summary.gateway.p95.toFixed(2)}  p99 ${summary.gateway.p99.toFixed(2)} ms  (quote p95 ${summary.gateway.quoteP95.toFixed(2)})`);
 console.log(`added      p50 ${summary.gateway.addedP50.toFixed(2)}  p95 ${addedP95.toFixed(2)}  p99 ${summary.gateway.addedP99.toFixed(2)} ms  (limit 50)`);
-console.log(`achieved ${summary.gateway.achievedRate}/s, errors ${summary.gateway.errors} of ${summary.gateway.dispatched} (rate ${(errorRate * 100).toFixed(3)}%)`);
+console.log(`achieved ${summary.gateway.achievedRate}/s (${summary.gateway.dispatched}/${summary.gateway.scheduled} scheduled), errors ${summary.gateway.errors} of ${summary.gateway.dispatched} (rate ${(errorRate * 100).toFixed(3)}%)`);
 console.log(`rss ${summary.gateway.memoryAtEnd.rssMb} MB, heap ${summary.gateway.memoryAtEnd.heapUsedMb} MB`);
 console.log(`criteria: ${JSON.stringify(summary.criteria)}`);
 
