@@ -26,10 +26,12 @@ async function conformance(label: string, store: StateStore): Promise<void> {
   });
 
   await test(`${label}: incr is atomic and the ttl applies only to creation`, async () => {
-    assert.equal(await store.incr('counter', 0.05), 1);
-    await sleep(30);
+    // Generous margins: test files run in parallel, and a 50 ms window flaked
+    // whenever the event loop stalled past the ttl between the sleeps.
+    assert.equal(await store.incr('counter', 0.3), 1);
+    await sleep(50);
     assert.equal(await store.incr('counter'), 2); // does not extend the window
-    await sleep(40);
+    await sleep(320);
     assert.equal(await store.incr('counter'), 1); // window reset
   });
 

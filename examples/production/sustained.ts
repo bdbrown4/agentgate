@@ -175,7 +175,6 @@ async function runLoad(kind: 'mixed' | 'upstream', seconds: number, record: bool
   };
 }
 
-const memory = process.memoryUsage();
 const profile = {
   platform: `${platform()} ${release()}`,
   cpus: cpus().map((cpu) => cpu.model),
@@ -194,6 +193,9 @@ const upstream = await runLoad('upstream', 30, true);
 await runLoad('mixed', warmupS, false);
 
 const measured = await runLoad('mixed', durationS, true);
+// Memory after the measured phase. Capturing it before the load would report
+// startup memory under a misleading name.
+const memory = process.memoryUsage();
 
 const addedP95 = percentile(measured.added, 95);
 const errorRate = measured.errors / Math.max(1, measured.dispatched);

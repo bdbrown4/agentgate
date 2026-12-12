@@ -77,7 +77,8 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
   // still recovers the backlog. append() must not re-read the whole queue file
   // on every event - that turns sustained traffic into O(n^2) disk I/O.
   let pending = readRecords().length;
-  let delivered = readCheckpoint();
+  // Clamp for the backlog gauge: a checkpoint beyond the queue is stale (see flush).
+  let delivered = Math.min(readCheckpoint(), pending);
 
   const backlog = (): number => Math.max(0, pending - delivered);
 
@@ -99,7 +100,15 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
       try {
         for (;;) {
           const records = readRecords();
-          const checkpoint = readCheckpoint();
+          let checkpoint = readCheckpoint();
+          if (checkpoint > records.length) {
+            // A crash between queue truncation and checkpoint reset during
+            // compaction leaves an empty queue with checkpoint N. Reset it:
+            // the queued records are all undelivered, and re-delivery is safe
+            // because records carry ids the collector deduplicates on.
+            writeCheckpoint(0);
+            checkpoint = 0;
+          }
           delivered = checkpoint;
           if (checkpoint >= records.length) {
             // Fully delivered: compact the queue so it does not grow forever.
