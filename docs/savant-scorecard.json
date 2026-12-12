@@ -9,7 +9,7 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "I1",
+  "next_gate": "D1",
   "latest_handoff": "docs/savant-handoff.md",
   "gates": [
     {
@@ -119,10 +119,18 @@
     {
       "id": "D1",
       "title": "Get developers to their first successful call",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "blocked",
+      "tested_revision": "549e6b0",
+      "evidence": [
+        "src/cli.ts: the post-init hint now says 'npm install @bdbrown4/agentgate' (test/cli.test.ts asserts it)",
+        "src/cli.ts: the starter template ships a working read-only 'search_products' tool over an inline catalog (test/cli.test.ts asserts it)",
+        "src/cli.ts: 'agentgate check [dir]' prints site, enabled interfaces, auth key names (never values), tools with scopes, then the problems and the next action; exits 1 on problems (4 tests in test/cli.test.ts)",
+        "examples/protected-production/gateway.ts: protected example with named scopes (quotes:read, quotes:admin)",
+        "examples/next: consumer fixture repointed at the packed checkout, 'next build' succeeds and the running server answers /agent/llms.txt (200) and an MCP initialize over /agent/mcp"
+      ],
+      "gaps": [
+        "The timing study (5 representative developers, README only, their own stacks, <= 20 minutes to first tool call) needs real people"
+      ],
       "reviewer": null,
       "reviewed_at": null
     },
