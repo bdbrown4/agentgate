@@ -73,13 +73,14 @@
       "id": "A1",
       "title": "Prove multi-instance behavior",
       "status": "ready_for_review",
-      "tested_revision": "a8e20a1",
+      "tested_revision": "e3d9f10",
       "evidence": [
         "docs/multi-instance.md - state inventory (owner, lifetime, atomic ops, outage behavior, deployment limits), topology diagram, migration/rollback, stream routing, exact validation procedure",
         "test/multi-instance.test.ts - 9 tests on memory and SQLite: 20 concurrent requests with limit 10 across two instances -> exactly 10 admitted; a second tenant gets its own quota; window reset; quota-store outage keeps a per-instance cap (never no limit); an approval created by one instance is decided and consumed by another; a revocation survives restart; authorization-store outage fails closed with zero writes and recovers; A2A task ownership survives restart with a state-backed task store; sqlite compareAndSet race has exactly one winner",
         "test/multi-instance-services.test.ts - the same store contract (atomic incr, one CAS winner, single-use take) against real Redis and PostgreSQL; skips unless AGENTGATE_TEST_REDIS_URL / AGENTGATE_TEST_POSTGRES_URL are provided (npm run test:services)",
         "npm test: 288 tests, 286 pass, 0 fail, 2 skipped (the real-service tests); npx tsc --noEmit clean",
-        "Real-service proof at a8e20a1 on this machine: portable Redis 8.12.2 (127.0.0.1:6399) and PostgreSQL 17.12 (127.0.0.1:5499) under C:/dev/agentgate-services (restart commands in SERVICES.md); npm run test:services with AGENTGATE_TEST_REDIS_URL and AGENTGATE_TEST_POSTGRES_URL -> 2/2 pass: atomic incr (20 concurrent increments land as 1..20 with no repeats), exactly one compareAndSet winner, single-use take, on both real Redis and real PostgreSQL. First attempt against the obsolete Redis 5.0 Windows port failed with 'ERR unknown command HELLO' (the @redis/client speaks RESP3) and was replaced by the Redis 8 build."
+        "Real-service proof at a8e20a1 on this machine: portable Redis 8.12.2 (127.0.0.1:6399) and PostgreSQL 17.12 (127.0.0.1:5499) under C:/dev/agentgate-services (restart commands in SERVICES.md); npm run test:services with AGENTGATE_TEST_REDIS_URL and AGENTGATE_TEST_POSTGRES_URL -> 2/2 pass: atomic incr (20 concurrent increments land as 1..20 with no repeats), exactly one compareAndSet winner, single-use take, on both real Redis and real PostgreSQL. First attempt against the obsolete Redis 5.0 Windows port failed with 'ERR unknown command HELLO' (the @redis/client speaks RESP3) and was replaced by the Redis 8 build.",
+        "Independent review of 430fd1a exposed the ioredis path; reproduced with real ioredis 5.11.1 against live Redis 8.12.2: SET with an undefined TTL (trailing empty arg), SET with TTL (node-redis options object) and compareAndSet (EVAL called as script, keys, args - ioredis needs numkeys) all failed. Fixed at e3d9f10: the adapter detects the client shape and uses ioredis's positional SET 'PX' ms and EVAL script numkeys key... arg... forms while node-redis keeps option objects; the client fakes reject exactly what the real clients reject; test/multi-instance-services.test.ts runs the contract through both real Redis clients and pg, including a TTL'd write: 3/3 pass at e3d9f10. npm test at e3d9f10: 334 tests, 331 pass, 0 fail, 3 skipped (services tests need URLs); npx tsc --noEmit clean. devDependencies now declare redis, pg and ioredis."
       ],
       "gaps": [
         "MCP sessions, SSE streams and OAuth grants remain instance-local; documented as a sticky-session deployment limit in docs/multi-instance.md rather than re-architected."
@@ -137,7 +138,7 @@
         "examples/next: consumer fixture repointed at the packed checkout, 'next build' succeeds and the running server answers /agent/llms.txt (200) and an MCP initialize over /agent/mcp"
       ],
       "gaps": [
-        "The timing study (5 representative developers, README only, their own stacks, <= 20 minutes to first tool call) needs real people"
+        "The timing study (5 representative developers, README only, their own stacks, at least four within 10 minutes without help, median at most 5 minutes) needs real people"
       ],
       "reviewer": null,
       "reviewed_at": null
