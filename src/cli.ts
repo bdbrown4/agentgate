@@ -1,10 +1,12 @@
 import { access, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const HELP = `agentgate - the agent-consumer surface for your web app
 
 Usage:
   agentgate init [dir]   Create agentgate.config.ts in dir (default: .)
+  agentgate check [dir]  Check the config in dir: settings, interfaces, tools
   agentgate --help       Show this help
 
 Then mount the gateway in your app:
@@ -15,6 +17,12 @@ Then mount the gateway in your app:
 `;
 
 const TEMPLATE = `import { createAgentGateway } from '@bdbrown4/agentgate';
+
+// A tiny catalog the starter tool reads. Replace it with your own data.
+const catalog = [
+  { id: 'kettle-01', name: 'Stainless kettle', price: 34 },
+  { id: 'pan-12', name: '12-inch skillet', price: 49 },
+];
 
 // Every surface is on by default: llms.txt, ai-catalog.json, A2A and MCP.
 export const gateway = createAgentGateway({
@@ -35,12 +43,18 @@ export const gateway = createAgentGateway({
   // Tools agents can call over MCP (and WebMCP in the browser).
   mcp: {
     tools: [
-      // {
-      //   name: 'search_products',
-      //   description: 'Search the product catalog.',
-      //   inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
-      //   handler: async ({ query }) => ({ content: [{ type: 'text', text: await search(query) }] }),
-      // },
+      {
+        name: 'search_products',
+        description: 'Search the product catalog (read-only).',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        handler: async ({ query }: { query: string }) => {
+          const q = String(query ?? '').toLowerCase();
+          const hits = catalog.filter((p) => p.name.toLowerCase().includes(q));
+          return {
+            content: [{ type: 'text', text: hits.length ? hits.map((p) => \`\${p.id}: \${p.name} - $\${p.price}\`).join('\\n') : 'No products match.' }],
+          };
+        },
+      },
     ],
   },
 
@@ -68,6 +82,40 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * Inspect a loaded gateway for `agentgate check`. Prints what is configured
+ * (never secrets: key values are not readable from options anyway) and
+ * returns the problems a developer should fix before shipping.
+ */
+export function checkGateway(gateway: { options: any; registry: { tools: { list: () => any[] } } }): { report: string; problems: string[] } {
+  const { site, surfaces, auth, approvals } = gateway.options;
+  const keys: { name?: string; scopes?: string[] }[] = auth?.keys ?? [];
+  const tools = gateway.registry.tools.list();
+  const interfaces = [
+    surfaces.mcp ? 'mcp' : null,
+    surfaces.a2a ? 'a2a' : null,
+    surfaces.llmsTxt ? 'llms.txt' : null,
+    surfaces.aiCatalog ? 'ai-catalog' : null,
+    approvals ? 'approvals' : null,
+    auth?.oauth ? 'oauth' : null,
+  ].filter(Boolean);
+
+  const lines = [
+    `site        ${site.name ?? '(unnamed)'} (${site.url ?? '(no url)'})`,
+    `interfaces  ${interfaces.join(', ') || 'none'}`,
+    `auth        ${keys.length ? `${keys.length} API key(s): ${keys.map((k) => k.name ?? 'unnamed').join(', ')}` : 'no API keys (public tools only)'}, OAuth ${auth?.oauth ? 'on' : 'off'}`,
+    `tools       ${tools.length ? tools.map((t: any) => `${t.name} (${t.public ? 'public' : t.scopes?.length ? `scopes: ${t.scopes.join(', ')}` : 'no scopes'})`).join(', ') : 'none'}`,
+  ];
+
+  const problems: string[] = [];
+  if (!site.url || /^https?:\/\/(www\.)?example\.com\/?$/.test(site.url)) problems.push('site.url is missing or the placeholder https://example.com - set your real public URL');
+  if (!site.name || site.name === 'My Company') problems.push('site.name is still the placeholder - name your business');
+  if (auth?.required && !keys.length) problems.push('auth.required is true but no API keys are configured - agents cannot call protected tools');
+  if (!tools.length) problems.push('no MCP tools are registered - agents have nothing to call');
+
+  return { report: lines.join('\n'), problems };
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h' || command === 'help') {
@@ -83,7 +131,36 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 1;
     }
     await writeFile(configPath, TEMPLATE, 'utf8');
-    process.stdout.write(`Created ${configPath}\n\nNext: npm install agentgate, then mount the gateway in your app (agentgate --help).\n`);
+    process.stdout.write(`Created ${configPath}\n\nNext: npm install @bdbrown4/agentgate, then mount the gateway in your app (agentgate --help).\n`);
+    return 0;
+  }
+  if (command === 'check') {
+    const target = resolve(rest[0] ?? '.');
+    const configPath = join(target, 'agentgate.config.ts');
+    if (!(await exists(configPath))) {
+      process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${rest[0] ?? '.'}" first.\n`);
+      return 1;
+    }
+    let gateway: any;
+    try {
+      const mod = await import(pathToFileURL(configPath).href);
+      gateway = mod.gateway ?? mod.default;
+    } catch (error) {
+      process.stderr.write(`agentgate: could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+    if (!gateway || typeof gateway.handle !== 'function' || !gateway.options) {
+      process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway (export const gateway = ...).\n');
+      return 1;
+    }
+    const { report, problems } = checkGateway(gateway);
+    process.stdout.write(`${report}\n`);
+    if (problems.length) {
+      process.stdout.write(`\nproblems\n${problems.map((p) => `  - ${p}`).join('\n')}\n`);
+      process.stdout.write('\nnext: edit agentgate.config.ts, then run "agentgate check" again.\n');
+      return 1;
+    }
+    process.stdout.write('\nNo problems found. Mount the gateway in your app (agentgate --help) and call a tool.\n');
     return 0;
   }
   process.stderr.write(`agentgate: unknown command "${command}"\n\n${HELP}`);

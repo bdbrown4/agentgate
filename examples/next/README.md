@@ -3,6 +3,8 @@
 An App Router project whose todo app doubles as an agent gateway, mounted at `/agent`.
 
 ```bash
+# The example depends on a packed tarball of this checkout:
+(cd ../.. && npm pack)
 npm install
 npm run dev        # http://localhost:3100
 ```
