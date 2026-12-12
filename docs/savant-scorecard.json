@@ -90,10 +90,19 @@
     {
       "id": "I1",
       "title": "Verify protocol support with independent clients",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "blocked",
+      "tested_revision": "642cc28",
+      "evidence": [
+        "test/independent-clients.test.ts: official MCP SDK (1.32.2) completes the catalog journey anonymously and the quote journey with an API key",
+        "test/independent-clients.test.ts: official A2A SDK (1.3.0, legacy compat) completes message/send and tasks/get against the 0.3.0 card",
+        "test/independent-clients.test.ts: a 1.x A2A-Version request is rejected explicitly with JSON-RPC -32004",
+        "docs/compatibility.md: version matrix, negotiation, and the WebMCP real-browser check"
+      ],
+      "gaps": [
+        "MCP 2026-07-28 is not implemented (sessions, elicitation InputRequiredResult, negotiation, list changes)",
+        "A2A 1.0 is not implemented",
+        "No real target assistant has been driven against the gateway in this environment"
+      ],
       "reviewer": null,
       "reviewed_at": null
     },
