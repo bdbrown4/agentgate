@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { main } from '../src/cli.ts';
+import { main, startServer } from '../src/cli.ts';
 
 test('agentgate init writes a starter config and refuses to overwrite it', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agentgate-'));
@@ -80,6 +80,29 @@ export const gateway = createAgentGateway({
     assert.ok(!out.includes('super-secret-value'), 'check never prints key values');
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('agentgate serve answers llms.txt and MCP over a real HTTP server', async () => {
+  const { createAgentGateway } = await import('../src/index.ts');
+  const gateway = createAgentGateway({
+    site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' },
+    mcp: { tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object' }, handler: async () => ({ content: [{ type: 'text', text: 'pong' }] }) }] },
+  });
+  const { server, url } = await startServer(gateway, { port: 0 });
+  try {
+    const llms = await fetch(`${url}/llms.txt`);
+    assert.equal(llms.status, 200);
+    assert.match(await llms.text(), /Mentor Kitchen Supply/);
+    const init = await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }),
+    });
+    assert.equal(init.status, 200);
+    assert.match(await init.text(), /serverInfo/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 

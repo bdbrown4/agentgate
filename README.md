@@ -1,4 +1,4 @@
-# agentgate
+# AgentGate
 
 **The agent-consumer surface for your web app.** One install gives your site the
 interfaces AI agents look for: `llms.txt`, an AI Catalog, an A2A agent endpoint,
@@ -7,6 +7,10 @@ CORS and an audit hook.
 
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
+
+- Current release: **v1.0.0**
+- Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
+- License: MIT
 
 ## What you get
 
@@ -21,17 +25,40 @@ Next.js, or anything that speaks `Request`/`Response`.
 | WebMCP | `/webmcp.js` | Registers your tools with in-browser agents via `document.modelContext` (falling back to `navigator.modelContext`) |
 | Health | `/health` | Liveness for your load balancer |
 
-Every response also carries `Link: <.../ai-catalog.json>; rel="ai-catalog"`, so
-an agent that hits any endpoint can find the catalog.
+All paths are relative to `basePath` (default `/`). Every response also carries
+`Link: <.../ai-catalog.json>; rel="ai-catalog"`, so an agent that hits any
+endpoint can find the catalog.
 
-## Quick start
+Being listed in a catalog is not the same as being chosen: an assistant that
+discovers you may still pick another business for a task. Clear tool names,
+honest descriptions and useful results are what actually get you selected.
+
+## Five-minute start
 
 ```bash
 npm install @bdbrown4/agentgate
-npx @bdbrown4/agentgate init      # writes agentgate.config.ts
+npx agentgate init          # writes agentgate.config.ts with a working tool
+npx agentgate check         # validates settings, interfaces and tools
+npx agentgate serve         # http://127.0.0.1:3000
 ```
 
-Define your gateway:
+`init` ships a small product catalog and a `search_products` tool. Open the
+config, set your real `site.name` and `site.url`, then point an MCP client at
+`http://127.0.0.1:3000/mcp` and call the tool.
+
+`check` before you ship:
+
+```bash
+npx agentgate check
+# Mentor Kitchen Supply (https://kitchen.example)
+# interfaces  mcp, a2a, llms.txt, ai-catalog
+# ...
+# No problems found.
+```
+
+## Library use
+
+The CLI is a convenience; the gateway is a library:
 
 ```ts
 import { createAgentGateway } from '@bdbrown4/agentgate';
@@ -111,7 +138,7 @@ createAgentGateway({
   surfaces?: { llmsTxt?, aiCatalog?, a2a?, mcp? }, // turn individual surfaces off
   auth?: { required?, keys?: [{ key, name?, scopes? }] },
   rateLimit?: { windowMs?, max? } | false,
-  cors?: { origins?: string[] },          // default: '*'
+  cors?: { origins?: string[] },          // default: none
   onEvent?: (event) => void,              // audit hook
   aiCatalog?: { specVersion?, entries? },
   mcp?: { serverInfo?, tools?, resources?, prompts? },
@@ -121,12 +148,25 @@ createAgentGateway({
 
 ## Security model
 
-- **Keys** are compared by SHA-256 digest in constant time. `Authorization: Bearer <key>` or `X-Api-Key`.
+- **Keys** are compared by SHA-256 digest in constant time. `Authorization: Bearer ...` or `X-Api-Key`.
 - **Scopes** are per tool (`scopes: ['orders:read']`). A tool with scopes needs a key that carries them, even when `auth.required` is false.
-- **Anonymous access**: no keys configured means open access (`'*'`). Keys configured but none presented means no scopes.
+- **Anonymous access**: no keys configured means open access (`'*'`); keys configured but none presented means no scopes. Mark a tool `public: true` when it is intentionally open.
 - **Rate limits** are per API key when one is presented, per client IP otherwise; `429` responses carry `Retry-After` and `X-RateLimit-*` headers.
 - **Audit events** carry method, path, status, duration, tool and principal name - never the key itself.
+- **CORS** grants nothing by default; pass `cors: { origins: ['*'] }` to opt in.
 - Discovery endpoints stay public so agents can find you; protocol endpoints (`/mcp`, `/a2a`) are what `auth.required` protects.
+
+## Protocols
+
+| Protocol | Supported | Notes |
+|---|---|---|
+| MCP | `2025-06-18` (default), `2025-03-26`, `2024-11-05` | Streamable HTTP |
+| A2A | Agent Card `0.3.0` | JSON-RPC; 1.x requests are rejected with `-32004` |
+| AI Catalog | `0.9` | spec version configurable |
+| WebMCP | `registerTool` | in-browser |
+
+See [docs/compatibility.md](docs/compatibility.md) for the tested matrix and
+[docs/protocol-upgrades.md](docs/protocol-upgrades.md) for the upgrade policy.
 
 ## Demo
 
@@ -174,20 +214,31 @@ curl -s -X POST http://localhost:8787/mcp -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_products","arguments":{"query":"oil"}}}'
 ```
 
+## Documentation
+
+- [Configuration reference](docs/config-reference.md) - every option
+- [Permissions](docs/permissions.md) - scopes, public tools, anonymous callers
+- [Approver integration](docs/approver-integration.md) - human-in-the-loop
+- [OpenAPI import](docs/openapi.md) - turn an OpenAPI document into tools
+- [Extending AgentGate](docs/extending.md) - plugins, schemas, stores
+- [Deployment and recovery](docs/deployment.md) - state stores, multi-instance
+- [Compatibility matrix](docs/compatibility.md)
+- [Migration notes](docs/migration.md)
+- [Troubleshooting](docs/troubleshooting.md) - by observed symptom
+- [What leaves your machine](docs/data-boundaries.md)
+
+Adapters: Node, Express, Next.js. Examples live in `examples/`.
+
 ## Development
 
 ```bash
-npm test          # node:test, TypeScript via type stripping
-npm run typecheck # tsc --noEmit
-npm run build     # tsc -> dist/
+npm install
+npm test           # node:test, TypeScript via type stripping
+npm run typecheck  # tsc --noEmit
+npm run build      # tsc -> dist/
 npm run demo
 ```
 
-## Status
+## License
 
-v0.2 - verified end to end. Implemented spec versions:
-AI Catalog **0.9** (RC of v1.0), MCP **2025-06-18**, A2A agent card shape
-**0.2.5**, A2A streaming + persisted tasks, MCP server-initiated SSE streams,
-OAuth 2.1 (authorization code + PKCE, refresh rotation), WebMCP `registerTool`.
-
-Adapters: Node, Express, Next.js. Examples live in `examples/`.
+MIT

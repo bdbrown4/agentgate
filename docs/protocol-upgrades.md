@@ -1,6 +1,9 @@
 # Protocol upgrades: MCP 2026-07-28 and A2A 1.0
 
-agentgate v0.4 serves MCP `2025-06-18` and A2A `0.2.5` today. The next
+> **Design note, not a status page.** The compatibility matrix with what is
+> actually served and tested is [compatibility.md](compatibility.md).
+
+agentgate serves MCP `2025-06-18` and A2A Agent Card `0.3.0` today. The next
 revisions of both protocols are designed for without being served yet:
 this document records what would change and why nothing in v0.4 has to be
 rewritten when they land.

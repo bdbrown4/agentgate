@@ -9,7 +9,7 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "D1",
+  "next_gate": "D2",
   "latest_handoff": "docs/savant-handoff.md",
   "gates": [
     {
@@ -109,10 +109,18 @@
     {
       "id": "X1",
       "title": "Demonstrate independent extensions",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "ready_for_review",
+      "tested_revision": "739b540",
+      "evidence": [
+        "test/extensions.test.ts - 13 fixtures importing only src/index.ts exports and documented adapter paths: plugin registration + namespace prefixing, collision ownership (RegistryConflictError), Standard Schema conversion + validation, hook order, cancellation via ctx.signal/timeoutMs, authorization (scopes/public/anonymous), error redaction vs exposeErrors, StateStore semantics on MemoryStore and createSqliteStore",
+        "the suite exposed a real adapter bug: compareAndSet(key, undefined, next) crashed sqlite/postgres/redis; fixed with jsonOrNull in src/state/sqlite.ts, src/state/postgres.ts and ?? 'null' in src/state/redis.ts",
+        "docs/extending.md - the contracts for plugins, schemas, hooks, cancellation, authorization, redaction, stores, identity adapters, plus upgrade guidance (npm install @bdbrown4/agentgate@latest, agentgate check, npm test)",
+        "examples/extension/ - an independent consumer project: namespaced plugin with scoped tools, a custom JSON-file StateStore, a gateway wiring both, and its own test (2/2) and tsconfig (tsc clean)",
+        "npm test: 309 tests, 307 pass, 0 fail, 2 skipped (env-gated); npx tsc --noEmit clean"
+      ],
+      "gaps": [
+        "the upgrade demo is documented guidance, not a recorded run against a published older version - the registry version it would upgrade from is not installed here"
+      ],
       "reviewer": null,
       "reviewed_at": null
     },

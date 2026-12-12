@@ -1,12 +1,17 @@
 import { access, mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { nodeHandler } from './adapters/node.ts';
+import type { AgentGateway } from './gateway.ts';
 
 const HELP = `agentgate - the agent-consumer surface for your web app
 
 Usage:
   agentgate init [dir]   Create agentgate.config.ts in dir (default: .)
   agentgate check [dir]  Check the config in dir: settings, interfaces, tools
+  agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
   agentgate --help       Show this help
 
 Then mount the gateway in your app:
@@ -116,6 +121,19 @@ export function checkGateway(gateway: { options: any; registry: { tools: { list:
   return { report: lines.join('\n'), problems };
 }
 
+/** Start an HTTP server for a gateway. Returns the listening server and its base URL. */
+export async function startServer(gateway: AgentGateway, options: { port?: number; host?: string } = {}): Promise<{ server: Server; url: string }> {
+  const handler = nodeHandler(gateway);
+  const server = createServer((req, res) => void handler(req, res));
+  await new Promise<void>((ready, fail) => {
+    server.once('error', fail);
+    server.listen(options.port ?? 3000, options.host ?? '127.0.0.1', () => ready());
+  });
+  const address = server.address();
+  const port = address && typeof address === 'object' ? address.port : (options.port ?? 3000);
+  return { server, url: `http://${options.host ?? '127.0.0.1'}:${port}` };
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h' || command === 'help') {
@@ -131,7 +149,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 1;
     }
     await writeFile(configPath, TEMPLATE, 'utf8');
-    process.stdout.write(`Created ${configPath}\n\nNext: npm install @bdbrown4/agentgate, then mount the gateway in your app (agentgate --help).\n`);
+    process.stdout.write(`Created ${configPath}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
     return 0;
   }
   if (command === 'check') {
@@ -161,6 +179,39 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 1;
     }
     process.stdout.write('\nNo problems found. Mount the gateway in your app (agentgate --help) and call a tool.\n');
+    return 0;
+  }
+  if (command === 'serve') {
+    const args = rest.filter((arg) => !arg.startsWith('--'));
+    const flag = (name: string): string | undefined => {
+      const i = rest.indexOf(`--${name}`);
+      return i >= 0 ? rest[i + 1] : undefined;
+    };
+    const target = resolve(args[0] ?? '.');
+    const configPath = join(target, 'agentgate.config.ts');
+    if (!(await exists(configPath))) {
+      process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${args[0] ?? '.'}" first.\n`);
+      return 1;
+    }
+    let gateway: AgentGateway;
+    try {
+      const mod = await import(pathToFileURL(configPath).href);
+      gateway = mod.gateway ?? mod.default;
+    } catch (error) {
+      process.stderr.write(`agentgate: could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+    if (!gateway || typeof gateway.handle !== 'function') {
+      process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway (export const gateway = ...).\n');
+      return 1;
+    }
+    const port = Number(flag('port') ?? 3000);
+    const host = flag('host') ?? '127.0.0.1';
+    const { server, url } = await startServer(gateway, { port, host });
+    const { report } = checkGateway(gateway);
+    const base = `${url}${gateway.options.basePath}`;
+    process.stdout.write(`${report}\n\nserving at ${url}\n  llms.txt   ${base}/llms.txt\n  MCP        ${base}/mcp\n  A2A card   ${base}/.well-known/agent-card.json\n\nCtrl+C to stop.\n`);
+    await new Promise<void>((done) => server.once('close', done));
     return 0;
   }
   process.stderr.write(`agentgate: unknown command "${command}"\n\n${HELP}`);

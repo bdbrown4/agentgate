@@ -1,0 +1,138 @@
+# Configuration reference
+
+Every option `createAgentGateway(options)` accepts. Only `site` is required.
+Types live in `src/types.ts`; defaults in `resolveOptions` and the surfaces.
+
+```ts
+import { createAgentGateway, defineConfig } from '@bdbrown4/agentgate';
+
+export const gateway = createAgentGateway(defineConfig({ /* ... */ }));
+```
+
+`defineConfig` is identity: it only gives you IntelliSense and type errors in
+your editor, and works in `agentgate.config.ts` for the CLI.
+
+## site (required)
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `name` | `string` | - | Company name in llms.txt, ai-catalog.json and every card |
+| `url` | `string` | - | Public base URL, e.g. `https://kitchen.example` |
+| `description` | `string` | none | One line about what the site does |
+
+## Top level
+
+| Option | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `basePath` | `string` | `''` | Prefix every route is mounted under. `/.well-known` is always served at the root too |
+| `surfaces` | `{ llmsTxt?, aiCatalog?, a2a?, mcp? }` | all `true` | Turn individual surfaces off |
+| `auth` | `AuthOptions` | none | API keys, OAuth, custom verifiers (below) |
+| `rateLimit` | `RateLimitOptions \| false` | off | Per-identity request limit |
+| `cors` | `{ origins?: string[] }` | none | Cross-origin grants for browser agents |
+| `exposeErrors` | `boolean` | `false` | Return raw error messages to clients |
+| `onEvent` | `(event: AuditEvent) => void` | none | Structured audit hook |
+| `hooks` | `GatewayHooks` | none | `beforeToolCall` / `afterToolCall` around every tool call |
+| `validator` | `(schema, value) => string \| null` | built-in subset | Validate plain JSON Schema arguments |
+| `state` | `StateStore` | `new MemoryStore()` | Sessions, approvals, rate counters, A2A tasks |
+| `approvals` | `ApprovalOptions` | none | Human approval gates (see approver-integration.md) |
+| `access` | `{ requireExplicitPolicy?: boolean }` | `false` | Startup access-policy enforcement |
+| `mcp` | `McpHandlers` | none | Tools, resources, prompts (below) |
+| `a2a` | `A2AOptions` | none | Skills and JSON-RPC handlers |
+| `aiCatalog` | `{ specVersion?, entries? }` | `0.9` | Extra entries and a spec version override |
+
+## auth
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `required` | `boolean` | `false` | Reject callers without a valid credential on protocol endpoints (`/mcp`, `/a2a`) |
+| `keys` | `ApiKey[]` | `[]` | Each: `{ key, name?, scopes? }`. `'*'` scope means everything |
+| `oauth` | `OAuthOptions` | none | Built-in OAuth 2.1 server (PKCE, dynamic registration, refresh rotation) |
+| `verify` | `(token, req) => Principal \| undefined` | none | Your own bearer check, tried after keys and OAuth |
+| `authenticators` | `Authenticator[]` | `[]` | Extra authenticators (JWT via JWKS, introspection, ...), tried in order |
+| `audience` | `string \| string[]` | issuer URL | Resource URL(s) tokens must be bound to (RFC 8707/9728) |
+| `authorizationServer` | `string \| string[]` | none | Your IdP, advertised in `/.well-known/oauth-protected-resource` |
+
+`oauth` options: `issuer`, `accessTokenTtlMs` (1 hour), `refreshTokenTtlMs`
+(30 days), `codeTtlMs` (5 minutes), `allowClientMetadataDocuments` (true),
+`fetch`, `onAuthorize`, `allowWildcardScope` (false).
+
+Credentials are read from `Authorization: Bearer <token>` or `X-Api-Key`.
+
+## rateLimit
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `windowMs` | `number` | `60000` | Fixed window length |
+| `max` | `number` | `120` | Requests per window per key/IP |
+| `store` | `StateStore` | none | Shared counter: one quota across every instance sharing it |
+| `trustProxy` | `boolean` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` for the client IP |
+
+`429` responses carry `Retry-After` and `X-RateLimit-*` headers.
+
+## mcp
+
+`mcp: { serverInfo?, tools?, resources?, prompts? }`
+
+A tool:
+
+```ts
+{
+  name: 'search_products',            // unique, [a-zA-Z0-9_-], max 128
+  description: 'Search the catalog.',
+  inputSchema: { type: 'object' },     // JSON Schema, or a Standard Schema (Zod, Valibot, ...)
+  scopes: ['products:read'],           // optional: who may call it
+  public: true,                       // optional: explicitly open, the counterpart of scopes
+  timeoutMs: 30_000,                  // optional: abort long calls
+  handler: async (args, { principal, request, signal, progress }) => ({
+    content: [{ type: 'text', text: '...' }],
+    structuredContent: { /* optional machine-readable result */ },
+    isError: false,
+  }),
+}
+```
+
+A resource: `{ uri, name?, description?, mimeType?, scopes?, handler }` where
+the handler returns `{ contents: [{ uri, mimeType, text | blob }] }`.
+A prompt: `{ name, description?, arguments?, scopes?, handler }` returning
+`{ messages: [...] }`.
+
+## a2a
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `skills` | `AgentSkill[]` | `[]` | Advertised on the Agent Card |
+| `onMessage` | handler | none | `message/send` and `message/stream` |
+| `onGetTask` | handler | built-in store | `tasks/get` |
+| `onCancelTask` | handler | built-in store | `tasks/cancel` |
+| `store` | `A2ATaskStore` | state-backed | Where tasks live |
+| `scopes` | `string[]` | none | Required for `message/send` and `message/stream` |
+| `taskOwner` | `(task) => string \| undefined` | principal id | Who may read or cancel a task |
+
+## access
+
+`access: { requireExplicitPolicy: true }` makes startup strict: every tool
+must declare `public: true` or at least one scope, and a protected tool (or
+`auth.required`) requires a configured identity source. Violations throw
+`ConfigurationError` before the gateway serves a request. Off by default for
+backward compatibility.
+
+## Adapters
+
+Mount the same gateway anywhere Fetch requests go:
+
+```ts
+import { expressMiddleware } from '@bdbrown4/agentgate/express';
+import { nextHandlers } from '@bdbrown4/agentgate/next';
+import { nodeHandler } from '@bdbrown4/agentgate/node';
+```
+
+State stores:
+
+```ts
+import { createSqliteStore } from '@bdbrown4/agentgate/state/sqlite';
+import { createPostgresStore } from '@bdbrown4/agentgate/state/postgres';
+import { createRedisStore } from '@bdbrown4/agentgate/state/redis';
+```
+
+Each opens with your own client/connection (`node:sqlite` `DatabaseSync`, `pg`
+`Pool`, `redis` client), so the core stays dependency-free.

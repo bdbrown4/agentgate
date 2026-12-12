@@ -319,7 +319,7 @@ export interface GatewayOptions {
   auth?: AuthOptions;
   /** Per-client request limit. Off unless set. */
   rateLimit?: RateLimitOptions | false;
-  /** CORS policy for browser agents (WebMCP). Default: allow any origin. */
+  /** CORS policy for browser agents (WebMCP). Default: no cross-origin grant; pass origins: ['*'] to opt in. */
   cors?: CorsOptions;
   /**
    * Return raw error messages to clients (tool errors, internal errors).
