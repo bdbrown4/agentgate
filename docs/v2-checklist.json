@@ -84,7 +84,7 @@
       "id": "human-evidence",
       "task": "Human studies (5 developers; 10 participants) - forms prepared, evidence pending",
       "status": "pending",
-      "evidence": "Owner-only; not performed in this run"
+      "evidence": "Owner-only (needs human participants), not performed in this run. Instruments prepared: docs/p1-study-kit.md (merchant study: 5+ businesses, 10+ paired tasks) and docs/study-kits-v2.md (developer usability with init --guided + simulate, 5 developers; accessibility with 10 assistive-technology users, tasks against the showcase console)."
     }
   ]
 }
