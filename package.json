@@ -78,7 +78,8 @@
     "contextmax:reconcile": "node --experimental-strip-types demo/contextmax/reconcile/run.ts",
     "contextmax:replay": "node --experimental-strip-types demo/contextmax/reconcile/replay.ts",
     "pack:examples": "node scripts/pack-examples.mjs",
-    "pack:examples:check": "node scripts/pack-examples.mjs --check"
+    "pack:examples:check": "node scripts/pack-examples.mjs --check",
+    "contextmax:demo": "node --experimental-strip-types demo/contextmax/reconcile/make-demo-page.mjs"
   },
   "keywords": [
     "agents",

@@ -1,0 +1,273 @@
+{
+  "run_id": "2026-12-12T22-23-37-762Z",
+  "at": "2026-12-12T22:25:57.605Z",
+  "model": "subq-savant-1.4",
+  "api_route": "https://api.subq.ai/v1/chat/completions",
+  "corpus": {
+    "document_count": 41,
+    "chars": 108866,
+    "approx_tokens_estimate": 27217,
+    "digest": "sha256:bc090d2ab09fb1a0b0b8094fce0859f489fd55056f4a11b9853ad3f1f8f5f3f3",
+    "allowlist": [
+      ".md"
+    ],
+    "excluded": [],
+    "coverage": {
+      "first": "decisions/D-77.md",
+      "middle": "policies/rates.md",
+      "last": "support/inbox-digest.md"
+    }
+  },
+  "request_count": {
+    "decisive": 1,
+    "baseline": 1
+  },
+  "request_manifest": {
+    "decisive": {
+      "model": "subq-savant-1.4",
+      "route": "https://api.subq.ai/v1/chat/completions",
+      "reasoning_effort": "low",
+      "max_tokens": 12000,
+      "messages": [
+        {
+          "role": "system",
+          "chars": 110940,
+          "sha256": "fd2c53b0f2ad6bba494d0476f0a902f343ef60636199eb8206b9b00e13976713"
+        },
+        {
+          "role": "user",
+          "chars": 1990,
+          "sha256": "3e4a12878d1779053771482f209b01c6525eec8dc16898b4eb3485edd153d376"
+        }
+      ],
+      "corpus_digest": "sha256:bc090d2ab09fb1a0b0b8094fce0859f489fd55056f4a11b9853ad3f1f8f5f3f3"
+    },
+    "baseline": {
+      "model": "subq-savant-1.4",
+      "route": "https://api.subq.ai/v1/chat/completions",
+      "reasoning_effort": "low",
+      "max_tokens": 12000,
+      "messages": [
+        {
+          "role": "system",
+          "chars": 27042,
+          "sha256": "9876dc3960e1bc3819cd892f2cb7bee9fc318a6053f701f02ba27f742331909b"
+        },
+        {
+          "role": "user",
+          "chars": 1990,
+          "sha256": "3e4a12878d1779053771482f209b01c6525eec8dc16898b4eb3485edd153d376"
+        }
+      ],
+      "corpus_digest": "sha256:bc090d2ab09fb1a0b0b8094fce0859f489fd55056f4a11b9853ad3f1f8f5f3f3"
+    }
+  },
+  "savant": {
+    "elapsed_ms": 33152,
+    "usage": {
+      "prompt_tokens": 51866,
+      "completion_tokens": 4640,
+      "total_tokens": 56506,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 3919
+      }
+    },
+    "answer": "{\n  \"decision\": \"approve_alternative\",\n  \"approved_dates\": { \"start\": \"2027-08-01\", \"end\": \"2027-08-03\" },\n  \"kayaks\": 2,\n  \"pricing\": {\n    \"rental_subtotal\": 510,\n    \"loyalty_discount\": 51,\n    \"damage_waiver\": 55.08,\n    \"change_fee\": 15,\n    \"goodwill_credit\": \"forfeited\",\n    \"adjusted_total\": 529.08\n  },\n  \"citations\": [\n    { \"claim\": \"R-1042 is 2 tandems for 3 rental days with waiver, L-12 and the D-77 credit\", \"source\": \"reservations/R-1042.md\" },\n    { \"claim\": \"July 25-27 cannot serve 2 tandems: only 1 kayak is available July 22-29\", \"source\": \"schedule/july-availability.md\" },\n    { \"claim\": \"A move is only entered if every kayak is available on every new rental day; otherwise offer alternatives\", \"source\": \"policies/reservation-changes.md\" },\n    { \"claim\": \"Out-of-service kayaks are not available even if a schedule page lists them\", \"source\": \"policies/fleet-and-safety.md\" },\n    { \"claim\": \"The earliest 3-day window with at least 2 tandems is August 1-3 (5 available)\", \"source\": \"schedule/august-availability.md\" },\n    { \"claim\": \"Peak tandem rate is $85 per kayak per rental day (August 1-3 is peak)\", \"source\": \"policies/rates.md\" },\n    { \"claim\": \"L-12 takes 10% off the rental subtotal only\", \"source\": \"policies/rates.md\" },\n    { \"claim\": \"Damage waiver is 12% of the rental subtotal after discounts\", \"source\": \"policies/damage-waiver.md\" },\n    { \"claim\": \"More than 14 days before start: change allowed with a $15 change fee\", \"source\": \"policies/reservation-changes.md\" },\n    { \"claim\": \"Any modification of the attached reservation forfeits the goodwill credit\", \"source\": \"policies/goodwill-credits.md\" },\n    { \"claim\": \"D-77 is a $60 credit issued 2027-05-02 attached to R-1042\", \"source\": \"decisions/D-77.md\" }\n  ],\n  \"unresolved\": [\n    \"Dana must confirm she accepts August 1-3, 2027, since July 25-27 cannot serve both kayaks and she preferred keeping the same kayaks over the same dates.\",\n    \"Which two tandem kayaks to assign for the new dates.\",\n    \"The $257.04 deposit already paid on R-1042 - confirm how it is applied against the new balance (529.08 - 257.04 = 272.04 due at check-in).\",\n    \"Whether the linked R-1043 should also move; it does not move with R-1042.\",\n    \"The customer should be told the $60 D-77 credit is forfeited by the move and will not carry to the new dates.\"\n  ]\n}",
+    "parsed": true,
+    "verification": {
+      "checks": [
+        {
+          "id": "dates",
+          "pass": true,
+          "detail": "approved 2027-08-01..2027-08-03; expected 2027-08-01..2027-08-03 (July 25-27 has 1 tandem available)"
+        },
+        {
+          "id": "kayaks",
+          "pass": true,
+          "detail": "kayaks=2; expected 2"
+        },
+        {
+          "id": "rental_subtotal",
+          "pass": true,
+          "detail": "rental_subtotal=510; expected 510"
+        },
+        {
+          "id": "loyalty_discount",
+          "pass": true,
+          "detail": "loyalty_discount=51; expected 51"
+        },
+        {
+          "id": "damage_waiver",
+          "pass": true,
+          "detail": "damage_waiver=55.08; expected 55.08"
+        },
+        {
+          "id": "change_fee",
+          "pass": true,
+          "detail": "change_fee=15; expected 15"
+        },
+        {
+          "id": "goodwill_credit",
+          "pass": true,
+          "detail": "goodwill_credit=forfeited; expected forfeited (P-CREDIT-07)"
+        },
+        {
+          "id": "adjusted_total",
+          "pass": true,
+          "detail": "adjusted_total=529.08; expected 529.08"
+        }
+      ],
+      "factsPassed": 8,
+      "factsTotal": 8,
+      "citationAccuracy": 1,
+      "citationRecall": 0.857,
+      "incorrectInclusions": 0
+    }
+  },
+  "baseline": {
+    "budget_tokens": 6000,
+    "chunks_selected": 51,
+    "chars": 23973,
+    "approx_tokens_estimate": 5994,
+    "skipped_over_budget": 54,
+    "elapsed_ms": 106653,
+    "usage": {
+      "prompt_tokens": 9963,
+      "completion_tokens": 6071,
+      "total_tokens": 16034,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 5350
+      }
+    },
+    "answer": "{\n  \"decision\": \"approve_alternative\",\n  \"approved_dates\": {\n    \"start\": \"2027-08-01\",\n    \"end\": \"2027-08-03\"\n  },\n  \"kayaks\": 2,\n  \"pricing\": {\n    \"rental_subtotal\": 510,\n    \"loyalty_discount\": 51,\n    \"damage_waiver\": 55.08,\n    \"change_fee\": 15,\n    \"goodwill_credit\": \"forfeited\",\n    \"adjusted_total\": 529.08\n  },\n  \"citations\": [\n    {\n      \"claim\": \"R-1042 has 2 tandem kayaks, 3 rental days, damage waiver, L-12, and attached D-77 credit\",\n      \"source\": \"reservations/R-1042.md\"\n    },\n    {\n      \"claim\": \"Peak tandem rate is $85 per kayak per rental day for June 15-August 15\",\n      \"source\": \"policies/rates.md\"\n    },\n    {\n      \"claim\": \"L-12 takes 10% off the rental subtotal only\",\n      \"source\": \"policies/rates.md\"\n    },\n    {\n      \"claim\": \"Damage waiver is 12% of the rental subtotal after discounts\",\n      \"source\": \"policies/damage-waiver.md\"\n    },\n    {\n      \"claim\": \"A date change more than 14 days before the start date adds a $15 change fee\",\n      \"source\": \"policies/reservation-changes.md\"\n    },\n    {\n      \"claim\": \"A date move forfeits the attached goodwill credit\",\n      \"source\": \"policies/goodwill-credits.md\"\n    },\n    {\n      \"claim\": \"D-77 is a $60 goodwill credit issued 2027-05-02\",\n      \"source\": \"decisions/D-77.md\"\n    },\n    {\n      \"claim\": \"July 22-29 and July 30-31 have only 1 tandem available\",\n      \"source\": \"schedule/july-availability.md\"\n    },\n    {\n      \"claim\": \"August 1-3 have 5 tandem kayaks available\",\n      \"source\": \"schedule/august-availability.md\"\n    },\n    {\n      \"claim\": \"M-31 replaces M-18 and sets the T-2/T-4 repair window to July 22-29, returning July 30\",\n      \"source\": \"memos/2027-06-28-hull-repairs-update.md\"\n    },\n    {\n      \"claim\": \"Out-of-service kayaks are not available even if a schedule page lists them\",\n      \"source\": \"policies/fleet-and-safety.md\"\n    },\n    {\n      \"claim\": \"Balance due is discounted rental plus waiver plus change fees minus usable credits\",\n      \"source\": \"manual/check-in-procedure.md\"\n    }\n  ],\n  \"unresolved\": [\n    \"Confirm the two specific tandem kayak IDs assigned to R-1042 for August 1-3; the availability page gives only counts.\",\n    \"Confirm Dana accepts the August 1-3 alternative and understands that D-77 is forfeited on the move.\",\n    \"Confirm R-1043 remains unchanged, since a move on R-1042 does not move R-1043.\"\n  ]\n}",
+    "parsed": true,
+    "verification": {
+      "checks": [
+        {
+          "id": "dates",
+          "pass": true,
+          "detail": "approved 2027-08-01..2027-08-03; expected 2027-08-01..2027-08-03 (July 25-27 has 1 tandem available)"
+        },
+        {
+          "id": "kayaks",
+          "pass": true,
+          "detail": "kayaks=2; expected 2"
+        },
+        {
+          "id": "rental_subtotal",
+          "pass": true,
+          "detail": "rental_subtotal=510; expected 510"
+        },
+        {
+          "id": "loyalty_discount",
+          "pass": true,
+          "detail": "loyalty_discount=51; expected 51"
+        },
+        {
+          "id": "damage_waiver",
+          "pass": true,
+          "detail": "damage_waiver=55.08; expected 55.08"
+        },
+        {
+          "id": "change_fee",
+          "pass": true,
+          "detail": "change_fee=15; expected 15"
+        },
+        {
+          "id": "goodwill_credit",
+          "pass": true,
+          "detail": "goodwill_credit=forfeited; expected forfeited (P-CREDIT-07)"
+        },
+        {
+          "id": "adjusted_total",
+          "pass": true,
+          "detail": "adjusted_total=529.08; expected 529.08"
+        }
+      ],
+      "factsPassed": 8,
+      "factsTotal": 8,
+      "citationAccuracy": 1,
+      "citationRecall": 1,
+      "incorrectInclusions": 0
+    }
+  },
+  "action": {
+    "approved": {
+      "status": "executed",
+      "receipt": {
+        "receipt_id": "rcpt-Qf-s0B-mt5",
+        "at": "2026-12-12T22:25:57.597Z",
+        "action": "change_reservation",
+        "argsHash": "86fb0e746889b6d91fa5b35d43ca1c2a20fae1666af7a590f8460b8865b048b4",
+        "approvalId": "Qf-s0B-mt5UNOHDS8PwWCvej",
+        "decision": "approved",
+        "approver": "K. Boateng",
+        "executed": true,
+        "state_before": {
+          "reservation_id": "R-1042",
+          "customer": "Dana Whitfield",
+          "start": "2027-07-18",
+          "end": "2027-07-20",
+          "kayaks": 2,
+          "balance_due": 514.08,
+          "goodwill_credit": "attached ($60)",
+          "revision": 1
+        },
+        "state_after": {
+          "reservation_id": "R-1042",
+          "customer": "Dana Whitfield",
+          "start": "2027-08-01",
+          "end": "2027-08-03",
+          "kayaks": 2,
+          "balance_due": 529.08,
+          "goodwill_credit": "forfeited by modification",
+          "revision": 2
+        }
+      }
+    },
+    "declined": {
+      "status": "declined",
+      "receipt": {
+        "receipt_id": "rcpt-fz09sOSCY3",
+        "at": "2026-12-12T22:25:57.602Z",
+        "action": "change_reservation",
+        "argsHash": "86fb0e746889b6d91fa5b35d43ca1c2a20fae1666af7a590f8460b8865b048b4",
+        "approvalId": "fz09sOSCY30UwBSBDGsgZ_ZS",
+        "decision": "denied",
+        "approver": "K. Boateng",
+        "executed": false,
+        "state_before": {
+          "reservation_id": "R-1042",
+          "customer": "Dana Whitfield",
+          "start": "2027-07-18",
+          "end": "2027-07-20",
+          "kayaks": 2,
+          "balance_due": 514.08,
+          "goodwill_credit": "attached ($60)",
+          "revision": 1
+        },
+        "state_after": {
+          "reservation_id": "R-1042",
+          "customer": "Dana Whitfield",
+          "start": "2027-07-18",
+          "end": "2027-07-20",
+          "kayaks": 2,
+          "balance_due": 514.08,
+          "goodwill_credit": "attached ($60)",
+          "revision": 1
+        }
+      },
+      "state_unchanged": true
+    }
+  },
+  "outcome": {
+    "savant_facts": "8/8",
+    "baseline_facts": "8/8"
+  }
+}

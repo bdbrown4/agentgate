@@ -12,6 +12,7 @@
 //
 //   npm run contextmax:reconcile
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSavant } from '../savant.ts';
@@ -55,11 +56,25 @@ async function main(): Promise<void> {
   const route = `${baseUrl}/chat/completions`;
   const runId = new Date().toISOString().replace(/[:.]/g, '-');
   const question = userQuestion();
+  // A sanitized description of each request - hashes and sizes, never the key
+  // or the prompt text itself.
+  const requestManifest = (systemText: string) => ({
+    model: savant.model,
+    route,
+    reasoning_effort: 'low',
+    max_tokens: 12000,
+    messages: [
+      { role: 'system', chars: systemText.length, sha256: createHash('sha256').update(systemText).digest('hex') },
+      { role: 'user', chars: question.length, sha256: createHash('sha256').update(question).digest('hex') },
+    ],
+    corpus_digest: `sha256:${corpus.digest}`,
+  });
 
   // 2. The decisive step: ONE request with the complete corpus.
   console.log(`\nDecisive step: one request to ${savant.model} via ${route}`);
   const started = Date.now();
-  const answer = await savant.complete({ system: systemPrompt(corpus.text), user: question, maxTokens: 12000 });
+  const decisiveSystem = systemPrompt(corpus.text);
+  const answer = await savant.complete({ system: decisiveSystem, user: question, maxTokens: 12000 });
   const elapsedMs = Date.now() - started;
   console.log(`  ${elapsedMs} ms, ${tokenCount(answer.usage)}`);
 
@@ -78,8 +93,9 @@ async function main(): Promise<void> {
   const retrieval = selectForRetrieval(chunks, question);
   console.log(`\nRetrieval baseline: ${retrieval.chunks.length} chunks, ${retrieval.chars.toLocaleString('en-US')} chars (~${retrieval.approxTokens.toLocaleString('en-US')} tokens, estimate) of a ${RETRIEVAL_BUDGET_TOKENS.toLocaleString('en-US')} token budget from ${chunks.length} chunks`);
   const baselineStarted = Date.now();
+  const baselineSystem = baselineSystemPrompt(retrieval.text);
   const baselineAnswer = await savant.complete({
-    system: baselineSystemPrompt(retrieval.text),
+    system: baselineSystem,
     user: question,
     maxTokens: 12000,
   });
@@ -145,6 +161,7 @@ async function main(): Promise<void> {
       coverage: { first: probes[0]?.path, middle: probes[1]?.path, last: probes[2]?.path },
     },
     request_count: { decisive: 1, baseline: 1 },
+    request_manifest: { decisive: requestManifest(decisiveSystem), baseline: requestManifest(baselineSystem) },
     savant: {
       elapsed_ms: elapsedMs,
       usage: answer.usage,

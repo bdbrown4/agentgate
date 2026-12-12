@@ -36,6 +36,34 @@ npm run contextmax:replay       # offline replay of the newest recorded run - no
 
 Without `SUBQ_API_KEY` the framework still works: the corpus, loader, verifier, baseline selection, action flow and replay are all offline (see the tests).
 
+## Recorded result (run `2026-12-12T20-29-22-790Z`)
+
+One decisive request, whole corpus (41 documents, digest `sha256:bc090d2a...`):
+
+| | Whole corpus (Savant) | Retrieval baseline (BM25, 6,000 tokens) |
+| --- | --- | --- |
+| Facts verified | 8/8 | 8/8 |
+| Citation accuracy / recall | 100% / 100% | 100% / 100% |
+| Prompt tokens (provider-reported) | 51,866 | 9,963 |
+| Completion tokens | 2,918 (2,363 reasoning) | 3,920 (3,379 reasoning) |
+| Elapsed | 22.4 s | 66.6 s |
+| Retrieval | none - every document | 51 of 107 chunks (~24k chars) |
+
+An earlier run of the same task (before the scenario was corrected) produced
+empty answers from both, because reasoning consumed the whole completion
+budget - a failure mode worth knowing: the model can burn its output budget
+thinking. In this recorded run the retrieval baseline happened to retrieve
+every document the task needed, so the comparison is a tie on correctness; the
+whole-corpus request paid ~5x the prompt tokens and needed no retrieval
+engineering. One run is one sample - this is not a general claim about
+retrieval or about other models.
+
+A second recorded run (`2026-12-12T22-23-37-762Z`, the one the demo scenes render)
+reproduced the result: Savant 8/8 facts (citation recall 0.857 this time - one
+cited source was unnecessary), baseline 8/8, 51,866 vs 9,963 prompt tokens,
+33.2 s vs 106.7 s. The retrieval baseline found the needed documents in both
+runs, so on this task the comparison is a tie on correctness, not a win.
+
 ## Guarantees checked by code, not by the model
 
 - **Coverage**: the loader refuses missing, edited, unexpected or oversize documents; it never truncates. After assembly it checks the first, middle and last documents are present exactly once.
