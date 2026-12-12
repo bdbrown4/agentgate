@@ -1,0 +1,38 @@
+/**
+ * Public catalog: everything here is safe for anyone - one public search
+ * operation, no authentication, no private tool details in discovery.
+ *
+ *   createAgentGateway({ ... })  ->  /mcp, /a2a, /llms.txt, /.well-known/*
+ */
+import { createAgentGateway } from '../../src/index.ts';
+
+const products = [
+  { id: 'salt', name: 'Kosher Salt', price: 4.99 },
+  { id: 'pepper', name: 'Black Peppercorns', price: 7.49 },
+];
+
+export const gateway = createAgentGateway({
+  site: { name: 'Public Catalog', url: 'https://catalog.example', description: 'Browse a small product catalog.' },
+  mcp: {
+    tools: [
+      {
+        name: 'search_products',
+        description: 'Search the catalog by name.',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        public: true,
+        handler: async ({ query }: { query: string }) => {
+          const q = String(query ?? '').toLowerCase();
+          const hits = products.filter((p) => p.name.toLowerCase().includes(q));
+          return { content: [{ type: 'text' as const, text: hits.length ? hits.map((p) => `${p.name} $${p.price}`).join('\n') : 'No matches.' }] };
+        },
+      },
+    ],
+  },
+  a2a: {
+    skills: [{ id: 'catalog', name: 'Catalog', description: 'Look up products.' }],
+    onMessage: (message) => {
+      const text = message.parts.map((p) => p.text ?? '').join(' ');
+      return { kind: 'message', role: 'agent', parts: [{ kind: 'text', text: `Catalog answer for: ${text}` }] };
+    },
+  },
+});

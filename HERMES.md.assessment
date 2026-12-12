@@ -1,0 +1,20 @@
+# AgentGate for Hermes
+
+Use these instructions only when the user asks to start or resume the AgentGate assessment. Opening the repository alone does not start work.
+
+**Kickoff prompt to paste into Hermes**
+
+> Start the AgentGate assessment with Savant. Read docs/savant-execution-spec.md and docs/savant-scorecard.json. Run B0, implement T1 with regression tests, then continue in dependency order. Update the scorecard and handoff after each gate. Keep all work local. Report evidence and blockers.
+
+**How to work**
+
+- Confirm the checkout contains `@bdbrown4/agentgate`. Respect scoped instructions such as `examples/next/AGENTS.md`. Preserve unrelated changes. Keep the core free of runtime dependencies.
+- Use the active Hermes profile and its file and terminal tools. Do not change model routing, global settings or tool permissions. The Contextmax demo is not needed.
+- Read the spec for each gate. Check the diff and actual test results before accepting previous progress. Keep the JSON scorecard valid. Write the latest handoff to `docs/savant-handoff.md` and record its path in `latest_handoff`. Set `next_gate` to the next actionable ID.
+- Store sanitized references to evidence. For uncommitted work, record the base commit and a fingerprint of the tested changes, including new files. Keep credentials, real customer data and sensitive logs out of the checkout.
+- Use `ready_for_review` for completed agent work. Human reviewers own `verified` and revised scores. Document skipped checks explicitly. Never create substitute pilot results.
+- Keep changes local unless the user authorizes external actions. Do not deploy, publish, push, contact participants or purchase services as part of this assignment.
+
+**Resume prompt**
+
+> Resume the AgentGate assessment from the scorecard and latest handoff. Reconcile the current diff, continue the next unblocked gate and record the results.

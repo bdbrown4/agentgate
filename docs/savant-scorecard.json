@@ -1,0 +1,268 @@
+{
+  "project": "@bdbrown4/agentgate",
+  "baseline_revision": "380122b50f51545bf4b455b0524d17d4c8d224e5",
+  "spec": "docs/savant-execution-spec.md",
+  "statuses": [
+    "open",
+    "in_progress",
+    "blocked",
+    "ready_for_review",
+    "verified"
+  ],
+  "next_gate": "T1",
+  "latest_handoff": null,
+  "gates": [
+    {
+      "id": "B0",
+      "title": "Reproduce the baseline",
+      "status": "ready_for_review",
+      "tested_revision": "380122b50f51545bf4b455b0524d17d4c8d224e5 (uncommitted assessment docs on top; working tree otherwise clean)",
+      "evidence": [
+        "docs/savant-baseline-report.md - commands and actual results",
+        "npm ci --ignore-scripts: 4 packages, 0 vulnerabilities",
+        "npm run typecheck: clean; npm test: 233/233 pass; npm run build: ok; npm pack --dry-run: 54 files, 211.5 kB",
+        "clean clone at 380122b + npm ci + typecheck/test/build: all pass",
+        "Node v22.23.4, npm 10.9.9, Windows 11"
+      ],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "T1",
+      "title": "Make configuration and authorization explicit",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "T2",
+      "title": "Make a human decision enforceable",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "A1",
+      "title": "Prove multi-instance behavior",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "I1",
+      "title": "Verify protocol support with independent clients",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "X1",
+      "title": "Demonstrate independent extensions",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "D1",
+      "title": "Get developers to their first successful call",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "D2",
+      "title": "Make the documentation trustworthy",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "C1",
+      "title": "Give consumers control without a terminal",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "E1",
+      "title": "Demonstrate enterprise operations",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "P1",
+      "title": "Prove customer value",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "P2",
+      "title": "Prove willingness to pay",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    },
+    {
+      "id": "R1",
+      "title": "Release evidence and handoff",
+      "status": "open",
+      "tested_revision": null,
+      "evidence": [],
+      "gaps": [],
+      "reviewer": null,
+      "reviewed_at": null
+    }
+  ],
+  "categories": [
+    {
+      "category": "Problem being solved",
+      "original_score": 9.5,
+      "requires": [
+        "B0",
+        "P1",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Architectural direction",
+      "original_score": 9,
+      "requires": [
+        "B0",
+        "T1",
+        "T2",
+        "A1",
+        "I1",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Developer usability",
+      "original_score": 8,
+      "requires": [
+        "B0",
+        "D1",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Extensibility",
+      "original_score": 9,
+      "requires": [
+        "B0",
+        "X1",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Documentation",
+      "original_score": 6,
+      "requires": [
+        "B0",
+        "D2",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Enterprise readiness",
+      "original_score": 6,
+      "requires": [
+        "B0",
+        "T1",
+        "T2",
+        "A1",
+        "I1",
+        "E1",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Consumer readiness",
+      "original_score": 4,
+      "requires": [
+        "B0",
+        "T1",
+        "T2",
+        "C1",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    },
+    {
+      "category": "Commercial potential",
+      "original_score": 9,
+      "requires": [
+        "B0",
+        "P1",
+        "P2",
+        "R1"
+      ],
+      "reviewed_score": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "rationale": null
+    }
+  ]
+}

@@ -165,3 +165,15 @@ test('two operations that produce the same tool name fail loudly', () => {
   };
   assert.throws(() => importOpenApiTools({ document: clash }), /duplicate tool name/i);
 });
+
+test('the importer can assign scopes per operation, so imported tools fit an explicit access policy', async () => {
+  const { calls: _calls, fetch } = fakeFetch();
+  const tools = importOpenApiTools({
+    document: doc,
+    fetch,
+    filter: (op) => op.operationId === 'getPet',
+    scopes: (op) => (op.method === 'GET' ? ['pets:read'] : ['pets:write']),
+  });
+  assert.equal(tools.length, 1);
+  assert.deepEqual(tools[0].scopes, ['pets:read']);
+});

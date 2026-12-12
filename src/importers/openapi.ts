@@ -76,6 +76,11 @@ export interface OpenApiImportOptions {
   upstreamAuth?: UpstreamAuth;
   /** Mark imported tools that need a human's approval, per operation. */
   requireApproval?: (operation: { method: string; path: string; operationId?: string }) => boolean;
+  /**
+   * Scopes an imported tool requires, per operation - pair with an explicit
+   * access policy so nothing imported is silently public.
+   */
+  scopes?: (operation: { method: string; path: string; operationId?: string }) => string[];
 }
 
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
@@ -186,6 +191,9 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
         description,
         inputSchema,
         ...(options.requireApproval?.({ method, path, operationId: operation.operationId }) ? { requiresApproval: true } : {}),
+        ...(options.scopes?.({ method, path, operationId: operation.operationId })?.length
+          ? { scopes: options.scopes({ method, path, operationId: operation.operationId }) }
+          : {}),
         handler: async (args: Record<string, unknown>, context) => {
           let resolvedPath = path;
           const query = new URLSearchParams();
