@@ -1,32 +1,25 @@
 # Savant handoff
 
 ## Gate and tested revision
-T1 complete (ready for review) at `fa661cd12b90a546fa70876d9620da04f900a342` (baseline `380122b`). Next: T2.
+A1 engineering complete at `c5a65e6`; A1 is `blocked` only on real Redis/PostgreSQL services (none on this machine), with the exact validation procedure in `docs/multi-instance.md`. T2 ready for review at `bbde17d`; T1 at `fa661cd`; B0 at `380122b`. Next: I1.
 
 ## Changed files and user-visible behavior
-- `src/gateway.ts`: `ConfigurationError`; `decideToolCall` / `visibleTools` (the one scope decision); startup validation of tools and identity sources; registry validator.
-- `src/types.ts`: `access.requireExplicitPolicy`, `ToolCallDecision`, `Principal.tenant`.
-- `src/registry.ts`: optional validator callback.
-- `src/surfaces/mcp.ts`: `tools/list` is per-caller; `tools/call` uses the shared decision; `McpTool.public`.
-- `src/surfaces/webmcp.ts`, `src/surfaces/ai-catalog.ts`: public discovery shows only public tools.
-- `src/importers/openapi.ts`: per-operation `scopes`.
-- `src/index.ts`: exports `ConfigurationError`.
-- Examples: `examples/public-catalog/`, `examples/protected-production/`.
-- Docs: `docs/migration.md`, plus the assessment docs.
-- User-visible: `tools/list` no longer lists tools the caller could not call; `webmcp.js` and the MCP server card no longer publish private tools; misconfigured gateways fail at startup (see `docs/migration.md`).
+- T1: `access.requireExplicitPolicy` (opt-in), per-caller `tools/list`, public-only discovery, shared `decideToolCall`/`visibleTools`, scoped OpenAPI imports, `docs/migration.md`, examples. Behavior change: discovery no longer lists tools the caller could not call.
+- T2: approvals enforce an authenticated human approver (`approvals.authenticateApprover`), a signed form token, single-use atomic decisions (`StateStore.compareAndSet`), revision binding (changed terms supersede), tenant authority, plain-language terms, audit events with ids only. Without `authenticateApprover` the approval page stays open (development only).
+- A1: `rateLimit.store` shares quota counters across instances; `createStateTaskStore` persists A2A tasks; `ApprovalGate.revoke`; MCP fails closed when the approval store is unavailable; atomic `compareAndSet` for sqlite/postgres/redis (Lua, only when the client exposes `eval`); `docs/multi-instance.md`.
 
 ## Commands and actual results, including skipped checks
-`npm test` → 267 pass, 0 fail (233 at baseline); `npx tsc --noEmit` → clean; `npm run build` → ok. Nothing skipped.
+`npm test` at `c5a65e6` → 288 tests, 286 pass, 0 fail, 2 skipped. The 2 skipped are the real-service tests in `test/multi-instance-services.test.ts` (`AGENTGATE_TEST_REDIS_URL` / `AGENTGATE_TEST_POSTGRES_URL` not set). `npx tsc --noEmit` → clean. Baseline was 233/233.
 
 ## Evidence references and remaining risks
-Scorecard T1 evidence: `test/config-policy.test.ts`, `test/access-discovery.test.ts`, `test/access-matrix.test.ts`, `test/examples.test.ts`, `test/openapi.test.ts`. Risks: rate limiting is process-local (A1); whether access is "impossible" is a reviewer judgement; the matrix covers package routes, not host custom routes.
+Scorecard: B0 (baseline report), T1 (5 suites), T2 (`test/approval-hardening.test.ts` 10 tests), A1 (`test/multi-instance.test.ts` 9 tests + services suite + docs). Remaining risks: A1's real-service proof and the sticky-session limits (MCP sessions, SSE streams, OAuth grants); reviewer judgement for scores and `verified`.
 
 ## Migration or rollback instructions
-`docs/migration.md`. Rollback: the T1 commits are self-contained (`git revert` them); `access.requireExplicitPolicy` defaults off, so the only unavoidable behavior change is discovery filtering.
+T1: `docs/migration.md`. T2/A1: `docs/multi-instance.md` (migration and rollback are configuration-only; approval records expire by TTL). Shared-state rollback = remove `state`, `rateLimit.store`, the task store and restart.
 
 ## Blocked items, named owner or required role, and exact next action
-None engineer-blocked. Human reviewer owns `verified` and category scores.
+A1 real-service proof: needs a machine with Redis and PostgreSQL (or docker). Run `npm run test:services` with `AGENTGATE_TEST_REDIS_URL` and `AGENTGATE_TEST_POSTGRES_URL` set; see `docs/multi-instance.md`. Human reviewer owns `verified` and category scores.
 
 ## Next independent gate and its first acceptance test
-T2 - first acceptance test: an approval link opened without an authenticated human session shows no private details and accepts no decision (agent credential alone is not a human).
+I1 (verify protocol support with independent clients). First acceptance test: a stock MCP client (not our own test client) completes initialize, tools/list and tools/call against the gateway, and a stock A2A client completes the agent-card discovery plus message/send flow.
 

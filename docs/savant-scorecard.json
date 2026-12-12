@@ -9,7 +9,7 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "A1",
+  "next_gate": "I1",
   "latest_handoff": "docs/savant-handoff.md",
   "gates": [
     {
@@ -72,10 +72,18 @@
     {
       "id": "A1",
       "title": "Prove multi-instance behavior",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "blocked",
+      "tested_revision": "c5a65e6",
+      "evidence": [
+        "docs/multi-instance.md - state inventory (owner, lifetime, atomic ops, outage behavior, deployment limits), topology diagram, migration/rollback, stream routing, exact validation procedure",
+        "test/multi-instance.test.ts - 9 tests on memory and SQLite: 20 concurrent requests with limit 10 across two instances -> exactly 10 admitted; a second tenant gets its own quota; window reset; quota-store outage keeps a per-instance cap (never no limit); an approval created by one instance is decided and consumed by another; a revocation survives restart; authorization-store outage fails closed with zero writes and recovers; A2A task ownership survives restart with a state-backed task store; sqlite compareAndSet race has exactly one winner",
+        "test/multi-instance-services.test.ts - the same store contract (atomic incr, one CAS winner, single-use take) against real Redis and PostgreSQL; skips unless AGENTGATE_TEST_REDIS_URL / AGENTGATE_TEST_POSTGRES_URL are provided (npm run test:services)",
+        "npm test: 288 tests, 286 pass, 0 fail, 2 skipped (the real-service tests); npx tsc --noEmit clean"
+      ],
+      "gaps": [
+        "Real-service proof not run: this machine has no redis-server, psql or docker on PATH, so two instances sharing Redis and then PostgreSQL have not been executed against real disposable services. Procedure is ready in docs/multi-instance.md ('Validation procedure'); a machine with those services (or docker) runs `npm run test:services` with the two URLs.",
+        "MCP sessions, SSE streams and OAuth grants remain instance-local; documented as a sticky-session deployment limit in docs/multi-instance.md rather than re-architected."
+      ],
       "reviewer": null,
       "reviewed_at": null
     },
