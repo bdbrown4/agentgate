@@ -70,7 +70,7 @@ test('redis: the store contract holds against a real server', { skip: redisSkip 
       await client.quit();
     });
   } catch (err) {
-    await client.quit();
+    if (client.isOpen) await client.quit();
     throw err;
   }
 });

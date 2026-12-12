@@ -33,6 +33,22 @@ export interface RedisStoreOptions {
 export function createRedisStore(client: RedisLike, options: RedisStoreOptions = {}): StateStore {
   const namespace = options.prefix ?? 'agentgate:';
   const k = (key: string) => `${namespace}${key}`;
+  // node-redis (v4+) takes eval(script, { keys, arguments }); ioredis takes
+  // eval(script, keys, args) positionally. Detect once from the client shape:
+  // node-redis exposes boolean isOpen/isReady, ioredis exposes a string status.
+  const evalTakesOptions =
+    typeof (client as { isOpen?: unknown }).isOpen === 'boolean' ||
+    typeof (client as { isReady?: unknown }).isReady === 'boolean';
+  const runEval = (script: string, keys: string[], args: string[]): Promise<unknown> => {
+    if (evalTakesOptions) {
+      const evalWithOptions = client.eval as unknown as (
+        s: string,
+        o: { keys: string[]; arguments: string[] },
+      ) => Promise<unknown>;
+      return evalWithOptions.call(client, script, { keys, arguments: args });
+    }
+    return client.eval!(script, keys, args);
+  };
 
   return {
     async get<T = unknown>(key: string): Promise<T | undefined> {
@@ -88,7 +104,7 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
       ? {
           async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
             const ttl = ttlSeconds !== undefined ? String(Math.max(1, Math.round(ttlSeconds * 1000))) : '';
-            const done = await client.eval!(CAS_SCRIPT, [k(key)], [JSON.stringify(expected) ?? 'null', JSON.stringify(next) ?? 'null', ttl]);
+            const done = await runEval(CAS_SCRIPT, [k(key)], [JSON.stringify(expected) ?? 'null', JSON.stringify(next) ?? 'null', ttl]);
             return Number(done) === 1;
           },
         }
