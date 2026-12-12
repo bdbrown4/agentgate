@@ -12,7 +12,10 @@ import type { StateStore } from '../state.ts';
 /** The subset of a Redis client the adapter needs. */
 export interface RedisLike {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, options?: { EX?: number; PX?: number }): Promise<unknown>;
+  /** Argument shape differs by client: node-redis takes an options object
+   *  ({ PX }), ioredis takes positional arguments ('PX', ms). The adapter
+   *  detects the client shape. */
+  set(key: string, value: string, ...args: unknown[]): Promise<unknown>;
   del(keys: string | string[]): Promise<unknown>;
   incr(key: string): Promise<number>;
   expire(key: string, seconds: number): Promise<unknown>;
@@ -21,8 +24,10 @@ export interface RedisLike {
   keys(pattern: string): Promise<string[]>;
   /** Optional: atomic get-and-delete (Redis 6.2+). Falls back to get+del. */
   getdel?(key: string): Promise<string | null>;
-  /** Optional: run a Lua script atomically (EVAL). Enables compareAndSet. */
-  eval?(script: string, keys: string[], args: Array<string | number>): Promise<unknown>;
+  /** Optional: run a Lua script atomically (EVAL). Enables compareAndSet.
+   *  Argument shape differs by client (node-redis { keys, arguments },
+   *  ioredis numkeys + positional); the adapter detects the shape. */
+  eval?(script: string, ...args: unknown[]): Promise<unknown>;
 }
 
 export interface RedisStoreOptions {
@@ -33,21 +38,36 @@ export interface RedisStoreOptions {
 export function createRedisStore(client: RedisLike, options: RedisStoreOptions = {}): StateStore {
   const namespace = options.prefix ?? 'agentgate:';
   const k = (key: string) => `${namespace}${key}`;
-  // node-redis (v4+) takes eval(script, { keys, arguments }); ioredis takes
-  // eval(script, keys, args) positionally. Detect once from the client shape:
-  // node-redis exposes boolean isOpen/isReady, ioredis exposes a string status.
-  const evalTakesOptions =
+  // node-redis (v4+) and ioredis take different argument shapes for the same
+  // commands. node-redis exposes boolean isOpen/isReady and takes option
+  // objects (SET ... { PX: ms }, EVAL { keys, arguments }); ioredis exposes a
+  // string status and takes positional arguments (SET ... 'PX', ms,
+  // EVAL script numkeys key... arg...). Detect the client once by shape.
+  const isNodeRedis =
     typeof (client as { isOpen?: unknown }).isOpen === 'boolean' ||
     typeof (client as { isReady?: unknown }).isReady === 'boolean';
+
+  const runSet = (key: string, value: string, ttlMs?: number): Promise<unknown> => {
+    const set = client.set as unknown as (...args: unknown[]) => Promise<unknown>;
+    if (ttlMs === undefined) return set.call(client, key, value);
+    if (isNodeRedis) return set.call(client, key, value, { PX: ttlMs });
+    return set.call(client, key, value, 'PX', ttlMs);
+  };
+
   const runEval = (script: string, keys: string[], args: string[]): Promise<unknown> => {
-    if (evalTakesOptions) {
+    if (isNodeRedis) {
       const evalWithOptions = client.eval as unknown as (
         s: string,
         o: { keys: string[]; arguments: string[] },
       ) => Promise<unknown>;
       return evalWithOptions.call(client, script, { keys, arguments: args });
     }
-    return client.eval!(script, keys, args);
+    const evalPositional = client.eval as unknown as (
+      s: string,
+      numKeys: number,
+      ...rest: Array<string | number>
+    ) => Promise<unknown>;
+    return evalPositional.call(client, script, keys.length, ...keys, ...args);
   };
 
   return {
@@ -57,8 +77,8 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
     },
 
     async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-      const ttl = ttlSeconds !== undefined ? { PX: Math.max(1, Math.round(ttlSeconds * 1000)) } : undefined;
-      await client.set(k(key), JSON.stringify(value), ttl);
+      const ttlMs = ttlSeconds !== undefined ? Math.max(1, Math.round(ttlSeconds * 1000)) : undefined;
+      await runSet(k(key), JSON.stringify(value), ttlMs);
     },
 
     async delete(key: string): Promise<void> {

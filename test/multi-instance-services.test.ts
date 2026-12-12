@@ -12,8 +12,9 @@ import type { StateStore } from '../src/state.ts';
  *   AGENTGATE_TEST_REDIS_URL=redis://127.0.0.1:6379 npm run test:services
  *   AGENTGATE_TEST_POSTGRES_URL=postgres://user:pass@127.0.0.1:5432/agentgate_test npm run test:services
  *
- * The `redis` and `pg` clients are dev-only; the gateway itself never
- * depends on them. Each run uses a unique key prefix / table and cleans up.
+ * The `redis`, `ioredis` and `pg` clients are dev-only; the gateway itself
+ * never depends on them. Each run uses a unique key prefix / table and
+ * cleans up.
  */
 
 const require = createRequire(import.meta.url);
@@ -28,13 +29,16 @@ const load = (name: string): any => {
 
 const redisUrl = process.env.AGENTGATE_TEST_REDIS_URL;
 const postgresUrl = process.env.AGENTGATE_TEST_POSTGRES_URL;
-const redisSkip = !redisUrl ? 'AGENTGATE_TEST_REDIS_URL not set' : !load('redis') ? 'the redis client is not installed' : false;
 const postgresSkip = !postgresUrl ? 'AGENTGATE_TEST_POSTGRES_URL not set' : !load('pg') ? 'the pg client is not installed' : false;
 
 /** The capabilities every shared store must give the gateway. */
 const conformance = async (name: string, store: StateStore, cleanup: () => Promise<void>) => {
   try {
     await store.clear();
+
+    // A TTL'd write must not throw and must read back.
+    await store.set('ttl', { t: 1 }, 60);
+    assert.deepEqual(await store.get('ttl'), { t: 1 });
 
     // Two instances, one counter: 20 increments land as 1..20 with no repeats.
     const second = store; // adapters are stateless: any instance over the same service behaves the same
@@ -58,22 +62,47 @@ const conformance = async (name: string, store: StateStore, cleanup: () => Promi
   }
 };
 
-test('redis: the store contract holds against a real server', { skip: redisSkip }, async () => {
-  const { createClient } = load('redis');
-  const client = createClient({ url: redisUrl });
-  await client.connect();
-  const prefix = `agentgate-test:${Date.now()}:`;
-  try {
-    await conformance('redis', createRedisStore(client as RedisLike, { prefix }), async () => {
-      const keys = await client.keys(`${prefix}*`);
-      if (keys.length) await client.del(keys);
-      await client.quit();
-    });
-  } catch (err) {
-    if (client.isOpen) await client.quit();
-    throw err;
-  }
-});
+/**
+ * The same contract through each real Redis client library: they take
+ * different argument shapes for SET and EVAL, and the adapter must handle
+ * both (the fakes in redis-adapter.test.ts encode each client's shape).
+ */
+const redisClientTest = (lib: 'redis' | 'ioredis') => {
+  const skip = !redisUrl ? 'AGENTGATE_TEST_REDIS_URL not set' : !load(lib) ? `the ${lib} client is not installed` : false;
+  test(`redis (${lib}): the store contract holds against a real server`, { skip }, async () => {
+    const prefix = `agentgate-test:${lib}:${Date.now()}:`;
+    if (lib === 'redis') {
+      const { createClient } = load('redis');
+      const client = createClient({ url: redisUrl });
+      await client.connect();
+      try {
+        await conformance(`redis/${lib}`, createRedisStore(client as RedisLike, { prefix }), async () => {
+          const keys = await client.keys(`${prefix}*`);
+          if (keys.length) await client.del(keys);
+          await client.quit();
+        });
+      } catch (err) {
+        if (client.isOpen) await client.quit();
+        throw err;
+      }
+    } else {
+      const Redis = load('ioredis');
+      const client = new Redis(redisUrl);
+      try {
+        await conformance(`redis/${lib}`, createRedisStore(client as RedisLike, { prefix }), async () => {
+          const keys = await client.keys(`${prefix}*`);
+          if (keys.length) await client.del(keys);
+          client.disconnect();
+        });
+      } catch (err) {
+        client.disconnect();
+        throw err;
+      }
+    }
+  });
+};
+redisClientTest('redis');
+redisClientTest('ioredis');
 
 test('postgres: the store contract holds against a real server', { skip: postgresSkip }, async () => {
   const { Client } = load('pg');

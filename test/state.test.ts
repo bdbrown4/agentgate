@@ -80,8 +80,9 @@ const fakeRedis = (): RedisLike => {
     async get(key) {
       return live(key)?.value ?? null;
     },
-    async set(key, value, options) {
-      const ttlMs = options?.PX ?? (options?.EX ? options.EX * 1000 : undefined);
+    async set(key, value, ...args: unknown[]) {
+      // The adapter uses positional options for a non-node-redis client.
+      const ttlMs = args[0] === 'PX' ? Number(args[1]) : args[0] === 'EX' ? Number(args[1]) * 1000 : undefined;
       map.set(key, { value, expiresAt: ttlMs ? Date.now() + ttlMs : undefined });
       return 'OK';
     },
