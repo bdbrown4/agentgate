@@ -17,6 +17,18 @@ interface Route {
 }
 
 /**
+ * Invalid gateway configuration, raised before the gateway serves a request
+ * (or when a plugin registers an invalid entry later). The message names the
+ * offending item and the fix.
+ */
+export class ConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigurationError';
+  }
+}
+
+/**
  * What a plugin sees while it sets itself up. Registrations go through these
  * methods (never the raw registry) so the plugin's name is recorded as owner
  * and its namespace, when it opted into one, is applied.
@@ -89,15 +101,11 @@ export class AgentGateway {
   constructor(options: GatewayOptions) {
     this.options = resolveOptions(options);
     this.registry = {
-      tools: new Registry((tool) => tool.name),
+      tools: new Registry((tool) => tool.name, (tool) => this.validateTool(tool)),
       resources: new Registry((resource) => resource.uri),
       prompts: new Registry((prompt) => prompt.name),
       skills: new Registry((skill) => skill.id),
     };
-    for (const tool of this.options.mcp?.tools ?? []) this.registry.tools.register(tool, 'config');
-    for (const resource of this.options.mcp?.resources ?? []) this.registry.resources.register(resource, 'config');
-    for (const prompt of this.options.mcp?.prompts ?? []) this.registry.prompts.register(prompt, 'config');
-    for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
     if (this.options.rateLimit) this.limiter = new RateLimiter(this.options.rateLimit);
     if (this.options.auth?.oauth) this.oauth = new OAuthServer(this, this.options.auth.oauth);
     if (this.options.approvals) {
@@ -109,6 +117,54 @@ export class AgentGateway {
         onRequest: this.options.approvals.onRequest,
         require: this.options.approvals.require,
       });
+    }
+    for (const tool of this.options.mcp?.tools ?? []) this.registry.tools.register(tool, 'config');
+    for (const resource of this.options.mcp?.resources ?? []) this.registry.resources.register(resource, 'config');
+    for (const prompt of this.options.mcp?.prompts ?? []) this.registry.prompts.register(prompt, 'config');
+    for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
+    this.validateIdentitySource();
+  }
+
+  /**
+   * Per-tool configuration rules, applied at startup AND to everything a
+   * plugin registers later:
+   * - a tool that requires approval needs an approval service;
+   * - with access.requireExplicitPolicy, every tool needs public: true or scopes.
+   */
+  private validateTool(tool: McpTool<any>): void {
+    if (tool.requiresApproval && !this.approvals) {
+      throw new ConfigurationError(
+        `Tool "${tool.name}" requires approval but no approval service is configured. ` +
+          `Add approvals: { ... } to the gateway options, or remove requiresApproval from the tool.`,
+      );
+    }
+    if (this.options.access?.requireExplicitPolicy) {
+      const declared = tool.public === true || (tool.scopes?.length ?? 0) > 0;
+      if (!declared) {
+        throw new ConfigurationError(
+          `Tool "${tool.name}" has no access policy. With access.requireExplicitPolicy every tool must ` +
+            `declare public: true or at least one scope.`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Authentication that can never succeed is a configuration error: scoped
+   * tools (or auth.required) need at least one identity source.
+   */
+  private validateIdentitySource(): void {
+    const auth = this.options.auth;
+    const protectedTools = this.registry.tools.list().filter((tool) => (tool.scopes?.length ?? 0) > 0).map((tool) => tool.name);
+    const needsAuth = auth?.required === true || protectedTools.length > 0;
+    if (!needsAuth) return;
+    const hasSource = (auth?.keys?.length ?? 0) > 0 || Boolean(auth?.verify) || (auth?.authenticators?.length ?? 0) > 0 || Boolean(auth?.oauth);
+    if (!hasSource) {
+      const why = auth?.required ? 'auth.required is true' : `tool(s) ${protectedTools.join(', ')} declare scopes`;
+      throw new ConfigurationError(
+        `Authentication is required (${why}) but no identity source is configured. ` +
+          `Provide auth.keys, auth.verify, auth.authenticators or auth.oauth.`,
+      );
     }
   }
 

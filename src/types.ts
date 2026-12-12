@@ -309,6 +309,17 @@ export interface GatewayOptions {
   approvals?: ApprovalOptions;
   /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
   basePath?: string;
+  /**
+   * Access-policy enforcement. Default: lenient - tools without scopes stay
+   * callable and nothing is rejected at startup. With
+   * requireExplicitPolicy: true every tool must declare public: true or at
+   * least one scope, and a protected tool (or auth.required) requires a
+   * configured identity source; violations throw ConfigurationError before
+   * the gateway serves a request.
+   */
+  access?: {
+    requireExplicitPolicy?: boolean;
+  };
   /** Turn individual surfaces off. Everything is on by default. */
   surfaces?: Partial<{
     llmsTxt: boolean;
@@ -332,6 +343,7 @@ export interface ResolvedOptions {
   cors?: CorsOptions;
   state: StateStore;
   approvals?: ApprovalOptions;
+  access?: GatewayOptions['access'];
   /**
    * Return raw error messages to clients (tool errors, internal errors).
    * Default false: clients get a generic message so internal details
@@ -394,6 +406,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     cors: options.cors,
     state: options.state ?? new MemoryStore(),
     approvals: options.approvals,
+    access: options.access,
     exposeErrors: options.exposeErrors === true,
     onEvent: options.onEvent,
     surfaces: {

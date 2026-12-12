@@ -42,10 +42,12 @@ export class Registry<T> implements ToolProvider<T> {
   private owners = new Map<string, string>();
   private revisionCounter = 0;
   private readonly keyOf: (item: T) => string;
+  private readonly validate?: (item: T) => void;
 
   /** `keyOf` picks the unique key of an entry (a tool's name, a resource's uri). */
-  constructor(keyOf: (item: T) => string) {
+  constructor(keyOf: (item: T) => string, validate?: (item: T) => void) {
     this.keyOf = keyOf;
+    this.validate = validate;
   }
 
   /** Bumped on every change, so listChanged notifications can follow it later. */
@@ -57,8 +59,9 @@ export class Registry<T> implements ToolProvider<T> {
     return this.items.size;
   }
 
-  /** Add an entry. Throws RegistryConflictError when the key is taken. */
+  /** Add an entry. Throws RegistryConflictError when the key is taken, and whatever the registry's validator throws for an invalid entry. */
   register(item: T, owner = 'gateway'): T {
+    this.validate?.(item);
     const key = this.keyOf(item);
     const existing = this.owners.get(key);
     if (existing !== undefined) throw new RegistryConflictError(key, existing, owner);

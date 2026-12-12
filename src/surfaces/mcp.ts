@@ -14,6 +14,11 @@ export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }
   inputSchema: S;
   /** Scopes the caller's API key must carry, e.g. ['orders:read']. */
   scopes?: string[];
+  /**
+   * Explicitly public: callable without authentication, listed in public
+   * discovery. The counterpart of scopes under access.requireExplicitPolicy.
+   */
+  public?: boolean;
   /** Abort the handler (via ctx.signal) after this many ms. Default 30000. */
   timeoutMs?: number;
   /** This tool always needs a human's approval, whatever the gateway matcher says. */
