@@ -9,7 +9,7 @@ entry points only.
 | --- | --- |
 | `idp.ts` | Verifying human identity: OIDC ID tokens (RS256/ES256) against a JWKS with a key cache, issuer/audience/expiry checks and clock skew. |
 | `metrics.ts` | Operations: counters and latency histograms rendered in Prometheus text format. |
-| `audit-sink.ts` | A durable audit trail: events are appended to disk first, delivered in batches, and the checkpoint only advances after the collector acknowledges them (at-least-once, ids for dedup). |
+| `audit-sink.ts` | A durable audit trail: events are appended to disk first, delivered in batches, and the checkpoint only advances after the collector acknowledges them (at-least-once, ids for dedup). The queue is consumed as a stream - each record is read and parsed once in bounded chunks - so a large backlog drains in linear time while appends keep flowing. |
 | `catalog.ts` | The upstream service the gateway fronts - a plain HTTP catalog, kept intentionally dumb so gateway latency can be separated from backend time. |
 | `gateway.ts` | The assembly: OIDC-verified humans for approvals, per-tenant assistant API keys, one shared `StateStore`, human approvals on writes, durable audit delivery and metrics. |
 | `test-idp.ts` | A local OIDC provider for tests and the demo (a stand-in - the verifier is standard OIDC, so point it at your real provider). |

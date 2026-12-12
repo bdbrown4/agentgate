@@ -7,9 +7,10 @@
  * events are replayed on the next flush. Records carry an id so the
  * collector can deduplicate redelivery (at-least-once delivery).
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { AuditEvent } from '../../src/types.ts';
 import { count, setGauge, type MetricRegistry } from './metrics.ts';
 
@@ -43,51 +44,196 @@ export interface AuditSink {
 
 const QUEUE = 'audit-queue.ndjson';
 const CHECKPOINT = 'audit-checkpoint';
+const GENERATION = 'audit-generation';
+/** Bytes of the queue read per chunk while streaming. */
+const READ_CHUNK = 64 * 1024;
 
 export function createAuditSink(options: AuditSinkOptions): AuditSink {
   const batchSize = options.batchSize ?? 50;
   mkdirSync(options.dir, { recursive: true });
   const queuePath = join(options.dir, QUEUE);
   const checkpointPath = join(options.dir, CHECKPOINT);
+  const generationPath = join(options.dir, GENERATION);
   const now = options.now ?? (() => new Date());
   let closed = false;
   let flushing = false;
 
-  function readRecords(): AuditRecord[] {
-    if (!existsSync(queuePath)) return [];
-    return readFileSync(queuePath, 'utf8')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line) as AuditRecord);
+  /**
+   * The checkpoint is bound to a queue generation. Truncation bumps the
+   * generation first, so a checkpoint left from before a truncation can
+   * never be mistaken for delivery counts in the new queue - not even when
+   * its count happens to be smaller than the repopulated queue length.
+   */
+  function readCheckpoint(): { generation: number; count: number } {
+    if (!existsSync(checkpointPath)) return { generation: 0, count: 0 };
+    const [head, tail] = readFileSync(checkpointPath, 'utf8').trim().split(':');
+    const generation = tail === undefined ? 0 : Number.parseInt(head, 10); // legacy plain count
+    const count = Number.parseInt(tail === undefined ? head : tail, 10);
+    if (!Number.isFinite(generation) || !Number.isFinite(count) || count < 0) return { generation: 0, count: 0 };
+    return { generation: Math.max(0, generation), count };
   }
 
-  function readCheckpoint(): number {
-    if (!existsSync(checkpointPath)) return 0;
-    const value = Number.parseInt(readFileSync(checkpointPath, 'utf8').trim(), 10);
-    return Number.isFinite(value) && value > 0 ? value : 0;
-  }
-
-  function writeCheckpoint(value: number): void {
+  function writeCheckpoint(count: number): void {
     const temporary = `${checkpointPath}.tmp`;
-    writeFileSync(temporary, String(value), 'utf8');
+    writeFileSync(temporary, `${generation}:${count}`, 'utf8');
     renameSync(temporary, checkpointPath);
   }
 
-  // In-memory view of the on-disk queue, seeded once at startup so a restart
-  // still recovers the backlog. append() must not re-read the whole queue file
-  // on every event - that turns sustained traffic into O(n^2) disk I/O.
-  let pending = readRecords().length;
-  // Clamp for the backlog gauge: a checkpoint beyond the queue is stale (see flush).
-  let delivered = Math.min(readCheckpoint(), pending);
+  function readGeneration(): number {
+    if (!existsSync(generationPath)) return 0;
+    const value = Number.parseInt(readFileSync(generationPath, 'utf8').trim(), 10);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
 
-  const backlog = (): number => Math.max(0, pending - delivered);
+  function writeGeneration(value: number): void {
+    const temporary = `${generationPath}.tmp`;
+    writeFileSync(temporary, String(value), 'utf8');
+    renameSync(temporary, generationPath);
+  }
+
+  // Streaming view of the append-only queue. `buffer` holds parsed records
+  // from absolute queue index `bufferStart`; `cursor` is the next undelivered
+  // one, so the checkpoint is bufferStart + cursor. Only one chunk of the
+  // file is in memory at a time, so flush is linear in the backlog instead of
+  // re-reading and reparsing the whole queue for every batch.
+  let readOffset = 0; // bytes of the queue parsed into records so far
+  let partial = ''; // trailing bytes of an incomplete line (append in progress or torn write)
+  let decoder = new StringDecoder('utf8'); // carries multi-byte characters split across chunks
+  let buffer: AuditRecord[] = [];
+  let cursor = 0;
+  let bufferStart = 0;
+  let backlogCount = 0;
+  let deliveredTarget = 0; // checkpoint to skip on the first flush after a restart
+  let generation = 0; // queue generation the checkpoint is bound to
+  let seeded = false;
+
+  /** Reads one or more chunks; returns false at end of file with no full line. */
+  function readMore(): boolean {
+    for (;;) {
+      if (!existsSync(queuePath)) return false;
+      let chunk: Buffer;
+      const fd = openSync(queuePath, 'r');
+      try {
+        const size = fstatSync(fd).size;
+        if (readOffset >= size) return false;
+        const length = Math.min(READ_CHUNK, size - readOffset);
+        chunk = Buffer.alloc(length);
+        readSync(fd, chunk, 0, length, readOffset);
+        readOffset += length;
+      } finally {
+        closeSync(fd);
+      }
+      const text = partial + decoder.write(chunk);
+      const lines = text.split('\n');
+      partial = lines.pop() ?? '';
+      let added = 0;
+      for (const line of lines) {
+        if (line.trim().length === 0) continue;
+        buffer.push(JSON.parse(line) as AuditRecord);
+        added += 1;
+      }
+      if (added > 0) return true;
+      // A chunk with no complete line (a very long line, or a torn write at
+      // the end): keep reading rather than treating it as end of queue.
+    }
+  }
+
+  /**
+   * One pass to learn the queue length and validate the checkpoint. A
+   * checkpoint beyond the queue is the crash window between truncation and
+   * reset (see compact): the queued records are all undelivered, and
+   * re-delivery is safe because records carry ids the collector
+   * deduplicates on.
+   */
+  function seed(): void {
+    if (seeded) return;
+    seeded = true;
+    if (!existsSync(queuePath)) {
+      backlogCount = 0;
+      return;
+    }
+    let total = 0;
+    const fd = openSync(queuePath, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      let offset = 0;
+      const counting = new StringDecoder('utf8');
+      let tail = '';
+      while (offset < size) {
+        const length = Math.min(READ_CHUNK, size - offset);
+        const chunk = Buffer.alloc(length);
+        readSync(fd, chunk, 0, length, offset);
+        offset += length;
+        const lines = (tail + counting.write(chunk)).split('\n');
+        tail = lines.pop() ?? '';
+        for (const line of lines) if (line.trim().length > 0) total += 1;
+      }
+    } finally {
+      closeSync(fd);
+    }
+    generation = readGeneration();
+    const checkpoint = readCheckpoint();
+    // A checkpoint from another generation describes records that were
+    // truncated away: it must not skip any of the current queue's records.
+    let count = checkpoint.generation === generation ? checkpoint.count : 0;
+    if (count > total) count = 0;
+    if (count !== checkpoint.count || checkpoint.generation !== generation) writeCheckpoint(0);
+    deliveredTarget = count;
+    backlogCount = total - count;
+  }
+
+  /** Discards records the checkpoint says were already delivered (once). */
+  function skipDelivered(): void {
+    const target = deliveredTarget;
+    deliveredTarget = 0;
+    while (bufferStart + cursor < target) {
+      if (cursor >= buffer.length) {
+        bufferStart += buffer.length;
+        buffer = [];
+        cursor = 0;
+        if (!readMore()) return; // unreachable: seed validated the checkpoint
+      }
+      cursor = Math.min(buffer.length, cursor + (target - (bufferStart + cursor)));
+    }
+  }
+
+  /**
+   * Everything read has been delivered: truncate the queue. Called only
+   * when readMore() just reported end of file, with no await in between,
+   * so no append can interleave and no record is lost.
+   */
+  function compact(): void {
+    const checkpoint = readCheckpoint();
+    if (readOffset === 0 && checkpoint.generation === generation && checkpoint.count === 0) return;
+    // Bump the generation durably BEFORE truncating: a crash in between
+    // leaves a checkpoint whose generation no longer matches the queue, so
+    // recovery re-delivers instead of skipping (at-least-once; ids dedupe).
+    const next = generation + 1;
+    writeGeneration(next);
+    generation = next;
+    if (readOffset > 0 && existsSync(queuePath)) writeFileSync(queuePath, '', 'utf8');
+    writeCheckpoint(0);
+    readOffset = 0;
+    partial = '';
+    decoder = new StringDecoder('utf8');
+    buffer = [];
+    cursor = 0;
+    bufferStart = 0;
+    deliveredTarget = 0;
+  }
+
+  const backlog = (): number => Math.max(0, backlogCount);
+
+  // Reconcile the checkpoint with the queue before accepting appends, so a
+  // stale checkpoint can never skip records appended after a restart.
+  seed();
 
   return {
     append(event) {
       if (closed) throw new Error('audit sink is closed');
       const record: AuditRecord = { id: randomUUID(), ts: now().toISOString(), event };
       appendFileSync(queuePath, `${JSON.stringify(record)}\n`, 'utf8');
-      pending += 1;
+      backlogCount += 1;
       if (options.metrics) {
         count(options.metrics, 'agentgate_audit_events_total', 'Audit events durably queued');
         setGauge(options.metrics, 'agentgate_audit_backlog', 'Undelivered audit records', backlog());
@@ -98,30 +244,19 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
       if (closed || flushing) return;
       flushing = true;
       try {
+        seed();
+        skipDelivered();
         for (;;) {
-          const records = readRecords();
-          let checkpoint = readCheckpoint();
-          if (checkpoint > records.length) {
-            // A crash between queue truncation and checkpoint reset during
-            // compaction leaves an empty queue with checkpoint N. Reset it:
-            // the queued records are all undelivered, and re-delivery is safe
-            // because records carry ids the collector deduplicates on.
-            writeCheckpoint(0);
-            checkpoint = 0;
-          }
-          delivered = checkpoint;
-          if (checkpoint >= records.length) {
-            // Fully delivered: compact the queue so it does not grow forever.
-            // No await since the reads above, so no append can interleave here.
-            if (records.length > 0) {
-              writeFileSync(queuePath, '', 'utf8');
-              writeCheckpoint(0);
-              pending = 0;
-              delivered = 0;
+          if (cursor >= buffer.length) {
+            bufferStart += buffer.length;
+            buffer = [];
+            cursor = 0;
+            if (!readMore()) {
+              compact();
+              break;
             }
-            break;
           }
-          const batch = records.slice(checkpoint, checkpoint + batchSize);
+          const batch = buffer.slice(cursor, cursor + batchSize);
           try {
             await options.deliver(batch);
           } catch (error) {
@@ -132,8 +267,9 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
             options.onError?.(error);
             break;
           }
-          writeCheckpoint(checkpoint + batch.length);
-          delivered = checkpoint + batch.length;
+          cursor += batch.length;
+          backlogCount -= batch.length;
+          writeCheckpoint(bufferStart + cursor);
           if (options.metrics) {
             count(options.metrics, 'agentgate_audit_delivered_total', 'Audit records acknowledged by the collector', {}, batch.length);
           }
