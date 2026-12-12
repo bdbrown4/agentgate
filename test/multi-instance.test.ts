@@ -132,11 +132,14 @@ test('sqlite: two instances share one quota per identity', async () => {
 
 test('the quota window resets after it expires', async () => {
   const store = new MemoryStore();
-  const gateway = makeGateway({ store, rateMax: 2, windowMs: 60 });
+  const windowMs = 200;
+  const gateway = makeGateway({ store, rateMax: 2, windowMs });
+  // Align to the start of a fresh window so the three calls below share one.
+  await new Promise((r) => setTimeout(r, windowMs - (Date.now() % windowMs)));
   assert.notEqual((await gateway.handle(request('acme-key'))).status, 429);
   assert.notEqual((await gateway.handle(request('acme-key'))).status, 429);
   assert.equal((await gateway.handle(request('acme-key'))).status, 429);
-  await new Promise((r) => setTimeout(r, 90));
+  await new Promise((r) => setTimeout(r, windowMs + 50));
   assert.notEqual((await gateway.handle(request('acme-key'))).status, 429);
 });
 

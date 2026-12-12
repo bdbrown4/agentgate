@@ -20,7 +20,7 @@ test('GET /.well-known/agent-card.json serves a valid Agent Card', async () => {
   assert.equal(res.status, 200);
   const card = await res.json();
   assert.equal(card.name, 'Mentor Kitchen Supply');
-  assert.equal(card.protocolVersion, '0.2.5');
+  assert.equal(card.protocolVersion, '0.3.0');
   assert.equal(card.url, 'https://kitchen.example/a2a');
   assert.equal(card.skills[0].id, 'catalog-lookup');
 });

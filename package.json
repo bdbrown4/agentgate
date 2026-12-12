@@ -85,7 +85,9 @@
     "gateway"
   ],
   "devDependencies": {
-    "typescript": "^5.7.0",
-    "@types/node": "^22.10.0"
+    "@a2a-js/sdk": "^1.3.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
   }
 }

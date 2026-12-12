@@ -123,7 +123,7 @@ export interface A2ARequestContext {
   signal: AbortSignal;
 }
 
-const PROTOCOL_VERSION = '0.2.5';
+const PROTOCOL_VERSION = '0.3.0';
 
 export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = []): AgentCard {
   const site = gateway.options.site;
@@ -270,6 +270,12 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
       return rpcError(null, RPC.parseError, 'Parse error: body is not valid JSON');
     }
     const id = body && (typeof body.id === 'string' || typeof body.id === 'number') ? body.id : null;
+    // A2A-Version is a hint from the client. This endpoint serves the 0.x line;
+    // a 1.x request must be rejected explicitly instead of half-working.
+    const requestedVersion = req.headers.get('a2a-version')?.trim();
+    if (requestedVersion && /^\d+/.test(requestedVersion) && Number.parseInt(requestedVersion, 10) >= 1) {
+      return rpcError(id, RPC.unsupportedOperation, `Unsupported A2A version ${requestedVersion}; this endpoint serves ${PROTOCOL_VERSION}`);
+    }
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return rpcError(id, RPC.invalidRequest, 'Invalid Request: expected a JSON-RPC 2.0 object with a method');
     }
