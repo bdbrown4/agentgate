@@ -1,6 +1,6 @@
 import type { GatewayOptions, InputSchema } from './types.ts';
-import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions } from './types.ts';
-import { RateLimiter, rateLimitKey, authenticate, matchApiKey } from './middleware.ts';
+import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions, type ToolCallDecision } from './types.ts';
+import { RateLimiter, rateLimitKey, authenticate, matchApiKey, hasScopes } from './middleware.ts';
 import { Registry, type ToolProvider } from './registry.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
@@ -123,6 +123,24 @@ export class AgentGateway {
     for (const prompt of this.options.mcp?.prompts ?? []) this.registry.prompts.register(prompt, 'config');
     for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
     this.validateIdentitySource();
+  }
+
+  /**
+   * The single scope decision for invoking a tool. MCP calls, A2A handlers and
+   * host code that maps a browser or A2A request to the same operation all use
+   * this, so every route applies the same rule. Approval and ownership are
+   * separate, per-call concerns: hosts remain responsible for passing the
+   * authenticated principal (never client-supplied ids) and for the data-level
+   * check that a customer can only see their own rows.
+   */
+  decideToolCall(principal: Principal, tool: Pick<McpTool<any>, 'name' | 'scopes'>): ToolCallDecision {
+    if (hasScopes(principal, tool.scopes)) return { allowed: true };
+    return { allowed: false, reason: 'missing_scopes', requiredScopes: tool.scopes ?? [] };
+  }
+
+  /** Tools this principal could call - the per-principal view behind tools/list and discovery. */
+  visibleTools(principal: Principal): McpTool<any>[] {
+    return this.registry.tools.list().filter((tool) => this.decideToolCall(principal, tool).allowed);
   }
 
   /**

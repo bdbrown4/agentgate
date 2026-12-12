@@ -40,14 +40,18 @@ test('an agent can discover and use the whole demo surface', async () => {
     const serverCard = await (await fetch(`${app.url}/.well-known/mcp-server-card.json`)).json();
     const toolNames = serverCard.tools.map((t: any) => t.name);
     assert.ok(toolNames.includes('search_products'));
-    assert.ok(toolNames.includes('create_quote'));
+    // public discovery never publishes private tool details
+    assert.ok(!toolNames.includes('create_quote'));
 
     // 2. MCP: initialize, list, call
     const init = await rpc(`${app.url}/mcp`, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } });
     assert.equal(init.result.serverInfo.name, 'mentor-kitchen');
 
     const list = await rpc(`${app.url}/mcp`, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal(list.result.tools.length, 4);
+    assert.equal(list.result.tools.length, 3); // anonymous: only unscoped tools
+    assert.ok(!list.result.tools.some((t: any) => t.name === 'create_quote'));
+    const listAuthed = await rpc(`${app.url}/mcp`, { jsonrpc: '2.0', id: 21, method: 'tools/list' }, { 'x-api-key': 'demo-key' });
+    assert.equal(listAuthed.result.tools.length, 4);
 
     const search = await rpc(`${app.url}/mcp`, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'search_products', arguments: { query: 'salt' } } });
     assert.match(search.result.content[0].text, /Kosher Salt/);
@@ -63,7 +67,8 @@ test('an agent can discover and use the whole demo surface', async () => {
     // 4. WebMCP: the browser script registers every tool
     const script = await (await fetch(`${app.url}/webmcp.js`)).text();
     assert.match(script, /search_products/);
-    assert.match(script, /create_quote/);
+    // the public script only registers what an anonymous browser could call
+    assert.doesNotMatch(script, /create_quote/);
 
     // 5. Every response advertises the catalog
     const health = await fetch(`${app.url}/health`);

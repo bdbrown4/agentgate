@@ -136,7 +136,14 @@ export interface Principal {
   name: string;
   scopes: string[];
   anonymous: boolean;
+  /** Tenant/account the identity belongs to, when the host's verifier knows it. */
+  tenant?: string;
 }
+
+/** The result of the shared tool-call decision (gateway.decideToolCall). */
+export type ToolCallDecision =
+  | { allowed: true }
+  | { allowed: false; reason: 'missing_scopes'; requiredScopes: string[] };
 
 /** Structured event emitted for every request and tool call. */
 export interface AuditEvent {

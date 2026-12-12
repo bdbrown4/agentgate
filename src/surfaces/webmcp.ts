@@ -1,5 +1,9 @@
 import type { AgentGateway } from '../gateway.ts';
+import type { Principal } from '../types.ts';
 import { text } from '../types.ts';
+
+/** What an unauthenticated browser is: no scopes, no identity. */
+const ANONYMOUS: Principal = { id: 'anon', name: 'anonymous', scopes: [], anonymous: true };
 
 /**
  * WebMCP (https://webmachinelearning.github.io/webmcp/): the browser-side
@@ -10,7 +14,9 @@ import { text } from '../types.ts';
  */
 export function webMcpScript(gateway: AgentGateway): string {
   const endpoint = gateway.path('/mcp');
-  const tools = gateway.registry.tools.list().map((tool) => ({
+  // The script is public and principal-less, so it only registers what an
+  // anonymous browser could call; /mcp still enforces scopes per request.
+  const tools = gateway.visibleTools(ANONYMOUS).map((tool) => ({
     name: tool.name,
     description: tool.description ?? '',
     inputSchema: tool.inputSchema,

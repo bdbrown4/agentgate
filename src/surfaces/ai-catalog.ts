@@ -26,10 +26,10 @@ export const MCP_SERVER_CARD_TYPE = 'application/mcp-server-card+json';
 export const A2A_AGENT_CARD_TYPE = 'application/a2a-agent-card+json';
 export const DEFAULT_AI_CATALOG_SPEC_VERSION = '0.9';
 
-/** The MCP Server Card: our own card schema for the MCP endpoint at /mcp. */
+/** The MCP Server Card: our own card schema for the MCP endpoint at /mcp. Public surface, so only public tools. */
 export function buildMcpServerCard(gateway: AgentGateway): Record<string, unknown> {
   const mcp = gateway.options.mcp ?? {};
-  const tools = gateway.registry.tools.list();
+  const tools = gateway.visibleTools({ id: 'anon', name: 'anonymous', scopes: [], anonymous: true });
   const resources = gateway.registry.resources.list();
   const prompts = gateway.registry.prompts.list();
   return {

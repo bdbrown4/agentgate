@@ -1,6 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
 import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
-import { hasScopes } from '../middleware.ts';
 import { validateJsonSchema } from '../validate.ts';
 
 // ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
@@ -281,7 +280,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return result(id, {});
       case 'tools/list':
         return result(id, {
-          tools: gateway.registry.tools.list().map(({ handler, ...tool }) => ({
+          tools: gateway.visibleTools(principal).map(({ handler, ...tool }) => ({
             ...tool,
             inputSchema: toolJsonSchema(tool.inputSchema, handlers.jsonSchema),
           })),
@@ -293,10 +292,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const args = body.params?.arguments ?? {};
         const checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
         if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
-        if (!hasScopes(principal, tool.scopes)) {
+        const decision = gateway.decideToolCall(principal, tool);
+        if (!decision.allowed) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
           return result(id, {
-            content: [{ type: 'text', text: `Forbidden: this tool requires scope(s) ${tool.scopes!.join(', ')}` }],
+            content: [{ type: 'text', text: `Forbidden: this tool requires scope(s) ${decision.requiredScopes.join(', ')}` }],
             isError: true,
           });
         }
