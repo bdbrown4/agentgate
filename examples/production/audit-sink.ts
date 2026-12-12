@@ -73,13 +73,20 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
     renameSync(temporary, checkpointPath);
   }
 
-  const backlog = (): number => readRecords().length - readCheckpoint();
+  // In-memory view of the on-disk queue, seeded once at startup so a restart
+  // still recovers the backlog. append() must not re-read the whole queue file
+  // on every event - that turns sustained traffic into O(n^2) disk I/O.
+  let pending = readRecords().length;
+  let delivered = readCheckpoint();
+
+  const backlog = (): number => Math.max(0, pending - delivered);
 
   return {
     append(event) {
       if (closed) throw new Error('audit sink is closed');
       const record: AuditRecord = { id: randomUUID(), ts: now().toISOString(), event };
       appendFileSync(queuePath, `${JSON.stringify(record)}\n`, 'utf8');
+      pending += 1;
       if (options.metrics) {
         count(options.metrics, 'agentgate_audit_events_total', 'Audit events durably queued');
         setGauge(options.metrics, 'agentgate_audit_backlog', 'Undelivered audit records', backlog());
@@ -93,11 +100,15 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
         for (;;) {
           const records = readRecords();
           const checkpoint = readCheckpoint();
+          delivered = checkpoint;
           if (checkpoint >= records.length) {
             // Fully delivered: compact the queue so it does not grow forever.
+            // No await since the reads above, so no append can interleave here.
             if (records.length > 0) {
               writeFileSync(queuePath, '', 'utf8');
               writeCheckpoint(0);
+              pending = 0;
+              delivered = 0;
             }
             break;
           }
@@ -113,6 +124,7 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
             break;
           }
           writeCheckpoint(checkpoint + batch.length);
+          delivered = checkpoint + batch.length;
           if (options.metrics) {
             count(options.metrics, 'agentgate_audit_delivered_total', 'Audit records acknowledged by the collector', {}, batch.length);
           }

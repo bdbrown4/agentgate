@@ -54,7 +54,13 @@ const hash8 = (value: string): string => createHash('sha256').update(value).dige
 
 export function createProductionGateway(options: ProductionOptions): ProductionGateway {
   const metrics = options.metrics ?? createMetrics();
-  const store = createSqliteStore(new DatabaseSync(options.statePath));
+  const db = new DatabaseSync(options.statePath);
+  // Production durability settings: WAL keeps readers and the writer from
+  // blocking each other, NORMAL still fsyncs at checkpoints. Without this the
+  // rate-limit counter's per-request transaction fsyncs on every call.
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
+  const store = createSqliteStore(db);
   const audit = createAuditSink({
     dir: options.auditDir,
     deliver: options.deliverAudit,
@@ -130,8 +136,14 @@ export function createProductionGateway(options: ProductionOptions): ProductionG
             required: ['query'],
           },
           handler: async (args: { query: string }) => {
+            const started = performance.now();
             const { body } = await fetchCatalog(options.catalogUrl, `/search?q=${encodeURIComponent(args.query)}`);
-            return { content: [{ type: 'text', text: JSON.stringify(body) }] };
+            const upstreamMs = performance.now() - started;
+            return {
+              content: [{ type: 'text', text: JSON.stringify(body) }],
+              // Lets benchmarks measure gateway-added latency excluding upstream wait.
+              structuredContent: { upstreamMs: Number(upstreamMs.toFixed(3)) },
+            };
           },
         },
         {

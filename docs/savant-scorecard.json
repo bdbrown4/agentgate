@@ -9,7 +9,7 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "E1",
+  "next_gate": "P1",
   "latest_handoff": "docs/savant-handoff.md",
   "gates": [
     {
@@ -186,9 +186,14 @@
     {
       "id": "E1",
       "title": "Demonstrate enterprise operations",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
+      "status": "ready_for_review",
+      "tested_revision": "3737a48",
+      "evidence": [
+        "examples/production/ - a production-shaped deployment assembled from dependency-free pieces: OIDC ID-token verifier (idp.ts, RS256/ES256 via node:crypto, JWKS cache, issuer/audience/expiry + clock skew), Prometheus metrics (metrics.ts), durable audit delivery (audit-sink.ts: on-disk queue, checkpoint after collector ack, replay, ids for dedup), upstream catalog service (catalog.ts), and the assembly (gateway.ts: OIDC-verified humans for approvals, per-tenant assistant keys, one shared SQLite StateStore, human approvals on writes, audit sink, metrics)",
+        "test/production-reference.test.ts - 7 tests against the real gateway: signed-token acceptance and rejection of tampering/expiry/wrong audience; an approval created on instance A decided by an OIDC human on instance B and honored by a retry on A, then single-use; a tenant approver refused another tenant's approval (403); a rate limit shared by two instances (4th call 429); audit delivery surviving a collector outage and draining in order; metrics values and Prometheus rendering; the latency budget against the upstream service",
+        "examples/production/benchmark.ts - measured on this machine (Node 22, Windows 11, SQLite state, 300 iterations): upstream p50 0.63ms / p95 1.24ms; gateway p50 11.04ms / p95 23.42ms / p99 37.74ms; approval-pending path p50 10.98ms. Overhead is SQLite round-trips for the shared rate-limit counter and approval bookkeeping - the price of multi-instance correctness",
+        "Full suite with the new tests: 330 tests, 328 pass, 0 fail, 2 skipped. npm run typecheck clean; examples/production/tsconfig.json project clean"
+      ],
       "gaps": [],
       "reviewer": null,
       "reviewed_at": null
