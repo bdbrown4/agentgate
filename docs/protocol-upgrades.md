@@ -3,10 +3,11 @@
 > **Design note, not a status page.** The compatibility matrix with what is
 > actually served and tested is [compatibility.md](compatibility.md).
 
-agentgate serves MCP `2025-06-18` and A2A Agent Card `0.3.0` today. The next
-revisions of both protocols are designed for without being served yet:
-this document records what would change and why nothing in v0.4 has to be
-rewritten when they land.
+agentgate serves MCP `2025-11-25` (the latest released revision; the older
+lines stay served for compatibility) and the A2A `1.0` wire format alongside
+the `0.3` legacy card. The next revisions are designed for without being
+served yet: this document records what would change and why nothing in v0.4
+has to be rewritten when they land.
 
 ## The invariant
 
@@ -40,6 +41,13 @@ with the link as the always-present fallback, and OAuth clients can be
 metadata documents (CIMD) so any client can integrate without DCR.
 
 ## A2A 1.0
+
+**Status: served.** `A2A-Version: 1.x` selects the 1.0 proto-JSON shapes
+(`supportedInterfaces` card, PascalCase methods, `TASK_STATE_*` / `ROLE_*`
+enums, oneof parts); without the header the 0.3 shapes are unchanged. Both are
+handled by one code path (`src/surfaces/a2a-v1.ts` converts at the edges) and
+verified with the official `@a2a-js/sdk` client. What remains open is push
+notifications.
 
 What changes for us:
 

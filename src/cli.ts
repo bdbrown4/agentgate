@@ -13,6 +13,9 @@ Usage:
   agentgate init --guided
                          Ask a few questions and write a tailored config
   agentgate check [dir]  Check the config in dir: settings, interfaces, tools
+  agentgate simulate [dir]
+                         Start the config on a scratch port and run a scripted
+                         agent conversation against it (MCP + A2A)
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
   agentgate --help       Show this help
 
@@ -251,6 +254,76 @@ export async function startServer(gateway: AgentGateway, options: { port?: numbe
   return { server, url: `http://${options.host ?? '127.0.0.1'}:${port}` };
 }
 
+/**
+ * Guided setup's last step: bring the config up on an ephemeral port and run a
+ * scripted agent conversation against it (MCP initialize, tools/list, one call
+ * per tool, A2A card + message), so a developer sees the real surfaces answer
+ * before writing a line of client code.
+ */
+export async function simulate(target: string, output: NodeJS.WritableStream = process.stdout): Promise<number> {
+  const configPath = join(target, 'agentgate.config.ts');
+  if (!(await exists(configPath))) {
+    process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${target}" first.\n`);
+    return 1;
+  }
+  let gateway: AgentGateway;
+  try {
+    const mod = await import(pathToFileURL(configPath).href);
+    gateway = mod.gateway ?? mod.default;
+  } catch (error) {
+    process.stderr.write(`agentgate: could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  if (!gateway || typeof gateway.handle !== 'function') {
+    process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway.\n');
+    return 1;
+  }
+  const { server, url } = await startServer(gateway, { port: 0 });
+  const base = `${url}${gateway.options.basePath}`;
+  const write = (line: string) => output.write(`${line}\n`);
+  const rpc = async (path: string, body: unknown): Promise<any> => {
+    const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
+    const text = await res.text();
+    const data = text.startsWith('event:') || text.startsWith('data:')
+      ? JSON.parse(text.split('\n').find((line) => line.startsWith('data: '))?.slice(6) ?? '{}')
+      : JSON.parse(text);
+    return { status: res.status, data };
+  };
+  let failures = 0;
+  const step = (ok: boolean, label: string, detail = '') => {
+    write(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? ` - ${detail}` : ''}`);
+    if (!ok) failures += 1;
+  };
+  try {
+    write(`simulating ${base}`);
+    const init = await rpc('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'agentgate simulate', version: '2.0.0' } } });
+    step(init.status === 200 && !init.data.error, 'MCP initialize', init.data.result?.serverInfo?.name ?? init.data.error?.message);
+    const list = await rpc('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    const tools: any[] = list.data.result?.tools ?? [];
+    step(tools.length > 0, 'MCP tools/list', `${tools.length} tool(s): ${tools.map((t) => t.name).join(', ') || 'none'}`);
+    for (const tool of tools) {
+      const args: Record<string, unknown> = {};
+      for (const key of tool.inputSchema?.required ?? []) {
+        const type = tool.inputSchema?.properties?.[key]?.type;
+        args[key] = type === 'number' || type === 'integer' ? 1 : type === 'boolean' ? true : 'example';
+      }
+      const call = await rpc('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: tool.name, arguments: args } });
+      const text: string = call.data.result?.content?.[0]?.text ?? call.data.error?.message ?? '';
+      // A refusal for a scoped tool is a correct answer for an anonymous simulator.
+      const refused = call.data.result?.isError && /scope|Forbidden|unauthorized/i.test(text);
+      step(!call.data.error, `MCP tools/call ${tool.name}${Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}`, `${refused ? 'refused anonymously (expected): ' : ''}${text.slice(0, 90)}`);
+    }
+    const card = await fetch(`${base}/.well-known/agent-card.json`).then((res) => res.json()) as any;
+    step(Boolean(card.name && (card.protocolVersion || card.supportedInterfaces)), 'A2A agent card', `${card.name} (${card.protocolVersion ?? card.supportedInterfaces?.[0]?.protocolVersion})`);
+    const a2a = await rpc('/a2a', { jsonrpc: '2.0', id: 4, method: 'message/send', params: { message: { kind: 'message', messageId: crypto.randomUUID(), role: 'user', parts: [{ kind: 'text', text: 'Hello from agentgate simulate' }] } } });
+    step(!a2a.data.error, 'A2A message/send', (a2a.data.error?.message ?? a2a.data.result?.kind ?? 'answered').toString().slice(0, 90));
+    write(failures ? `\n${failures} step(s) failed. Fix the config, then run "agentgate simulate" again.` : '\nEverything answered. Next: mount the gateway in your app (agentgate --help).');
+    return failures ? 1 : 0;
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h' || command === 'help') {
@@ -269,6 +342,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     await writeFile(configPath, TEMPLATE, 'utf8');
     process.stdout.write(`Created ${configPath}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
     return 0;
+  }
+  if (command === 'simulate') {
+    const target = resolve(rest.find((arg) => !arg.startsWith('--')) ?? '.');
+    return simulate(target);
   }
   if (command === 'check') {
     const target = resolve(rest[0] ?? '.');

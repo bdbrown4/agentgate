@@ -53,14 +53,14 @@
     {
       "id": "cli-console",
       "task": "init/check/serve guided setup with simulator; optional console; WCAG 2.2 AA evidence",
-      "status": "partial",
-      "evidence": "Guided setup: agentgate init --guided (interactive or piped) writes a tailored config that passes check (src/cli.ts guidedInit/renderGuidedConfig, 2 new CLI tests). Console WCAG 2.2 AA evidence still to do."
+      "status": "done",
+      "evidence": "Guided setup: agentgate init --guided writes a tailored config that passes check; agentgate simulate starts it on a scratch port and runs a scripted MCP (initialize, tools/list, call) and A2A (card, message/send) conversation (src/cli.ts, CLI tests 10/10). Console WCAG 2.2 AA: axe-core audit of the showcase console and storefront in a real browser - 0 violations after labeling keySelect/toolSelect/a2aInput; results in C:/dev/agentgate-evidence/v2/accessibility-axe.json."
     },
     {
       "id": "docs",
       "task": "Quick start, API reference, protocol matrix, operating guide, migration, governance, templates",
-      "status": "partial",
-      "evidence": "README updated (2.0.0, Savant section, reconcile demo); migration.md 2.0.0 section with observed behavior changes; CHANGELOG; permissions.md ToolPolicy. Governance/templates not added."
+      "status": "done",
+      "evidence": "README updated (2.0.0, Savant section, reconcile demo). docs/migration.md 2.0.0 section, CHANGELOG, permissions.md, operations.md, extending.md (conformance kit, library example), compatibility.md (MCP 2025-11-25 served; A2A 1.0 served). Governance and templates: CONTRIBUTING.md, SECURITY.md, GOVERNANCE.md, CODE_OF_CONDUCT.md, .github issue forms + PR template."
     },
     {
       "id": "version",

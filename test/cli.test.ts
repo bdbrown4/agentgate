@@ -122,6 +122,27 @@ test('agentgate check flags the placeholder starter', async () => {
   }
 });
 
+test('agentgate simulate runs a scripted conversation against the config', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentgate-'));
+  try {
+    await main(['init', dir]);
+    const file = join(dir, 'agentgate.config.ts');
+    await writeFile(file, (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex()}'`), 'utf8');
+    const chunks: string[] = [];
+    const out = { write(chunk: string) { chunks.push(chunk); return true; } };
+    const { simulate } = await import('../src/cli.ts');
+    assert.equal(await simulate(dir, out as unknown as NodeJS.WritableStream), 0);
+    const text = chunks.join('');
+    assert.match(text, /ok +MCP initialize/);
+    assert.match(text, /ok +MCP tools\/list - 1 tool\(s\): search_products/);
+    assert.match(text, /ok +MCP tools\/call search_products \{"query":"example"\}/);
+    assert.match(text, /ok +A2A agent card/);
+    assert.match(text, /ok +A2A message\/send/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('guided setup writes a tailored config that passes check', async () => {
   const { Readable } = await import('node:stream');
   const { guidedInit } = await import('../src/cli.ts');

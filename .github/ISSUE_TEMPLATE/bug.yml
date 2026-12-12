@@ -1,0 +1,41 @@
+name: Bug report
+description: Something the gateway did that it should not have
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not report security problems here - see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: AgentGate version
+      placeholder: 2.0.0 (npm ls @bdbrown4/agentgate)
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options: [MCP, A2A, llms.txt, AI catalog, WebMCP, approvals, auth, CLI, StateStore, other]
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Config snippet, request (curl) and what happened.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Node version and OS
+      placeholder: node 22.14.0, macOS 15

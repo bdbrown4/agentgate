@@ -160,8 +160,8 @@ createAgentGateway({
 
 | Protocol | Supported | Notes |
 |---|---|---|
-| MCP | `2025-06-18` (default), `2025-03-26`, `2024-11-05` | Streamable HTTP |
-| A2A | Agent Card `0.3.0` | JSON-RPC; 1.x requests are rejected with `-32004` |
+| MCP | `2025-11-25` (default), `2025-06-18`, `2025-03-26`, `2024-11-05` | Streamable HTTP |
+| A2A | `1.0` and legacy card `0.3.0` | JSON-RPC; `A2A-Version: 1.x` selects the 1.0 wire format |
 | AI Catalog | `0.9` | spec version configurable |
 | WebMCP | `registerTool` | in-browser |
 
@@ -289,7 +289,11 @@ records is simulated except the scenario itself, which is clearly fictional.
 - [Deployment and recovery](docs/deployment.md) - state stores, multi-instance
 - [Compatibility matrix](docs/compatibility.md)
 - [Migration notes](docs/migration.md)
+- [Operations](docs/operations.md) - operation ids, retries, reconciliation
 - [Troubleshooting](docs/troubleshooting.md) - by observed symptom
+- [Contributing](CONTRIBUTING.md) - setup, ground rules, pull requests
+- [Governance](GOVERNANCE.md) - decisions, releases, maintainers
+- [Security policy](SECURITY.md) - how to report a vulnerability
 - [What leaves your machine](docs/data-boundaries.md)
 
 Adapters: Node, Express, Next.js. Examples live in `examples/`.

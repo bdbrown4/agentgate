@@ -1,0 +1,23 @@
+name: Feature request
+description: A surface or option the gateway should have
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What an agent or developer cannot do today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The smallest thing that solves it. Mention alternatives you considered.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does it belong?
+      options: [MCP, A2A, llms.txt, AI catalog, WebMCP, approvals, auth, CLI, StateStore, docs, other]

@@ -61,9 +61,12 @@ is off. `tools/list` is per-caller by design.
 
 ## A2A client says the protocol version is unsupported
 
-The card advertises `0.3.0`. Requests declaring A2A 1.x are rejected with
-JSON-RPC `-32004`. Use a 0.3-capable client (the official SDK with
-`legacyCompat` enabled works) - see [compatibility.md](compatibility.md).
+The gateway serves both lines: `A2A-Version: 1.x` gets the 1.0 card
+(`supportedInterfaces`) and proto-JSON shapes, and a client that sends nothing
+(or `0.x`) gets the 0.3 card and shapes. If a client still fails, check that it
+reads the card from `/.well-known/agent-card.json` (legacy `agent.json` too)
+and that any version header it sends is a version the card lists - see
+[compatibility.md](compatibility.md).
 
 ## Tool calls hang
 

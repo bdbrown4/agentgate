@@ -40,8 +40,8 @@
 
     <div>
       <div class="keybar">
-        <span class="label">Acting as</span>
-        <select id="keySelect">
+        <span class="label" id="keySelectLabel">Acting as</span>
+        <select id="keySelect" aria-labelledby="keySelectLabel">
           <option value="none">anonymous (no key)</option>
           <option value="public">shop-public - catalog:read</option>
           <option value="operator" selected>shop-operator - catalog:read, quotes:write, orders:read</option>
@@ -81,7 +81,7 @@
         <div class="panel-head"><h2>MCP playground</h2><span class="sub">Streamable HTTP at /mcp</span></div>
         <div class="panel-body stack">
           <div class="row">
-            <select id="toolSelect" style="min-width:220px"></select>
+            <select id="toolSelect" aria-label="MCP tool" style="min-width:220px"></select>
             <label class="note"><input type="checkbox" id="streamProgress"> stream progress (SSE + progressToken)</label>
             <button class="btn" id="toolRun">Call tool</button>
           </div>
@@ -105,7 +105,7 @@
         <div class="panel-head"><h2>A2A playground</h2><span class="sub">agent-to-agent messages, tasks and streaming</span></div>
         <div class="panel-body stack">
           <div class="row">
-            <input id="a2aInput" class="code" style="flex:1; min-width:240px" value="Do you have olive oil?">
+            <input id="a2aInput" class="code" aria-label="A2A message" style="flex:1; min-width:240px" value="Do you have olive oil?">
           </div>
           <div class="row">
             <button class="btn" id="a2aSend">message/send</button>
