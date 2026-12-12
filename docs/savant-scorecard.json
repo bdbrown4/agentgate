@@ -227,7 +227,8 @@
       "evidence": [
         ".github/workflows/ci.yml - pull-request CI: npm ci, typecheck, full test suite, build, package inspection (tarball contains only dist/bin/README/LICENSE/package.json and zero runtime dependencies), and the focused multi-instance suite; publishing stays separate and tag-only (publish.yml)",
         "Package inspection at 6139051: npm pack -> 54 files, 65.9 kB, dist/ 50, bin/ 1, no source maps, zero runtime dependencies; SHA-256 d485cf7585b95535ed37fb44bc766ad9960804356dc1ee22721480bafdb7a967 (tarball not committed; hash in the evidence dir)",
-        "Node 22.23.4 / npm 10.9.9 on this machine; npm test at 4473abd: 331 tests, 329 pass, 0 fail, 2 skipped (real-service tests need Redis/PostgreSQL URLs)"
+        "Node 22.23.4 / npm 10.9.9 on this machine; npm test at 4473abd: 331 tests, 329 pass, 0 fail, 2 skipped (real-service tests need Redis/PostgreSQL URLs)",
+        "CHANGELOG.md - 1.0.0 release notes (repo-only; not in the published tarball)"
       ],
       "gaps": [],
       "reviewer": null,
