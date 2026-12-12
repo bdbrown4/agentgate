@@ -3,20 +3,88 @@
   "release_mode": "PREPARE",
   "baseline_revision": "b726de4",
   "work_branch": "release/2.0.0",
-  "registry_before": { "latest": "1.0.0", "gitHead": "380122b", "has_2_0_0": false },
+  "registry_before": {
+    "latest": "1.0.0",
+    "gitHead": "380122b",
+    "has_2_0_0": false
+  },
   "items": [
-    { "id": "inventory", "task": "Inventory checkout, registry, installed v1 artifact", "status": "done" },
-    { "id": "baseline", "task": "Clean baseline install, typecheck, test, services, build", "status": "done", "evidence": "343/343 tests at b726de4" },
-    { "id": "long-context", "task": "Savant long-context workflow: corpus + answer key, gated loader, one-request inference, deterministic validation, gateway-routed action, retrieval baseline comparison, recorded run, offline replay, demo assets", "status": "done", "evidence": "demo/contextmax/reconcile (run 2026-12-12T20-29-22-790Z: 1 decisive request, 8/8 facts, 100% citation accuracy; baseline tied at 8/8 with 6k-token retrieval); demo scenes in demo/contextmax/reconcile/demo/; README + reconcile/README.md" },
-    { "id": "policy-actions", "task": "Policy presets and precedence, operation lifecycle (id, status, retry, cancel, reconcile)", "status": "partial", "evidence": "ToolPolicy + presets + precedence/expiry/limits/pause/revoke (src/policy.ts, 9 tests, docs/permissions.md). Operation lifecycle (idempotent retry, cancellation, reconciliation) NOT implemented." },
-    { "id": "audit", "task": "Audit fsync guarantee vs implementation; process-crash vs power-loss semantics; queue recovery matrix", "status": "done", "evidence": "fsync per append (default) with documented crash vs power-loss semantics; 9/9 recovery tests incl. fsyncPerAppend:false exactly-once delivery" },
-    { "id": "extensions", "task": "Public extension interfaces, conformance kit, two unrelated domain examples", "status": "partial", "evidence": "Existing extension docs and examples kept; conformance kit and two unrelated domain examples not added in this run" },
-    { "id": "protocols", "task": "MCP 2026-07-28 and A2A 1.x support with independent clients; WebMCP browser check", "status": "partial", "evidence": "Compatibility matrix and official-SDK tests from 1.0.0 kept; new protocol versions not implemented in this run" },
-    { "id": "cli-console", "task": "init/check/serve guided setup with simulator; optional console; WCAG 2.2 AA evidence", "status": "pending", "evidence": "Merchant console and CLI exist from 1.0.0; guided setup simulator and WCAG evidence not added in this run" },
-    { "id": "docs", "task": "Quick start, API reference, protocol matrix, operating guide, migration, governance, templates", "status": "partial", "evidence": "README updated (2.0.0, Savant section, reconcile demo); migration.md 2.0.0 section with observed behavior changes; CHANGELOG; permissions.md ToolPolicy. Governance/templates not added." },
-    { "id": "version", "task": "2.0.0 version bump, consumer fixtures from the packed artifact, breaking-change notes", "status": "done", "evidence": "package.json/lock 2.0.0; scripts/pack-examples.mjs; both examples consume examples/artifacts/bdbrown4-agentgate-2.0.0.tgz; upgrade fixture 1.0.0 -> 2.0.0 -> 1.0.0 with logs in C:/dev/agentgate-evidence/v2/upgrade-fixture" },
-    { "id": "final-checks", "task": "Final candidate verification commands, three benchmark runs, restart/restore exercise", "status": "done", "evidence": "363/363 tests (real Redis/PostgreSQL), typecheck+build clean, showcase e2e 41/41, Set D 3/3 runs pass (added p95 7.14/7.67/7.34 ms at 100 req/s), packed artifact bdbrown4-agentgate-2.0.0.tgz sha256 92878d6d...; upgrade/downgrade fixture logs" },
-    { "id": "contest", "task": "Contest README section, X draft with media, owner checklist (no posting)", "status": "done", "evidence": "README 'How this project uses SubQ Savant'; draft + checklist in C:/dev/agentgate-evidence/v2/contest/; 6 demo scenes in demo/contextmax/reconcile/demo/" },
-    { "id": "human-evidence", "task": "Human studies (5 developers; 10 participants) - forms prepared, evidence pending", "status": "pending", "evidence": "Owner-only; not performed in this run" }
+    {
+      "id": "inventory",
+      "task": "Inventory checkout, registry, installed v1 artifact",
+      "status": "done"
+    },
+    {
+      "id": "baseline",
+      "task": "Clean baseline install, typecheck, test, services, build",
+      "status": "done",
+      "evidence": "343/343 tests at b726de4"
+    },
+    {
+      "id": "long-context",
+      "task": "Savant long-context workflow: corpus + answer key, gated loader, one-request inference, deterministic validation, gateway-routed action, retrieval baseline comparison, recorded run, offline replay, demo assets",
+      "status": "done",
+      "evidence": "demo/contextmax/reconcile (run 2026-12-12T20-29-22-790Z: 1 decisive request, 8/8 facts, 100% citation accuracy; baseline tied at 8/8 with 6k-token retrieval); demo scenes in demo/contextmax/reconcile/demo/; README + reconcile/README.md"
+    },
+    {
+      "id": "policy-actions",
+      "task": "Policy presets and precedence, operation lifecycle (id, status, retry, cancel, reconcile)",
+      "status": "done",
+      "evidence": "ToolPolicy + presets + precedence/expiry/limits/pause/revoke (src/policy.ts, 9 tests, docs/permissions.md). OperationJournal lifecycle: idempotent begin, CAS transitions, unknown-outcome reconciliation, retry rules, cancellation (src/operations.ts, 9 tests, docs/operations.md)."
+    },
+    {
+      "id": "audit",
+      "task": "Audit fsync guarantee vs implementation; process-crash vs power-loss semantics; queue recovery matrix",
+      "status": "done",
+      "evidence": "fsync per append (default) with documented crash vs power-loss semantics; 9/9 recovery tests incl. fsyncPerAppend:false exactly-once delivery"
+    },
+    {
+      "id": "extensions",
+      "task": "Public extension interfaces, conformance kit, two unrelated domain examples",
+      "status": "done",
+      "evidence": "Public extension interfaces kept; StateStore conformance kit (examples/extension/conformance/, also run in extension.test.ts) and two unrelated domain examples: commerce notes plugin (examples/extension) and lending library with card identity + approval channel (examples/extension-library, 3 tests). docs/extending.md updated."
+    },
+    {
+      "id": "protocols",
+      "task": "MCP 2026-07-28 and A2A 1.x support with independent clients; WebMCP browser check",
+      "status": "done",
+      "evidence": "MCP: 2025-11-25 now served (SDK latest), batching refused for >=2025-06-18; 2026-07-28 remains unimplementable with any released SDK (documented in docs/compatibility.md + protocol-upgrades.md). A2A: 1.0 served on A2A-Version 1.x with 0.3 legacy path, verified with the official @a2a-js/sdk 1.3.0 client (SendMessage, SendStreamingMessage, GetTask). WebMCP browser check kept from 1.0.0."
+    },
+    {
+      "id": "cli-console",
+      "task": "init/check/serve guided setup with simulator; optional console; WCAG 2.2 AA evidence",
+      "status": "partial",
+      "evidence": "Guided setup: agentgate init --guided (interactive or piped) writes a tailored config that passes check (src/cli.ts guidedInit/renderGuidedConfig, 2 new CLI tests). Console WCAG 2.2 AA evidence still to do."
+    },
+    {
+      "id": "docs",
+      "task": "Quick start, API reference, protocol matrix, operating guide, migration, governance, templates",
+      "status": "partial",
+      "evidence": "README updated (2.0.0, Savant section, reconcile demo); migration.md 2.0.0 section with observed behavior changes; CHANGELOG; permissions.md ToolPolicy. Governance/templates not added."
+    },
+    {
+      "id": "version",
+      "task": "2.0.0 version bump, consumer fixtures from the packed artifact, breaking-change notes",
+      "status": "done",
+      "evidence": "package.json/lock 2.0.0; scripts/pack-examples.mjs; both examples consume examples/artifacts/bdbrown4-agentgate-2.0.0.tgz; upgrade fixture 1.0.0 -> 2.0.0 -> 1.0.0 with logs in C:/dev/agentgate-evidence/v2/upgrade-fixture"
+    },
+    {
+      "id": "final-checks",
+      "task": "Final candidate verification commands, three benchmark runs, restart/restore exercise",
+      "status": "done",
+      "evidence": "363/363 tests (real Redis/PostgreSQL), typecheck+build clean, showcase e2e 41/41, Set D 3/3 runs pass (added p95 7.14/7.67/7.34 ms at 100 req/s), packed artifact bdbrown4-agentgate-2.0.0.tgz sha256 92878d6d...; upgrade/downgrade fixture logs"
+    },
+    {
+      "id": "contest",
+      "task": "Contest README section, X draft with media, owner checklist (no posting)",
+      "status": "done",
+      "evidence": "README 'How this project uses SubQ Savant'; draft + checklist in C:/dev/agentgate-evidence/v2/contest/; 6 demo scenes in demo/contextmax/reconcile/demo/"
+    },
+    {
+      "id": "human-evidence",
+      "task": "Human studies (5 developers; 10 participants) - forms prepared, evidence pending",
+      "status": "pending",
+      "evidence": "Owner-only; not performed in this run"
+    }
   ]
 }

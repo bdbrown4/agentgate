@@ -12,8 +12,8 @@ tested at.
 | MCP | `2025-06-18` | yes | official `@modelcontextprotocol/sdk` 1.32.2 client | verified: catalog journey anonymously, quote journey with an API key |
 | MCP | `2025-03-26`, `2024-11-05` | yes | - | served for backward compatibility; no independent client run |
 | MCP | `2026-07-28` | **no** | - | not implemented: no released SDK or independent client supports it yet (sessions, elicitation / `InputRequiredResult`, negotiation, list changes) - see `docs/protocol-upgrades.md` |
-| A2A | `0.3.0` (legacy card) | yes | official `@a2a-js/sdk` 1.3.0 (legacy compat client) | verified: `message/send` and `tasks/get` |
-| A2A | `1.0` | **no** | - | not implemented; an `A2A-Version: 1.x` request is rejected with JSON-RPC `-32004` |
+| A2A | `1.0` (default when the client sends `A2A-Version: 1.x`) | yes | official `@a2a-js/sdk` 1.3.0 client | verified: card negotiation, `SendMessage`, `SendStreamingMessage` and `GetTask` (test/independent-clients.test.ts) |
+| A2A | `0.3.0` (legacy card at `/.well-known/agent.json`) | yes | official `@a2a-js/sdk` 1.3.0 (legacy compat client) | verified: `message/send` and `tasks/get` |
 | WebMCP | proposal (`document.modelContext`) | script served | a real browser with the proposal API provided by the page | verified: tools register and execute through `/mcp` |
 
 ## How the journeys were driven
@@ -33,14 +33,16 @@ Both SDKs are dev dependencies only; the core has zero runtime dependencies.
 
 - MCP: the server accepts the versions in `MCP_PROTOCOL_VERSIONS` and falls back
   to the default for unknown ones, per the MCP spec's negotiation rules.
-- A2A: the card declares `protocolVersion: 0.3.0`. The `A2A-Version` header is a
-  hint; a major version this endpoint does not serve (1.x) is rejected
-  explicitly instead of being answered with a half-working response.
+- A2A: `A2A-Version` selects the wire format. Without it (or with `0.x`) the
+  gateway speaks the 0.3 shapes and serves the 0.3 card; with `1.x` it serves
+  the 1.0 card (`supportedInterfaces`) and reads/writes the 1.0 proto-JSON
+  shapes (PascalCase methods, `TASK_STATE_*` / `ROLE_*` enums, oneof parts).
+  Both formats are handled by the same code path, so ownership, scopes and
+  errors are identical.
 
 ## Still open
 
 - MCP `2026-07-28`: not implemented.
-- A2A `1.0`: not implemented.
 - A real target assistant (an actual MCP/A2A client outside this repository,
   such as a shipping agent product) has not been driven against the gateway in
   this environment; that remains the pass condition for the I1 gate.

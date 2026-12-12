@@ -98,6 +98,22 @@ value equals `expected`; it never creates. The conformance tests in
 `test/extensions.test.ts` run against `MemoryStore` and `createSqliteStore` and
 are the contract to copy for your adapter.
 
+## The conformance kit
+
+`examples/extension/conformance/state-store-conformance.ts` exports
+`checkStore(name, store, { expiry? })`: it runs every line of the contract
+above against your adapter (round-trip, overwrite, delete, incr, single-use
+take, concurrent takes, prefix list, compareAndSet including the
+cannot-create rule and the one-winner race, `takeIsAtomic`, optional TTL
+expiry, clear) and returns `{ passed, failures }` instead of stopping at the
+first problem. Run it against the sample stores:
+
+```bash
+node --experimental-strip-types examples/extension/conformance/run.ts
+```
+
+or import it from your own test and assert `failures` is empty.
+
 ## Identity adapters
 
 `auth.verify(token, req)` returns a `Principal` (`{ id, name, scopes, tenant?, anonymous }`)
@@ -117,6 +133,13 @@ npx tsc -p examples/extension/tsconfig.json --noEmit
 It contains a namespaced plugin with scoped tools (`order-notes-plugin.ts`), a
 custom JSON-file `StateStore` (`file-store.ts`), a gateway that wires both
 (`gateway.ts`) and a consumer test (`extension.test.ts`).
+
+`examples/extension-library/` is a second, unrelated domain using the same
+public surface from a different angle: a lending-library plugin
+(`library-plugin.ts`, tools `loans__renew`, `loans__waive_fine`, `loans__list`),
+a custom identity adapter (a library card number instead of an API key), a
+custom approval channel (a slip at the desk) and a test that drives the whole
+approval round trip (`library.test.ts`).
 
 ## Upgrading
 

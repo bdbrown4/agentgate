@@ -1,6 +1,7 @@
 import type { AgentGateway } from '../gateway.ts';
 import { hasScopes } from '../middleware.ts';
 import { json } from '../types.ts';
+import { requestFromV1, sendResultToV1, streamEventToV1, taskToV1 } from './a2a-v1.ts';
 
 // ── Minimal A2A shapes (https://a2a-protocol.org) ─────────────────────
 
@@ -125,6 +126,49 @@ export interface A2ARequestContext {
 
 const PROTOCOL_VERSION = '0.3.0';
 
+/** A2A 1.0 card: `supportedInterfaces` replaces `url` + `protocolVersion`. */
+export function buildAgentCardV1(gateway: AgentGateway, skills: AgentSkill[] = []): Record<string, unknown> {
+  const site = gateway.options.site;
+  const url = gateway.absolutePath('/a2a');
+  const card: Record<string, unknown> = {
+    name: site.name,
+    description: site.description ?? `${site.name} agent endpoint.`,
+    // 1.0 first, the 0.3 line second: both are served at the same URL.
+    supportedInterfaces: [
+      { url, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
+      { url, protocolBinding: 'JSONRPC', protocolVersion: '0.3' },
+    ],
+    version: '1.0.0',
+    capabilities: { streaming: true, pushNotifications: false },
+    defaultInputModes: ['text/plain', 'application/json'],
+    defaultOutputModes: ['text/plain', 'application/json'],
+    skills: skills.map((skill) => ({
+      id: skill.id,
+      name: skill.name ?? skill.id,
+      description: skill.description ?? '',
+      tags: skill.tags ?? [],
+      examples: [],
+      inputModes: [],
+      outputModes: [],
+      securityRequirements: [],
+    })),
+  };
+  if (gateway.options.auth?.keys?.length) {
+    card.securitySchemes = {
+      apiKey: { type: 'apiKey', name: 'X-API-Key', in: 'header' },
+      bearer: { type: 'http', scheme: 'bearer' },
+    };
+    card.securityRequirements = [{ apiKey: [] }, { bearer: [] }];
+  }
+  return card;
+}
+
+/** True when the request asks for the A2A 1.x line via the A2A-Version header. */
+export function wantsA2AV1(req: Request): boolean {
+  const requested = req.headers.get('a2a-version')?.trim();
+  return Boolean(requested && /^\d+/.test(requested) && Number.parseInt(requested, 10) >= 1);
+}
+
 export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = []): AgentCard {
   const site = gateway.options.site;
   return {
@@ -158,6 +202,14 @@ export const A2A_METHODS = {
   getTask: 'tasks/get',
   cancelTask: 'tasks/cancel',
 } as const;
+
+/** How a 0.3 result becomes the 1.0 payload for each method. */
+const V1_RESULT_CONVERTERS: Record<string, (value: any) => unknown> = {
+  [A2A_METHODS.sendMessage]: sendResultToV1,
+  [A2A_METHODS.streamMessage]: streamEventToV1,
+  [A2A_METHODS.getTask]: taskToV1,
+  [A2A_METHODS.cancelTask]: taskToV1,
+};
 
 export function rpcResult(id: string | number | null, result: unknown): Response {
   return json({ jsonrpc: '2.0', id, result });
@@ -215,7 +267,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
   }
 
   /** SSE response: one JSON-RPC event per handler yield, or a single event. */
-  function streamResult(id: string | number | null, result: unknown, owner: string, controller?: AbortController, taskId?: string): Response {
+  function streamResult(id: string | number | null, result: unknown, owner: string, controller?: AbortController, taskId?: string, convert: (event: unknown) => unknown = (event) => event): Response {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -231,11 +283,11 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           if (isIterable) {
             for await (const event of result as AsyncIterable<unknown>) {
               await persist(event, owner);
-              write({ jsonrpc: '2.0', id, result: event });
+              write({ jsonrpc: '2.0', id, result: convert(event) });
             }
           } else {
             await persist(result, owner);
-            write({ jsonrpc: '2.0', id, result });
+            write({ jsonrpc: '2.0', id, result: convert(result) });
           }
         } catch (err) {
           write({ jsonrpc: '2.0', id, error: { code: RPC.internalError, message: err instanceof Error ? err.message : String(err) } });
@@ -257,7 +309,8 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
 
   // Built per request: skills registered after startup appear immediately.
   const card = () => buildAgentCard(gateway, gateway.registry.skills.list());
-  gateway.route('GET', gateway.path('/.well-known/agent-card.json'), () => json(card()));
+  gateway.route('GET', gateway.path('/.well-known/agent-card.json'), (req) =>
+    wantsA2AV1(req) ? json(buildAgentCardV1(gateway, gateway.registry.skills.list())) : json(card()));
   gateway.route('GET', gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
 
   gateway.route('POST', gateway.path('/a2a'), async (req: Request) => {
@@ -270,21 +323,22 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
       return rpcError(null, RPC.parseError, 'Parse error: body is not valid JSON');
     }
     const id = body && (typeof body.id === 'string' || typeof body.id === 'number') ? body.id : null;
-    // A2A-Version is a hint from the client. This endpoint serves the 0.x line;
-    // a 1.x request must be rejected explicitly instead of half-working.
-    const requestedVersion = req.headers.get('a2a-version')?.trim();
-    if (requestedVersion && /^\d+/.test(requestedVersion) && Number.parseInt(requestedVersion, 10) >= 1) {
-      return rpcError(id, RPC.unsupportedOperation, `Unsupported A2A version ${requestedVersion}; this endpoint serves ${PROTOCOL_VERSION}`);
-    }
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return rpcError(id, RPC.invalidRequest, 'Invalid Request: expected a JSON-RPC 2.0 object with a method');
     }
+    // A2A-Version negotiates the wire format. 1.x messages are translated into
+    // the native 0.3 shapes, handled by the same code, and translated back out;
+    // 0.3 and no header stay exactly as they were.
+    const v1 = wantsA2AV1(req);
+    const request = v1 ? requestFromV1(body) : body;
+    const convert = v1 ? V1_RESULT_CONVERTERS[request.method] : undefined;
+    const reply = (result: unknown) => rpcResult(id, convert ? convert(result) : result);
     const controller = new AbortController();
     req.signal?.addEventListener('abort', () => controller.abort('disconnect'), { once: true });
     const ctx: A2ARequestContext = { requestId: id, gateway, principal: auth.principal, signal: controller.signal };
-    const params = body.params ?? {};
+    const params = request.params ?? {};
     try {
-      switch (body.method) {
+      switch (request.method) {
         case A2A_METHODS.sendMessage: {
           if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
           if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/send');
@@ -302,7 +356,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
             const result = await handlers.onMessage(params.message, ctx);
             await persist(result, auth.principal.id);
             gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-            return rpcResult(id, result);
+            return reply(result);
           } finally {
             if (taskId) inflight.delete(taskId);
           }
@@ -321,7 +375,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           if (streamTaskId) inflight.set(streamTaskId, controller);
           const result = await handlers.onMessage(params.message, ctx);
           gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-          return streamResult(id, result, auth.principal.id, controller, streamTaskId);
+          return streamResult(id, result, auth.principal.id, controller, streamTaskId, convert);
         }
         case A2A_METHODS.getTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
@@ -331,15 +385,15 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
             if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
               return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
             }
-            return rpcResult(id, found);
+            return reply(found);
           }
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           const historyLength = typeof params.historyLength === 'number' ? params.historyLength : undefined;
           if (historyLength !== undefined && Array.isArray(task.history)) {
-            return rpcResult(id, { ...task, history: historyLength > 0 ? task.history.slice(-historyLength) : undefined });
+            return reply({ ...task, history: historyLength > 0 ? task.history.slice(-historyLength) : undefined });
           }
-          return rpcResult(id, task);
+          return reply(task);
         }
         case A2A_METHODS.cancelTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
@@ -349,7 +403,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
               return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
             }
             inflight.get(params.id)?.abort('cancelled');
-            return rpcResult(id, found);
+            return reply(found);
           }
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
@@ -359,7 +413,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           inflight.get(params.id)?.abort('cancelled');
           task.status = { ...task.status, state: 'canceled', timestamp: new Date().toISOString() };
           await store.set(task);
-          return rpcResult(id, task);
+          return reply(task);
         }
         default:
           return rpcError(id, RPC.methodNotFound, `Method not found: ${body.method}`);

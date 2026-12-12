@@ -121,3 +121,53 @@ test('agentgate check flags the placeholder starter', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('guided setup writes a tailored config that passes check', async () => {
+  const { Readable } = await import('node:stream');
+  const { guidedInit } = await import('../src/cli.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'agentgate-guided-'));
+  try {
+    const answers = Readable.from(['Mentor Kitchen Supply\n', 'https://kitchen.example\n', 'Book kayaks by the hour\n', 'n\n', 'echo\n', 'y\n']);
+    const out = { text: '', write(chunk: string) { this.text += chunk; return true; } };
+    const code = await guidedInit(dir, answers, out as unknown as NodeJS.WritableStream);
+    assert.equal(code, 0);
+    assert.match(out.text, /Created .*agentgate\.config\.ts/);
+
+    const file = join(dir, 'agentgate.config.ts');
+    const config = await readFile(file, 'utf8');
+    assert.match(config, /name: 'Mentor Kitchen Supply'/);
+    assert.match(config, /name: 'echo'/);
+    assert.match(config, /required: false/);
+    assert.match(config, /skills: \[\{ id: 'main'/, 'the A2A skill is included when asked for');
+    await writeFile(file, config.replace("'@bdbrown4/agentgate'", `'${localIndex()}'`), 'utf8');
+
+    const checked = await withStdout(() => main(['check', dir]));
+    assert.equal(checked.code, 0);
+    assert.match(checked.out, /No problems found/);
+
+    // A second guided run never overwrites the first config.
+    const again = Readable.from(['x\n']);
+    const out2 = { text: '', write(chunk: string) { this.text += chunk; return true; } };
+    assert.equal(await guidedInit(dir, again, out2 as unknown as NodeJS.WritableStream), 1);
+    assert.match(await readFile(file, 'utf8'), /Mentor Kitchen Supply/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('guided setup takes the defaults on empty answers', async () => {
+  const { Readable } = await import('node:stream');
+  const { guidedInit } = await import('../src/cli.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'agentgate-guided-'));
+  try {
+    const out = { text: '', write(chunk: string) { this.text += chunk; return true; } };
+    assert.equal(await guidedInit(dir, Readable.from(['\n']), out as unknown as NodeJS.WritableStream), 0);
+    const config = await readFile(join(dir, 'agentgate.config.ts'), 'utf8');
+    assert.match(config, /name: 'My Company'/);
+    assert.match(config, /url: 'https:\/\/example\.com'/);
+    assert.match(config, /name: 'search_products'/, 'the catalog tool is the default');
+    assert.match(config, /required: Boolean\(process\.env\.AGENT_API_KEY\)/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

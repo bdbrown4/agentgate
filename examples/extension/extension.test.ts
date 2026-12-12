@@ -4,8 +4,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAgentGateway } from '../../src/index.ts';
+import { MemoryStore } from '../../src/state.ts';
 import { createFileStore } from './file-store.ts';
 import { createShopGateway } from './gateway.ts';
+import { checkStore } from './conformance/state-store-conformance.ts';
 
 const call = async (gateway: ReturnType<typeof createShopGateway>, name: string, args: unknown, token?: string) => {
   const res = await gateway.handle(new Request('http://localhost/mcp', {
@@ -43,4 +45,12 @@ test('the custom file store carries the shared quota across gateway restarts', a
   const second = make();
   const limited = await call(second, 'ping', {});
   assert.equal(limited.status, 429, 'the quota written by the first gateway is enforced by the second');
+});
+
+test('both sample stores pass the conformance kit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentgate-conformance-'));
+  const memory = await checkStore('memory', new MemoryStore());
+  assert.deepEqual(memory.failures, []);
+  const file = await checkStore('file', createFileStore(join(dir, 'store.json')), { expiry: true });
+  assert.deepEqual(file.failures, []);
 });

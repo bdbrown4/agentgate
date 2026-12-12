@@ -10,6 +10,8 @@ const HELP = `agentgate - the agent-consumer surface for your web app
 
 Usage:
   agentgate init [dir]   Create agentgate.config.ts in dir (default: .)
+  agentgate init --guided
+                         Ask a few questions and write a tailored config
   agentgate check [dir]  Check the config in dir: settings, interfaces, tools
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
   agentgate --help       Show this help
@@ -87,6 +89,121 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+export interface GuidedAnswers {
+  name: string;
+  url: string;
+  description: string;
+  requireKey: boolean;
+  starterTool: 'catalog' | 'echo' | 'none';
+  a2aSkill: boolean;
+}
+
+/** Render an agentgate.config.ts tailored to the guided-setup answers. */
+export function renderGuidedConfig(a: GuidedAnswers): string {
+  const tools = a.starterTool === 'catalog'
+    ? `
+  mcp: {
+    tools: [
+      {
+        name: 'search_products',
+        description: 'Search the product catalog (read-only).',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        handler: async ({ query }: { query: string }) => {
+          const hits = catalog.filter((p) => p.name.toLowerCase().includes(String(query ?? '').toLowerCase()));
+          return { content: [{ type: 'text', text: hits.length ? hits.map((p) => \`\${p.id}: \${p.name} - $\${p.price}\`).join('\\n') : 'No products match.' }] };
+        },
+      },
+    ],
+  },`
+    : a.starterTool === 'echo'
+      ? `
+  mcp: {
+    tools: [
+      {
+        name: 'echo',
+        description: 'Return the text it was given.',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+        handler: ({ text }: { text: string }) => ({ content: [{ type: 'text', text: String(text ?? '') }] }),
+      },
+    ],
+  },`
+      : '';
+  const a2a = a.a2aSkill
+    ? `
+  a2a: {
+    skills: [{ id: 'main', name: '${a.name.replace(/'/g, "\\'")}', description: '${a.description.replace(/'/g, "\\'") || 'Answer questions about the site.'}' }],
+    onMessage: async (message) => ({
+      kind: 'message',
+      messageId: crypto.randomUUID(),
+      role: 'agent',
+      parts: [{ kind: 'text', text: 'Thanks for the message.' }],
+    }),
+  },`
+    : '';
+  return `import { createAgentGateway } from '@bdbrown4/agentgate';
+${a.starterTool === 'catalog' ? `
+// A tiny catalog the starter tool reads. Replace it with your own data.
+const catalog = [
+  { id: 'kettle-01', name: 'Stainless kettle', price: 34 },
+  { id: 'pan-12', name: '12-inch skillet', price: 49 },
+];
+` : ''}
+export const gateway = createAgentGateway({
+  site: {
+    name: '${a.name.replace(/'/g, "\\'")}',
+    url: '${a.url}',
+    ${a.description ? `description: '${a.description.replace(/'/g, "\\'")}',` : '// description: what you do, in one line'}
+  },
+
+  // API keys for agents. Keep real keys in the environment, never in git.
+  auth: {
+    ${a.requireKey
+    ? `required: Boolean(process.env.AGENT_API_KEY),
+    keys: process.env.AGENT_API_KEY ? [{ key: process.env.AGENT_API_KEY, name: 'default', scopes: ['*'] }] : [],`
+    : `required: false,
+    keys: [],`}
+  },${tools}${a2a}
+});
+`;
+}
+
+/**
+ * Guided setup: ask a handful of questions (works interactively or from a
+ * piped stdin) and write a config tailored to the answers.
+ */
+export async function guidedInit(target: string, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout): Promise<number> {
+  const { createInterface } = await import('node:readline');
+  const rl = createInterface({ input, output, terminal: false });
+  const lines = rl[Symbol.asyncIterator]();
+  const ask = async (question: string, fallback: string): Promise<string> => {
+    output.write(`${question}${fallback ? ` (${fallback})` : ''}: `);
+    const next = await lines.next();
+    const answer = next.done ? '' : String(next.value).trim();
+    return answer || fallback;
+  };
+  try {
+    const name = await ask('What is your site or product called?', 'My Company');
+    const url = await ask('What is its public URL?', 'https://example.com');
+    const description = await ask('One line describing what agents can do here (optional)', '');
+    const requireKey = /^y/i.test(await ask('Should agents need an API key for protected tools? (y/n)', 'y'));
+    const tool = (await ask('Starter tool: catalog search, echo, or none? (catalog/echo/none)', 'catalog')).toLowerCase();
+    const starterTool = tool.startsWith('e') ? 'echo' : tool.startsWith('n') ? 'none' : 'catalog';
+    const a2aSkill = /^y/i.test(await ask('Also expose an A2A skill? (y/n)', 'n'));
+    const answers: GuidedAnswers = { name, url, description, requireKey, starterTool, a2aSkill };
+    const configPath = join(target, 'agentgate.config.ts');
+    if (await exists(configPath)) {
+      process.stderr.write(`agentgate: ${configPath} already exists, not overwriting.\n`);
+      return 1;
+    }
+    await mkdir(target, { recursive: true });
+    await writeFile(configPath, renderGuidedConfig(answers), 'utf8');
+    output.write(`\nCreated ${configPath}\n  site        ${name} (${url})\n  starter     ${starterTool}${a2aSkill ? ' + A2A skill' : ''}\n  auth        ${requireKey ? 'API key from AGENT_API_KEY' : 'public tools only'}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
+    return 0;
+  } finally {
+    rl.close();
+  }
+}
+
 /**
  * Inspect a loaded gateway for `agentgate check`. Prints what is configured
  * (never secrets: key values are not readable from options anyway) and
@@ -141,7 +258,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return 0;
   }
   if (command === 'init') {
-    const target = resolve(rest[0] ?? '.');
+    const target = resolve(rest.find((arg) => !arg.startsWith('--')) ?? '.');
+    if (rest.includes('--guided') || rest.includes('-g')) return guidedInit(target);
     await mkdir(target, { recursive: true });
     const configPath = join(target, 'agentgate.config.ts');
     if (await exists(configPath)) {

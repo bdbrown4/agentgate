@@ -33,6 +33,8 @@ export function createFileStore(path: string): StateStore {
   };
 
   return {
+    // take() above is a read-then-write without a lock, so it is not atomic.
+    takeIsAtomic: false,
     async get<T = unknown>(key: string): Promise<T | undefined> {
       const entries = load();
       return live(entries, key)?.value as T | undefined;
