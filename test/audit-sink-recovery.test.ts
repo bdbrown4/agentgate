@@ -206,3 +206,29 @@ test('a large backlog flushes in linear time', async () => {
   assert.ok(elapsed < 10_000, `flushing ${total} records took ${elapsed.toFixed(0)} ms`);
   await sink.close();
 });
+
+/**
+ * fsyncPerAppend:false trades power-loss durability for speed: appends are
+ * still written before returning and survive a process crash, and delivery,
+ * checkpoints and compaction are unaffected. The durability difference itself
+ * (page cache vs stable storage) cannot be tested without pulling the plug;
+ * what is tested is that the option changes nothing about correctness.
+ */
+test('fsyncPerAppend:false still delivers every record exactly once', async () => {
+  const base = dir();
+  const seen: string[] = [];
+  const sink = createAuditSink({
+    dir: base,
+    batchSize: 10,
+    fsyncPerAppend: false,
+    deliver: async (batch) => {
+      for (const record of batch) seen.push(eventId(record));
+    },
+  });
+  for (let index = 0; index < 25; index += 1) sink.append(event(`slow${index}`));
+  await sink.flush();
+  assert.equal(seen.length, 25);
+  assert.equal(new Set(seen).size, 25);
+  assert.equal(sink.backlog(), 0);
+  await sink.close();
+});

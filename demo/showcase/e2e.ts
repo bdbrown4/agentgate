@@ -14,6 +14,12 @@ const server = spawn(process.execPath, ['--experimental-strip-types', 'demo/show
   env: { ...process.env, PORT: String(PORT) },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
+// If the port is already taken the server exits at once - without this the
+// e2e would silently test whatever stale server holds the port.
+let serverExit: number | null = null;
+server.on('exit', (code) => {
+  serverExit = code ?? -1;
+});
 
 let passed = 0;
 const failures: string[] = [];
@@ -58,6 +64,7 @@ async function sseEvents(res: Response): Promise<any[]> {
 
 async function waitForServer(): Promise<void> {
   for (let i = 0; i < 60; i++) {
+    if (serverExit !== null) throw new Error(`the showcase server exited (code ${serverExit}) before answering - is port ${PORT} already in use?`);
     try {
       const res = await fetch(`${base}/health`);
       if (res.ok) return;
@@ -130,9 +137,13 @@ async function main(): Promise<void> {
   });
 
   await check('mcp server card lists the tools', async () => {
-    const card = await json(await fetch(base + '/.well-known/mcp-server-card.json'));
-    const blob = JSON.stringify(card);
-    assert.ok(blob.includes('search_products') && blob.includes('create_quote'));
+    // Per-principal discovery: anonymous callers see the public tools only,
+    // and a key sees the scoped tools it may actually call.
+    const anon = JSON.stringify(await json(await fetch(base + '/.well-known/mcp-server-card.json')));
+    assert.ok(anon.includes('search_products'));
+    assert.ok(!anon.includes('create_quote'), 'create_quote needs quotes:write and must stay hidden from anonymous callers');
+    const keyed = JSON.stringify(await json(await fetch(base + '/.well-known/mcp-server-card.json', { headers: { 'x-api-key': OPERATOR } })));
+    assert.ok(keyed.includes('search_products') && keyed.includes('create_quote'));
   });
 
   await check('webmcp.js registers the tools', async () => {

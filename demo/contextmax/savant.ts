@@ -32,6 +32,8 @@ export interface SavantAnswer {
 
 export interface SavantClient {
   model: string;
+  /** One request with an arbitrary system+user prompt. */
+  complete(input: { system: string; user: string; maxTokens?: number }): Promise<SavantAnswer>;
   ask(input: { corpus: Corpus; question: string; maxTokens?: number }): Promise<SavantAnswer>;
 }
 
@@ -53,20 +55,18 @@ export function createSavant(options: SavantOptions = {}): SavantClient {
 
   return {
     model,
-    async ask({ corpus, question, maxTokens: perCall }) {
+    async complete({ system, user, maxTokens: perCall }) {
       if (!apiKey) throw new Error('SUBQ_API_KEY is not set');
-      if (!question.trim()) throw new Error('question is required');
+      if (!user.trim()) throw new Error('user message is required');
 
-      // ONE request, carrying the entire corpus. That is the whole point:
-      // the input is the full text, not a search result.
       const response = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
           model,
           messages: [
-            { role: 'system', content: `${SYSTEM}\n\n${corpus.text}` },
-            { role: 'user', content: question },
+            { role: 'system', content: system },
+            { role: 'user', content: user },
           ],
           reasoning_effort: reasoningEffort,
           max_tokens: Math.min(perCall ?? maxTokens, maxTokens),
@@ -86,12 +86,17 @@ export function createSavant(options: SavantOptions = {}): SavantClient {
         usage?: SavantUsage;
       };
       const answer = payload.choices?.[0]?.message?.content ?? '';
-      return {
-        answer: answer.trim(),
-        model: payload.model ?? model,
-        usage: payload.usage ?? {},
-        documents: corpus.documents.length,
-      };
+      return { answer: answer.trim(), model: payload.model ?? model, usage: payload.usage ?? {}, documents: 0 };
+    },
+    async ask({ corpus, question, maxTokens: perCall }) {
+      // ONE request, carrying the entire corpus. That is the whole point:
+      // the input is the full text, not a search result.
+      const result = await this.complete({
+        system: `${SYSTEM}\n\n${corpus.text}`,
+        user: question,
+        maxTokens: perCall,
+      });
+      return { ...result, documents: corpus.documents.length };
     },
   };
 }

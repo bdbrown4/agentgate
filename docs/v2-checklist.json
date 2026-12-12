@@ -1,0 +1,22 @@
+{
+  "assignment": "AgentGate 2.0.0 one-run brief (docs/agentgate-2.0.0-one-run.md, sha256 fb3e7641)",
+  "release_mode": "PREPARE",
+  "baseline_revision": "b726de4",
+  "work_branch": "release/2.0.0",
+  "registry_before": { "latest": "1.0.0", "gitHead": "380122b", "has_2_0_0": false },
+  "items": [
+    { "id": "inventory", "task": "Inventory checkout, registry, installed v1 artifact", "status": "in_progress" },
+    { "id": "baseline", "task": "Clean baseline install, typecheck, test, services, build", "status": "pending" },
+    { "id": "long-context", "task": "Savant long-context workflow: corpus + answer key, gated loader, one-request inference, deterministic validation, gateway-routed action, retrieval baseline comparison, recorded run, offline replay, demo assets", "status": "pending" },
+    { "id": "policy-actions", "task": "Policy presets and precedence, operation lifecycle (id, status, retry, cancel, reconcile)", "status": "pending" },
+    { "id": "audit", "task": "Audit fsync guarantee vs implementation; process-crash vs power-loss semantics; queue recovery matrix", "status": "pending" },
+    { "id": "extensions", "task": "Public extension interfaces, conformance kit, two unrelated domain examples", "status": "pending" },
+    { "id": "protocols", "task": "MCP 2026-07-28 and A2A 1.x support with independent clients; WebMCP browser check", "status": "pending" },
+    { "id": "cli-console", "task": "init/check/serve guided setup with simulator; optional console; WCAG 2.2 AA evidence", "status": "pending" },
+    { "id": "docs", "task": "Quick start, API reference, protocol matrix, operating guide, migration, governance, templates", "status": "pending" },
+    { "id": "version", "task": "2.0.0 version bump, consumer fixtures from the packed artifact, breaking-change notes", "status": "pending" },
+    { "id": "final-checks", "task": "Final candidate verification commands, three benchmark runs, restart/restore exercise", "status": "pending" },
+    { "id": "contest", "task": "Contest README section, X draft with media, owner checklist (no posting)", "status": "pending" },
+    { "id": "human-evidence", "task": "Human studies (5 developers; 10 participants) - forms prepared, evidence pending", "status": "pending" }
+  ]
+}

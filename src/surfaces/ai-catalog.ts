@@ -1,5 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
-import { json } from '../types.ts';
+import { json, type Principal } from '../types.ts';
 
 // ── AI Catalog (https://ai-catalog.io/spec/) ─────────────────────────
 
@@ -26,10 +26,17 @@ export const MCP_SERVER_CARD_TYPE = 'application/mcp-server-card+json';
 export const A2A_AGENT_CARD_TYPE = 'application/a2a-agent-card+json';
 export const DEFAULT_AI_CATALOG_SPEC_VERSION = '0.9';
 
-/** The MCP Server Card: our own card schema for the MCP endpoint at /mcp. Public surface, so only public tools. */
-export function buildMcpServerCard(gateway: AgentGateway): Record<string, unknown> {
+/** What an unauthenticated caller is: no identity, no scopes. */
+export const ANONYMOUS: Principal = { id: 'anon', name: 'anonymous', scopes: [], anonymous: true };
+
+/**
+ * The MCP Server Card: our own card schema for the MCP endpoint at /mcp.
+ * Like tools/list, it shows exactly what THIS caller may call: a keyed request
+ * sees its scoped tools, an anonymous one only the public tools.
+ */
+export function buildMcpServerCard(gateway: AgentGateway, principal: Principal = ANONYMOUS): Record<string, unknown> {
   const mcp = gateway.options.mcp ?? {};
-  const tools = gateway.visibleTools({ id: 'anon', name: 'anonymous', scopes: [], anonymous: true });
+  const tools = gateway.visibleTools(principal);
   const resources = gateway.registry.resources.list();
   const prompts = gateway.registry.prompts.list();
   return {
@@ -110,8 +117,17 @@ export function mountAiCatalog(gateway: AgentGateway): void {
   );
 
   if (gateway.options.surfaces.mcp) {
-    gateway.route('GET', gateway.path('/.well-known/mcp-server-card.json'), () =>
-      json(buildMcpServerCard(gateway), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` }),
-    );
+    gateway.route('GET', gateway.path('/.well-known/mcp-server-card.json'), async (req) => {
+      // Discovery must work without credentials: no key means the anonymous
+      // view. A key that was SENT but is invalid gets the real 401 instead of
+      // being silently downgraded.
+      const auth = await gateway.requireAuth(req);
+      const sentKey = Boolean(req.headers.get('x-api-key') ?? req.headers.get('authorization'));
+      if ('response' in auth) {
+        if (sentKey) return auth.response;
+        return json(buildMcpServerCard(gateway, ANONYMOUS), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` });
+      }
+      return json(buildMcpServerCard(gateway, auth.principal), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` });
+    });
   }
 }

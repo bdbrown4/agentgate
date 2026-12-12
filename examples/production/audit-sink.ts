@@ -7,9 +7,9 @@
  * events are replayed on the next flush. Records carry an id so the
  * collector can deduplicate redelivery (at-least-once delivery).
  */
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { AuditEvent } from '../../src/types.ts';
 import { count, setGauge, type MetricRegistry } from './metrics.ts';
@@ -26,6 +26,16 @@ export interface AuditSinkOptions {
   /** Delivers one ordered batch. Must throw if the collector did not accept it. */
   deliver: (batch: AuditRecord[]) => Promise<void>;
   batchSize?: number;
+  /**
+   * fsync the queue after every append. Default true.
+   *
+   * true  - an append that returned survives power loss (fsync before returning).
+   * false - an append that returned survives a process crash (the bytes are in
+   *         the OS page cache) but a power loss can lose the last appends; the
+   *         checkpoint and generation files are still written durably. Use it
+   *         only when the host explicitly accepts that trade.
+   */
+  fsyncPerAppend?: boolean;
   /** Called on delivery failure; the batch stays queued. */
   onError?: (error: unknown) => void;
   metrics?: MetricRegistry;
@@ -33,7 +43,11 @@ export interface AuditSinkOptions {
 }
 
 export interface AuditSink {
-  /** Durably queues an event (fsync before returning). */
+  /**
+   * Durably queues an event. With fsyncPerAppend (the default) the event is on
+   * stable storage before this returns, so it survives both a process crash and
+   * power loss; without it, it survives a process crash only.
+   */
   append(event: AuditEvent): void;
   /** Tries to deliver everything queued. Never throws; failures stay queued. */
   flush(): Promise<void>;
@@ -48,8 +62,36 @@ const GENERATION = 'audit-generation';
 /** Bytes of the queue read per chunk while streaming. */
 const READ_CHUNK = 64 * 1024;
 
+/** fsync a directory so a rename inside it is durable. Not possible on Windows (NTFS journals metadata). */
+function fsyncDirectory(dir: string): void {
+  if (process.platform === 'win32') return;
+  const fd = openSync(dir, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Replace a file atomically: write a temp file, optionally fsync it, rename over the target. */
+function replaceFile(path: string, content: string, durable: boolean): void {
+  const temporary = `${path}.tmp`;
+  writeFileSync(temporary, content, 'utf8');
+  if (durable) {
+    const fd = openSync(temporary, 'r+');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  renameSync(temporary, path);
+  if (durable) fsyncDirectory(dirname(path));
+}
+
 export function createAuditSink(options: AuditSinkOptions): AuditSink {
   const batchSize = options.batchSize ?? 50;
+  const fsyncPerAppend = options.fsyncPerAppend ?? true;
   mkdirSync(options.dir, { recursive: true });
   const queuePath = join(options.dir, QUEUE);
   const checkpointPath = join(options.dir, CHECKPOINT);
@@ -74,9 +116,7 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
   }
 
   function writeCheckpoint(count: number): void {
-    const temporary = `${checkpointPath}.tmp`;
-    writeFileSync(temporary, `${generation}:${count}`, 'utf8');
-    renameSync(temporary, checkpointPath);
+    replaceFile(checkpointPath, `${generation}:${count}`, true);
   }
 
   function readGeneration(): number {
@@ -86,9 +126,7 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
   }
 
   function writeGeneration(value: number): void {
-    const temporary = `${generationPath}.tmp`;
-    writeFileSync(temporary, String(value), 'utf8');
-    renameSync(temporary, generationPath);
+    replaceFile(generationPath, String(value), true);
   }
 
   // Streaming view of the append-only queue. `buffer` holds parsed records
@@ -232,7 +270,15 @@ export function createAuditSink(options: AuditSinkOptions): AuditSink {
     append(event) {
       if (closed) throw new Error('audit sink is closed');
       const record: AuditRecord = { id: randomUUID(), ts: now().toISOString(), event };
-      appendFileSync(queuePath, `${JSON.stringify(record)}\n`, 'utf8');
+      const fd = openSync(queuePath, 'a');
+      try {
+        writeSync(fd, `${JSON.stringify(record)}\n`);
+        // fsync before returning: the event is on stable storage, not just in
+        // the page cache, so it survives a process crash AND power loss.
+        if (fsyncPerAppend) fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
       backlogCount += 1;
       if (options.metrics) {
         count(options.metrics, 'agentgate_audit_events_total', 'Audit events durably queued');

@@ -1,0 +1,215 @@
+{
+  "root": "corpus",
+  "allowlist": [
+    ".md"
+  ],
+  "documents": [
+    {
+      "path": "decisions/D-77.md",
+      "sha256": "50d91bf5fdf48f1f4aff70db7d973f3697d2a6c1318f30091dbf0c6485d1e2e5",
+      "chars": 200
+    },
+    {
+      "path": "decisions/D-88.md",
+      "sha256": "3a801f51affa182f0942c4d151a38e1f5f443f7ddaf0b9fd410c527f9c1bfd4d",
+      "chars": 148
+    },
+    {
+      "path": "decisions/D-91.md",
+      "sha256": "7587442d14e47c74dc1a1f4cf979edba61d21bfa4402827c830df59815ade97f",
+      "chars": 164
+    },
+    {
+      "path": "decisions/D-95.md",
+      "sha256": "5d5406c02b16054e7ab3cddf1966e113d6ffec03978f1e0cda8255d127ccecac",
+      "chars": 112
+    },
+    {
+      "path": "index.md",
+      "sha256": "c84b5249e7a3d5a0ffa5729d7b4146c4368c2803e7901aa22276209ab2614316",
+      "chars": 2832
+    },
+    {
+      "path": "manual/check-in-procedure.md",
+      "sha256": "d7ed1b5aa0f5c0b20b6b33fa2bcb8cd9bc9138dccf1fade27aab382e58a09086",
+      "chars": 219
+    },
+    {
+      "path": "manual/faq.md",
+      "sha256": "df866ead8efe07f43652862cdd8472651b569ba54a516b5b0481577b4fb4b6dc",
+      "chars": 238
+    },
+    {
+      "path": "manual/gift-cards.md",
+      "sha256": "e2826563ec822b0eafc81cfa7163615193473cf67845db5e5c46eb776ae2ddb4",
+      "chars": 135
+    },
+    {
+      "path": "manual/price-quoting-examples.md",
+      "sha256": "5ede3ac3180c10477581ba4685b2364cfd42f262f7d2d70bf20ff5861b560704",
+      "chars": 291
+    },
+    {
+      "path": "manual/staff-roster.md",
+      "sha256": "9668364de4fa4b94f65685aef7e450c31845b7d1366beb5c792321ca04b3370e",
+      "chars": 133
+    },
+    {
+      "path": "manual/weather-policy.md",
+      "sha256": "f5400a9206037232e297c9debc79d92df53967f6ab5592e1b1da79add184acc5",
+      "chars": 135
+    },
+    {
+      "path": "memos/2027-05-20-dock-inspection.md",
+      "sha256": "9d47ce8790f78e4c4e0afe46d842f14356954e8fa74f27b6f8ff43468e5052f0",
+      "chars": 135
+    },
+    {
+      "path": "memos/2027-06-10-hull-repairs.md",
+      "sha256": "edcf24b6925dbaba461529e1a910dd30786584d6ed86068df1ad0f0fa5e3934d",
+      "chars": 255
+    },
+    {
+      "path": "memos/2027-06-28-hull-repairs-update.md",
+      "sha256": "d094830305c32aba753dadb8063fbc2348cefeb0d515a60be9739bbadee4b536",
+      "chars": 360
+    },
+    {
+      "path": "memos/2027-06-30-storm-damage.md",
+      "sha256": "5db3f3a02fd6e2ed9c9b603f28f64591316c6b11628646d948fbe00685bc64f8",
+      "chars": 192
+    },
+    {
+      "path": "memos/2027-07-02-staff-shortage.md",
+      "sha256": "5f675cefd237f9686bf0ccbc557550c7d6959f5791a311f7879a0907408bdd81",
+      "chars": 200
+    },
+    {
+      "path": "policies/damage-waiver.md",
+      "sha256": "d68cf5e6c451395dcf5f57923a385c8788b72fb026b4c657edd19e5df092d957",
+      "chars": 194
+    },
+    {
+      "path": "policies/deposits-and-cancellations.md",
+      "sha256": "deb27cc58b3bf48111de1d09cb2ba81b0ac3d214b7d64a778888c72d6c3b17d0",
+      "chars": 267
+    },
+    {
+      "path": "policies/fleet-and-safety.md",
+      "sha256": "c5bfea9020b17e517ae8bd87494c519cb56274e9d450923696c1c56075b30c42",
+      "chars": 392
+    },
+    {
+      "path": "policies/goodwill-credits.md",
+      "sha256": "ade1ef47e4ecf7f638808270eedd8e8c93399d24d8ef246e6b865edad368c77b",
+      "chars": 473
+    },
+    {
+      "path": "policies/rates.md",
+      "sha256": "54131079939fe23bbe81554c46e8720e23d99b6d7234b51d401921ca2b53bfb0",
+      "chars": 471
+    },
+    {
+      "path": "policies/reservation-changes.md",
+      "sha256": "7a65633308e70dbd20f975b8e15ab6ccdd162e1a52129d7ae5a31f95bce68960",
+      "chars": 839
+    },
+    {
+      "path": "records/incident-log.md",
+      "sha256": "365a5057ffd64a1afef39ec56f7caf3ed3d54f789b812552fe3cc106b50fc592",
+      "chars": 8177
+    },
+    {
+      "path": "records/maintenance-log.md",
+      "sha256": "28628107374fd0e4203eb32f26f077ebf79e17fe02ac8fa44623ada32a9a6fa1",
+      "chars": 3648
+    },
+    {
+      "path": "records/weather-log.md",
+      "sha256": "40314fa8321430cac5eea7bb46d887825d3b8c04d3a80113302f8c32d25b2724",
+      "chars": 2477
+    },
+    {
+      "path": "reservations/ledger-2026.md",
+      "sha256": "d738ecfb5f950277276cb423849a0fc7e836d2705c8bfa190fcee253c3a7b377",
+      "chars": 41123
+    },
+    {
+      "path": "reservations/ledger-2027.md",
+      "sha256": "07052ef6f2f6e7a59a1ec02c24c88b1307f7c36e350978a470cd970a56d468f6",
+      "chars": 41459
+    },
+    {
+      "path": "reservations/R-1042.md",
+      "sha256": "8d4d68104eb1881ec9242c63e97ff7693bca6d672e075e1239cc1f156b455421",
+      "chars": 312
+    },
+    {
+      "path": "reservations/R-1043.md",
+      "sha256": "3b35fb9e3be782363289e96d8b52824e9d955f3bcc5a827d47d51763ab5c62e0",
+      "chars": 275
+    },
+    {
+      "path": "reservations/R-1050.md",
+      "sha256": "9f761c7bc6774580bfdfafa4395bb83357b9b5c2b8b02c33f2b335b010715729",
+      "chars": 108
+    },
+    {
+      "path": "reservations/R-1057.md",
+      "sha256": "92bed50235cd5a289c113fd1b6798cb09b9c894deadac08bc93fdb5f3b314f86",
+      "chars": 107
+    },
+    {
+      "path": "reservations/R-1061.md",
+      "sha256": "61f12819965a7c7a0bfa1eb81185c905b9ed3ba7c5a06b8ca223f96a1c60eba7",
+      "chars": 106
+    },
+    {
+      "path": "reservations/R-1064.md",
+      "sha256": "43554b3cfd10a1175592e970ee13014116238ab0c170572543875cf09c532d89",
+      "chars": 109
+    },
+    {
+      "path": "schedule/august-availability.md",
+      "sha256": "7ae2f48e38a28ca08e0653446267f4cb9ed32886435cbd90402552d4eb056be7",
+      "chars": 321
+    },
+    {
+      "path": "schedule/fleet-roster.md",
+      "sha256": "edf0038fbd858ba6e6402420fa3dc22e5c4bf29959fbcf4d0695340671bdc3f3",
+      "chars": 237
+    },
+    {
+      "path": "schedule/july-availability.md",
+      "sha256": "a3d733e2d84ef6669d6637af7156ccad2303a035d0ca74ff10b32953cd140b20",
+      "chars": 517
+    },
+    {
+      "path": "support/2027-07-01-agent-reply.md",
+      "sha256": "c26047e0f7066ca9155fbcd0168a4efa563be094e71a9f3925c950d054608c1b",
+      "chars": 358
+    },
+    {
+      "path": "support/2027-07-01-customer-request.md",
+      "sha256": "51903bb73d9dcf56cfc9bfba613eca988b3102db1142e3a4e41ab636f8949156",
+      "chars": 255
+    },
+    {
+      "path": "support/2027-07-02-customer-followup.md",
+      "sha256": "c49f278668a41e9a2d02c4d7fbc4397fa8ff9d5c77a9191d3783c1e395facc77",
+      "chars": 213
+    },
+    {
+      "path": "support/2027-07-02-internal-note.md",
+      "sha256": "41a5fa0567ea35098b4bde789c0f1591f3802cadc47efeb6aaabc8f7ab166868",
+      "chars": 236
+    },
+    {
+      "path": "support/inbox-digest.md",
+      "sha256": "eb929be10cee7b7d9125c7e0b1007304b3f128272d39e77e43b7cf85aef38659",
+      "chars": 443
+    }
+  ],
+  "totalChars": 108866,
+  "digest": "bc090d2ab09fb1a0b0b8094fce0859f489fd55056f4a11b9853ad3f1f8f5f3f3"
+}

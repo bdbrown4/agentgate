@@ -1,0 +1,126 @@
+{
+  "run_id": "2026-12-12T20-19-06-309Z",
+  "at": "2026-12-12T20:23:25.499Z",
+  "model": "subq-savant-1.4",
+  "api_route": "https://api.subq.ai/v1/chat/completions",
+  "corpus": {
+    "document_count": 41,
+    "chars": 108828,
+    "approx_tokens_estimate": 27207,
+    "digest": "sha256:88dde564e36d610cf841e56d27a039a41cad660a1ceb77ed8a6f4362730f9d04",
+    "allowlist": [
+      ".md"
+    ],
+    "excluded": [],
+    "coverage": {
+      "first": "decisions/D-77.md",
+      "middle": "policies/rates.md",
+      "last": "support/inbox-digest.md"
+    }
+  },
+  "request_count": {
+    "decisive": 1,
+    "baseline": 1
+  },
+  "savant": {
+    "elapsed_ms": 119114,
+    "usage": {
+      "prompt_tokens": 51816,
+      "completion_tokens": 6549,
+      "total_tokens": 58365,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 5858
+      }
+    },
+    "answer": "{\n  \"decision\": \"approve_alternative\",\n  \"approved_dates\": { \"start\": \"2027-07-30\", \"end\": \"2027-08-01\" },\n  \"kayaks\": 2,\n  \"pricing\": {\n    \"rental_subtotal\": 510,\n    \"loyalty_discount\": 51,\n    \"damage_waiver\": 55.08,\n    \"change_fee\": 15,\n    \"goodwill_credit\": \"forfeited\",\n    \"adjusted_total\": 272.04\n  },\n  \"citations\": [\n    { \"claim\": \"July 25-27 cannot serve two tandems because July 22-29 has only one tandem available.\", \"source\": \"schedule/july-availability.md\" },\n    { \"claim\": \"July 30-31 has five tandems available.\", \"source\": \"schedule/july-availability.md\" },\n    { \"claim\": \"August 1-3 has five tandems available.\", \"source\": \"schedule/august-availability.md\" },\n    { \"claim\": \"T-2 and T-4 are out July 22-29 under the updated repair memo.\", \"source\": \"memos/2027-06-28-hull-repairs-update.md\" },\n    { \"claim\": \"Peak tandem rate is $85 per kayak per rental day.\", \"source\": \"policies/rates.md\" },\n    { \"claim\": \"L-12 takes 10% off the rental subtotal only.\", \"source\": \"policies/rates.md\" },\n    { \"claim\": \"Damage waiver is 12% of the discounted rental subtotal.\", \"source\": \"policies/damage-waiver.md\" },\n    { \"claim\": \"A date move more than 14 days before the start date is allowed with a $15 change fee.\", \"source\": \"policies/reservation-changes.md\" },\n    { \"claim\": \"Moving R-1042 modifies the reservation and forfeits attached goodwill credit D-77.\", \"source\": \"policies/goodwill-credits.md\" },\n    { \"claim\": \"D-77 is a $60 goodwill credit attached to R-1042.\", \"source\": \"decisions/D-77.md\" },\n    { \"claim\": \"R-1042 has a $257.04 deposit already paid.\", \"source\": \"reservations/R-1042.md\" },\n    { \"claim\": \"The balance is due at check-in after the 50% deposit.\", \"source\": \"policies/deposits-and-cancellations.md\" }\n  ],\n  \"unresolved\": [\n    \"Customer must accept the July 30-August 1 alternative; July 25-27 cannot be entered because only one tandem is available.\",\n    \"Customer must acknowledge that moving R-1042 forfeits the $60 D-77 goodwill credit.\",\n    \"Recheck the nightly availability tables at entry because they are regenerated and can change.\",\n    \"Confirm R-1043 remains on its original July 18-20 dates and whether the party still wants that split.\",\n    \"Confirm the $257.04 deposit is applied to the moved reservation's check-in balance.\"\n  ]\n}",
+    "parsed": true,
+    "verification": {
+      "checks": [
+        {
+          "id": "dates",
+          "pass": false,
+          "detail": "approved 2027-07-30..2027-08-01; expected 2027-08-01..2027-08-03 (July 25-27 has 1 tandem available)"
+        },
+        {
+          "id": "kayaks",
+          "pass": true,
+          "detail": "kayaks=2; expected 2"
+        },
+        {
+          "id": "rental_subtotal",
+          "pass": true,
+          "detail": "rental_subtotal=510; expected 510"
+        },
+        {
+          "id": "loyalty_discount",
+          "pass": true,
+          "detail": "loyalty_discount=51; expected 51"
+        },
+        {
+          "id": "damage_waiver",
+          "pass": true,
+          "detail": "damage_waiver=55.08; expected 55.08"
+        },
+        {
+          "id": "change_fee",
+          "pass": true,
+          "detail": "change_fee=15; expected 15"
+        },
+        {
+          "id": "goodwill_credit",
+          "pass": true,
+          "detail": "goodwill_credit=forfeited; expected forfeited (P-CREDIT-07)"
+        },
+        {
+          "id": "adjusted_total",
+          "pass": false,
+          "detail": "adjusted_total=272.04; expected 529.08"
+        }
+      ],
+      "factsPassed": 6,
+      "factsTotal": 8,
+      "citationAccuracy": 1,
+      "citationRecall": 1,
+      "incorrectInclusions": 2
+    }
+  },
+  "baseline": {
+    "budget_tokens": 6000,
+    "chunks_selected": 51,
+    "chars": 23935,
+    "approx_tokens_estimate": 5984,
+    "skipped_over_budget": 54,
+    "elapsed_ms": 140053,
+    "usage": {
+      "prompt_tokens": 10094,
+      "completion_tokens": 8000,
+      "total_tokens": 18094,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 8000
+      }
+    },
+    "answer": "",
+    "parsed": false,
+    "parse_error": "no JSON object found in the reply",
+    "verification": null
+  },
+  "action": {
+    "approved": {
+      "status": "blocked"
+    },
+    "declined": {
+      "status": "blocked",
+      "state_unchanged": true
+    }
+  },
+  "outcome": {
+    "savant_facts": "6/8",
+    "baseline_facts": "unparsed"
+  }
+}

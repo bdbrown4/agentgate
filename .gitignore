@@ -6,3 +6,6 @@ dist/
 *.tsbuildinfo
 demo/showcase/pages/out/
 demo/showcase/sidecar/bin/
+
+# Demo run state (records and receipts are kept; mutable state is not)
+demo/contextmax/reconcile/runs/state*.json

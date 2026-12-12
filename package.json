@@ -73,7 +73,10 @@
     "showcase:test": "node --experimental-strip-types demo/showcase/e2e.ts",
     "pages:build": "node --experimental-strip-types demo/showcase/pages/build.ts",
     "contextmax": "node --experimental-strip-types demo/contextmax/server.ts",
-    "contextmax:ask": "node --experimental-strip-types demo/contextmax/cli.ts"
+    "contextmax:ask": "node --experimental-strip-types demo/contextmax/cli.ts",
+    "contextmax:corpus": "node --experimental-strip-types demo/contextmax/reconcile/generate.ts",
+    "contextmax:reconcile": "node --experimental-strip-types demo/contextmax/reconcile/run.ts",
+    "contextmax:replay": "node --experimental-strip-types demo/contextmax/reconcile/replay.ts"
   },
   "keywords": [
     "agents",
