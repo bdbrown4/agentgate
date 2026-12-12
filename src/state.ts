@@ -23,6 +23,14 @@ export interface StateStore {
   incr(key: string, ttlSeconds?: number): Promise<number>;
   /** Atomic get-and-delete: single-use codes and approvals are handed out once. */
   take<T = unknown>(key: string): Promise<T | undefined>;
+  /**
+   * Compare-and-set: replace `expected` with `next` only when the current
+   * value equals `expected` (by JSON value), returning whether it replaced.
+   * Optional so existing stores keep working; the approval gate falls back to
+   * get+set without it, which is NOT atomic across workers - production
+   * adapters should implement it.
+   */
+  compareAndSet?<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean>;
   /** Live keys, optionally filtered by prefix, sorted. */
   list(prefix?: string): Promise<string[]>;
   clear(): Promise<void>;
@@ -82,6 +90,16 @@ export class MemoryStore implements StateStore {
     const entry = this.live(key);
     this.entries.delete(key);
     return entry?.value as T | undefined;
+  }
+
+  async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
+    const entry = this.live(key);
+    if (!entry || JSON.stringify(entry.value) !== JSON.stringify(expected)) return false;
+    this.entries.set(key, {
+      value: next,
+      expiresAt: entry.expiresAt ?? (ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined),
+    });
+    return true;
   }
 
   async list(prefix = ''): Promise<string[]> {

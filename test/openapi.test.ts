@@ -172,7 +172,7 @@ test('the importer can assign scopes per operation, so imported tools fit an exp
     document: doc,
     fetch,
     filter: (op) => op.operationId === 'getPet',
-    scopes: (op) => (op.method === 'GET' ? ['pets:read'] : ['pets:write']),
+    scopes: (op) => (op.method === 'get' ? ['pets:read'] : ['pets:write']),
   });
   assert.equal(tools.length, 1);
   assert.deepEqual(tools[0].scopes, ['pets:read']);

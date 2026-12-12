@@ -145,9 +145,27 @@ export type ToolCallDecision =
   | { allowed: true }
   | { allowed: false; reason: 'missing_scopes'; requiredScopes: string[] };
 
+/** A human who may see and decide an approval. */
+export interface Approver {
+  id: string;
+  name?: string;
+  tenant?: string;
+  scopes?: string[];
+}
+
+/** The parts of a pending approval an approver authenticator may see. */
+export interface ApprovableRecord {
+  id: string;
+  tool: string;
+  principalId: string;
+  principalName: string;
+  tenant?: string;
+  args: unknown;
+}
+
 /** Structured event emitted for every request and tool call. */
 export interface AuditEvent {
-  type: 'request' | 'tool_call' | 'a2a_message';
+  type: 'request' | 'tool_call' | 'a2a_message' | 'approval';
   ts: string;
   method?: string;
   path?: string;
@@ -155,6 +173,8 @@ export interface AuditEvent {
   durationMs?: number;
   agent?: string;
   tool?: string;
+  /** Approval id - never the approval URL or the arguments. */
+  approvalId?: string;
   ok?: boolean;
 }
 
@@ -215,6 +235,26 @@ export interface ApprovalOptions {
    * result. The agent always gets the approval link as the fallback.
    */
   channels?: ApprovalChannel[];
+  /** Require the approver to be a different person from the requester. Default false. */
+  separateRequester?: boolean;
+  /**
+   * Secret that signs the decision form (cross-site request protection). Set
+   * it when several instances serve approvals; otherwise a random per-process
+   * secret is used.
+   */
+  csrfSecret?: string;
+  /** Plain-language summary of the material terms, shown before a decision. */
+  describe?: (tool: string, args: unknown) => string;
+  /**
+   * Authenticate the human session for the approval page. When set, the page
+   * and its POST require it: the link is navigation only, and an agent
+   * credential alone is never enough. When unset the page is open - use that
+   * only in development.
+   */
+  authenticateApprover?: (
+    request: Request,
+    record: ApprovableRecord,
+  ) => Approver | undefined | Promise<Approver | undefined>;
 }
 
 export interface ToolContext {

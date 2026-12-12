@@ -6,21 +6,38 @@
 // Humans decide on the approval page; onRequest is how a bot or email
 // gets the link to them.
 
-import { createHash, randomBytes } from 'node:crypto';
-import { json, notFound, type ApprovalRequest, type Principal } from './types.ts';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import {
+  json,
+  notFound,
+  type ApprovalRequest,
+  type Approver,
+  type AuditEvent,
+  type Principal,
+} from './types.ts';
 import type { AgentGateway } from './gateway.ts';
 import type { StateStore } from './state.ts';
 
 export interface ApprovalRecord {
   id: string;
-  status: 'pending' | 'granted' | 'denied';
+  status: 'pending' | 'granted' | 'denied' | 'superseded';
   principalId: string;
   principalName: string;
+  /** Tenant of the requester, when the principal has one. */
+  tenant?: string;
   tool: string;
   argsHash: string;
   args: unknown;
+  /** Immutable revision of the object the arguments refer to (e.g. a quote). */
+  revision?: string;
+  /** Plain-language material terms shown before a decision. */
+  terms?: string;
   createdAt: number;
   expiresAt: number;
+  approverId?: string;
+  approverName?: string;
+  approverTenant?: string;
+  decidedAt?: number;
 }
 
 export type ApprovalOutcome =
@@ -53,6 +70,8 @@ export class ApprovalGate {
   readonly url: (id: string) => string;
   private readonly onRequest?: (request: ApprovalRequest) => void;
   private readonly require?: string[] | ((tool: string, principal: Principal) => boolean);
+  private readonly describe?: (tool: string, args: unknown) => string;
+  private readonly onEvent?: (event: Omit<AuditEvent, 'ts'> & { ts?: string }) => void;
 
   constructor(options: {
     store: StateStore;
@@ -64,12 +83,18 @@ export class ApprovalGate {
     onRequest?: (request: ApprovalRequest) => void;
     /** Tools that need approval: names, ['*'], or a matcher. */
     require?: string[] | ((tool: string, principal: Principal) => boolean);
+    /** Plain-language summary of the material terms. */
+    describe?: (tool: string, args: unknown) => string;
+    /** Audit sink - receives safe identifiers only, never arguments or URLs. */
+    onEvent?: (event: Omit<AuditEvent, 'ts'> & { ts?: string }) => void;
   }) {
     this.store = options.store;
     this.ttlMs = options.ttlMs ?? 300_000;
     this.url = options.url;
     this.onRequest = options.onRequest;
     this.require = options.require;
+    this.describe = options.describe;
+    this.onEvent = options.onEvent;
   }
 
   /** Whether this tool call needs an approval at all. */
@@ -84,8 +109,17 @@ export class ApprovalGate {
    * Decide whether a call may run: consume a granted approval for exactly
    * this principal + tool + arguments (single use), report a denial, or
    * create (or reuse) a pending approval and return its link.
+   *
+   * `options.revision` is the immutable revision of the object the arguments
+   * refer to (e.g. a quote version). A granted approval for a different
+   * revision is stale: it authorizes nothing and a fresh one is required.
    */
-  async check(principal: Principal, tool: string, args: unknown): Promise<ApprovalOutcome> {
+  async check(
+    principal: Principal,
+    tool: string,
+    args: unknown,
+    options: { clientId?: string; revision?: string } = {},
+  ): Promise<ApprovalOutcome> {
     const argsHash = hashArguments(args);
     const match = matchKey(principal.id, tool, argsHash);
     const ttlSeconds = this.ttlMs / 1000;
@@ -93,8 +127,21 @@ export class ApprovalGate {
     const knownId = await this.store.get<string>(match);
     if (knownId) {
       const record = await this.store.get<ApprovalRecord>(approvalKey(knownId));
-      if (record?.status === 'pending') return { kind: 'pending', id: knownId, url: this.url(knownId) };
-      if (record?.status === 'granted') {
+      const stale = record !== undefined && record.revision !== options.revision;
+      if (stale) {
+        // The terms changed under a pending or granted approval: retire it.
+        if (record.status === 'pending' || record.status === 'granted') {
+          await this.store.set(
+            approvalKey(knownId),
+            { ...record, status: 'superseded' },
+            Math.max(0, record.expiresAt - Date.now()) / 1000,
+          );
+          this.emit({ type: 'approval', tool, agent: principal.name, approvalId: knownId, ok: false });
+        }
+        await this.store.delete(match);
+      } else if (record?.status === 'pending') {
+        return { kind: 'pending', id: knownId, url: this.url(knownId) };
+      } else if (record?.status === 'granted') {
         // take() is atomic: of two concurrent calls, exactly one gets it.
         const claimed = await this.store.take<ApprovalRecord>(approvalKey(knownId));
         if (claimed?.status === 'granted') {
@@ -117,9 +164,12 @@ export class ApprovalGate {
       status: 'pending',
       principalId: principal.id,
       principalName: principal.name,
+      tenant: principal.tenant,
       tool,
       argsHash,
       args,
+      revision: options.revision,
+      terms: this.describe?.(tool, args),
       createdAt: now,
       expiresAt: now + this.ttlMs,
     };
@@ -140,13 +190,43 @@ export class ApprovalGate {
   }
 
   /** Record a human decision. Only a pending approval can be decided, and only once. */
-  async decide(id: string, decision: 'approve' | 'deny'): Promise<ApprovalRecord | undefined> {
-    const record = await this.store.get<ApprovalRecord>(approvalKey(id));
+  async decide(id: string, decision: 'approve' | 'deny', approver?: Approver): Promise<ApprovalRecord | undefined> {
+    const key = approvalKey(id);
+    const record = await this.store.get<ApprovalRecord>(key);
     if (!record || record.status !== 'pending') return undefined;
     const remainingMs = Math.max(0, record.expiresAt - Date.now());
-    const updated: ApprovalRecord = { ...record, status: decision === 'approve' ? 'granted' : 'denied' };
-    await this.store.set(approvalKey(id), updated, remainingMs / 1000);
+    const updated: ApprovalRecord = {
+      ...record,
+      status: decision === 'approve' ? 'granted' : 'denied',
+      decidedAt: Date.now(),
+      ...(approver
+        ? { approverId: approver.id, approverName: approver.name, approverTenant: approver.tenant }
+        : {}),
+    };
+    if (this.store.compareAndSet) {
+      // Atomic across workers: exactly one concurrent decision wins.
+      const won = await this.store.compareAndSet(key, record, updated, remainingMs / 1000);
+      if (!won) return undefined;
+    } else {
+      // Fallback for stores without compareAndSet - not atomic across workers.
+      await this.store.set(key, updated, remainingMs / 1000);
+    }
+    this.emit({
+      type: 'approval',
+      tool: record.tool,
+      agent: approver?.id ?? record.principalName,
+      approvalId: id,
+      ok: decision === 'approve',
+    });
     return updated;
+  }
+
+  private emit(event: Omit<AuditEvent, 'ts'> & { ts?: string }): void {
+    try {
+      this.onEvent?.(event);
+    } catch {
+      /* a faulty audit sink never breaks the call */
+    }
   }
 }
 
@@ -155,7 +235,7 @@ export class ApprovalGate {
 const escapeHtml = (value: string) =>
   value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
-export function approvalPage(record: ApprovalRecord): string {
+export function approvalPage(record: ApprovalRecord, token?: string): string {
   const pending = record.status === 'pending';
   const evidence = escapeHtml(JSON.stringify(record.args, null, 2) ?? String(record.args));
   return `<!doctype html>
@@ -168,6 +248,7 @@ export function approvalPage(record: ApprovalRecord): string {
 body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#111}
 code{background:#f3f3f3;padding:.15rem .35rem;border-radius:4px}
 pre{background:#f6f8fa;padding:1rem;border-radius:8px;overflow:auto}
+.terms{background:#fff8e6;border:1px solid #f0d48a;padding:.75rem 1rem;border-radius:8px}
 .row{display:flex;gap:.75rem;margin-top:1.5rem}
 button{font-size:1rem;padding:.6rem 1.4rem;border-radius:8px;border:1px solid #ccc;cursor:pointer}
 .approve{background:#1a7f37;color:#fff;border-color:#1a7f37}
@@ -178,17 +259,21 @@ button{font-size:1rem;padding:.6rem 1.4rem;border-radius:8px;border:1px solid #c
 <body>
 <h1>Approval ${escapeHtml(record.status)}</h1>
 <p><strong>${escapeHtml(record.tool)}</strong> wants to run as <code>${escapeHtml(record.principalName)}</code>.</p>
+${record.terms ? `<p class="terms"><strong>What this does:</strong> ${escapeHtml(record.terms)}</p>` : ''}
 <p class="muted">Arguments</p>
 <pre>${evidence}</pre>
 ${pending
     ? `<form method="post">
+${token ? `<input type="hidden" name="csrf" value="${escapeHtml(token)}">` : ''}
 <div class="row">
 <button class="approve" name="decision" value="approve">Approve</button>
 <button class="deny" name="decision" value="deny">Deny</button>
 </div>
 </form>
 <p class="muted">Expires ${escapeHtml(new Date(record.expiresAt).toISOString())}</p>`
-    : '<p>This request has been decided. You can close this page.</p>'}
+    : record.status === 'superseded'
+      ? '<p>These terms changed, so this request was superseded by a newer one. You can close this page.</p>'
+      : `<p>This request was ${escapeHtml(record.status)}${record.approverName ? ` by ${escapeHtml(record.approverName)}` : ''}. You can close this page.</p>`}
 </body>
 </html>`;
 }
@@ -196,20 +281,54 @@ ${pending
 const html = (body: string, status = 200) =>
   new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 
+const notice = (message: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Approval</title></head>
+<body style="font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto"><p>${escapeHtml(message)}</p></body></html>`;
+
 /** Serve GET/POST on `<base>/<id>`: the page a human opens from the approval link. */
 export function mountApprovals(gateway: AgentGateway, gate: ApprovalGate, base = '/approvals'): void {
   const prefix = gateway.path(base);
-  const idFrom = (req: Request) => new URL(req.url).pathname.replace(/\/+$/, '').slice(prefix.length + 1);
+  const options = gateway.options.approvals ?? {};
+  const authenticate = options.authenticateApprover;
+  // Signs the decision form so a page elsewhere cannot post a decision.
+  const secret = options.csrfSecret ?? randomBytes(32).toString('base64url');
+  const formToken = (record: ApprovalRecord) =>
+    createHmac('sha256', secret).update(`${record.id}:${record.status}:${record.argsHash}`).digest('base64url');
+
+  const authorize = async (req: Request, record: ApprovalRecord) => {
+    if (!authenticate) return { ok: true as const, approver: undefined };
+    const approver = await authenticate(req, record);
+    if (!approver) return { ok: false as const, status: 401, reason: 'Sign in to decide this request.' };
+    const admin = approver.scopes?.includes('approvals:admin');
+    if (!admin && record.tenant && approver.tenant !== record.tenant) {
+      // A tenant-scoped request can only be decided inside that tenant.
+      return { ok: false as const, status: 403, reason: 'This request belongs to another tenant.' };
+    }
+    if (options.separateRequester && !admin && approver.id === record.principalId) {
+      return { ok: false as const, status: 403, reason: 'The requester cannot approve their own request.' };
+    }
+    return { ok: true as const, approver };
+  };
+
   gateway.route('GET', `${prefix}/*`, async (req) => {
-    const record = await gate.get(idFrom(req));
-    return record ? html(approvalPage(record)) : notFound();
+    const record = await gate.get(idFrom(req, prefix));
+    if (!record) return notFound();
+    const access = await authorize(req, record);
+    if (!access.ok) return html(notice(access.reason), access.status);
+    return html(approvalPage(record, authenticate ? formToken(record) : undefined));
   });
   gateway.route('POST', `${prefix}/*`, async (req) => {
-    const id = idFrom(req);
+    const id = idFrom(req, prefix);
+    const record = await gate.get(id);
+    if (!record) return notFound();
+    const access = await authorize(req, record);
+    if (!access.ok) return html(notice(access.reason), access.status);
     const form = new URLSearchParams(await req.text());
+    if (authenticate && form.get('csrf') !== formToken(record)) {
+      return html(notice('This form is stale or did not come from the approval page.'), 403);
+    }
     const decision = form.get('decision');
     if (decision !== 'approve' && decision !== 'deny') return json({ error: 'invalid_decision' }, 400);
-    const updated = await gate.decide(id, decision);
+    const updated = await gate.decide(id, decision, access.approver);
     if (!updated) {
       const existing = await gate.get(id);
       return existing ? html(approvalPage(existing), 409) : notFound();
@@ -217,3 +336,5 @@ export function mountApprovals(gateway: AgentGateway, gate: ApprovalGate, base =
     return html(approvalPage(updated));
   });
 }
+
+const idFrom = (req: Request, prefix: string) => new URL(req.url).pathname.replace(/\/+$/, '').slice(prefix.length + 1);

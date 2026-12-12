@@ -116,6 +116,8 @@ export class AgentGateway {
         url: (id) => this.absolutePath(approvalPath, id),
         onRequest: this.options.approvals.onRequest,
         require: this.options.approvals.require,
+        describe: this.options.approvals.describe,
+        onEvent: (event) => this.emit(event),
       });
     }
     for (const tool of this.options.mcp?.tools ?? []) this.registry.tools.register(tool, 'config');

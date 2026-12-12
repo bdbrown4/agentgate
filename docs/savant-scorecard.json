@@ -9,7 +9,7 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "T1",
+  "next_gate": "T2",
   "latest_handoff": null,
   "gates": [
     {
@@ -31,10 +31,21 @@
     {
       "id": "T1",
       "title": "Make configuration and authorization explicit",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "ready_for_review",
+      "tested_revision": "fa661cd12b90a546fa70876d9620da04f900a342",
+      "evidence": [
+        "docs/migration.md",
+        "test/config-policy.test.ts - 9 tests: explicit policy (public or scopes), identity source when auth is required, approval service for approval-gated tools; startup and late plugin registration",
+        "test/access-discovery.test.ts - 5 tests: tools/list is per-caller; webmcp.js and the MCP server card publish only public tools; decideToolCall is the shared decision",
+        "test/access-matrix.test.ts - 17 tests: anonymous/customer/wrong-customer/wrong-tenant/operator/revoked across MCP and A2A for the same operation; no denied call writes",
+        "test/examples.test.ts - 2 tests running examples/public-catalog and examples/protected-production",
+        "test/openapi.test.ts - importer assigns per-operation scopes",
+        "npm test: 267 pass, 0 fail; npx tsc --noEmit clean"
+      ],
+      "gaps": [
+        "Whether these measures make unauthorized access impossible is a reviewer judgement; the matrix covers the routes this package serves, not every host custom route.",
+        "Rate limiting is process-local; a multi-instance deployment shares nothing (A1 scope)."
+      ],
       "reviewer": null,
       "reviewed_at": null
     },
