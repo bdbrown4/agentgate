@@ -9,7 +9,7 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "D2",
+  "next_gate": "E1",
   "latest_handoff": "docs/savant-handoff.md",
   "gates": [
     {
@@ -145,20 +145,41 @@
     {
       "id": "D2",
       "title": "Make the documentation trustworthy",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "blocked",
+      "tested_revision": "33f452a",
+      "evidence": [
+        "README.md rewritten (244 lines) plus docs/config-reference.md, permissions.md, approver-integration.md, openapi.md, deployment.md, troubleshooting.md, data-boundaries.md",
+        "test/docs.test.ts - 6 tests: every relative markdown link in README.md and docs/*.md resolves; documented rate-limit defaults (max 120, windowMs 60000) match src/middleware.ts; protocol and version statements consistent",
+        "docs/v0.4-design.md and docs/protocol-upgrades.md are labelled historical design notes; docs/compatibility.md is the status page",
+        "Quick starts exercised from the packed package: examples/next runs on the packed tarball (served /agent/llms.txt and MCP initialize on port 3100), examples/extension and examples/merchant-console typecheck as consumer projects with their own tsconfig",
+        "agentgate serve runs a config over HTTP (test/cli.test.ts 7 tests, real node:http server on an ephemeral port)",
+        "npm test at acef6e2: 323 tests, 321 pass, 0 fail, 2 skipped; npx tsc --noEmit clean"
+      ],
+      "gaps": [
+        "No independent developer walkthrough from a non-maintainer machine is recorded.",
+        "CI does not compile executable snippets or run every quick start automatically; the docs test checks links and the rate-limit defaults only.",
+        "The API reference is written from source by hand, not generated."
+      ],
       "reviewer": null,
       "reviewed_at": null
     },
     {
       "id": "C1",
       "title": "Give consumers control without a terminal",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "blocked",
+      "tested_revision": "acef6e2",
+      "evidence": [
+        "examples/merchant-console/ - accessible reference app outside the core with its own tsconfig: synthetic merchant accounts, catalog and calendar in data.ts; gateway.ts with connection tokens, catalog and calendar connectors under separate scopes (catalog:read, calendar:read), and create_quote behind requiresApproval; console.ts server-rendered pages; server.ts demo server on 127.0.0.1:3400; README",
+        "Consent page explains who is asking, what is shared, what cannot happen, how to revoke, and that a quote needs a one-time approval; the history section explains what is deleted and what is retained",
+        "test/merchant-console.test.ts - 7 end-to-end tests against the real server: sign in / connect / grant read-only access, catalog search through the agent client, the separate calendar connector, a quote waiting for the merchant and exactly one approval, the retry creating exactly one order with a receipt, revoke killing the pending decision and the next protected call, history deletion",
+        "No API keys, code or terminal in the participant journey: the console is HTML forms over HTTP and the demo assistant is simulated server-side through the gateway MCP endpoint, so every permission check is the server's",
+        "npm test at acef6e2: 323 tests, 321 pass, 0 fail, 2 skipped; both tsconfig typechecks clean"
+      ],
+      "gaps": [
+        "WCAG review by people (keyboard-only, screen reader, mobile widths, 200%/400% zoom, forced colors) is not done; only the semantic HTML structure exists so far.",
+        "The 10-participant study with 3 merchants and 3 assistants is not run.",
+        "Recovery is shown for expired/revoked/already-decided approvals; there is no offline-state or unknown-outcome retry in the assistant client."
+      ],
       "reviewer": null,
       "reviewed_at": null
     },
