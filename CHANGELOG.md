@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-12
+
+A compatible major release: the gateway gains a policy layer, a long-context
+reference workflow, and durable audit appends. Nothing was removed.
+
+### Added
+
+- `ToolPolicy` + `policyPresets`: ordered allow/ask/deny rules with presets
+  (`readOnly`, `askEveryTime`, `allowOnce`, `timeLimited`, `bounded`,
+  `denied`), explicit-deny precedence, exact-over-wildcard specificity,
+  expiry, shared and per-principal use limits, and immediate pause/resume/revoke.
+- `demo/contextmax/reconcile`: a complete long-context workflow - 41-document
+  synthetic corpus with a manifest and digest, a fail-closed loader with
+  coverage probes, one whole-corpus Savant request, deterministic verification
+  of dates/pricing/credit/citations, a pre-registered BM25 retrieval baseline,
+  offline replay, and an approval-gated reservation change with receipts.
+- `scripts/pack-examples.mjs`: packs the workspace and repoints both consumer
+  examples at the exact artifact (`npm run pack:examples[:check]`).
+- `examples/production` audit sink: `fsyncPerAppend` option (default `true`).
+
+### Changed
+
+- The MCP server card is built per caller (same decision as `tools/list`);
+  a sent-but-invalid key gets 401.
+- Audit appends fsync before reporting an event durable (see migration notes).
+
 ## [1.0.0] - 2026-12-12
 
 First stable release of `@bdbrown4/agentgate`, the policy gateway for MCP and A2A

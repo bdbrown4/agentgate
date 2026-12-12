@@ -1,6 +1,6 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "The agent-consumer surface for your web app: llms.txt, ai-catalog.json, A2A, MCP/WebMCP, auth and rate limits in one install.",
   "type": "module",
   "license": "MIT",
@@ -76,7 +76,9 @@
     "contextmax:ask": "node --experimental-strip-types demo/contextmax/cli.ts",
     "contextmax:corpus": "node --experimental-strip-types demo/contextmax/reconcile/generate.ts",
     "contextmax:reconcile": "node --experimental-strip-types demo/contextmax/reconcile/run.ts",
-    "contextmax:replay": "node --experimental-strip-types demo/contextmax/reconcile/replay.ts"
+    "contextmax:replay": "node --experimental-strip-types demo/contextmax/reconcile/replay.ts",
+    "pack:examples": "node scripts/pack-examples.mjs",
+    "pack:examples:check": "node scripts/pack-examples.mjs --check"
   },
   "keywords": [
     "agents",

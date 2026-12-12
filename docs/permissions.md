@@ -35,6 +35,38 @@ surface-specific permission path.
 callers with no credential at all. Per-tool scopes are the fine-grained control
 and apply even when `auth.required` is false.
 
+## Reusable policy presets (`ToolPolicy`)
+
+For hosts that need more than static scopes, the package exports `ToolPolicy`
+and `policyPresets` - an ordered rule layer you can consult before calling a
+tool (it does not change the gateway's own decision; combine the two):
+
+```ts
+import { ToolPolicy, policyPresets } from '@bdbrown4/agentgate';
+
+const policy = new ToolPolicy([
+  policyPresets.readOnly('search_products'),
+  policyPresets.bounded(3, 'create_quote'),   // three calls, then ask
+  policyPresets.timeLimited(60_000, 'refund'), // allowed for one minute
+  policyPresets.denied('delete_account'),
+]);
+
+const decision = policy.decide('create_quote', principal); // allow | ask | deny
+if (decision.effect === 'allow') {
+  // run the tool ...
+  policy.consume('create_quote', principal); // tick bounded/per-principal limits
+}
+```
+
+Precedence, enforced in that order: a paused policy denies everything; an
+explicit deny beats every allow; otherwise the most specific rule wins (an exact
+tool name beats `'*'`, and among equally specific rules the earlier one wins);
+with no matching rule the default effect is `ask` (configurable). Rules stop
+matching when they expire (`expiresAt`, absolute milliseconds) or run out of
+uses (`maxUses` shared, `perPrincipal` per caller). `pause()`, `resume()`,
+`revoke(tool?)` and `addRule()` take effect immediately. Presets: `readOnly`,
+`askEveryTime`, `allowOnce`, `timeLimited(ms)`, `bounded(n)`, `denied`.
+
 ## Hiding vs refusing
 
 Agents only see the tools they can call: `tools/list` is filtered per caller.

@@ -8,7 +8,7 @@ CORS and an audit hook.
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
 
-- Current release: **v1.0.0**
+- Current release: **v2.0.0**
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 
@@ -193,6 +193,30 @@ CORPUS_ROOTS="path/to/site,path/to/repo" SUBQ_API_KEY=... npm run contextmax:ask
 
 See [`demo/contextmax/README.md`](demo/contextmax/README.md) for details.
 
+### Long-context reconciliation (one request, every document)
+
+`demo/contextmax/reconcile/` is a complete long-context workflow, not a chat
+toy: a customer asks to move a kayak reservation, and the answer depends on
+facts spread across 41 documents (availability tables, superseding maintenance
+memos, rate sheets, a stale quote, an inbox digest with an embedded
+instruction). The entire corpus goes to Savant in **one** request; a strict
+loader verifies every document against a manifest digest first, a deterministic
+verifier recomputes every date and price, and the resulting change is executed
+only through the gateway's approval gate - with a receipt, and a declined
+attempt that leaves the reservation unchanged.
+
+```bash
+npm run contextmax:corpus     # regenerate the corpus + held-out answer key
+npm run contextmax:reconcile  # live run (needs SUBQ_API_KEY)
+npm run contextmax:replay     # offline replay of the newest recorded run
+```
+
+The recorded runs (`demo/contextmax/reconcile/runs/`) include a fair
+comparison against a limited-context retrieval baseline on the same task: same
+model, same output contract, 6,000-token BM25 retrieval vs. the whole corpus.
+See [`demo/contextmax/reconcile/README.md`](demo/contextmax/reconcile/README.md)
+and the demo scenes in `demo/contextmax/reconcile/demo/`.
+
 The showcase is Mentor Kitchen Supply, a working storefront with an operator
 console that exercises every surface live. It is also deployed to GitHub Pages
 at <https://bdbrown4.github.io/agentgate/> - static hosting, so the gateway runs
@@ -213,6 +237,47 @@ curl -s http://localhost:8787/llms.txt
 curl -s -X POST http://localhost:8787/mcp -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_products","arguments":{"query":"oil"}}}'
 ```
+
+## How this project uses SubQ Savant
+
+AgentGate's 2.0.0 work - design decisions, code, tests, documentation, the
+demo narrative and the long-context workflow - was built in one continuous
+job by Francis (an agent running in Hermes) using **SubQ Savant**
+(`subq-savant-1.4`) through the SubQ API. The prior 1.0.0 release and this
+project's earlier history were also developed with Savant assistance; the
+2.0.0 brief and the release decisions come from the owner. Third-party
+work credited here: the MCP and A2A TypeScript SDKs, Express and Next.js
+(for the adapters and examples), and the Redis and PostgreSQL clients used
+by the state-store adapters and tests. The core package itself has zero
+runtime dependencies.
+
+**Reproducing the key request.** The decisive long-context request is the
+reconciliation run: the complete 41-document corpus goes to Savant in one
+inference.
+
+```bash
+npm run contextmax:corpus       # writes the corpus, manifest and held-out answer key
+SUBQ_API_KEY=... npm run contextmax:reconcile   # one decisive request + one baseline request
+npm run contextmax:replay      # offline replay of the recorded run - no key, no network
+```
+
+**What leaves the host.** Only the model request leaves the machine: the
+synthetic corpus documents, the system prompt and the question are sent to
+`https://api.subq.ai/v1/chat/completions`. The API key is read from the
+environment, is never printed, and is never embedded in generated files, the
+browser code or the npm artifact. The corpus is synthetic (a fictional
+outfitter); no real customer data is involved. The answer key is computed
+locally and never sent to the model. Everything else - loading, verification,
+pricing, the approval gate - runs locally.
+
+**Which measurements are real.** The run record
+(`demo/contextmax/reconcile/runs/*.json`) stores the model ID, the API route,
+the corpus digest and file count, the request counts, the provider-reported
+`usage.prompt_tokens` / `usage.completion_tokens`, the locally measured
+elapsed time, the verification summary and the outcome. Token figures labelled
+"measured" come from the provider's response; the "~27k tokens" corpus figure
+is an estimate from character counts and is labelled as such. Nothing in the
+records is simulated except the scenario itself, which is clearly fictional.
 
 ## Documentation
 
