@@ -76,6 +76,20 @@ export class MemoryTaskStore implements A2ATaskStore {
 
 const TERMINAL_STATES = new Set<TaskState>(['completed', 'canceled', 'failed', 'rejected']);
 
+/**
+ * Task store on a shared StateStore: tasks survive a restart and every
+ * instance sees the same task and its owner.
+ */
+export function createStateTaskStore(store: import('../state.ts').StateStore, options: { ttlSeconds?: number } = {}): A2ATaskStore {
+  const key = (id: string) => `a2a:task:${id}`;
+  return {
+    get: (id) => store.get<A2ATask>(key(id)),
+    set: async (task) => {
+      await store.set(key(task.id), task, options.ttlSeconds);
+    },
+  };
+}
+
 export interface A2AHandlers {
   /** Handle a message/send or message/stream JSON-RPC call. Return the result object, or an async iterable of events for streaming. */
   onMessage?: (message: A2AMessage, ctx: A2ARequestContext) => Promise<unknown> | unknown;

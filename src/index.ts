@@ -52,7 +52,7 @@ export { validateJsonSchema } from './validate.ts';
 export type { JsonSchema } from './validate.ts';
 
 export { buildAiCatalog, buildMcpServerCard, catalogLinkTag, agentRobotsTxt, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE } from './surfaces/ai-catalog.ts';
-export { buildAgentCard, MemoryTaskStore } from './surfaces/a2a.ts';
+export { buildAgentCard, MemoryTaskStore, createStateTaskStore } from './surfaces/a2a.ts';
 export type { AgentSkill, AgentCard, A2AHandlers, A2ARequestContext, A2ATask, A2ATaskStore, TaskState } from './surfaces/a2a.ts';
 export type { McpHandlers, McpTool, McpToolResult, McpResource, McpPrompt, McpRuntime } from './surfaces/mcp.ts';
 export { webMcpScript } from './surfaces/webmcp.ts';

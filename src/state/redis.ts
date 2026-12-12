@@ -21,6 +21,8 @@ export interface RedisLike {
   keys(pattern: string): Promise<string[]>;
   /** Optional: atomic get-and-delete (Redis 6.2+). Falls back to get+del. */
   getdel?(key: string): Promise<string | null>;
+  /** Optional: run a Lua script atomically (EVAL). Enables compareAndSet. */
+  eval?(script: string, keys: string[], args: Array<string | number>): Promise<unknown>;
 }
 
 export interface RedisStoreOptions {
@@ -78,5 +80,30 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
       const keys = await client.keys(`${namespace}*`);
       if (keys.length) await client.del(keys);
     },
+
+    // Only offered when the client can EVAL: a Lua script is the one way to
+    // compare-and-set atomically in Redis. Without it the caller falls back
+    // to a documented non-atomic read-then-write.
+    ...(client.eval
+      ? {
+          async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
+            const ttl = ttlSeconds !== undefined ? String(Math.max(1, Math.round(ttlSeconds * 1000))) : '';
+            const done = await client.eval!(CAS_SCRIPT, [k(key)], [JSON.stringify(expected), JSON.stringify(next), ttl]);
+            return Number(done) === 1;
+          },
+        }
+      : {}),
   };
 }
+
+// KEYS[1] = key; ARGV[1] = expected JSON; ARGV[2] = next JSON; ARGV[3] = TTL ms ('' = keep).
+const CAS_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+if (not current) or current ~= ARGV[1] then return 0 end
+if ARGV[3] ~= '' then
+  redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+else
+  redis.call('SET', KEYS[1], ARGV[2])
+end
+return 1
+`;

@@ -56,6 +56,13 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
     `SELECT key FROM ${table} WHERE substr(key, 1, length(?)) = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key`,
   );
   const clear = client.prepare(`DELETE FROM ${table}`);
+  // One statement: compare-and-set is atomic, so exactly one writer wins.
+  const cas = client.prepare(
+    `UPDATE ${table} SET value = ? WHERE key = ? AND value = ? AND (expires_at IS NULL OR expires_at > ?)`,
+  );
+  const casTtl = client.prepare(
+    `UPDATE ${table} SET value = ?, expires_at = ? WHERE key = ? AND value = ? AND (expires_at IS NULL OR expires_at > ?)`,
+  );
 
   return {
     async get<T = unknown>(key: string): Promise<T | undefined> {
@@ -93,6 +100,14 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
 
     async clear(): Promise<void> {
       clear.run();
+    },
+
+    async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
+      const t = now();
+      const result = ttlSeconds !== undefined
+        ? casTtl.run(JSON.stringify(next), t + ttlSeconds * 1000, key, JSON.stringify(expected), t)
+        : cas.run(JSON.stringify(next), key, JSON.stringify(expected), t);
+      return Number((result as { changes?: number }).changes ?? 0) > 0;
     },
   };
 }

@@ -101,5 +101,18 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
       await ensureTable();
       await client.query(`DELETE FROM ${table}`);
     },
+
+    async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
+      await ensureTable();
+      const t = now();
+      const params: unknown[] = [key, JSON.stringify(expected), JSON.stringify(next), t];
+      let sql = `UPDATE ${table} SET value = $3 WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > $4)`;
+      if (ttlSeconds !== undefined) {
+        params.push(t + ttlSeconds * 1000);
+        sql = `UPDATE ${table} SET value = $3, expires_at = $5 WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > $4)`;
+      }
+      const { rows } = await client.query(`${sql} RETURNING key`, params);
+      return rows.length > 0;
+    },
   };
 }

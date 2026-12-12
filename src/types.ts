@@ -112,6 +112,13 @@ export interface RateLimitOptions {
   /** Requests allowed per window per key/IP. Default 120. */
   max?: number;
   /**
+   * Shared counter backend. When set, the quota is enforced across every
+   * instance that shares the store (one atomic counter per identity and
+   * window); the in-process map is only a fallback while the store is
+   * unavailable. Without it, each process enforces the limit on its own.
+   */
+  store?: import('./state.ts').StateStore;
+  /**
    * Trust X-Forwarded-For / X-Real-IP for the client IP. Default false:
    * only a proxy you control should set those, otherwise rotating the
    * header gives every request a fresh bucket.

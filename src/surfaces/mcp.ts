@@ -301,7 +301,17 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           });
         }
         if (gateway.approvals && (tool.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
-          const approval = await gateway.approvals.check(principal, tool.name, checked.value);
+          let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
+          try {
+            approval = await gateway.approvals.check(principal, tool.name, checked.value);
+          } catch {
+            // Authorization state is unavailable: fail closed, write nothing.
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            return result(id, {
+              content: [{ type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' }],
+              isError: true,
+            });
+          }
           if (approval.kind === 'pending') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
             const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };

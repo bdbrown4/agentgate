@@ -9,8 +9,8 @@
     "ready_for_review",
     "verified"
   ],
-  "next_gate": "T2",
-  "latest_handoff": null,
+  "next_gate": "A1",
+  "latest_handoff": "docs/savant-handoff.md",
   "gates": [
     {
       "id": "B0",
@@ -52,10 +52,20 @@
     {
       "id": "T2",
       "title": "Make a human decision enforceable",
-      "status": "open",
-      "tested_revision": null,
-      "evidence": [],
-      "gaps": [],
+      "status": "ready_for_review",
+      "tested_revision": "bbde17d",
+      "evidence": [
+        "test/approval-hardening.test.ts - 10 tests: link alone shows no private details (401, no args); agent credential is not a human session; authenticated approver sees plain-language terms; cross-tenant approver gets 403; decision without signed form token rejected; decision without human session rejected; requester cannot approve their own request when separation is on; approved decision is single-use and records the approver; changed arguments need a fresh decision (zero writes); two concurrent decisions - exactly one wins (200 + 409)",
+        "src/approval.ts - authenticateApprover / separateRequester / csrfSecret / describe options, HMAC-signed form, tenant authority, CAS-based decide, revision-bound check, audit events with ids only",
+        "src/state.ts - optional StateStore.compareAndSet (in-memory implementation; adapters should implement it for cross-worker atomicity)",
+        "npm test: 277 pass, 0 fail; npx tsc --noEmit clean"
+      ],
+      "gaps": [
+        "Without approvals.authenticateApprover the page stays open (development mode) for backward compatibility; docs/migration.md must tell production hosts to set it.",
+        "compareAndSet is optional on StateStore: stores that do not implement it fall back to get+set, which is not atomic across workers (A1 scope: prove it with Redis/Postgres).",
+        "Downstream operation idempotency and reconciliation of uncertain outcomes after a lost response are not implemented yet.",
+        "Does a real signed-in customer flow end to end (first deliverable)? That needs the demo app plus an independent browser client - C1/I1 scope."
+      ],
       "reviewer": null,
       "reviewed_at": null
     },

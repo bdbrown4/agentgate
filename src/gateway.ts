@@ -280,13 +280,12 @@ export class AgentGateway {
 
     let limit: ReturnType<RateLimiter['check']> | undefined;
     if (this.limiter) {
-      limit = this.limiter.check(
-        rateLimitKey(req, {
-          trustProxy: this.options.rateLimit?.trustProxy,
-          remoteAddress: context.remoteAddress,
-          isKnownToken: (token) => Boolean(matchApiKey(token, this.options.auth?.keys ?? [])),
-        }),
-      );
+      const key = rateLimitKey(req, {
+        trustProxy: this.options.rateLimit?.trustProxy,
+        remoteAddress: context.remoteAddress,
+        isKnownToken: (token) => Boolean(matchApiKey(token, this.options.auth?.keys ?? [])),
+      });
+      limit = this.limiter.shared ? await this.limiter.checkShared(key) : this.limiter.check(key);
       if (!limit.ok) {
         const retryAfterMs = Math.max(0, limit.resetAt - Date.now());
         const response = json(

@@ -20,7 +20,7 @@ import type { StateStore } from './state.ts';
 
 export interface ApprovalRecord {
   id: string;
-  status: 'pending' | 'granted' | 'denied' | 'superseded';
+  status: 'pending' | 'granted' | 'denied' | 'superseded' | 'revoked';
   principalId: string;
   principalName: string;
   /** Tenant of the requester, when the principal has one. */
@@ -185,7 +185,27 @@ export class ApprovalGate {
   }
 
   /** Read one approval (the page shows this). */
-  get(id: string): Promise<ApprovalRecord | undefined> {
+  /**
+   * Withdraw a pending approval (e.g. the requester cancelled, or the
+   * request was superseded). Returns false when it was already decided.
+   * A revoked approval can never authorize the call.
+   */
+  async revoke(id: string): Promise<boolean> {
+    const key = approvalKey(id);
+    const record = await this.store.get<ApprovalRecord>(key);
+    if (!record || record.status !== 'pending') return false;
+    const next: ApprovalRecord = { ...record, status: 'revoked', decidedAt: Date.now() };
+    const applied = this.store.compareAndSet
+      ? await this.store.compareAndSet(key, record, next)
+      : (await this.store.set(key, next), true);
+    if (applied) {
+      await this.store.delete(matchKey(record.principalId, record.tool, record.argsHash));
+      this.emit({ type: 'approval', tool: record.tool, agent: 'revoked', approvalId: id, ok: false });
+    }
+    return applied;
+  }
+
+  async get(id: string): Promise<ApprovalRecord | undefined> {
     return this.store.get<ApprovalRecord>(approvalKey(id));
   }
 

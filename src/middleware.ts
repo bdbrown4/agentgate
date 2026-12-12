@@ -92,6 +92,32 @@ export class RateLimiter {
     return this.options.max ?? 120;
   }
 
+  /** True when quotas are enforced through a shared store. */
+  get shared(): boolean {
+    return Boolean(this.options.store);
+  }
+
+  /**
+   * Shared-quota check: one atomic counter per identity and window, so N
+   * instances enforce the same limit. A fresh window starts at a fixed
+   * boundary, which is exact but allows a burst across a boundary.
+   */
+  async checkShared(key: string): Promise<{ ok: boolean; limit: number; remaining: number; resetAt: number }> {
+    const store = this.options.store;
+    if (!store) return this.check(key);
+    const now = Date.now();
+    const windowMs = this.options.windowMs ?? 60_000;
+    const windowStart = Math.floor(now / windowMs) * windowMs;
+    const resetAt = windowStart + windowMs;
+    try {
+      const count = await store.incr(`rate:${key}:${windowStart}`, Math.ceil((resetAt - now) / 1000) + 1);
+      return { ok: count <= this.max, limit: this.max, remaining: Math.max(0, this.max - count), resetAt };
+    } catch {
+      // Quota state unavailable: keep a per-instance cap rather than none.
+      return this.check(key);
+    }
+  }
+
   check(key: string): { ok: boolean; limit: number; remaining: number; resetAt: number } {
     const now = Date.now();
     const windowMs = this.options.windowMs ?? 60_000;
