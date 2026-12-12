@@ -72,16 +72,16 @@
     {
       "id": "A1",
       "title": "Prove multi-instance behavior",
-      "status": "blocked",
-      "tested_revision": "c5a65e6",
+      "status": "ready_for_review",
+      "tested_revision": "a8e20a1",
       "evidence": [
         "docs/multi-instance.md - state inventory (owner, lifetime, atomic ops, outage behavior, deployment limits), topology diagram, migration/rollback, stream routing, exact validation procedure",
         "test/multi-instance.test.ts - 9 tests on memory and SQLite: 20 concurrent requests with limit 10 across two instances -> exactly 10 admitted; a second tenant gets its own quota; window reset; quota-store outage keeps a per-instance cap (never no limit); an approval created by one instance is decided and consumed by another; a revocation survives restart; authorization-store outage fails closed with zero writes and recovers; A2A task ownership survives restart with a state-backed task store; sqlite compareAndSet race has exactly one winner",
         "test/multi-instance-services.test.ts - the same store contract (atomic incr, one CAS winner, single-use take) against real Redis and PostgreSQL; skips unless AGENTGATE_TEST_REDIS_URL / AGENTGATE_TEST_POSTGRES_URL are provided (npm run test:services)",
-        "npm test: 288 tests, 286 pass, 0 fail, 2 skipped (the real-service tests); npx tsc --noEmit clean"
+        "npm test: 288 tests, 286 pass, 0 fail, 2 skipped (the real-service tests); npx tsc --noEmit clean",
+        "Real-service proof at a8e20a1 on this machine: portable Redis 8.12.2 (127.0.0.1:6399) and PostgreSQL 17.12 (127.0.0.1:5499) under C:/dev/agentgate-services (restart commands in SERVICES.md); npm run test:services with AGENTGATE_TEST_REDIS_URL and AGENTGATE_TEST_POSTGRES_URL -> 2/2 pass: atomic incr (20 concurrent increments land as 1..20 with no repeats), exactly one compareAndSet winner, single-use take, on both real Redis and real PostgreSQL. First attempt against the obsolete Redis 5.0 Windows port failed with 'ERR unknown command HELLO' (the @redis/client speaks RESP3) and was replaced by the Redis 8 build."
       ],
       "gaps": [
-        "Real-service proof not run: this machine has no redis-server, psql or docker on PATH, so two instances sharing Redis and then PostgreSQL have not been executed against real disposable services. Procedure is ready in docs/multi-instance.md ('Validation procedure'); a machine with those services (or docker) runs `npm run test:services` with the two URLs.",
         "MCP sessions, SSE streams and OAuth grants remain instance-local; documented as a sticky-session deployment limit in docs/multi-instance.md rather than re-architected."
       ],
       "reviewer": null,
