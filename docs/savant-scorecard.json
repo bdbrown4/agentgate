@@ -187,12 +187,13 @@
       "id": "E1",
       "title": "Demonstrate enterprise operations",
       "status": "ready_for_review",
-      "tested_revision": "6139051",
+      "tested_revision": "4473abd",
       "evidence": [
         "examples/production/ - a production-shaped deployment assembled from dependency-free pieces: OIDC ID-token verifier (idp.ts, RS256/ES256 via node:crypto, JWKS cache, issuer/audience/expiry + clock skew), Prometheus metrics (metrics.ts), durable audit delivery (audit-sink.ts: on-disk queue, checkpoint after collector ack, replay, ids for dedup), upstream catalog service (catalog.ts), and the assembly (gateway.ts: OIDC-verified humans for approvals, per-tenant assistant keys, one shared SQLite StateStore, human approvals on writes, audit sink, metrics)",
         "test/production-reference.test.ts - 7 tests against the real gateway: signed-token acceptance and rejection of tampering/expiry/wrong audience; an approval created on instance A decided by an OIDC human on instance B and honored by a retry on A, then single-use; a tenant approver refused another tenant's approval (403); a rate limit shared by two instances (4th call 429); audit delivery surviving a collector outage and draining in order; metrics values and Prometheus rendering; the latency budget against the upstream service",
-        "Full suite with the new tests: 330 tests, 328 pass, 0 fail, 2 skipped. npm run typecheck clean; examples/production/tsconfig.json project clean",
-        "examples/production/sustained.ts - the spec E1 protocol: two gateway instances on one real shared SQLite store, 90% searches / 10% quote previews at 100 req/s for 30 min after 5 min warm-up, per-request gateway-added latency excluding upstream wait (catalog_search returns structuredContent.upstreamMs), p50/p95/p99, throughput, memory, error rate, pass criteria and raw samples per run. 20s smoke at 6139051: added p95 3.65ms (limit 50), 100/s achieved, 0 errors of 2001, RSS 71.8MB / heap 12.2MB. The official three 30-minute runs are executing; their numbers are not recorded here yet"
+        "Full suite at 4473abd: 331 tests, 329 pass, 0 fail, 2 skipped (two consecutive runs). npm run typecheck clean; examples/production/tsconfig.json project clean",
+        "examples/production/sustained.ts - the spec E1 protocol: two gateway instances on one real shared SQLite store, 90% searches / 10% quote previews at 100 req/s for 30 min after 5 min warm-up, per-request gateway-added latency excluding upstream wait (catalog_search returns structuredContent.upstreamMs), p50/p95/p99, throughput, memory, error rate, pass criteria and raw samples per run. 20s smoke at 4473abd: added p95 24.85ms (limit 50), 100/s achieved, 0 errors of 2001, RSS 108.5MB post-load / heap 15.7MB. The official three 30-minute runs were relaunched at 4473abd; their numbers are not recorded here yet",
+        "test/audit-sink-recovery.test.ts - regression for the compaction crash window: emulates a crash between queue truncation and checkpoint reset, then proves newly queued records are still delivered after restart (failed before the fix, passes after)"
       ],
       "gaps": [],
       "reviewer": null,
@@ -222,11 +223,11 @@
       "id": "R1",
       "title": "Release evidence and handoff",
       "status": "in_progress",
-      "tested_revision": "6139051",
+      "tested_revision": "4473abd",
       "evidence": [
         ".github/workflows/ci.yml - pull-request CI: npm ci, typecheck, full test suite, build, package inspection (tarball contains only dist/bin/README/LICENSE/package.json and zero runtime dependencies), and the focused multi-instance suite; publishing stays separate and tag-only (publish.yml)",
         "Package inspection at 6139051: npm pack -> 54 files, 65.9 kB, dist/ 50, bin/ 1, no source maps, zero runtime dependencies; SHA-256 d485cf7585b95535ed37fb44bc766ad9960804356dc1ee22721480bafdb7a967 (tarball not committed; hash in the evidence dir)",
-        "Node 22.23.4 / npm 10.9.9 on this machine; npm test at 6139051: 330 tests, 328 pass, 0 fail, 2 skipped (real-service tests need Redis/PostgreSQL URLs)"
+        "Node 22.23.4 / npm 10.9.9 on this machine; npm test at 4473abd: 331 tests, 329 pass, 0 fail, 2 skipped (real-service tests need Redis/PostgreSQL URLs)"
       ],
       "gaps": [],
       "reviewer": null,
