@@ -246,7 +246,7 @@ const summary = {
   criteria: {
     addedP95AtMost50ms: addedP95 <= 50,
     unexpectedErrorRateBelow0_1pct: errorRate < 0.001,
-    achievedFullRate: measured.achievedRate >= rate * 0.95,
+    achievedFullRate: measured.achievedRate >= rate,
   },
   upstreamHandlerMs: Number(catalog.stats().handlerMs.toFixed(1)),
   upstreamHandlerRequests: catalog.stats().requests,
