@@ -90,6 +90,7 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
       );
       return rows[0] ? (JSON.parse(String(rows[0].value)) as T) : undefined;
     },
+    takeIsAtomic: true,
 
     async list(prefix = ''): Promise<string[]> {
       await ensureTable();

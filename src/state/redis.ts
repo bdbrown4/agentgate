@@ -22,8 +22,10 @@ export interface RedisLike {
   /** Optional: millisecond expiry, used when present so sub-second TTLs work. */
   pexpire?(key: string, ms: number): Promise<unknown>;
   keys(pattern: string): Promise<string[]>;
-  /** Optional: atomic get-and-delete (Redis 6.2+). Falls back to get+del. */
+  /** Optional: atomic get-and-delete. node-redis spells it getDel, ioredis
+   *  getdel (Redis 6.2+). Falls back to get+del (not atomic) without either. */
   getdel?(key: string): Promise<string | null>;
+  getDel?(key: string): Promise<string | null>;
   /** Optional: run a Lua script atomically (EVAL). Enables compareAndSet.
    *  Argument shape differs by client (node-redis { keys, arguments },
    *  ioredis numkeys + positional); the adapter detects the shape. */
@@ -96,16 +98,23 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
 
     async take<T = unknown>(key: string): Promise<T | undefined> {
       const redisKey = k(key);
-      if (client.getdel) {
-        const raw = await client.getdel(redisKey);
+      const getAndDelete = client.getDel ?? client.getdel;
+      if (getAndDelete) {
+        const raw = await getAndDelete.call(client, redisKey);
         return raw === null ? undefined : (JSON.parse(raw) as T);
       }
-      // Older servers: not perfectly atomic, so prefer a client with getdel.
+      if (client.eval) {
+        // Atomic even on servers older than GETDEL (Redis 6.2).
+        const raw = await runEval(TAKE_SCRIPT, [redisKey], []);
+        return raw === null ? undefined : (JSON.parse(String(raw)) as T);
+      }
+      // Last resort: not atomic - the approval gate refuses such a store.
       const raw = await client.get(redisKey);
       if (raw === null) return undefined;
       await client.del(redisKey);
       return JSON.parse(raw) as T;
     },
+    takeIsAtomic: (client.getDel ?? client.getdel ?? client.eval) !== undefined,
 
     async list(prefix = ''): Promise<string[]> {
       const keys = await client.keys(`${k(prefix)}*`);
@@ -142,4 +151,11 @@ else
   redis.call('SET', KEYS[1], ARGV[2])
 end
 return 1
+`;
+
+// KEYS[1] = key. Return the value and delete it in one atomic step.
+const TAKE_SCRIPT = `
+local v = redis.call('GET', KEYS[1])
+if v then redis.call('DEL', KEYS[1]) end
+return v
 `;

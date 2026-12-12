@@ -110,6 +110,13 @@ export class AgentGateway {
     if (this.options.auth?.oauth) this.oauth = new OAuthServer(this, this.options.auth.oauth);
     if (this.options.approvals) {
       const approvalPath = this.options.approvals.path ?? '/approvals';
+      if (this.options.state.takeIsAtomic !== true) {
+        throw new ConfigurationError(
+          'Approvals need a state store whose take() is atomic (StateStore.takeIsAtomic): ' +
+            'a non-atomic take can hand one approval to two concurrent calls. Use MemoryStore, ' +
+            'the SQLite/PostgreSQL/Redis adapters, or a custom store that guarantees it.',
+        );
+      }
       this.approvals = new ApprovalGate({
         store: this.options.state,
         ttlMs: this.options.approvals.ttlMs,

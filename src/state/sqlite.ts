@@ -96,6 +96,7 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
       const row = take.get(key, now());
       return row ? (JSON.parse(String(row.value)) as T) : undefined;
     },
+    takeIsAtomic: true,
 
     async list(prefix = ''): Promise<string[]> {
       return list.all(prefix, prefix, now()).map((row) => String(row.key));

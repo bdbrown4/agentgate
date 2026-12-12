@@ -85,7 +85,13 @@ your exception text (which may hold connection strings or customer data). Set
 A `StateStore` is what makes approvals, quotas, tasks and OAuth state durable
 and shared. Implement `get`, `set`, `delete`, `take`, `incr`, `list`, `clear`;
 `compareAndSet` is optional but production adapters should implement it
-(without it, approval decisions fall back to a non-atomic get+set).
+(without it, approval decisions fall back to a non-atomic get+set). `take`
+backs single-use codes and approvals, so it must be one atomic operation when
+the store is used for approvals; the store declares that with
+`takeIsAtomic: true` and the gateway refuses to enable approvals otherwise.
+The Redis adapter sets it when the client exposes `getDel` (node-redis) or
+`getdel` (ioredis) or `EVAL`; with none of those it falls back to get+del and
+flags itself non-atomic.
 `incr` is the shared quota counter: atomic, creating at 1, TTL in **seconds**
 applied only on creation. `compareAndSet` swaps only an existing key whose JSON
 value equals `expected`; it never creates. The conformance tests in

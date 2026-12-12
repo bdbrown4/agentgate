@@ -24,6 +24,13 @@ export interface StateStore {
   /** Atomic get-and-delete: single-use codes and approvals are handed out once. */
   take<T = unknown>(key: string): Promise<T | undefined>;
   /**
+   * Whether take() is one atomic operation on this backend. The approval gate
+   * refuses a store that does not guarantee it, because a non-atomic take can
+   * hand the same approval to two concurrent calls. Built-in stores set it;
+   * a custom store should set it true only when take is a single operation.
+   */
+  readonly takeIsAtomic?: boolean;
+  /**
    * Compare-and-set: replace `expected` with `next` only when the current
    * value equals `expected` (by JSON value), returning whether it replaced.
    * Optional so existing stores keep working; the approval gate falls back to
@@ -48,6 +55,7 @@ interface Entry {
 export class MemoryStore implements StateStore {
   private readonly entries = new Map<string, Entry>();
   private readonly now: () => number;
+  readonly takeIsAtomic = true;
 
   constructor(options: { now?: () => number } = {}) {
     this.now = options.now ?? Date.now;

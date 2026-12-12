@@ -17,6 +17,7 @@ function nodeRedisLike(map = backing()): RedisLike {
     isOpen: true,
     isReady: true,
     async get(key) { return map.get(key) ?? null; },
+    async getDel(key) { const value = map.get(key) ?? null; map.delete(key); return value; },
     async set(key, value, options?: unknown) {
       if (options !== undefined && (typeof options !== 'object' || Array.isArray(options))) {
         throw new TypeError('node-redis SET takes an options object');
@@ -49,6 +50,7 @@ function ioredisLike(map = backing()): RedisLike {
   return {
     status: 'ready',
     async get(key) { return map.get(key) ?? null; },
+    async getdel(key) { const value = map.get(key) ?? null; map.delete(key); return value; },
     async set(key, value, ...args: unknown[]) {
       if (args.length === 0) { map.set(key, value); return 'OK'; }
       if (args.length === 2 && args[0] === 'PX' && typeof args[1] === 'number') { map.set(key, value); return 'OK'; }
@@ -88,4 +90,23 @@ test('compareAndSet works with an ioredis-shaped client (positional SET/EVAL)', 
   assert.equal(await store.compareAndSet!('key', { a: 1 }, { a: 2 }), true);
   assert.deepEqual(await store.get('key'), { a: 2 });
   assert.equal(await store.compareAndSet!('key', { a: 1 }, { a: 3 }), false);
+});
+
+test('take is single-use through both native get-and-delete methods', async () => {
+  for (const [name, make] of [['node-redis', nodeRedisLike], ['ioredis', ioredisLike]] as const) {
+    const store = createRedisStore(make());
+    assert.equal(store.takeIsAtomic, true, `${name}: native get-and-delete is atomic`);
+    await store.set('once', { n: 1 });
+    assert.deepEqual(await store.take('once'), { n: 1 }, `${name}: first take wins`);
+    assert.equal(await store.take('once'), undefined, `${name}: second take is empty`);
+  }
+});
+
+test('take flags itself non-atomic without getDel/getdel/EVAL, and still consumes', async () => {
+  const { getDel, eval: _eval, ...rest } = nodeRedisLike() as Required<RedisLike>;
+  const store = createRedisStore(rest as RedisLike);
+  assert.equal(store.takeIsAtomic, false);
+  await store.set('once', { n: 2 });
+  assert.deepEqual(await store.take('once'), { n: 2 });
+  assert.equal(await store.take('once'), undefined);
 });

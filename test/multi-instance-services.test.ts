@@ -62,42 +62,49 @@ const conformance = async (name: string, store: StateStore, cleanup: () => Promi
   }
 };
 
+/** Exactly one connection retrieves each single-use record. */
+const singleUseRace = async (name: string, first: StateStore, second: StateStore, rounds = 20) => {
+  for (let i = 0; i < rounds; i += 1) {
+    const key = `once:${i}`;
+    await first.set(key, { i });
+    const [a, b] = await Promise.all([first.take(key), second.take(key)]);
+    const winners = [a, b].filter((value) => value !== undefined);
+    assert.equal(winners.length, 1, `${name}: exactly one retrieval of ${key}`);
+    assert.deepEqual(winners[0], { i });
+  }
+};
+
 /**
  * The same contract through each real Redis client library: they take
  * different argument shapes for SET and EVAL, and the adapter must handle
  * both (the fakes in redis-adapter.test.ts encode each client's shape).
+ * Two independent connections per client, so single-use handoff is proven
+ * across connections and not just within one.
  */
 const redisClientTest = (lib: 'redis' | 'ioredis') => {
   const skip = !redisUrl ? 'AGENTGATE_TEST_REDIS_URL not set' : !load(lib) ? `the ${lib} client is not installed` : false;
   test(`redis (${lib}): the store contract holds against a real server`, { skip }, async () => {
     const prefix = `agentgate-test:${lib}:${Date.now()}:`;
+    let clients: any[];
+    let close: () => Promise<void>;
     if (lib === 'redis') {
       const { createClient } = load('redis');
-      const client = createClient({ url: redisUrl });
-      await client.connect();
-      try {
-        await conformance(`redis/${lib}`, createRedisStore(client as RedisLike, { prefix }), async () => {
-          const keys = await client.keys(`${prefix}*`);
-          if (keys.length) await client.del(keys);
-          await client.quit();
-        });
-      } catch (err) {
-        if (client.isOpen) await client.quit();
-        throw err;
-      }
+      clients = [createClient({ url: redisUrl }), createClient({ url: redisUrl })];
+      await Promise.all(clients.map((client) => client.connect()));
+      close = async () => { for (const client of clients) if (client.isOpen) await client.quit(); };
     } else {
       const Redis = load('ioredis');
-      const client = new Redis(redisUrl);
-      try {
-        await conformance(`redis/${lib}`, createRedisStore(client as RedisLike, { prefix }), async () => {
-          const keys = await client.keys(`${prefix}*`);
-          if (keys.length) await client.del(keys);
-          client.disconnect();
-        });
-      } catch (err) {
-        client.disconnect();
-        throw err;
-      }
+      clients = [new Redis(redisUrl), new Redis(redisUrl)];
+      close = async () => { for (const client of clients) client.disconnect(); };
+    }
+    const stores = clients.map((client) => createRedisStore(client as RedisLike, { prefix }));
+    try {
+      await conformance(`redis/${lib}`, stores[0], async () => {
+        for (const key of await stores[0].list()) await stores[0].delete(key);
+      });
+      await singleUseRace(`redis/${lib}`, stores[0], stores[1]);
+    } finally {
+      await close();
     }
   });
 };
@@ -106,17 +113,15 @@ redisClientTest('ioredis');
 
 test('postgres: the store contract holds against a real server', { skip: postgresSkip }, async () => {
   const { Client } = load('pg');
-  const client = new Client({ connectionString: postgresUrl });
-  await client.connect();
   const table = `agentgate_test_${Date.now()}`;
+  const clients = [new Client({ connectionString: postgresUrl }), new Client({ connectionString: postgresUrl })];
+  await Promise.all(clients.map((client) => client.connect()));
   try {
-    await conformance('postgres', createPostgresStore(client as PostgresLike, { table }), async () => {
-      await client.query(`DROP TABLE IF EXISTS ${table}`);
-      await client.end();
-    });
-  } catch (err) {
-    await client.query(`DROP TABLE IF EXISTS ${table}`).catch(() => {});
-    await client.end();
-    throw err;
+    const stores = clients.map((client) => createPostgresStore(client as PostgresLike, { table }));
+    await conformance('postgres', stores[0], async () => {});
+    await singleUseRace('postgres', stores[0], stores[1]);
+  } finally {
+    await clients[0].query(`DROP TABLE IF EXISTS ${table}`).catch(() => {});
+    await Promise.all(clients.map((client) => client.end()));
   }
 });
