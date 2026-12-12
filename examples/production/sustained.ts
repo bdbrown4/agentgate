@@ -63,6 +63,7 @@ const gateway = () => instances[nextInstance++ % instances.length].gateway;
 interface CallResult {
   elapsedMs: number;
   upstreamMs: number | null;
+  approvalRequired: boolean;
 }
 
 const call = async (name: string, args: Record<string, unknown>): Promise<CallResult> => {
@@ -77,10 +78,17 @@ const call = async (name: string, args: Record<string, unknown>): Promise<CallRe
   const elapsedMs = performance.now() - started;
   if (response.status !== 200) throw new Error(`status ${response.status}`);
   const payload = (await response.json()) as {
-    result?: { structuredContent?: { upstreamMs?: number } };
+    error?: { message?: string };
+    result?: { isError?: boolean; structuredContent?: { upstreamMs?: number; approval?: unknown } };
   };
+  // A tool that failed is an unexpected error even though HTTP returned 200 -
+  // except an approval-required quote preview, which is this harness's expected
+  // 10% traffic (see the header) and is identified by the approval payload.
+  if (payload.error) throw new Error(`rpc error: ${payload.error.message ?? 'unknown'}`);
+  const approvalRequired = Boolean(payload.result?.structuredContent?.approval);
+  if (payload.result?.isError && !approvalRequired) throw new Error(`tool error: ${name}`);
   const upstreamMs = payload.result?.structuredContent?.upstreamMs;
-  return { elapsedMs, upstreamMs: typeof upstreamMs === 'number' ? upstreamMs : null };
+  return { elapsedMs, upstreamMs: typeof upstreamMs === 'number' ? upstreamMs : null, approvalRequired };
 };
 
 const percentile = (values: number[], p: number): number => {
