@@ -129,29 +129,48 @@ export class SpendBudget {
       expiresAt: new Date(at + ttl * 1000).toISOString(),
     };
     const key = `${this.prefix}reservation:${input.id}`;
+    // The same id must mean the same hold: a caller that reuses an id with
+    // different terms would otherwise believe it holds more than it does.
+    const sameHold = (existing: Reservation): Reservation => {
+      if (existing.amount.minor !== amount.minor || existing.amount.format.code !== amount.format.code || existing.operationId !== input.operationId) {
+        throw new BudgetExceededError(`Reservation ${input.id} already exists with different terms`);
+      }
+      return existing;
+    };
+    const already = await this.store.get<Reservation>(key);
+    if (already) return sameHold(already);
     // Exactly one caller may create a reservation id.
-    const won = (await this.store.incr(`${key}:lock`, 60)) === 1;
+    const won = (await this.store.incr(`${key}:lock`, 10)) === 1;
     if (!won) {
       const existing = await this.store.get<Reservation>(key);
-      if (existing) return existing;
+      if (existing) return sameHold(existing);
       throw new BudgetExceededError(`Reservation ${input.id} is being created by another worker`);
     }
-    await this.store.set(key, reservation, ttl + 60);
-    if (limit?.perWindow === undefined) return reservation;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const live = await this.liveReservations(amount.format.code);
-      const total = live.reduce((sum, item) => sum + item.amount.minor, 0);
-      if (total <= limit.perWindow) return reservation;
-      const last = live.reduce((a, b) => (this.orderKey(b) > this.orderKey(a) ? b : a));
-      if (last.id !== input.id || attempt === 2) {
-        await this.release(input.id);
-        throw new BudgetExceededError(`Window cap ${limit.perWindow} ${amount.format.code} would be exceeded (${total} held)`);
+    try {
+      // Re-check under the lock: a concurrent creator may have won just before us.
+      const raced = await this.store.get<Reservation>(key);
+      if (raced) return sameHold(raced);
+      await this.store.set(key, reservation, ttl + 60);
+      if (limit?.perWindow === undefined) return reservation;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const live = await this.liveReservations(amount.format.code);
+        const total = live.reduce((sum, item) => sum + item.amount.minor, 0);
+        if (total <= limit.perWindow) return reservation;
+        const last = live.reduce((a, b) => (this.orderKey(b) > this.orderKey(a) ? b : a));
+        if (last.id !== input.id || attempt === 2) {
+          await this.release(input.id);
+          throw new BudgetExceededError(`Window cap ${limit.perWindow} ${amount.format.code} would be exceeded (${total} held)`);
+        }
+        // Last in order: another holder may release shortly; re-check.
+        await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      // Last in order: another holder may release shortly; re-check.
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await this.release(input.id);
+      throw new BudgetExceededError(`Window cap ${limit.perWindow} ${amount.format.code} would be exceeded`);
+    } finally {
+      // The lock exists only to make creation exclusive - a stale one must
+      // never block a retry after a crash or a refused reservation.
+      await this.store.delete(`${key}:lock`);
     }
-    await this.release(input.id);
-    throw new BudgetExceededError(`Window cap ${limit.perWindow} ${amount.format.code} would be exceeded`);
   }
 
   /** Sum of live reservations in this window (held or settled). */
@@ -169,19 +188,17 @@ export class SpendBudget {
 
   private async transition(id: string, from: ReservationState[], to: ReservationState): Promise<Reservation> {
     const key = `${this.prefix}reservation:${id}`;
+    // Every transition is compare-and-set: a non-atomic store could let two
+    // workers both settle (or settle and release) one hold, so it is refused.
+    if (!this.store.compareAndSet) {
+      throw new Error('Budget reservations need a state store with atomic compareAndSet (MemoryStore and the SQLite/PostgreSQL/Redis adapters provide it)');
+    }
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const current = await this.store.get<Reservation>(key);
       if (!current) throw new Error(`Unknown reservation ${id}`);
       if (!from.includes(current.state)) throw new Error(`Reservation ${id} is ${current.state}, not ${from.join('/')}`);
       const next: Reservation = { ...current, state: to, ...(to === 'settled' ? { settledAt: new Date(this.now()).toISOString() } : {}) };
-      const wrote = this.store.compareAndSet
-        ? await this.store.compareAndSet(key, current, next)
-        : await (async () => {
-            const fresh = await this.store.get<Reservation>(key);
-            if (JSON.stringify(fresh) !== JSON.stringify(current)) return false;
-            await this.store.set(key, next);
-            return true;
-          })();
+      const wrote = await this.store.compareAndSet(key, current, next);
       if (wrote) return next;
     }
     throw new Error(`Reservation ${id} kept changing under us`);

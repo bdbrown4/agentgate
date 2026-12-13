@@ -224,3 +224,29 @@ test('terms survive past the old 24h TTL so an unknown outcome stays reconcilabl
   assert.equal(reconciled.result, 'succeeded'); // provider evidence, not "terms were not recorded"
   assert.equal(sandbox.captures, 1); // exactly one financial effect
 });
+
+test('a reservation id reused with different terms is refused, never silently returned', async () => {
+  const budget = new SpendBudget({ store: new MemoryStore(), limits: [{ currency: 'USD', decimals: 2 }] });
+  await budget.reserve({ id: 'r-1', principalId: 'ben', operationId: 'op-1', amount: money(100, USD) });
+  // Same hold: idempotent.
+  const again = await budget.reserve({ id: 'r-1', principalId: 'ben', operationId: 'op-1', amount: money(100, USD) });
+  assert.equal(again.amount.minor, 100);
+  // Different amount or operation: refuse, never hand back the smaller hold.
+  await assert.rejects(
+    () => budget.reserve({ id: 'r-1', principalId: 'ben', operationId: 'op-1', amount: money(900, USD) }),
+    BudgetExceededError,
+  );
+  await assert.rejects(
+    () => budget.reserve({ id: 'r-1', principalId: 'ben', operationId: 'op-2', amount: money(100, USD) }),
+    BudgetExceededError,
+  );
+});
+
+test('a refused reservation leaves no creation lock behind', async () => {
+  const store = new MemoryStore();
+  const budget = new SpendBudget({ store, limits: [{ currency: 'USD', decimals: 2, perOperation: 500 }] });
+  await assert.rejects(() => budget.reserve({ id: 'r-2', principalId: 'ben', operationId: 'op-1', amount: money(900, USD) }), BudgetExceededError);
+  // The retry with a valid amount must not be blocked by the earlier attempt.
+  const ok = await budget.reserve({ id: 'r-2', principalId: 'ben', operationId: 'op-1', amount: money(400, USD) });
+  assert.equal(ok.state, 'held');
+});
