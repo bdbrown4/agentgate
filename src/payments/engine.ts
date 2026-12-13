@@ -26,6 +26,7 @@ import type { Principal } from '../types.ts';
 import { SpendBudget, BudgetExceededError, type Reservation } from './budget.ts';
 import type { PaymentHost, PaymentMethod, PaymentReceipt, TermsFingerprintInput } from './contracts.ts';
 import { assertMoney, moneyToJSON, type Money } from './money.ts';
+import type { Ap2Verifier } from './ap2.ts';
 
 /** Canonical immutable-terms fingerprint: any change produces a new hash. */
 export function termsFingerprint(input: TermsFingerprintInput): string {
@@ -65,6 +66,17 @@ export interface PayInput {
   method?: string;
   description?: string;
   expiresAt?: string;
+  /**
+   * AP2 v0.2 authority evidence. Required (fail closed) when the engine is
+   * configured with an AP2 verifier: a token or link never authorizes alone.
+   */
+  mandates?: {
+    checkout: string;
+    payment: string;
+    checkoutJwt: string;
+    openCheckout?: string[];
+    openPayment?: string[];
+  };
 }
 
 export interface PaymentsEngineOptions {
@@ -75,6 +87,8 @@ export interface PaymentsEngineOptions {
   policy?: ToolPolicy;
   approvals?: ApprovalGate;
   budget?: SpendBudget;
+  /** When set, every payment must present AP2 mandates that verify. */
+  ap2?: Ap2Verifier;
   now?: () => number;
 }
 
@@ -83,6 +97,7 @@ interface StoredTerms {
   total: Money;
   fingerprint: string;
   providerReference?: string;
+  ap2?: { checkoutReceipt: string; paymentReceipt: string; checkoutHash: string };
 }
 
 export class PaymentsEngine {
@@ -92,6 +107,7 @@ export class PaymentsEngine {
   private readonly approvals?: ApprovalGate;
   private readonly journal: OperationJournal;
   private readonly budget?: SpendBudget;
+  private readonly ap2?: Ap2Verifier;
   private readonly now: () => number;
 
   constructor(options: PaymentsEngineOptions) {
@@ -101,6 +117,7 @@ export class PaymentsEngine {
     this.approvals = options.approvals;
     this.journal = options.journal;
     this.budget = options.budget;
+    this.ap2 = options.ap2;
     this.now = options.now ?? Date.now;
   }
 
@@ -153,6 +170,32 @@ export class PaymentsEngine {
       }
     }
 
+    // 1.5. AP2 authority, when this engine verifies mandates: fail closed
+    //      before any operation exists, so rejected authority dispatches
+    //      nothing and can be retried with corrected mandates under the
+    //      same idempotency key.
+    let ap2Evidence: StoredTerms['ap2'];
+    if (this.ap2) {
+      const mandates = input.mandates;
+      if (!mandates) return { result: 'declined', note: 'AP2: fresh Checkout and Payment Mandates are required for this payment' };
+      try {
+        const checkout = await this.ap2.verifyCheckoutMandate(mandates.checkout, {
+          checkoutJwt: mandates.checkoutJwt,
+          expected: { merchantId: this.ap2.options.merchant.id, total },
+          openMandates: mandates.openCheckout,
+        });
+        const payment = await this.ap2.verifyPaymentMandate(mandates.payment, {
+          checkoutHash: checkout.checkoutHash,
+          payee: this.ap2.options.merchant,
+          amount: total,
+          openMandates: mandates.openPayment,
+        });
+        ap2Evidence = { checkoutReceipt: checkout.receipt, paymentReceipt: payment.receipt, checkoutHash: checkout.checkoutHash };
+      } catch (error) {
+        return { result: 'declined', note: `AP2: ${(error as Error).message}` };
+      }
+    }
+
     // 2. One operation per idempotency key, bound to the exact terms.
     const operationId = `pay:${input.idempotencyKey}`;
     const args = { action: input.action, merchant: input.merchant, total: moneyToJSON(total), fingerprint };
@@ -202,7 +245,7 @@ export class PaymentsEngine {
 
     // 5. Persist the terms BEFORE anything leaves the process, so a lost
     //    response can always be reconciled by idempotency key.
-    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint };
+    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, ap2: ap2Evidence };
     await this.store.set(this.termsKey(operationId), stored, 86400);
 
     // 6. Reserve money atomically, then dispatch exactly once.
