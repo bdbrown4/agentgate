@@ -48,7 +48,7 @@
       "id": "protocols",
       "task": "MCP 2026-07-28 and A2A 1.x support with independent clients; WebMCP browser check",
       "status": "done",
-      "evidence": "MCP: 2025-11-25 now served (SDK latest), batching refused for >=2025-06-18; 2026-07-28 remains unimplementable with any released SDK (documented in docs/compatibility.md + protocol-upgrades.md). A2A: 1.0 served on A2A-Version 1.x with 0.3 legacy path, verified with the official @a2a-js/sdk 1.3.0 client (SendMessage, SendStreamingMessage, GetTask). WebMCP browser check kept from 1.0.0."
+      "evidence": "MCP: both eras served on one endpoint. Legacy 2025-11-25/2025-06-18/2025-03-26/2024-11-05 keep initialize+session semantics and batching rules. Modern 2026-07-28 is stateless per-request: mandatory MCP-Protocol-Version/Mcp-Method/Mcp-Name headers and _meta protocolVersion/clientCapabilities validated (-32020 header mismatch, -32602 missing metadata, -32022 unsupported version), server/discover with cache hints, resultType:complete, and MRTR InputRequiredResult approval continuations whose requestState is single-use, TTL-bound and never an authorization (the approval store is re-read). Verified with the official v2 client @modelcontextprotocol/client 2.5.0 (dev dependency): discover, listTools, callTool and a two-round approval journey where the first client-side approve does not execute (test/mcp-v2-client.test.ts). v1 SDK 1.32.2 covers the legacy path. A2A: 1.0 on A2A-Version 1.x with 0.3 legacy path, official @a2a-js/sdk 1.3.0 client. WebMCP browser check kept from 1.0.0."
     },
     {
       "id": "cli-console",
@@ -85,6 +85,18 @@
       "task": "Human studies (5 developers; 10 participants) - forms prepared, evidence pending",
       "status": "pending",
       "evidence": "Owner-only (needs human participants), not performed in this run. Instruments prepared: docs/p1-study-kit.md (merchant study: 5+ businesses, 10+ paired tasks) and docs/study-kits-v2.md (developer usability with init --guided + simulate, 5 developers; accessibility with 10 assistive-technology users, tasks against the showcase console)."
+    },
+    {
+      "id": "payments-F1",
+      "task": "Resolve the MCP 2026-07-28 review finding: implement the modern era and verify with the pinned v2 SDK client",
+      "status": "done",
+      "evidence": "v2 line confirmed: @modelcontextprotocol/client and server 2.5.0 on npm (monolithic @modelcontextprotocol/sdk is v1, 1.32.2). Implemented stateless per-request transport in src/surfaces/mcp.ts: mandatory MCP-Protocol-Version/Mcp-Method/Mcp-Name headers validated against the body (-32020), required _meta protocolVersion/clientCapabilities (-32602), -32022 with supported list for unknown versions, server/discover with cache hints, resultType:complete + serverInfo meta on results, MRTR InputRequiredResult approval continuation with single-use TTL requestState (never an authorization - approval store re-read), initialize/ping -32601 in the modern era, GET/DELETE 405. Legacy eras untouched (initialize/sessions/batch rules). Verified: test/mcp-v2-client.test.ts with the official v2 client (discover, listTools, callTool, two-round approval journey where a client-side approve alone does not execute, decline, replay and changed-terms rejection) plus v1 client on the same gateway; mcp/docs/cli/independent-clients suites 33/33. docs/compatibility.md, docs/protocol-upgrades.md, simulator (agentgate simulate now exercises server/discover) and the protocols checklist entry corrected. Exact SDK: @modelcontextprotocol/client 2.5.0, dev dependency only."
+    },
+    {
+      "id": "payments-F2",
+      "task": "Resolve the accessibility evidence finding and test the whole journey",
+      "status": "partial",
+      "evidence": "Historical accessibility-axe.json preserved. Re-scanned with axe-core 4.10.2 in a real browser at detailed level: storefront color-contrast incomplete = 2 nodes (aria-hidden decorative glyph + labelled icon button), console = 1 node (#toolArgs partially obscured); all manually measured 12.16:1-15.05:1 - not defects. One real defect found and fixed: console had no h1 (page-has-heading-one violation) - now h1.panel-title, re-run 0 violations. Merchant console: 0 violations, 0 incomplete. Detail + dispositions in C:/dev/agentgate-evidence/v2/payments/accessibility-f2-detail.md. PENDING: payment UI flows (consent/review/declined/expired/unknown/receipt/revoke/history), zoom 200%/400%, forced colors, keyboard automation and screen-reader runs (no screen reader available) - to be rerun after the payments UI exists."
     }
   ]
 }

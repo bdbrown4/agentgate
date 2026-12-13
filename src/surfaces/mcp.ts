@@ -128,8 +128,25 @@ export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardS
 
 // ── Version negotiation ──────────────────────────────────────────────
 
-export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+export const MCP_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export const MCP_DEFAULT_VERSION = MCP_PROTOCOL_VERSIONS[0];
+/** First revision with the stateless, per-request-metadata core (no initialize, no sessions). */
+export const MCP_MODERN_VERSION = '2026-07-28';
+
+/** Modern ("2026-07-28" and later) protocol versions sort after every legacy date. */
+export function isModernMcpVersion(version: string): boolean {
+  return version >= MCP_MODERN_VERSION;
+}
+
+const PROTOCOL_VERSION_META = 'io.modelcontextprotocol/protocolVersion';
+const CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';
+const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
+
+/** Decode the `=?base64?…?=` header sentinel (Streamable HTTP value encoding). */
+function decodeHeaderValue(value: string): string {
+  const match = /^=\?base64\?(.*)\?=$/.exec(value);
+  return match ? Buffer.from(match[1], 'base64').toString('utf8') : value;
+}
 
 function negotiateVersion(requested: unknown, extra: string[] = []): string {
   const versions = [...extra, ...MCP_PROTOCOL_VERSIONS] as readonly string[];
@@ -156,6 +173,16 @@ function badRequest(message: string): Response {
   return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message } }, 400);
 }
 
+/** MCP 2026-07-28: required HTTP headers are missing or disagree with the body. */
+function headerMismatch(message: string, id: string | number | null = null): Response {
+  return json({ jsonrpc: '2.0', id, error: { code: -32020, message } }, 400);
+}
+
+/** MCP 2026-07-28: a request is missing required per-request metadata. */
+function invalidModernParams(message: string, id: string | number | null = null): Response {
+  return json({ jsonrpc: '2.0', id, error: { code: -32602, message } }, 400);
+}
+
 function error(id: string | number | null, code: number, message: string, data?: unknown): Response {
   return json({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
 }
@@ -179,6 +206,36 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   const MAX_SESSIONS = 1000;
   const SESSION_IDLE_MS = 3_600_000;
   const MAX_STREAMS_PER_SESSION = 5;
+
+  // ── MRTR approval continuations (MCP 2026-07-28) ────────────────────
+  // The requestState is an opaque single-use token; the record behind it
+  // binds the retry to one principal, tool and argument set. It is NOT an
+  // authorization: on retry the approval store is re-read, and only a human
+  // decision recorded there can let the call proceed.
+  const MRTR_TTL_SECONDS = 600;
+  const mrtrKey = (token: string) => `mcp:mrtr:${token}`;
+  const argsFingerprint = (args: unknown) => JSON.stringify(args ?? {});
+
+  interface MrtrRecord {
+    principal: string;
+    tool: string;
+    args: string;
+    approvalId: string;
+  }
+
+  async function mintRequestState(principal: string, tool: string, args: unknown, approvalId: string): Promise<string | undefined> {
+    const store = gateway.options.state;
+    if (!store) return undefined;
+    const token = crypto.randomUUID();
+    await store.set<MrtrRecord>(mrtrKey(token), { principal, tool, args: argsFingerprint(args), approvalId }, MRTR_TTL_SECONDS);
+    return token;
+  }
+
+  async function redeemRequestState(token: unknown): Promise<MrtrRecord | undefined> {
+    const store = gateway.options.state;
+    if (!store || typeof token !== 'string' || !token) return undefined;
+    return store.take<MrtrRecord>(mrtrKey(token));
+  }
 
   function pruneSessions(): void {
     const cutoff = Date.now() - SESSION_IDLE_MS;
@@ -232,8 +289,26 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     progress: (progress: number, total?: number, message?: string) => void = () => {},
     sessionId?: string,
     scope?: AbortSignal,
+    modern = false,
+    clientCapabilities: Record<string, any> = {},
   ): Promise<Response> {
     const id = typeof body?.id === 'string' || typeof body?.id === 'number' ? body.id : null;
+    const method = typeof body?.method === 'string' ? body.method : '';
+    /**
+     * Modern (2026-07-28) results carry resultType, server identity in _meta
+     * and cache hints on the cacheable verbs. Legacy results are untouched.
+     */
+    const CACHEABLE = new Set(['server/discover', 'tools/list', 'resources/list', 'resources/read', 'resources/templates/list', 'prompts/list']);
+    const respond = (value: Record<string, unknown>): Response => {
+      if (!modern) return result(id, value);
+      const publicResult = method === 'server/discover';
+      return result(id, {
+        resultType: 'complete',
+        ...value,
+        ...(CACHEABLE.has(method) ? { ttlMs: publicResult ? 3_600_000 : 60_000, cacheScope: publicResult ? 'public' : 'private' } : {}),
+        _meta: { ...((value._meta as Record<string, unknown>) ?? {}), [SERVER_INFO_META]: serverInfo },
+      });
+    };
 
     // Cancellation: abort the matching in-flight call; its own dispatch will
     // then answer 202 (a cancelled request gets no response, per MCP).
@@ -264,6 +339,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
     switch (body.method) {
       case 'initialize': {
+        // Removed in MCP 2026-07-28: modern requests are self-describing.
+        if (modern) return error(id, -32601, `Method not found: initialize (removed in MCP ${MCP_MODERN_VERSION})`);
         // Always mint a new id: a client-supplied one could address (or probe)
         // another caller's session.
         const sessionId = crypto.randomUUID();
@@ -276,10 +353,19 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           instructions: `Agent endpoint for ${gateway.options.site.name}.`,
         }, { 'mcp-session-id': sessionId });
       }
+      case 'server/discover': {
+        if (!modern) return error(id, -32601, 'Method not found: server/discover (MCP 2026-07-28 and later)');
+        return respond({
+          supportedVersions: [...(gateway.options.mcp?.protocolVersions ?? []), ...MCP_PROTOCOL_VERSIONS],
+          capabilities: capabilities(),
+          instructions: `Agent endpoint for ${gateway.options.site.name}.`,
+        });
+      }
       case 'ping':
+        if (modern) return error(id, -32601, `Method not found: ping (removed in MCP ${MCP_MODERN_VERSION})`);
         return result(id, {});
       case 'tools/list':
-        return result(id, {
+        return respond({
           tools: gateway.visibleTools(principal).map(({ handler, ...tool }) => ({
             ...tool,
             inputSchema: toolJsonSchema(tool.inputSchema, handlers.jsonSchema),
@@ -295,25 +381,63 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const decision = gateway.decideToolCall(principal, tool);
         if (!decision.allowed) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          return result(id, {
+          return respond( {
             content: [{ type: 'text', text: `Forbidden: this tool requires scope(s) ${decision.requiredScopes.join(', ')}` }],
             isError: true,
           });
         }
         if (gateway.approvals && (tool.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
           let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
+          // Modern continuation: requestState is single-use and bound to this
+          // principal, tool and argument set. It is only a hint that a prompt
+          // happened - the human's decision is re-read from the approval store.
+          const requestState = modern ? await redeemRequestState(body.params?.requestState) : undefined;
+          if (modern && body.params?.requestState !== undefined && !requestState) {
+            return error(id, -32602, 'Unknown, expired or already-used requestState: retry the original call');
+          }
+          if (requestState && (requestState.principal !== principal.id || requestState.tool !== tool.name || requestState.args !== argsFingerprint(checked.value))) {
+            return error(id, -32602, 'requestState does not match this principal, tool and arguments');
+          }
+          const elicitation = modern ? body.params?.inputResponses?.approval : undefined;
+          if (elicitation?.action === 'decline' || elicitation?.action === 'cancel') {
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            return respond({ content: [{ type: 'text', text: 'Approval declined: the call was not executed.' }], isError: true });
+          }
           try {
             approval = await gateway.approvals.check(principal, tool.name, checked.value);
           } catch {
             // Authorization state is unavailable: fail closed, write nothing.
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            return result(id, {
+            return respond({
               content: [{ type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' }],
               isError: true,
             });
           }
           if (approval.kind === 'pending') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            if (modern && clientCapabilities?.elicitation) {
+              const nextState = await mintRequestState(principal.id, tool.name, checked.value, approval.id);
+              if (nextState) {
+                return respond({
+                  resultType: 'input_required',
+                  inputRequests: {
+                    approval: {
+                      method: 'elicitation/create',
+                      params: {
+                        mode: 'form',
+                        message: `Approve ${tool.name}? It will run with your permissions. The human must decide at ${approval.url} - answering here alone does not authorize it. Arguments: ${JSON.stringify(checked.value).slice(0, 300)}`,
+                        requestedSchema: {
+                          type: 'object',
+                          properties: { decision: { type: 'string', enum: ['approve', 'deny'], title: 'Decision' } },
+                          required: ['decision'],
+                        },
+                      },
+                    },
+                  },
+                  requestState: nextState,
+                });
+              }
+            }
             const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };
             let delivered: McpToolResult | void = undefined;
             for (const channel of gateway.options.approvals?.channels ?? []) {
@@ -333,7 +457,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
               isError: true,
             };
             const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
-            return result(id, { ...base, structuredContent: structured });
+            return respond( { ...base, structuredContent: structured });
           }
           if (approval.kind === 'denied') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
@@ -344,7 +468,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
               status: 'denied',
               channel: 'link',
             };
-            return result(id, {
+            return respond( {
               content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
               isError: true,
               structuredContent: { approval: notice },
@@ -366,7 +490,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           if (!controller.signal.aborted) return undefined;
           if (controller.signal.reason === 'timeout') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            return result(id, { content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
+            return respond( { content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
           }
           return new Response(null, { status: 202 });
         };
@@ -375,7 +499,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
           console.error(`[agentgate] hook for ${tool.name} threw:`, err);
           const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Hook failed';
-          return result(id, { content: [{ type: 'text', text }], isError: true });
+          return respond( { content: [{ type: 'text', text }], isError: true });
         };
         try {
           let early: McpToolResult | void;
@@ -394,14 +518,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             return hookError(err);
           }
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError });
-          return result(id, final);
+          return respond( final);
         } catch (err) {
           const aborted = afterAbort();
           if (aborted) return aborted;
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
           console.error(`[agentgate] tool ${tool.name} threw:`, err);
           const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool failed';
-          return result(id, { content: [{ type: 'text', text }], isError: true });
+          return respond( { content: [{ type: 'text', text }], isError: true });
         } finally {
           clearTimeout(timer);
           request.signal?.removeEventListener('abort', onDisconnect);
@@ -410,7 +534,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         }
       }
       case 'resources/list':
-        return result(id, {
+        return respond( {
           resources: gateway.registry.resources.list().map(({ read, ...resource }) => resource),
         });
       case 'resources/read': {
@@ -418,14 +542,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const resource = typeof uri === 'string' ? gateway.registry.resources.get(uri) : undefined;
         if (!resource) return error(id, -32602, `Unknown resource: ${String(uri)}`);
         try {
-          return result(id, await resource.read());
+          return respond( await resource.read());
         } catch (err) {
           console.error(`[agentgate] resource ${uri} threw:`, err);
           return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
         }
       }
       case 'prompts/list':
-        return result(id, {
+        return respond( {
           prompts: gateway.registry.prompts.list().map(({ get, ...prompt }) => prompt),
         });
       case 'prompts/get': {
@@ -433,7 +557,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const prompt = typeof name === 'string' ? gateway.registry.prompts.get(name) : undefined;
         if (!prompt) return error(id, -32602, `Unknown prompt: ${String(name)}`);
         try {
-          return result(id, await prompt.get(body.params?.arguments ?? {}));
+          return respond( await prompt.get(body.params?.arguments ?? {}));
         } catch (err) {
           console.error(`[agentgate] prompt ${name} threw:`, err);
           return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
@@ -449,17 +573,65 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   gateway.route('POST', gateway.path('/mcp'), async (req: Request) => {
     const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
-    const sessionHeader = req.headers.get('mcp-session-id');
-    if (sessionHeader && !ownsSession(sessionHeader, auth.principal.id)) return sessionNotFound();
-    const versionHeader = req.headers.get('mcp-protocol-version');
-    if (versionHeader && !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(versionHeader)) {
-      return badRequest(`Unsupported MCP-Protocol-Version: ${versionHeader}`);
-    }
     let body: any;
     try {
       body = await req.json();
     } catch {
       return error(null, -32700, 'Parse error');
+    }
+
+    // ── Era selection (MCP 2026-07-28 is stateless per-request metadata) ──
+    const meta = !Array.isArray(body) ? body?.params?._meta : undefined;
+    const metaVersion = meta?.[PROTOCOL_VERSION_META];
+    const versionHeader = req.headers.get('mcp-protocol-version');
+    const requestedVersion = versionHeader ?? (typeof metaVersion === 'string' ? metaVersion : undefined);
+    const modern = typeof requestedVersion === 'string' && isModernMcpVersion(requestedVersion);
+    const supportedVersions = () => [...(gateway.options.mcp?.protocolVersions ?? []), ...MCP_PROTOCOL_VERSIONS] as string[];
+    const bodyId = typeof body?.id === 'string' || typeof body?.id === 'number' ? body.id : null;
+
+    const sessionHeader = req.headers.get('mcp-session-id');
+    // Sessions belong to the legacy era; a modern request ignores the header.
+    if (!modern && sessionHeader && !ownsSession(sessionHeader, auth.principal.id)) return sessionNotFound();
+
+    if (versionHeader && !supportedVersions().includes(versionHeader)) {
+      if (modern) {
+        return json({
+          jsonrpc: '2.0',
+          id: bodyId,
+          error: { code: -32022, message: 'Unsupported protocol version', data: { supported: supportedVersions(), requested: versionHeader } },
+        }, 400);
+      }
+      return badRequest(`Unsupported MCP-Protocol-Version: ${versionHeader}`);
+    }
+
+    let clientCapabilities: Record<string, any> = {};
+    if (modern) {
+      if (!versionHeader) return headerMismatch('MCP-Protocol-Version header is required');
+      const caps = meta?.[CLIENT_CAPABILITIES_META];
+      if (typeof metaVersion !== 'string' || caps === null || typeof caps !== 'object' || Array.isArray(caps)) {
+        return invalidModernParams(
+          `Invalid params: a ${requestedVersion} request must carry io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities in _meta`,
+          bodyId,
+        );
+      }
+      if (metaVersion !== versionHeader) {
+        return headerMismatch(`MCP-Protocol-Version header '${versionHeader}' does not match _meta protocolVersion '${metaVersion}'`, bodyId);
+      }
+      const methodHeader = req.headers.get('mcp-method');
+      if (!methodHeader || methodHeader !== body?.method) {
+        return headerMismatch(`Mcp-Method header '${methodHeader ?? ''}' does not match body method '${String(body?.method)}'`, bodyId);
+      }
+      const nameSource = body?.method === 'tools/call' ? body?.params?.name
+        : body?.method === 'resources/read' ? body?.params?.uri
+        : body?.method === 'prompts/get' ? body?.params?.name
+        : undefined;
+      if (nameSource !== undefined) {
+        const nameHeader = req.headers.get('mcp-name');
+        if (!nameHeader || decodeHeaderValue(nameHeader) !== nameSource) {
+          return headerMismatch(`Mcp-Name header '${nameHeader ?? ''}' does not match body value '${String(nameSource)}'`, bodyId);
+        }
+      }
+      clientCapabilities = caps as Record<string, any>;
     }
 
     const progressToken = !Array.isArray(body) ? body?.params?._meta?.progressToken : undefined;
@@ -487,7 +659,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             });
           };
           for (const item of Array.isArray(body) ? body : [body]) {
-            const response = await dispatch(item, auth.principal, req, progress, sessionHeader ?? undefined, scope.signal);
+            const response = await dispatch(item, auth.principal, req, progress, sessionHeader ?? undefined, scope.signal, modern, clientCapabilities);
             if (response.status !== 202) write(await response.json());
           }
           try {
@@ -512,7 +684,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return error(null, -32600, `JSON-RPC batches are not supported in MCP ${versionHeader}`);
       }
       if (!body.length) return error(null, -32600, 'Invalid Request');
-      const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req, undefined, sessionHeader ?? undefined)));
+      const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req, undefined, sessionHeader ?? undefined, undefined, modern, clientCapabilities)));
       const payloads = [];
       for (const res of responses) {
         if (res.status !== 202) payloads.push(await res.json());
@@ -521,11 +693,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       if (!payloads.length) return new Response(null, { status: 202 });
       return json(payloads);
     }
-    return dispatch(body, auth.principal, req, undefined, sessionHeader ?? undefined);
+    return dispatch(body, auth.principal, req, undefined, sessionHeader ?? undefined, undefined, modern, clientCapabilities);
   });
 
   // Server-initiated messages: one long-lived SSE stream per session.
   gateway.route('GET', gateway.path('/mcp'), async (req: Request) => {
+    // The GET stream was removed in MCP 2026-07-28; legacy sessions still use it.
+    const version = req.headers.get('mcp-protocol-version');
+    if (version && isModernMcpVersion(version)) return new Response(null, { status: 405 });
     const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
@@ -575,6 +750,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
   // Clients may end their session explicitly.
   gateway.route('DELETE', gateway.path('/mcp'), async (req: Request) => {
+    // Sessions were removed in MCP 2026-07-28.
+    const version = req.headers.get('mcp-protocol-version');
+    if (version && isModernMcpVersion(version)) return new Response(null, { status: 405 });
     const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');

@@ -20,25 +20,36 @@ revision is a new adapter over the same internals, not a new gateway.
 
 ## MCP 2026-07-28
 
-What changes for us:
+**Status: served (core journey).** The v2 SDK line split into
+`@modelcontextprotocol/client` and `@modelcontextprotocol/server` (2.5.0 at the
+time of writing); the v2 client is a dev dependency and drives the wire
+journey in `test/mcp-v2-client.test.ts`. The legacy v1 SDK stays for the older
+revisions. One endpoint serves both eras, selected per request.
 
-| Area | Today (2025-06-18) | Plan |
+What changed for us:
+
+| Area | 2025 era | Landed for 2026-07-28 |
 | --- | --- | --- |
-| Sessions | `Mcp-Session-Id` header, per-session SSE stream | Behind a `McpSessionTransport` interface: the stateless (per-request) mode is the default, the stateful stream is one implementation |
-| Elicitation | `elicitation/create` over the request stream | Approval already keys on principal + tool + argument hash in the StateStore - the transport that asks the human is swappable (`InputRequiredResult` first, legacy SSE second) |
-| Version negotiation | `initialize` params + `MCP-Protocol-Version` header | One `SUPPORTED_VERSIONS` list per surface; unknown versions get the current error shape |
-| Listings | `tools/list` etc. per session | Already registry-backed and read per request, so `listChanged` and revision counters keep working unchanged |
+| Sessions | `Mcp-Session-Id` header, per-session SSE stream | Stateless per-request: no session is created or required; GET/DELETE answer 405 for modern requests |
+| Headers | `MCP-Protocol-Version` optional | `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`/`resources/read`/`prompts/get`) `Mcp-Name` required and validated against the body: mismatch is `-32020`, missing `_meta` fields are `-32602`, an unknown version is `-32022` with the supported list |
+| Handshake | `initialize` | `initialize` and `ping` are `-32601` in this era; `server/discover` returns versions, capabilities and instructions, with cache hints (`ttlMs`, `cacheScope`) |
+| Metadata | n/a | Every request carries `_meta["io.modelcontextprotocol/protocolVersion"]` and `["io.modelcontextprotocol/clientCapabilities"]`; every result carries `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]` |
+| Elicitation | `elicitation/create` over the request stream | MRTR: a pending approval returns `resultType: "input_required"` with `inputRequests.approval` and an opaque `requestState` (single-use, TTL-bound, bound to principal + tool + argument fingerprint). The approval store is always re-read - a continuation alone never authorizes. Decline/cancel stops the call. |
+| Listings | `tools/list` etc. per session | Registry-backed per request, with cache hints on the cacheable verbs |
+| Batches | JSON-RPC batching per revision | Still refused for `2025-06-18` and newer |
 
 Kept stateless on purpose: a request that arrives with no session is
-answered from the registry plus the StateStore (the Streamable HTTP
-stateless mode). That is what makes multi-instance deployment work - any
-instance can serve any request.
+answered from the registry plus the StateStore. That is what makes
+multi-instance deployment work - any instance can serve any request.
 
-Landed seams in 1.0.0: a session-less POST is already served, the
-version list is host-extendable (`mcp.protocolVersions`, newest first),
-approval delivery is a consumer-defined channel list (`approvals.channels`)
-with the link as the always-present fallback, and OAuth clients can be
-metadata documents (CIMD) so any client can integrate without DCR.
+Not served: `subscriptions/listen` (the long-lived stream that replaced HTTP
+GET and `resources/subscribe`); no subscriptions capability is advertised.
+
+Landed seams: the version list is host-extendable (`mcp.protocolVersions`,
+newest first), approval delivery is a consumer-defined channel list
+(`approvals.channels`) with the link as the always-present fallback, and OAuth
+clients can be metadata documents (CIMD) so any client can integrate without
+DCR.
 
 ## A2A 1.0
 
@@ -73,7 +84,7 @@ What changes for us:
 
 - Which identity provider and which agent clients matter at work (open
   question still waiting on the user).
-- Whether approval should default to `InputRequiredResult` when the client
-  advertises it, or always fall back to the page link.
 - Push notifications for A2A: needed only once someone runs tasks longer
   than a request.
+- MCP `subscriptions/listen`: deferred until a host needs push-style updates
+  on the modern transport.

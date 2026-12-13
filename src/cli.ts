@@ -281,8 +281,8 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
   const { server, url } = await startServer(gateway, { port: 0 });
   const base = `${url}${gateway.options.basePath}`;
   const write = (line: string) => output.write(`${line}\n`);
-  const rpc = async (path: string, body: unknown): Promise<any> => {
-    const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
+  const rpc = async (path: string, body: unknown, extraHeaders: Record<string, string> = {}): Promise<any> => {
+    const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders }, body: JSON.stringify(body) });
     const text = await res.text();
     const data = text.startsWith('event:') || text.startsWith('data:')
       ? JSON.parse(text.split('\n').find((line) => line.startsWith('data: '))?.slice(6) ?? '{}')
@@ -315,6 +315,11 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
     }
     const card = await fetch(`${base}/.well-known/agent-card.json`).then((res) => res.json()) as any;
     step(Boolean(card.name && (card.protocolVersion || card.supportedInterfaces)), 'A2A agent card', `${card.name} (${card.protocolVersion ?? card.supportedInterfaces?.[0]?.protocolVersion})`);
+    const modern = await rpc('/mcp', {
+      jsonrpc: '2.0', id: 5, method: 'server/discover',
+      params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
+    }, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' });
+    step(modern.status === 200 && !modern.data.error, 'MCP 2026-07-28 server/discover', (modern.data.result?.supportedVersions ?? []).join(', ') || modern.data.error?.message);
     const a2a = await rpc('/a2a', { jsonrpc: '2.0', id: 4, method: 'message/send', params: { message: { kind: 'message', messageId: crypto.randomUUID(), role: 'user', parts: [{ kind: 'text', text: 'Hello from agentgate simulate' }] } } });
     step(!a2a.data.error, 'A2A message/send', (a2a.data.error?.message ?? a2a.data.result?.kind ?? 'answered').toString().slice(0, 90));
     write(failures ? `\n${failures} step(s) failed. Fix the config, then run "agentgate simulate" again.` : '\nEverything answered. Next: mount the gateway in your app (agentgate --help).');
