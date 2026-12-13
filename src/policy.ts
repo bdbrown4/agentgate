@@ -116,12 +116,21 @@ export class ToolPolicy {
   }
 
   private matches(state: RuleState, tool: string, principal: Principal): boolean {
+    return this.inScope(state, tool, principal) && this.withinLimits(state, principal);
+  }
+
+  private inScope(state: RuleState, tool: string, principal: Principal): boolean {
     const { rule } = state;
     if (rule.tool && rule.tool !== '*' && rule.tool !== tool) return false;
     if (rule.scopes?.length) {
       const held = new Set(principal.scopes ?? []);
       if (!rule.scopes.every((scope) => held.has(scope))) return false;
     }
+    return true;
+  }
+
+  private withinLimits(state: RuleState, principal: Principal): boolean {
+    const { rule } = state;
     if (rule.expiresAt !== undefined && this.now() >= rule.expiresAt) return false;
     if (rule.maxUses !== undefined && state.uses >= rule.maxUses) return false;
     if (rule.perPrincipal !== undefined && (state.perPrincipal.get(principal.id) ?? 0) >= rule.perPrincipal) return false;
@@ -149,12 +158,19 @@ export class ToolPolicy {
     return { effect: this.defaultEffect, reason: 'default' };
   }
 
-  /** Record that a call happened, so bounded and per-principal rules tick down. */
-  consume(tool: string, principal: Principal): void {
-    for (const state of this.states) {
-      if (!this.matches(state, tool, principal)) continue;
+  /**
+   * Record that a call happened, so bounded and per-principal rules tick down.
+   * Re-checks the limits first and returns false (consuming nothing) when the
+   * use would exceed one - so two concurrent calls can never both take the
+   * last use of a once-only permission.
+   */
+  consume(tool: string, principal: Principal): boolean {
+    const scoped = this.states.filter((state) => this.inScope(state, tool, principal));
+    for (const state of scoped) if (!this.withinLimits(state, principal)) return false;
+    for (const state of scoped) {
       state.uses += 1;
       state.perPrincipal.set(principal.id, (state.perPrincipal.get(principal.id) ?? 0) + 1);
     }
+    return true;
   }
 }

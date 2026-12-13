@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryStore } from '../src/state.ts';
+import { ApprovalGate } from '../src/approval.ts';
 import { OperationJournal } from '../src/operations.ts';
 import { ToolPolicy } from '../src/policy.ts';
 import { SpendBudget, BudgetExceededError } from '../src/payments/budget.ts';
@@ -432,5 +433,57 @@ test('a consent is bound to its operation across a restart: a new engine never c
   // A new process over the same durable store: same operation, no second charge.
   const second = await pay(build(), { idempotencyKey: 'restart-1' });
   assert.equal(second.result, 'already-paid');
+  assert.equal(dispatches, 1);
+});
+
+test('a once-only permission is consumed exactly once under concurrency', async () => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMethod();
+  let dispatches = 0;
+  const dispatch = sandbox.dispatch;
+  sandbox.dispatch = (input) => { dispatches += 1; return dispatch.call(sandbox, input); };
+  const engine = new PaymentsEngine({
+    store,
+    journal: new OperationJournal({ store }),
+    policy: new ToolPolicy([{ effect: 'allow', tool: 'widget', maxUses: 1 }]),
+    host: { methods: [sandbox] },
+  });
+  const results = await Promise.all([
+    pay(engine, { idempotencyKey: 'once-1' }),
+    pay(engine, { idempotencyKey: 'once-2' }),
+  ]);
+  const paid = results.filter((result) => result.result === 'paid').length;
+  const declined = results.filter((result) => result.result === 'declined').length;
+  assert.equal(paid, 1);
+  assert.equal(declined, 1);
+  assert.equal(dispatches, 1);
+});
+
+test('ask with a configured gate holds the payment for a human, then pays once approved', async () => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMethod();
+  let dispatches = 0;
+  const dispatch = sandbox.dispatch;
+  sandbox.dispatch = (input) => { dispatches += 1; return dispatch.call(sandbox, input); };
+  const approvals = new ApprovalGate({
+    store,
+    url: (id) => `https://approve.example/approvals/${id}`,
+    describe: () => 'Pay USD 12.99 once to Mentor Kitchen Supply',
+  });
+  const engine = new PaymentsEngine({
+    store,
+    journal: new OperationJournal({ store }),
+    policy: new ToolPolicy([{ effect: 'ask', tool: 'widget' }]),
+    approvals,
+    host: { methods: [sandbox] },
+  });
+  const first = await pay(engine, { idempotencyKey: 'ask-1' });
+  assert.equal(first.result, 'needs-approval');
+  assert.ok(first.approvalUrl);
+  assert.equal(dispatches, 0);
+  const id = first.approvalUrl.split('/').pop()!;
+  await approvals.decide(id, 'approve', { id: 'katie', name: 'katie' });
+  const retry = await pay(engine, { idempotencyKey: 'ask-1' });
+  assert.equal(retry.result, 'paid');
   assert.equal(dispatches, 1);
 });

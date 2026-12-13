@@ -263,3 +263,20 @@ test('two concurrent first requests notify once and share one approval', async (
   const third = await gate.check(principal, 'charge_card', { amount: 6 });
   assert.equal(third.kind, 'pending');
 });
+
+test('concurrent decisions: exactly one wins and a replay changes nothing', async () => {
+  const store = new MemoryStore();
+  const gate = new ApprovalGate({ store, url: (id) => `https://approve.example/approvals/${id}` });
+  const id = pendingId(await gate.check({ id: 'agent-2', name: 'agent', scopes: [], anonymous: false } as Principal, 'charge_card', { amount: 5 }, { independent: true }));
+  const [one, two] = await Promise.all([
+    gate.decide(id, 'approve', { id: 'katie', name: 'katie' }),
+    gate.decide(id, 'deny', { id: 'ben', name: 'ben' }),
+  ]);
+  const winners = [one, two].filter(Boolean);
+  assert.equal(winners.length, 1);
+  // A replayed decision is a no-op: the record keeps the winner.
+  assert.equal(await gate.decide(id, 'deny', { id: 'ben', name: 'ben' }), undefined);
+  const record = await gate.get(id);
+  assert.equal(record?.status, winners[0]!.status);
+  assert.equal(record?.approverId, winners[0]!.approverId);
+});

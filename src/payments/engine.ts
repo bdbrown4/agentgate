@@ -287,8 +287,14 @@ export class PaymentsEngine {
       return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
     }
     // Once the dispatch is committed, the call counts as a use: bounded and
-    // per-principal policy rules must tick down, or they never expire.
-    this.policy?.consume(input.tool, input.principal);
+    // per-principal policy rules must tick down, or they never expire. The
+    // consume re-checks the limits atomically, so a concurrent call that took
+    // the last use stops this one before anything is dispatched.
+    if (this.policy && !this.policy.consume(input.tool, input.principal)) {
+      if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+      await this.journal.fail(operationId, 'policy: the permitted use was exhausted by a concurrent call');
+      return { result: 'declined', note: 'Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched' };
+    }
 
     const method = this.method(input.method);
     let dispatched;
