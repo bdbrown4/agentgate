@@ -114,7 +114,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
       ], paymentKey).compact,
     };
   };
-  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, orderCalls: () => orderCalls };
+  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, store, orderCalls: () => orderCalls };
 };
 
 test('create returns 201 with an authoritative, host-priced session', async () => {
@@ -354,3 +354,17 @@ test('a completed session returns the same order to the owner and nothing to oth
   assert.equal(other.status, 404);
 });
 
+
+test('an in-flight Idempotency-Key is claimed atomically: a second worker cannot execute it', async () => {
+  const { auth, post, store } = setup();
+  // Simulate a worker that won the claim and is still processing: the claim
+  // key exists but no finished record does. The write-then-read marker this
+  // replaced could be overwritten by a second worker between its write and
+  // its read, letting both execute the same Idempotency-Key.
+  const body = { line_items: [{ id: 'widget', quantity: 1 }], currency: 'USD', capabilities: {} };
+  const key = 'acp:idem:ben:create:race-key';
+  assert.equal(await store.incr(`${key}:claim`, 600), 1);
+  const second = await post('', body, auth('ben-key'), 'race-key');
+  assert.equal(second.status, 409);
+  assert.equal((await second.json()).code, 'idempotency_in_flight');
+});

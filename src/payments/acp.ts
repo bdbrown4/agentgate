@@ -377,15 +377,24 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     }
     const marker = { processing: true as const, requestHash, at: now(), owner: Math.random().toString(36).slice(2) };
     const ttl = options.idempotencyTtlSeconds ?? 24 * 3600;
-    // Optimistic claim: write, then verify we are the owner. Not atomic across
-    // workers (StateStore may lack a compare-and-set for absent keys), but a
-    // double execution still cannot double-charge: the payment engine's
-    // journal serializes the financial step.
-    await store.set(key, marker, ttl);
-    const claimed = await store.get<{ processing?: boolean; owner?: string }>(key);
-    if (!claimed || !claimed.processing || claimed.owner !== marker.owner) {
+    // Atomic claim: incr has exactly one winner across workers, so two
+    // workers can never both execute one Idempotency-Key (a write-then-read
+    // marker could be overwritten between one worker's write and its read).
+    // The payment engine's journal is still the second line of defense for
+    // the financial step, but the idempotency layer itself no longer races.
+    const won = (await store.incr(`${key}:claim`, ttl)) === 1;
+    if (!won) {
+      const raced = await store.get<IdempotencyRecord>(key);
+      if (raced) {
+        if (raced.requestHash !== requestHash) {
+          return acpError(422, 'invalid_request', 'idempotency_conflict', 'Idempotency-Key has already been used with a different request body');
+        }
+        return { replay: raced, key, requestHash };
+      }
       return json({ type: 'invalid_request', code: 'idempotency_in_flight', message: 'A request with this Idempotency-Key is currently being processed' }, 409, { 'Retry-After': '1' });
     }
+    // The marker stays for visibility (older instances read it as in-flight).
+    await store.set(key, marker, ttl);
     return { key, requestHash };
   };
 
@@ -481,7 +490,12 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     }
     } finally {
       const current = await store.get(createKey);
-      if (!current || (current as Record<string, unknown>).processing) await store.delete(createKey);
+      if (!current || (current as Record<string, unknown>).processing) {
+        await store.delete(createKey);
+        // An unfinished attempt frees the key: the claim guarded this attempt
+        // only, so a retry with the same Idempotency-Key can proceed.
+        await store.delete(`${createKey}:claim`);
+      }
     }
   });
 
@@ -708,7 +722,12 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     return json(responseBody, 200);
     } finally {
       const current = await store.get(idemStoreKey);
-      if (!current || (current as Record<string, unknown>).processing) await store.delete(idemStoreKey);
+      if (!current || (current as Record<string, unknown>).processing) {
+        await store.delete(idemStoreKey);
+        // An unfinished attempt frees the key: the claim guarded this attempt
+        // only, so a retry with the same Idempotency-Key can proceed.
+        await store.delete(`${idemStoreKey}:claim`);
+      }
     }
   });
 
