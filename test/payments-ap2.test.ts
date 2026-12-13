@@ -132,7 +132,8 @@ test('an expired mandate is rejected', async () => {
 
 test('a wrong vct is rejected', async () => {
   const jwt = checkoutJwt();
-  const mandate = buildSdJwt({}, [['vct', 'mandate.payment.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]], surfaceKey).compact;
+  const now = Math.floor(Date.now() / 1000);
+  const mandate = buildSdJwt({ iat: now, exp: now + 600 }, [['vct', 'mandate.payment.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]], surfaceKey).compact;
   await assert.rejects(
     () => verifier().verifyCheckoutMandate(mandate, { checkoutJwt: jwt, expected: { merchantId: merchant.id, total: money(2598, USD) } }),
     (error: Error) => error instanceof Ap2Error && error.code === 'invalid_mandate',
@@ -171,8 +172,9 @@ test('delegated mode: an open mandate chain with a key-bound closed mandate veri
     ],
     surfaceKey,
   );
+  const t = Math.floor(Date.now() / 1000);
   const closedIssuer = buildSdJwt(
-    {},
+    { iat: t, exp: t + 600 },
     [['vct', 'mandate.checkout.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]],
     holder,
   );
@@ -187,7 +189,7 @@ test('delegated mode: an open mandate chain with a key-bound closed mandate veri
 
   // Amount constraint violation.
   const tight = buildSdJwt(
-    {},
+    { iat: t, exp: t + 600 },
     [['vct', 'mandate.checkout.open.1'], ['cnf', { jwk: publicOf(holder) }], ['constraints', [{ type: 'payment.amount_range', currency: 'USD', max: 100 }]]],
     surfaceKey,
   );
@@ -199,7 +201,7 @@ test('delegated mode: an open mandate chain with a key-bound closed mandate veri
 
   // An unknown constraint must fail, never silently pass.
   const unknown = buildSdJwt(
-    {},
+    { iat: t, exp: t + 600 },
     [['vct', 'mandate.checkout.open.1'], ['cnf', { jwk: publicOf(holder) }], ['constraints', [{ type: 'checkout.future_thing', whatever: true }]]],
     surfaceKey,
   );
@@ -213,8 +215,9 @@ test('delegated mode: an open mandate chain with a key-bound closed mandate veri
 test('a closed mandate from an agent audience without its open chain is refused, not downgraded', async () => {
   const holder = ecKey('holder');
   const jwt = checkoutJwt();
+  const nowSec = Math.floor(Date.now() / 1000);
   const closedIssuer = buildSdJwt(
-    { aud: merchant.id },
+    { aud: merchant.id, iat: nowSec, exp: nowSec + 600 },
     [['vct', 'mandate.checkout.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]],
     holder,
   );
@@ -266,4 +269,17 @@ test('money is read exactly from a checkout payload - no float rounding', () => 
   assert.equal(readCheckoutTotal({ totals: { total: 2598, currency: 'usd' } }).minor, 2598);
   assert.equal(readCheckoutTotal({ total_price: 199.0, currency: 'USD' }).minor, 19900);
   assert.throws(() => readCheckoutTotal({ total_price: 1.005, currency: 'USD' }), /precision/);
+});
+
+test('a mandate with no expiry is rejected - credentials must expire', async () => {
+  const jwt = checkoutJwt();
+  const mandate = buildSdJwt(
+    { iat: Math.floor(Date.now() / 1000) },
+    [['vct', 'mandate.checkout.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]],
+    surfaceKey,
+  ).compact;
+  await assert.rejects(
+    () => verifier().verifyCheckoutMandate(mandate, { checkoutJwt: jwt, expected: { merchantId: merchant.id, total: money(2598, USD) } }),
+    (error: Error) => error instanceof Ap2Error && error.code === 'invalid_credential' && /must expire/.test(error.message),
+  );
 });

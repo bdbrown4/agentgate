@@ -156,7 +156,7 @@ function verifyKeyBinding(sd: SdJwt, holderKey: Jwk, options: { audience: string
   if (binding.payload.sd_hash !== expected) throw new Ap2Error('invalid_credential', 'The key-binding sd_hash does not match this presentation');
   if (binding.payload.aud !== options.audience) throw new Ap2Error('invalid_credential', `The key-binding audience is not '${options.audience}'`);
   if (options.nonce !== undefined && binding.payload.nonce !== options.nonce) throw new Ap2Error('invalid_credential', 'The key-binding nonce does not match');
-  checkTimeClaims(binding.payload, { clockSkewSeconds: 60 });
+  checkTimeClaims(binding.payload, { clockSkewSeconds: 60, requireExp: true });
 }
 
 /** Evaluate the open-mandate constraints this implementation knows, against the closed mandate. */
@@ -238,10 +238,14 @@ export class Ap2Verifier {
     return this.options.now?.() ?? Date.now();
   }
 
-  /** Time-claim checks are part of mandate verification; map failures to AP2 codes. */
+  /**
+   * Time-claim checks are part of mandate verification; map failures to AP2
+   * codes. Every credential in the chain must expire: a mandate with no exp
+   * would otherwise be valid forever, so the claim is required here.
+   */
   private verifyTimes(claims: Record<string, unknown>): void {
     try {
-      checkTimeClaims(claims, { now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds });
+      checkTimeClaims(claims, { now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds, requireExp: true });
     } catch (error) {
       const code = (error as { code?: string }).code;
       if (code === 'expired') throw new Ap2Error('expired', 'The mandate has expired');

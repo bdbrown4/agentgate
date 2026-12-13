@@ -57,6 +57,7 @@ export function buildSdJwt(
 export function withKeyBinding(mandate: SdJwtBuild, holderKey: Jwk, options: { aud: string; nonce?: string; iat?: number }): string {
   const presentation = [mandate.issuer, ...mandate.disclosures].join('~') + '~';
   const sdHash = sha256b64(presentation);
-  const kb = signJwt({ aud: options.aud, iat: options.iat ?? Math.floor(Date.now() / 1000), nonce: options.nonce ?? 'n-1', sd_hash: sdHash }, holderKey, { typ: 'kb+jwt' });
+  const iat = options.iat ?? Math.floor(Date.now() / 1000);
+  const kb = signJwt({ aud: options.aud, iat, exp: iat + 300, nonce: options.nonce ?? 'n-1', sd_hash: sdHash }, holderKey, { typ: 'kb+jwt' });
   return presentation + kb;
 }
