@@ -344,3 +344,23 @@ test('a refund-review delivery is recorded durably and is not retried', async ()
   assert.equal(second.status, 402);
   assert.equal(deliveries(), 1);
 });
+
+test('a priced write is bound to its body: a credential for one payload cannot pay for another', async () => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMppMethod('test-secret');
+  const mpp = new Mpp({ store, realm: 'pay.example', challengeKey: 'k', methods: [sandbox], defaultMethod: 'sandbox' });
+  const gateway = createAgentGateway({ site: { name: 'Pay Co', url: 'https://pay.example' }, state: store });
+  mountMpp(gateway, {
+    mpp, store, path: '/paid/orders', method: 'POST', price: money(5, USD),
+    deliver: () => new Response('{"ok":true}', { status: 200 }),
+  });
+  const post = (headers: Record<string, string>, body: string) =>
+    gateway.handle(new Request('https://pay.example/paid/orders', { method: 'POST', headers, body }));
+  const challengeHeader = (await post({}, '{"sku":"a"}')).headers.get('www-authenticate')!;
+  const challenge = parseChallenge(challengeHeader);
+  const credential = encodeCredential({ challenge: serializeChallenge(challenge), payload: sandbox.issue(challenge.id) });
+  const other = await post({ authorization: credential }, '{"sku":"b"}');
+  assert.equal(other.status, 402);
+  const ok = await post({ authorization: credential }, '{"sku":"a"}');
+  assert.equal(ok.status, 200);
+});

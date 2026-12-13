@@ -374,7 +374,13 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
   const requestOf = async (req: Request): Promise<Record<string, unknown>> => {
     if (options.request) return options.request(req);
     const url = new URL(req.url);
-    return { method: req.method, path: url.pathname, query: url.search };
+    const bound: Record<string, unknown> = { method: req.method, path: url.pathname, query: url.search };
+    // A priced write is bound to what it writes: the body is part of the terms.
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const body = await req.clone().text();
+      if (body) bound.body = body;
+    }
+    return bound;
   };
 
   // The exact object a payment is bound to: the request plus its price.
