@@ -1,3 +1,45 @@
+# Migrating to 2.0.1
+
+2.0.1 is a security patch: no exported API was removed or renamed. Several
+defaults and refusals are stricter, so review the list even though configs
+keep working.
+
+## Behavior changes (review these)
+
+1. **Payments require an identified, independent approver.** A grant with no
+   identified approver - or one issued by the requester - authorizes nothing,
+   and a fresh approval is requested. `ApprovalGate.decide()` refuses a state
+   store without atomic `compareAndSet` instead of racing.
+2. **AP2 credentials must expire.** A checkout/payment mandate or key-binding
+   JWT without `exp` is rejected (`requireExp`). Issue mandates with an
+   expiry.
+3. **Client metadata documents (CIMD) are off by default.** Set
+   `oauth.allowClientMetadataDocuments: true` to keep accepting a client_id
+   that is an https URL. When enabled the fetch is bounded: https only, no
+   redirects, a 5 s deadline, a 64 KiB size limit, public hosts only, and
+   `oauth.clientMetadataHosts` narrows it to trusted hosts.
+4. **Pending approvals are capped per principal** (`approvals.pendingLimit`,
+   default 10). Identical requests still reuse one approval; an agent that
+   piles up different ones is refused until some are decided.
+5. **Budget reservations are strict about identity.** Reusing a reservation
+   id with a different amount or operation is refused (it used to return the
+   old hold), and budget transitions need a store with `compareAndSet`.
+6. **An ACP Idempotency-Key is claimed atomically.** A key that is in
+   flight - or whose worker crashed - answers 409 until the claim expires;
+   a finished request replays its response. An unfinished attempt frees the
+   key so a retry proceeds.
+7. **MCP cancellation is scoped to the caller.** A `notifications/cancelled`
+   only reaches the principal and session that issued the request.
+8. **Redis conditional updates keep the remaining TTL.** `compareAndSet`
+   without a ttl no longer clears an expiring key's lifetime.
+
+## Data and rollback
+
+No data migration is needed. The state adapters keep the same table/database
+shapes. Rolling back to 2.0.0 is safe: 2.0.1 writes no new state format.
+
+---
+
 # Migrating to 2.0.0
 
 2.0.0 is a compatible upgrade from 1.0.0: no exported API was removed or

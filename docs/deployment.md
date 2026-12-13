@@ -24,7 +24,20 @@ Everything that needs to survive a request lives in the `StateStore`:
 | Rate counters | `rate:<key>:<windowStart>` | Shared rate limits |
 | Approvals | `approval:<id>`, `approval-match:...` | Approval gates |
 | A2A tasks | `a2a:task:<id>` | `tasks/get`, `tasks/cancel` |
-| MCP sessions | session ids | Streamable HTTP sessions |
+| Payment journal | journal keys | Payment idempotency and recovery |
+| Operation records | `operations:...` | One economic operation per key |
+
+Not everything is store-backed. These live in process memory and do not
+cross instances or restarts:
+
+- OAuth state: registered clients, authorization codes, access and refresh
+  tokens, and the client-metadata (CIMD) cache;
+- MCP sessions (the `mcp-session-id` map) and their event streams;
+- in-flight requests (cancellation targets).
+
+So OAuth tokens issued by one instance are unknown to another, and an MCP
+session belongs to the instance that created it. Run a single instance when
+you rely on those, or route a session to its instance (sticky sessions).
 
 Default is `MemoryStore` - perfect for development and single-process demos,
 lost on restart. For anything else, use a shared store:
@@ -84,15 +97,19 @@ A2A clients poll `tasks/get` by id.
 ## Zero-downtime deploys
 
 Two instances behind the load balancer, shared store, rolling restart: old
-instance drains, new one is ready at `/health`. Sessions keyed by
-`mcp-session-id` may land on the other instance - that is why the store is
-shared.
+instance drains, new one is ready at `/health`. Approvals, A2A tasks, rate
+counters and payment records cross instances through the store. MCP sessions
+and OAuth tokens do not: a client pinned to a draining instance reconnects
+(Streamable HTTP) and gets a fresh session, and OAuth clients re-authorize.
+Sticky sessions by `mcp-session-id` avoid the reconnect churn.
 
 ## Serverless
 
 Works when the platform speaks Fetch (`Request`/`Response`) and you accept
 cold starts: use a shared store (Postgres/Redis), no in-memory assumptions,
-and keep approvals short-lived. The Next.js adapter is the reference shape.
+and keep approvals short-lived. MCP sessions and OAuth state are per process,
+so a cold start ends them - clients reconnect and re-authorize. The Next.js
+adapter is the reference shape.
 
 ## Logs
 

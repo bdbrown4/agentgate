@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 2.0.1
+
+A security patch for the independent Review 4 findings. No exported API was
+removed; several defaults and refusals are stricter (see migration notes).
+
+### Security
+
+- Payments require an identified, independent approver; anonymous or
+  self-issued grants authorize nothing. Approval decisions refuse a state
+  store without atomic `compareAndSet`.
+- AP2 mandates and key bindings must carry `exp`.
+- Client metadata documents (CIMD) are off by default and, when enabled, are
+  fetched with a bounded policy (https, no redirects, deadline, size cap,
+  public hosts, optional allowlist).
+- An unknown payment outcome is never cancelled away; a failed payment has one
+  stable outcome; stored terms outlive reservation TTLs.
+- ACP `Idempotency-Key` claims are atomic (`incr`), so two workers can never
+  execute one key.
+- MCP cancellation is scoped to the authenticated owner, session and request.
+- Pending approvals are capped per principal (`approvals.pendingLimit`, 10).
+- Budget reservations refuse id reuse with different terms; budget
+  transitions require `compareAndSet`.
+- A Redis conditional update without a ttl preserves the remaining lifetime.
+
+### Fixed
+
+- The ContextMax corpus is pinned to LF (`.gitattributes`), so a Windows
+  checkout no longer fails the strict loader against the byte-hashed
+  manifest.
+
 ## [2.0.0] - 2026-12-12
 
 A compatible major release: the gateway gains a policy layer, a long-context
