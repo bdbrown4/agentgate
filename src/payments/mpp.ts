@@ -340,14 +340,37 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       header,
     });
 
-  const unauthorizedChallenge = (req: Request, challenge: MppChallenge, error: string): Response => {
+  // The official MPP problem codes are hyphenated; our internal codes are not.
+  const problemCode = (code: string): string =>
+    ({
+      malformed: 'malformed-credential',
+      invalid_challenge: 'invalid-challenge',
+      verification_failed: 'verification-failed',
+      request_mismatch: 'verification-failed',
+      method_mismatch: 'verification-failed',
+      unsupported_method: 'method-unsupported',
+      expired: 'payment-expired',
+      in_progress: 'payment-required',
+    })[code] ?? (code === 'payment_required' ? 'payment-required' : 'verification-failed');
+
+  const problem = (code: string, detail?: string): Record<string, unknown> => {
+    const type = problemCode(code);
+    return {
+      type: `https://paymentauth.org/problems/${type}`,
+      title: type.split('-').map((word) => word[0].toUpperCase() + word.slice(1)).join(' '),
+      status: 402,
+      ...(detail ? { detail } : {}),
+    };
+  };
+
+  const unauthorizedChallenge = (req: Request, challenge: MppChallenge, error: string, detail?: string): Response => {
     const headers: Record<string, string> = {
       'WWW-Authenticate': serializeChallenge(challenge),
       'Cache-Control': 'private, no-store',
       Vary: 'Authorization, Payment-Authorization',
       'Access-Control-Expose-Headers': 'WWW-Authenticate, Payment-Receipt',
     };
-    return json({ error, challenge: serializeChallenge(challenge), amount: price, method: challenge.method }, 402, headers);
+    return json({ error, ...problem(error, detail), challenge: serializeChallenge(challenge), amount: price, method: challenge.method }, 402, headers);
   };
 
   gateway.route(method, gateway.path(options.path), async (req) => {
@@ -387,12 +410,14 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       const code = error instanceof MppError ? error.code : 'verification_failed';
       const fresh = challengeFor(req, request, bearer ? 'Payment-Authorization' : undefined);
       if (code === 'in_progress' || code === 'expired') {
-        return json({ error: code, message: (error as Error).message, challenge: serializeChallenge(fresh) }, code === 'in_progress' ? 409 : 402, {
+        // Official MPP keeps retryable failures on 402 with a fresh Challenge.
+        return json({ error: code, ...problem(code, (error as Error).message), challenge: serializeChallenge(fresh) }, 402, {
+          'WWW-Authenticate': serializeChallenge(fresh),
           'Cache-Control': 'private, no-store',
-          ...(code === 'expired' ? { 'WWW-Authenticate': serializeChallenge(fresh) } : {}),
+          ...(code === 'in_progress' ? { 'Retry-After': '1' } : {}),
         });
       }
-      return unauthorizedChallenge(req, fresh, code);
+      return unauthorizedChallenge(req, fresh, code, (error as Error).message);
     }
   });
 

@@ -241,7 +241,17 @@ test('concurrent verifications of one credential produce one delivery', async ()
   const credential = credentialFor(challenge);
   const [a, b] = await Promise.all([get({ authorization: credential }), get({ authorization: credential })]);
   assert.equal(deliveries(), 1);
-  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 402]);
+});
+
+test('a 402 problem body uses the official problem codes', async () => {
+  const { get } = setup();
+  const res = await get();
+  assert.equal(res.status, 402);
+  const body = await res.json();
+  assert.equal(body.type, 'https://paymentauth.org/problems/payment-required');
+  assert.equal(body.title, 'Payment Required');
+  assert.equal(body.status, 402);
 });
 
 test('the receipt encoder emits base64url JSON', () => {
