@@ -46,7 +46,20 @@ const checkoutProducts = {
   mitt: { title: 'Oven mitt', price: money(1299, USD) },
 };
 const checkoutStore = new MemoryStore();
+// The receipt book is one store per person, keyed by who paid: a receipt
+// lookup can only ever see the receipts of the caller's own book.
 const checkoutReceipts = new Map<string, PaymentReceipt>();
+const receiptsFor = (owner: string) => ({
+  save: async (receipt: PaymentReceipt & { principalId?: string }) => {
+    const stored = { ...receipt, principalId: receipt.principalId ?? owner };
+    checkoutReceipts.set(receipt.operationId, stored);
+  },
+  // Only a receipt this person owns is returned; anyone else's is "missing".
+  get: async (id: string) => {
+    const receipt = checkoutReceipts.get(id);
+    return receipt && receipt.principalId === owner ? receipt : undefined;
+  },
+});
 const checkoutSandboxes = {
   ok: new NamedSandbox('sandbox-ok'),
   unknown: new NamedSandbox('sandbox-unknown', ['commit-then-drop']),
@@ -55,7 +68,7 @@ const checkoutHost = {
   // Reconcile looks the operation up on the default method (the first one),
   // so the unknown-outcome sandbox is first; every pay call names its method.
   methods: [checkoutSandboxes.unknown, checkoutSandboxes.ok],
-  receipts: { save: async (receipt: PaymentReceipt) => { checkoutReceipts.set(receipt.operationId, receipt); }, get: async (id: string) => checkoutReceipts.get(id) },
+  receipts: receiptsFor('storefront-visitor'),
 };
 const checkoutEngine = new PaymentsEngine({
   store: checkoutStore,
@@ -117,7 +130,8 @@ async function handleCheckoutApi(req: IncomingMessage, res: ServerResponse, url:
     return sendJson(res, 200, outcome);
   }
   if (url.pathname === '/api/checkout/history' && req.method === 'GET') {
-    return sendJson(res, 200, { receipts: [...checkoutReceipts.values()] });
+    // Only the visitor's own receipts - never another payer's.
+    return sendJson(res, 200, { receipts: [...checkoutReceipts.values()].filter((r) => r.principalId === checkoutPrincipal.id) });
   }
   if (url.pathname.startsWith('/api/checkout/reconcile/') && req.method === 'POST') {
     const id = decodeURIComponent(url.pathname.slice('/api/checkout/reconcile/'.length));
