@@ -487,3 +487,22 @@ test('ask with a configured gate holds the payment for a human, then pays once a
   assert.equal(retry.result, 'paid');
   assert.equal(dispatches, 1);
 });
+
+test('a definitive failure is terminal: it never reads as another worker still processing', async () => {
+  const store = new MemoryStore();
+  let dispatches = 0;
+  const sandbox = new SandboxMethod({ behaviors: ['fail-before'] });
+  const dispatch = sandbox.dispatch;
+  sandbox.dispatch = (input) => { dispatches += 1; return dispatch.call(sandbox, input); };
+  const engine = new PaymentsEngine({ store, journal: new OperationJournal({ store }), host: { methods: [sandbox] } });
+  const first = await pay(engine, { idempotencyKey: 'dead-1' });
+  assert.equal(first.result, 'failed');
+  const second = await pay(engine, { idempotencyKey: 'dead-1' });
+  assert.equal(second.result, 'failed');
+  assert.equal(second.definitive, true);
+  assert.notEqual(second.result, 'needs-reconcile');
+  const reconciled = await engine.reconcile('pay:dead-1');
+  assert.equal(reconciled.result, 'still-unknown');
+  assert.match(reconciled.note, /failed/);
+  assert.equal(dispatches, 1);
+});
