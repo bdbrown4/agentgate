@@ -6,6 +6,17 @@ import { extractApiKey, matchApiKey, unauthorized } from './middleware.ts';
 // A small OAuth 2.1 authorization server (RFC 6749 + PKCE, RFC 8414,
 // RFC 9728, RFC 7591). In-memory state, like the rest of the gateway.
 
+/** Deadline for one client-metadata fetch. */
+const CIMD_TIMEOUT_MS = 5_000;
+/** Most bytes a client metadata document may be. */
+const CIMD_MAX_BYTES = 64 * 1024;
+
+/** Read at most `max` bytes of a body; undefined when it is larger. */
+const readCapped = async (res: Response, max: number): Promise<string | undefined> => {
+  const text = await res.text();
+  return text.length > max ? undefined : text;
+};
+
 export interface RegisteredClient {
   client_id: string;
   client_name?: string;
@@ -143,7 +154,9 @@ export class OAuthServer {
 
   /** A client_id that could name a metadata document: https, no fragment, no credentials. */
   private looksLikeMetadataUrl(clientId: string): boolean {
-    if (this.options.allowClientMetadataDocuments === false) return false;
+    // Off unless the host opted in: fetching a client-named URL is remote
+    // metadata loading, not something a default should do.
+    if (this.options.allowClientMetadataDocuments !== true) return false;
     try {
       const url = new URL(clientId);
       return url.protocol === 'https:' && !url.hash && !url.username && !url.password;
@@ -155,10 +168,15 @@ export class OAuthServer {
   /**
    * Resolve a CIMD client_id: fetch the https URL and accept it only when the
    * document names itself as the client. Cached like a registered client.
+   * The fetch is bounded: no redirects, a deadline, a size limit, public
+   * hosts only, and an optional host allowlist.
    */
   private async resolveClientMetadata(clientId: string): Promise<(RegisteredClient & { registeredAt: number }) | Response> {
     const url = new URL(clientId);
     const host = url.hostname.toLowerCase();
+    if (this.options.clientMetadataHosts && !this.options.clientMetadataHosts.map((h) => h.toLowerCase()).includes(host)) {
+      return oauthError('invalid_client', 'client metadata must be served from a trusted host');
+    }
     const privateHost =
       host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
       host === '[::1]' || host === '::1' || /^127\./.test(host) || /^10\./.test(host) ||
@@ -169,10 +187,18 @@ export class OAuthServer {
     const doFetch = this.options.fetch ?? globalThis.fetch;
     let doc: any;
     try {
-      const res = await doFetch(clientId, { headers: { accept: 'application/json' }, redirect: 'error' });
+      const res = await doFetch(clientId, {
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(CIMD_TIMEOUT_MS),
+      });
       if (!res.ok) return oauthError('invalid_client', `Could not fetch client metadata (${res.status})`);
-      doc = await res.json();
+      // Bounded read: a metadata document is small; an endless body is not one.
+      const text = await readCapped(res, CIMD_MAX_BYTES);
+      if (text === undefined) return oauthError('invalid_client', 'Could not fetch client metadata');
+      doc = JSON.parse(text);
     } catch {
+      // One generic error: the caller learns nothing about why the fetch failed.
       return oauthError('invalid_client', 'Could not fetch client metadata');
     }
     if (doc?.client_id !== clientId) {

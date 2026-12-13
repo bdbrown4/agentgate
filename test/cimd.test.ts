@@ -25,7 +25,7 @@ const makeGateway = (oauth: Record<string, unknown> = {}, calls: FetchCall[] = [
     metadata,
     gateway: createAgentGateway({
       site: { name: 'CIMD Inc', url: 'https://test.example' },
-      auth: { keys: [{ key: 'secret-key', name: 'ben', scopes: ['read'] }], oauth: { fetch: fakeFetch, ...oauth } },
+      auth: { keys: [{ key: 'secret-key', name: 'ben', scopes: ['read'] }], oauth: { allowClientMetadataDocuments: true, fetch: fakeFetch, ...oauth } },
       mcp: {
         tools: [{
           name: 'ping',
@@ -94,4 +94,21 @@ test('metadata documents can be turned off entirely', async () => {
   const res = await authorize(gateway, META);
   assert.equal(res.status, 401);
   assert.deepEqual(calls, []);
+});
+
+test('client metadata loading is off unless the host opts in', async () => {
+  const calls: FetchCall[] = [];
+  // undefined is the unset default: no opt-in, no remote fetch.
+  const { gateway } = makeGateway({ allowClientMetadataDocuments: undefined }, calls);
+  const res = await authorize(gateway, META);
+  assert.notEqual(res.status, 302);
+  assert.deepEqual(calls, [], 'nothing is fetched');
+});
+
+test('a host allowlist narrows which metadata hosts are trusted', async () => {
+  const calls: FetchCall[] = [];
+  const { gateway } = makeGateway({ clientMetadataHosts: ['trusted.example'] }, calls);
+  const res = await authorize(gateway, META);
+  assert.notEqual(res.status, 302);
+  assert.deepEqual(calls, [], 'an untrusted host is refused before any fetch');
 });

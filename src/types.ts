@@ -42,9 +42,16 @@ export interface OAuthOptions {
    * Accept client metadata documents (CIMD): a client_id that is an https URL
    * is fetched, and the JSON document it serves (whose client_id must equal
    * the URL) supplies redirect_uris and client_name. Public clients only -
-   * PKCE is still required. Default true.
+   * PKCE is still required.
+   *
+   * Default false: fetching a URL a client names is remote metadata loading,
+   * so a host must opt in. When enabled, the fetch is bounded (https only,
+   * no redirects, a deadline, a size limit, private hosts refused, and
+   * `clientMetadataHosts` narrows it further when set).
    */
   allowClientMetadataDocuments?: boolean;
+  /** When set, only these hosts may serve a client metadata document. */
+  clientMetadataHosts?: string[];
   /** Fetch used to retrieve metadata documents (tests, proxies). Default globalThis.fetch. */
   fetch?: typeof fetch;
   /**
