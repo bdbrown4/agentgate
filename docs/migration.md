@@ -32,6 +32,17 @@ keep working.
    only reaches the principal and session that issued the request.
 8. **Redis conditional updates keep the remaining TTL.** `compareAndSet`
    without a ttl no longer clears an expiring key's lifetime.
+9. **Approval decisions fail closed.** Without
+   `approvals.authenticateApprover`, the approval page refuses to record a
+   decision (401): the agent that requested the call also knows the link.
+   Set `approvals.allowAnonymousDecisions: true` only for local development.
+10. **Paid MPP requests are bound to their body.** A credential issued for
+    one request payload does not pay for another, and a delivery that fails
+    after acceptance is retried with the same credential - never charged
+    twice - answering 502 with the receipt (or `refund_review`).
+11. **Receipts and reconciliation require ownership.** A receipt is served
+    only to the principal that owns it (403 otherwise, even when the journal
+    entry has expired), and reconciling an unknown operation is a 404.
 
 ## Data and rollback
 

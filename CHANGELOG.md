@@ -27,6 +27,13 @@ removed; several defaults and refusals are stricter (see migration notes).
 - Budget reservations refuse id reuse with different terms; budget
   transitions require `compareAndSet`.
 - A Redis conditional update without a ttl preserves the remaining lifetime.
+- Approval decisions fail closed without an authenticated approver
+  (`approvals.allowAnonymousDecisions` opts out, for development only).
+- Paid MPP requests are bound to their request body; a failed or interrupted
+  delivery is recoverable under the same credential without a second charge,
+  with durable pending/failed/delivered/refund-review states.
+- Receipts and reconciliation require proven ownership, even when the
+  operation journal entry is unavailable or expired.
 
 ### Fixed
 
