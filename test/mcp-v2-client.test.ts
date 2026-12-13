@@ -183,6 +183,19 @@ test('a 2026-07-28 request must carry matching headers and _meta', async () => {
     assert.equal(wrongName.status, 400);
     assert.equal((await wrongName.json()).error.code, -32020);
 
+    // Caller-specific discovery must vary on the credential so a shared
+    // cache cannot hand one principal's tool list to another.
+    const listOk = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/list' }, {
+      jsonrpc: '2.0', id: 41, method: 'tools/list', params: { _meta: meta },
+    });
+    assert.equal(listOk.status, 200);
+    assert.equal(listOk.headers.get('vary'), 'authorization');
+    const discoverOk = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' }, {
+      jsonrpc: '2.0', id: 42, method: 'server/discover', params: { _meta: meta },
+    });
+    assert.equal(discoverOk.status, 200);
+    assert.equal(discoverOk.headers.get('vary'), null, 'public discovery does not vary by caller');
+
     const missingMeta = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/list' }, { jsonrpc: '2.0', id: 4, method: 'tools/list' });
     assert.equal(missingMeta.status, 400);
     assert.equal((await missingMeta.json()).error.code, -32602);

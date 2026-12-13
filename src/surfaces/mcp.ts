@@ -310,12 +310,16 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const respond = (value: Record<string, unknown>): Response => {
       if (!modern) return result(id, value);
       const publicResult = method === 'server/discover';
+      // Everything else that is cacheable is caller-specific (tool and
+      // resource lists are filtered per principal), so the response also
+      // varies on the credential: a shared cache never hands one caller's
+      // discovery to another.
       return result(id, {
         resultType: 'complete',
         ...value,
         ...(CACHEABLE.has(method) ? { ttlMs: publicResult ? 3_600_000 : 60_000, cacheScope: publicResult ? 'public' : 'private' } : {}),
         _meta: { ...((value._meta as Record<string, unknown>) ?? {}), [SERVER_INFO_META]: serverInfo },
-      });
+      }, CACHEABLE.has(method) && !publicResult ? { vary: 'authorization' } : {});
     };
 
     // Cancellation: abort the matching in-flight call; its own dispatch will

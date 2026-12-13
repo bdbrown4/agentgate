@@ -194,12 +194,18 @@ export async function guidedInit(target: string, input: NodeJS.ReadableStream = 
     const a2aSkill = /^y/i.test(await ask('Also expose an A2A skill? (y/n)', 'n'));
     const answers: GuidedAnswers = { name, url, description, requireKey, starterTool, a2aSkill };
     const configPath = join(target, 'agentgate.config.ts');
-    if (await exists(configPath)) {
-      process.stderr.write(`agentgate: ${configPath} already exists, not overwriting.\n`);
-      return 1;
-    }
     await mkdir(target, { recursive: true });
-    await writeFile(configPath, renderGuidedConfig(answers), 'utf8');
+    // Exclusive create: two guided runs racing on the same directory must
+    // not silently overwrite each other's answers - the loser is told.
+    try {
+      await writeFile(configPath, renderGuidedConfig(answers), { encoding: 'utf8', flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        process.stderr.write(`agentgate: ${configPath} already exists, not overwriting.\n`);
+        return 1;
+      }
+      throw error;
+    }
     output.write(`\nCreated ${configPath}\n  site        ${name} (${url})\n  starter     ${starterTool}${a2aSkill ? ' + A2A skill' : ''}\n  auth        ${requireKey ? 'API key from AGENT_API_KEY' : 'public tools only'}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
     return 0;
   } finally {

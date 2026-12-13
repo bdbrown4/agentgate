@@ -192,3 +192,25 @@ test('guided setup takes the defaults on empty answers', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('two guided runs racing on one directory: one config, no silent overwrite', async () => {
+  const { Readable } = await import('node:stream');
+  const { guidedInit } = await import('../src/cli.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'agentgate-guided-race-'));
+  const sink = () => { const out = { text: '', write(chunk: string) { this.text += chunk; return true; } }; return out; };
+  try {
+    const answers = (name: string) => Readable.from([`${name}\n`, 'https://race.example\n', '\n', 'n\n', 'none\n', 'n\n']);
+    const first = sink(); const second = sink();
+    const codes = await Promise.all([
+      guidedInit(dir, answers('First Shop'), first as unknown as NodeJS.WritableStream),
+      guidedInit(dir, answers('Second Shop'), second as unknown as NodeJS.WritableStream),
+    ]);
+    assert.deepEqual(codes.sort(), [0, 1], 'exactly one run wins');
+    const config = await readFile(join(dir, 'agentgate.config.ts'), 'utf8');
+    const winner = config.includes('First Shop') ? 'First Shop' : 'Second Shop';
+    assert.match(config, new RegExp(`name: '${winner}'`));
+    assert.match(first.text + second.text, new RegExp(`site        ${winner}`), 'the created config is announced by the winner');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
