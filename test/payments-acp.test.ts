@@ -35,6 +35,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOn
       keys: [
         { key: 'ben-key', name: 'ben', scopes: ['payments:read', 'payments:pay'] },
         { key: 'mallory-key', name: 'mallory', scopes: ['payments:read'] },
+        { key: 'katie-key', name: 'katie', scopes: ['payments:read', 'payments:pay'] },
       ],
     },
     mcp: { tools: [] },
@@ -436,4 +437,17 @@ test('an update or cancel is refused while a payment is in flight or unresolved'
   const retry = await post(`/${session.id}/complete`, { payment_data: { handler_id: handlerId, token: token() } }, auth('ben-key'), 'busy-4');
   assert.equal(retry.status, 200);
   assert.equal(((await retry.json()) as Record<string, any>).status, 'completed');
+});
+
+test('an idempotency key is scoped to its authenticated owner', async () => {
+  const { create, auth } = setup();
+  const one = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'shared-key');
+  const two = await create(auth('katie-key'), [{ id: 'widget', quantity: 1 }], 'shared-key');
+  assert.equal(one.res.status, 201);
+  assert.equal(two.res.status, 201);
+  // Independent callers with the same client key never share a record.
+  assert.notEqual(one.body.id, two.body.id);
+  // The same owner replaying the same key gets the same session.
+  const again = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'shared-key');
+  assert.equal(again.body.id, one.body.id);
 });
