@@ -102,9 +102,11 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
   const token = (key = 'ben-key') => merchant.issueToken(principalId(key));
   const mandates = (checkoutJwt: string, amount = 2598) => {
     const hash = sha256b64(checkoutJwt);
+    const now = Math.floor(Date.now() / 1000);
+    const life = { iat: now, exp: now + 600 };
     return {
-      checkout: buildSdJwt({}, [['vct', 'mandate.checkout.1'], ['checkout_jwt', checkoutJwt], ['checkout_hash', hash]], merchantKey).compact,
-      payment: buildSdJwt({}, [
+      checkout: buildSdJwt(life, [['vct', 'mandate.checkout.1'], ['checkout_jwt', checkoutJwt], ['checkout_hash', hash]], merchantKey).compact,
+      payment: buildSdJwt(life, [
         ['vct', 'mandate.payment.1'],
         ['transaction_id', hash],
         ['payee', { id: MERCHANT.id, name: MERCHANT.name }],
