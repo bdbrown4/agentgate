@@ -82,8 +82,14 @@ node --experimental-strip-types demo/payments.ts checkout   # one flow
 | `needs-reconcile` (409) | outcome unknown after dispatch | `POST /payments/reconcile` with the operation id; never retry blindly |
 | `already-paid` | same key and terms replayed | nothing; use the existing receipt |
 | conflict on the same key | terms changed | new operation, fresh approval |
-| MPP `in_progress` (409) | a concurrent use is delivering | check the outcome before paying again |
+| MPP `in_progress` (402, Retry-After) | a concurrent use is delivering | check the outcome before paying again |
 | MPP `verification_failed` | bad, changed or reused evidence | obtain a fresh challenge |
+
+MPP `402` bodies are RFC 9457 problem details with the official codes
+(`payment-required`, `invalid-challenge`, `verification-failed`,
+`malformed-credential`, `method-unsupported`, `payment-expired`) under
+`https://paymentauth.org/problems/`, plus the fresh `challenge`. Retryable
+failures always come back as `402` with a new challenge - never a bare error.
 
 ## Privacy and retention
 
