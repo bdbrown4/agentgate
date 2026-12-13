@@ -280,3 +280,32 @@ test('concurrent decisions: exactly one wins and a replay changes nothing', asyn
   assert.equal(record?.status, winners[0]!.status);
   assert.equal(record?.approverId, winners[0]!.approverId);
 });
+
+test('an authenticated approver page: decisions need the page CSRF token', async () => {
+  const gateway = makeGateway({
+    allowAnonymousDecisions: false,
+    csrfSecret: 'test-csrf',
+    authenticateApprover: async (req: Request) =>
+      req.headers.get('x-approver') === 'katie' ? { id: 'katie', name: 'katie', scopes: [] } : undefined,
+  });
+  const gate = gateway.approvals!;
+  const id = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 11 }, { independent: true }));
+  const page = (headers: Record<string, string> = {}) =>
+    gateway.handle(new Request(`https://approve.example/approvals/${id}`, { headers }));
+  // No signed-in approver: no page, no decision.
+  assert.equal((await page()).status, 401);
+  const shown = await page({ 'x-approver': 'katie' });
+  assert.equal(shown.status, 200);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(await shown.text())![1];
+  const post = (body: string) => gateway.handle(new Request(`https://approve.example/approvals/${id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-approver': 'katie' },
+    body,
+  }));
+  assert.equal((await post('decision=approve')).status, 403);
+  assert.equal((await gate.get(id))!.status, 'pending');
+  assert.equal((await post(`decision=approve&csrf=${csrf}`)).status, 200);
+  const decided = await gate.get(id);
+  assert.equal(decided!.status, 'granted');
+  assert.equal(decided!.approverId, 'katie');
+});
