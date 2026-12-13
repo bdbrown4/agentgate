@@ -97,6 +97,53 @@
       "task": "Resolve the accessibility evidence finding and test the whole journey",
       "status": "partial",
       "evidence": "Historical accessibility-axe.json preserved. Re-scanned with axe-core 4.10.2 in a real browser at detailed level: storefront color-contrast incomplete = 2 nodes (aria-hidden decorative glyph + labelled icon button), console = 1 node (#toolArgs partially obscured); all manually measured 12.16:1-15.05:1 - not defects. One real defect found and fixed: console had no h1 (page-has-heading-one violation) - now h1.panel-title, re-run 0 violations. Merchant console: 0 violations, 0 incomplete. Detail + dispositions in C:/dev/agentgate-evidence/v2/payments/accessibility-f2-detail.md. PENDING: payment UI flows (consent/review/declined/expired/unknown/receipt/revoke/history), zoom 200%/400%, forced colors, keyboard automation and screen-reader runs (no screen reader available) - to be rerun after the payments UI exists."
+    },
+    {
+      "id": "payments-P0",
+      "task": "Shared payment contracts and invariants",
+      "status": "done",
+      "revision": "fb754e4",
+      "files": [
+        "src/payments/money.ts",
+        "src/payments/contracts.ts",
+        "src/payments/engine.ts",
+        "src/payments/budget.ts",
+        "src/payments/sandbox.ts",
+        "src/payments/surface.ts",
+        "src/payments/index.ts",
+        "src/types.ts",
+        "src/gateway.ts",
+        "package.json",
+        "test/payments.test.ts",
+        "test/payments-surface.test.ts"
+      ],
+      "commands": [
+        "npm run typecheck",
+        "node --experimental-strip-types --test test/payments.test.ts test/payments-surface.test.ts"
+      ],
+      "results": "typecheck clean; 22/22 targeted tests pass (12 engine/money/budget + 10 HTTP/MCP surface)",
+      "evidence": "Exact integer minor units + explicit currency/precision/network; host adapter contracts (price, method, status, reconcile, receipts); one PaymentsEngine shared by HTTP and MCP so ToolPolicy/approvals/budget/journal cannot be bypassed; atomic spend reservations; stable idempotency key + terms fingerprint; unknown outcomes stay reserved and reconcile from provider evidence; receipts restricted to the entitled principal. Payments mount only when the host configures them; zero required runtime dependencies.",
+      "gaps": "Full suite and consumer fixtures pending (V1). UI flows for F2 pending (P1-P3)."
+    },
+    {
+      "id": "payments-P1",
+      "task": "AP2 mandate verification",
+      "status": "done",
+      "revision": "538200e",
+      "files": [
+        "src/payments/jose.ts",
+        "src/payments/ap2.ts",
+        "src/payments/engine.ts",
+        "test/fixtures/ap2.ts",
+        "test/payments-ap2.test.ts"
+      ],
+      "commands": [
+        "npm run typecheck",
+        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+      ],
+      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
+      "evidence": "AP2 v0.2 merchant-role checkout verification binds checkout_jwt + sha-256 checkout_hash to the merchant-signed checkout and its authoritative total; payment mandate verification binds transaction_id to the checkout hash, payee and exact amount through the credential-provider boundary. Direct and delegated (open-to-closed chain, cnf holder binding, constraints) modes; no silent downgrade - an agent-audience mandate without its chain is refused (unsupported_mode). Zero-dependency JOSE/SD-JWT/JCS on node:crypto, ES256/EdDSA/RS256; never invents signatures. Authority verified before journal.begin so rejected mandates dispatch nothing.",
+      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only."
     }
   ]
 }

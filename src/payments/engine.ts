@@ -157,6 +157,9 @@ export class PaymentsEngine {
    * The one payment entry point. Everything above (HTTP, MCP, A2A, browser)
    * funnels here so the rules cannot be bypassed by choosing a surface.
    */
+  /** Whether this engine verifies AP2 mandates (never bypassed by a surface). */
+  get requiresAp2(): boolean { return this.ap2 !== undefined; }
+
   async pay(input: PayInput): Promise<PaymentOutcome> {
     if (!input.idempotencyKey?.trim()) throw new Error('A payment needs a stable idempotency key');
     const total = assertMoney(input.total);

@@ -12,3 +12,5 @@ export { mountPayments, PaymentsSurface, catalogPrice } from './surface.ts';
 export type { PaymentsSurfaceOptions } from './surface.ts';
 export { SandboxMethod } from './sandbox.ts';
 export type { SandboxBehavior, SandboxLedgerEntry } from './sandbox.ts';
+export { mountAcp, AcpSurface, sandboxAcpMerchant, ACP_SNAPSHOT, ACP_SUPPORTED_VERSIONS } from './acp.ts';
+export type { AcpSession, AcpOrder, AcpPaymentHandler, AcpMerchantHost, AcpSurfaceOptions, AcpCheckoutTerms, AcpTotals, AcpLineItem } from './acp.ts';

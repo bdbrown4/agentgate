@@ -1,0 +1,342 @@
+// ── ACP 2026-04-17: the merchant checkout lifecycle over real HTTP ──
+// A separate consumer fixture drives all five endpoints and checks the
+// wire contracts: Authorization, API-Version, Idempotency-Key, replay,
+// conflicts, the Error envelope and the CheckoutSession shapes.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createAgentGateway } from '../src/gateway.ts';
+import { MemoryStore } from '../src/state.ts';
+import { OperationJournal } from '../src/operations.ts';
+import { ToolPolicy } from '../src/policy.ts';
+import { PaymentsEngine } from '../src/payments/engine.ts';
+import { SandboxMethod } from '../src/payments/sandbox.ts';
+import { mountAcp, sandboxAcpMerchant, ACP_SNAPSHOT, type AcpCheckoutTerms } from '../src/payments/acp.ts';
+import { Ap2Verifier } from '../src/payments/ap2.ts';
+import { money, moneyFormat } from '../src/payments/money.ts';
+import { sha256b64 } from '../src/payments/jose.ts';
+import { buildSdJwt, ecKey, publicOf, signJwt } from './fixtures/ap2.ts';
+import type { PaymentReceipt } from '../src/payments/contracts.ts';
+
+const USD = moneyFormat('USD', 2);
+const MERCHANT = { id: 'merchant_acp', name: 'Mentor Kitchen Supply', website: 'https://kitchen.example' };
+
+const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMethod();
+  const receipts = new Map<string, PaymentReceipt>();
+  const journal = new OperationJournal({ store });
+  const policy = new ToolPolicy([{ effect: 'allow', tool: '*' }]);
+  const gateway = createAgentGateway({
+    site: { name: 'Shop Co', url: 'https://shop.example' },
+    auth: {
+      keys: [
+        { key: 'ben-key', name: 'ben', scopes: ['payments:read', 'payments:pay'] },
+        { key: 'mallory-key', name: 'mallory', scopes: ['payments:read'] },
+      ],
+    },
+    mcp: { tools: [] },
+    state: store,
+    approvals: options.requireApproval ? { require: [], describe: () => 'Pay USD 25.98 once to Mentor Kitchen Supply' } : undefined,
+  });
+  const merchantKey = ecKey('acp-merchant');
+  const paymentKey = ecKey('acp-payment');
+  const ap2 = options.ap2
+    ? new Ap2Verifier({
+      merchant: MERCHANT,
+      trustedCheckoutKeys: [publicOf(merchantKey)],
+      trustedPaymentKeys: [publicOf(paymentKey)],
+      receiptKey: ecKey('acp-receipt'),
+    })
+    : undefined;
+  const engine = new PaymentsEngine({
+    store,
+    journal,
+    policy,
+    approvals: gateway.approvals,
+    ap2,
+    host: {
+      methods: [sandbox],
+      receipts: { save: async (r) => { receipts.set(r.operationId, r); }, get: async (id) => receipts.get(id) },
+    },
+  });
+  let orderCalls = 0;
+  const merchant = sandboxAcpMerchant({
+    name: MERCHANT.name,
+    catalog: { widget: { name: 'Widget', price: money(1299, USD) }, gadget: { name: 'Gadget', price: money(499, USD) } },
+    tokenSecret: 'test-secret',
+    ...(options.ap2 ? {
+      signCheckout: (terms: AcpCheckoutTerms) => signJwt({
+        iss: 'acp-merchant',
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 600,
+        merchant: MERCHANT,
+        order_id: terms.id,
+        currency: terms.currency,
+        totals: { total: terms.total, currency: terms.currency },
+        line_items: terms.line_items,
+        revision: terms.revision,
+      }, merchantKey, { kid: 'acp-merchant' }),
+    } : {}),
+  });
+  const createOrder = merchant.createOrder;
+  merchant.createOrder = (input) => { orderCalls += 1; return createOrder(input); };
+  mountAcp(gateway, { engine, merchant, store, method: () => 'sandbox' });
+  const auth = (key: string) => ({ authorization: `Bearer ${key}` });
+  // Same principal id the gateway derives for an API key.
+  const principalId = (key: string) => `key:${createHash('sha256').update(key).digest('hex').slice(0, 8)}`;
+  const post = (path: string, body: unknown, headers: Record<string, string>, idem = 'idem-1') =>
+    gateway.handle(new Request(`https://shop.example/checkout_sessions${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'api-version': ACP_SNAPSHOT, 'idempotency-key': idem, ...headers },
+      body: JSON.stringify(body),
+    }));
+  const get = (id: string, headers: Record<string, string>) =>
+    gateway.handle(new Request(`https://shop.example/checkout_sessions/${id}`, { headers: { 'api-version': ACP_SNAPSHOT, ...headers } }));
+  const create = async (headers: Record<string, string>, items = [{ id: 'widget', quantity: 2 }], idem = 'create-1') => {
+    const res = await post('', { line_items: items, currency: 'USD', capabilities: {} }, headers, idem);
+    return { res, body: await res.json() as Record<string, any> };
+  };
+  const token = (key = 'ben-key') => merchant.issueToken(principalId(key));
+  const mandates = (checkoutJwt: string, amount = 2598) => {
+    const hash = sha256b64(checkoutJwt);
+    return {
+      checkout: buildSdJwt({}, [['vct', 'mandate.checkout.1'], ['checkout_jwt', checkoutJwt], ['checkout_hash', hash]], merchantKey).compact,
+      payment: buildSdJwt({}, [
+        ['vct', 'mandate.payment.1'],
+        ['transaction_id', hash],
+        ['payee', { id: MERCHANT.id, name: MERCHANT.name }],
+        ['payment_amount', { amount, currency: 'USD' }],
+      ], paymentKey).compact,
+    };
+  };
+  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, orderCalls: () => orderCalls };
+};
+
+test('create returns 201 with an authoritative, host-priced session', async () => {
+  const { create, auth } = setup();
+  const { res, body } = await create(auth('ben-key'));
+  assert.equal(res.status, 201);
+  assert.match(body.id, /^cs_/);
+  assert.equal(body.status, 'ready_for_payment');
+  assert.equal(body.currency, 'USD');
+  assert.equal(body.totals.subtotal, 2598);
+  assert.equal(body.totals.total, 2598);
+  assert.equal(body.line_items[0].unit_amount, 1299);
+  assert.ok(Array.isArray(body.fulfillment_options));
+  assert.ok(Array.isArray(body.messages));
+});
+
+test('a client price is never trusted: only items and quantities are accepted', async () => {
+  const { create, auth } = setup();
+  const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 2, unit_amount: 1 } as { id: string; quantity: number }]);
+  assert.equal(body.line_items[0].unit_amount, 1299);
+  assert.equal(body.totals.total, 2598);
+});
+
+test('API-Version is required and must be supported', async () => {
+  const { gateway, auth } = setup();
+  const noVersion = await gateway.handle(new Request('https://shop.example/checkout_sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'x', ...auth('ben-key') }, body: '{}',
+  }));
+  assert.equal(noVersion.status, 400);
+  assert.equal((await noVersion.json()).code, 'api_version_required');
+  const wrong = await gateway.handle(new Request('https://shop.example/checkout_sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'api-version': '1999-01-01', 'idempotency-key': 'x', ...auth('ben-key') }, body: '{}',
+  }));
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json()).code, 'unsupported_api_version');
+});
+
+test('Idempotency-Key is required; a replay returns the same session, a different body conflicts', async () => {
+  const { gateway, auth, post, create } = setup();
+  const missing = await gateway.handle(new Request('https://shop.example/checkout_sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'api-version': ACP_SNAPSHOT, ...auth('ben-key') }, body: JSON.stringify({ line_items: [{ id: 'widget', quantity: 1 }] }),
+  }));
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json()).code, 'idempotency_key_required');
+
+  const first = await create(auth('ben-key'), [{ id: 'widget', quantity: 2 }], 'same-key');
+  const second = await create(auth('ben-key'), [{ id: 'widget', quantity: 2 }], 'same-key');
+  assert.equal(second.res.status, 201);
+  assert.equal(second.res.headers.get('idempotent-replayed'), 'true');
+  assert.equal(second.body.id, first.body.id);
+
+  const conflict = await post('', { line_items: [{ id: 'gadget', quantity: 1 }], currency: 'USD', capabilities: {} }, auth('ben-key'), 'same-key');
+  assert.equal(conflict.status, 422);
+  assert.equal((await conflict.json()).code, 'idempotency_conflict');
+});
+
+test('GET reads only the owner\'s session', async () => {
+  const { create, get, auth } = setup();
+  const { body } = await create(auth('ben-key'));
+  const own = await get(body.id, auth('ben-key'));
+  assert.equal(own.status, 200);
+  assert.equal((await own.json()).id, body.id);
+  const other = await get(body.id, auth('mallory-key'));
+  assert.equal(other.status, 404);
+});
+
+test('update recalculates totals and bumps the revision', async () => {
+  const { create, post, auth } = setup();
+  const { body } = await create(auth('ben-key'));
+  const updated = await post(`/${body.id}`, { line_items: [{ id: 'widget', quantity: 3 }] }, auth('ben-key'), 'upd-1');
+  assert.equal(updated.status, 200);
+  const next = await updated.json();
+  assert.equal(next.totals.total, 3897);
+  assert.equal(next.line_items[0].quantity, 3);
+  assert.notEqual(next.updated_at, body.updated_at);
+  assert.ok(next.messages.some((m: { code?: string }) => m.code === 'terms_changed'));
+});
+
+test('complete pays once, creates one order and replays without a second charge', async () => {
+  const { create, post, auth, sandbox, token, orderCalls } = setup();
+  const { body } = await create(auth('ben-key'));
+  const bodyIn = { payment_data: { handler_id: 'sandbox_token', token: token() } };
+  const first = await post(`/${body.id}/complete`, bodyIn, auth('ben-key'), 'done-1');
+  assert.equal(first.status, 200);
+  const done = await first.json();
+  assert.equal(done.status, 'completed');
+  assert.equal(done.order.status, 'confirmed');
+  assert.equal(done.order.total, 2598);
+  assert.equal(sandbox.captures, 1);
+  assert.equal(orderCalls(), 1);
+
+  const replay = await post(`/${body.id}/complete`, bodyIn, auth('ben-key'), 'done-1');
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('idempotent-replayed'), 'true');
+  assert.equal((await replay.json()).order.id, done.order.id);
+  assert.equal(sandbox.captures, 1);
+  assert.equal(orderCalls(), 1);
+});
+
+test('an invalid or another user\'s token is refused before any payment', async () => {
+  const { create, post, auth, sandbox, token } = setup();
+  const { body } = await create(auth('ben-key'));
+  const bad = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: 'spt_sbx_nope' } }, auth('ben-key'), 'bad-1');
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).code, 'invalid_payment_token');
+  const foreign = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token('mallory-key') } }, auth('ben-key'), 'bad-2');
+  assert.equal(foreign.status, 400);
+  assert.equal(sandbox.dispatches.length, 0);
+});
+
+test('cancel is consistent: no payment after it, no reversal claimed after completion', async () => {
+  const { create, post, auth, token, sandbox } = setup();
+  const one = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'c-1');
+  const canceled = await post(`/${one.body.id}/cancel`, {}, auth('ben-key'), 'cancel-1');
+  assert.equal(canceled.status, 200);
+  assert.equal((await canceled.json()).status, 'canceled');
+  const after = await post(`/${one.body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'pay-after-cancel');
+  assert.equal(after.status, 409);
+  assert.equal(sandbox.dispatches.length, 0);
+
+  const two = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'c-2');
+  await post(`/${two.body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'pay-2');
+  const late = await post(`/${two.body.id}/cancel`, {}, auth('ben-key'), 'cancel-2');
+  assert.equal(late.status, 409);
+  assert.match((await late.json()).message, /refund is a separate operation/);
+});
+
+test('a changed total invalidates the earlier approval; the new terms need fresh authority', async () => {
+  const { create, post, auth, token, sandbox, gateway } = setup({ requireApproval: true });
+  const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 2 }], 'ra-1');
+  // A token is single-use: every attempt carries a fresh one.
+  const payload = () => ({ payment_data: { handler_id: 'sandbox_token', token: token() } });
+  const first = await post(`/${body.id}/complete`, payload(), auth('ben-key'), 'ra-pay');
+  assert.equal(first.status, 202);
+  const pending1 = await first.json();
+  assert.equal(pending1.status, 'pending_approval');
+  const url1 = pending1.links[0].url as string;
+  const approvalId1 = url1.split('/').pop();
+
+  await post(`/${body.id}`, { line_items: [{ id: 'widget', quantity: 3 }] }, auth('ben-key'), 'ra-update');
+  const second = await post(`/${body.id}/complete`, payload(), auth('ben-key'), 'ra-pay');
+  assert.equal(second.status, 202);
+  const pending2 = await second.json();
+  const url2 = pending2.links[0].url as string;
+  assert.notEqual(url2, url1);
+
+  // Approving the OLD terms does not authorize the new ones.
+  const decide = (id: string) => gateway.handle(new Request(`https://shop.example/approvals/${id}`, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=approve',
+  }));
+  await decide(approvalId1!);
+  const still = await post(`/${body.id}/complete`, payload(), auth('ben-key'), 'ra-pay');
+  assert.equal(still.status, 202);
+  assert.equal(sandbox.dispatches.length, 0);
+
+  await decide(url2.split('/').pop()!);
+  const paid = await post(`/${body.id}/complete`, payload(), auth('ben-key'), 'ra-pay');
+  assert.equal(paid.status, 200);
+  assert.equal((await paid.json()).status, 'completed');
+  assert.equal(sandbox.captures, 1);
+});
+
+test('a declined approval dispatches nothing', async () => {
+  const { create, post, auth, token, sandbox, gateway } = setup({ requireApproval: true });
+  const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'dec-1');
+  const first = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'dec-pay');
+  const pending = await first.json();
+  const approvalId = (pending.links[0].url as string).split('/').pop();
+  await gateway.handle(new Request(`https://shop.example/approvals/${approvalId}`, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=deny',
+  }));
+  const second = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'dec-pay');
+  assert.equal(second.status, 402);
+  assert.equal(sandbox.dispatches.length, 0);
+});
+
+test('AP2: an ordinary ACP complete never bypasses a configured requirement', async () => {
+  const { create, post, auth, token, sandbox } = setup({ ap2: true });
+  const { body } = await create(auth('ben-key'));
+  const res = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'ap2-missing');
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'ap2_mandate_required');
+  assert.equal(sandbox.dispatches.length, 0);
+});
+
+test('AP2-backed completion: the mandates bind to the session\'s own signed checkout', async () => {
+  const { create, post, auth, token, sandbox, mandates } = setup({ ap2: true });
+  const { body } = await create(auth('ben-key'));
+  assert.ok(body.ap2_checkout_jwt);
+  const m = mandates(body.ap2_checkout_jwt);
+  const res = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() }, mandates: m }, auth('ben-key'), 'ap2-ok');
+  assert.equal(res.status, 200);
+  const done = await res.json();
+  assert.equal(done.status, 'completed');
+  assert.equal(sandbox.captures, 1);
+});
+
+test('AP2: a mandate bound to an older revision is refused after a total change', async () => {
+  const { create, post, auth, token, sandbox, mandates } = setup({ ap2: true });
+  const { body } = await create(auth('ben-key'));
+  const oldMandates = mandates(body.ap2_checkout_jwt);
+  await post(`/${body.id}`, { line_items: [{ id: 'widget', quantity: 3 }] }, auth('ben-key'), 'ap2-upd');
+  const res = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() }, mandates: oldMandates }, auth('ben-key'), 'ap2-stale');
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).code, /ap2_mandate_rejected/);
+  assert.equal(sandbox.dispatches.length, 0);
+});
+
+test('a tokenized checkout without AP2 completes through the host handler', async () => {
+  const { create, post, auth, token, sandbox } = setup();
+  const { body } = await create(auth('ben-key'));
+  const res = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'tok-only');
+  assert.equal(res.status, 200);
+  assert.equal(sandbox.captures, 1);
+});
+
+test('a completed session returns the same order to the owner and nothing to others', async () => {
+  const { create, post, get, auth, token } = setup();
+  const { body } = await create(auth('ben-key'));
+  await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'own-1');
+  const own = await get(body.id, auth('ben-key'));
+  const ownBody = await own.json();
+  assert.equal(ownBody.status, 'completed');
+  assert.equal(ownBody.order.status, 'confirmed');
+  const other = await get(body.id, auth('mallory-key'));
+  assert.equal(other.status, 404);
+});
+
