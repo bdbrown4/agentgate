@@ -1,0 +1,3 @@
+# The ContextMax corpus is byte-hashed by corpus.manifest.json: pin LF so a
+# Windows checkout cannot rewrite line endings and fail the strict loader.
+demo/contextmax/reconcile/corpus/** text eol=lf
