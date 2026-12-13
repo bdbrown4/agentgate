@@ -202,7 +202,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   /** In-flight tool calls a notifications/cancelled can reach. Key: `${sessionId}|${requestId}`. */
   const inflight = new Map<string, AbortController>();
   const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
-  const inflightKey = (sessionId: string | undefined, id: string | number | null) => `${sessionId ?? ''}|${String(id)}`;
+  const inflightKey = (principalId: string, sessionId: string | undefined, id: string | number | null) => `${principalId}|${sessionId ?? ''}|${String(id)}`;
 
   function ownsSession(sessionId: string, principal: string): boolean {
     const session = sessions.get(sessionId);
@@ -320,12 +320,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     // then answer 202 (a cancelled request gets no response, per MCP).
     if (body?.method === 'notifications/cancelled') {
       const requestId = body.params?.requestId;
-      if (requestId !== undefined) {
-        const controller =
-          inflight.get(inflightKey(sessionId, requestId)) ??
-          (sessionId ? undefined : [...inflight].find(([key]) => key.endsWith(`|${String(requestId)}`))?.[1]);
-        if (controller && !controller.signal.aborted) controller.abort('cancelled');
-      }
+      // Scoped to this caller's own connection: a request id means nothing
+      // outside the principal and session that issued it, so one caller can
+      // never abort another's work.
+      const controller = inflight.get(inflightKey(principal.id, sessionId, requestId));
+      if (controller && !controller.signal.aborted) controller.abort('cancelled');
       return new Response(null, { status: 202 });
     }
 
@@ -490,7 +489,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const onDisconnect = () => abort('disconnect');
         request.signal?.addEventListener('abort', onDisconnect, { once: true });
         scope?.addEventListener('abort', onDisconnect, { once: true });
-        inflight.set(inflightKey(sessionId, id), controller);
+        inflight.set(inflightKey(principal.id, sessionId, id), controller);
         /** Set once the call was aborted: a timeout becomes an error result, a cancel gets no response. */
         const afterAbort = (): Response | undefined => {
           if (!controller.signal.aborted) return undefined;
@@ -537,7 +536,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           clearTimeout(timer);
           request.signal?.removeEventListener('abort', onDisconnect);
           scope?.removeEventListener('abort', onDisconnect);
-          inflight.delete(inflightKey(sessionId, id));
+          inflight.delete(inflightKey(principal.id, sessionId, id));
         }
       }
       case 'resources/list':

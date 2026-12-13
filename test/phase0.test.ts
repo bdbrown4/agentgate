@@ -254,3 +254,31 @@ test('tasks/cancel aborts an in-flight A2A handler through ctx.signal', async ()
   }
   assert.match(rest, /"text":"cancelled"/);
 });
+
+test('a cancellation is scoped to its caller: another principal cannot abort an in-flight request', async () => {
+  let markStarted: () => void = () => {};
+  const started = new Promise<void>((resolve) => (markStarted = resolve));
+  let finish: () => void = () => {};
+  const gateway = createAgentGateway({
+    site,
+    auth: { keys: [{ key: 'a-key', name: 'a' }, { key: 'b-key', name: 'b' }] },
+    mcp: {
+      tools: [{
+        ...echoTool('slow'),
+        handler: () => new Promise((resolve) => {
+          markStarted();
+          finish = () => resolve({ content: [{ type: 'text', text: 'done' }] });
+        }),
+      }],
+    },
+  });
+  const call = rpc(gateway, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'slow', arguments: {} } }, { authorization: `Bearer a-key` });
+  await started;
+  // b reuses a's request id on a different connection: it aborts nothing.
+  const cancel = await rpc(gateway, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } }, { authorization: `Bearer b-key` });
+  assert.equal(cancel.status, 202);
+  finish();
+  const res = await call;
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { result: { content: { text: string }[] } }).result.content[0].text, 'done');
+});
