@@ -242,3 +242,24 @@ test('deciding an approval frees its slot - the cap counts open approvals, not l
   const c = await gate.check(agentPrincipal, 'charge_card', { amount: 3 });
   assert.equal(c.kind, 'pending');
 });
+
+test('two concurrent first requests notify once and share one approval', async () => {
+  const sent: string[] = [];
+  const gate = new ApprovalGate({
+    store: new MemoryStore(),
+    url: (id) => `https://approve.example/approvals/${id}`,
+    onRequest: (request) => sent.push(request.id),
+  });
+  const principal: Principal = { id: 'ben', name: 'ben', scopes: [], anonymous: false };
+  const [first, second] = await Promise.all([
+    gate.check(principal, 'charge_card', { amount: 5 }),
+    gate.check(principal, 'charge_card', { amount: 5 }),
+  ]);
+  assert.equal(first.kind, 'pending');
+  assert.equal(second.kind, 'pending');
+  assert.equal(first.id, second.id, 'both callers see the same approval');
+  assert.equal(sent.length, 1, 'the approver is notified once');
+  // The deduplicated loser must not keep a pending slot.
+  const third = await gate.check(principal, 'charge_card', { amount: 6 });
+  assert.equal(third.kind, 'pending');
+});

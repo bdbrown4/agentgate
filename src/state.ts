@@ -24,6 +24,13 @@ export interface StateStore {
   /** Atomic get-and-delete: single-use codes and approvals are handed out once. */
   take<T = unknown>(key: string): Promise<T | undefined>;
   /**
+   * Atomic set-if-absent: store the value only when no live entry exists,
+   * returning whether it was stored. Used to deduplicate concurrent work
+   * (one winner creates and notifies, the losers reuse it). Optional: a
+   * store without it falls back to non-atomic behavior.
+   */
+  add?<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean>;
+  /**
    * Whether take() is one atomic operation on this backend. The approval gate
    * refuses a store that does not guarantee it, because a non-atomic take can
    * hand the same approval to two concurrent calls. Built-in stores set it;
@@ -98,6 +105,12 @@ export class MemoryStore implements StateStore {
     const entry = this.live(key);
     this.entries.delete(key);
     return entry?.value as T | undefined;
+  }
+
+  async add<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean> {
+    if (this.live(key)) return false;
+    this.entries.set(key, { value, expiresAt: ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined });
+    return true;
   }
 
   async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {

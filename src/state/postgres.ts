@@ -82,6 +82,19 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
       return Number(rows[0]?.value ?? 1);
     },
 
+    async add<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean> {
+      await ensureTable();
+      const expiresAt = ttlSeconds !== undefined ? now() + ttlSeconds * 1000 : null;
+      const { rows } = await client.query(
+        `INSERT INTO ${table} (key, value, expires_at) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at
+         WHERE ${table}.expires_at IS NOT NULL AND ${table}.expires_at <= $4
+         RETURNING key`,
+        [key, JSON.stringify(value), expiresAt, now()],
+      );
+      return rows.length > 0;
+    },
+
     async take<T = unknown>(key: string): Promise<T | undefined> {
       await ensureTable();
       const { rows } = await client.query(

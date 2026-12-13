@@ -51,6 +51,13 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
                          ELSE ${table}.expires_at END
      RETURNING value`,
   );
+  // One statement: insert, or replace only an expired row.
+  const add = client.prepare(
+    `INSERT INTO ${table} (key, value, expires_at) VALUES (?, ?, ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at
+     WHERE ${table}.expires_at IS NOT NULL AND ${table}.expires_at <= ?
+     RETURNING key`,
+  );
   // One statement: delete-and-return is a single-use handoff.
   const take = client.prepare(
     `DELETE FROM ${table} WHERE key = ? AND (expires_at IS NULL OR expires_at > ?) RETURNING value`,
@@ -84,6 +91,12 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
 
     async delete(key: string): Promise<void> {
       del.run(key);
+    },
+
+    async add<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean> {
+      const t = now();
+      const row = add.get(key, JSON.stringify(value), ttlSeconds !== undefined ? t + ttlSeconds * 1000 : null, t);
+      return row !== undefined;
     },
 
     async incr(key: string, ttlSeconds?: number): Promise<number> {

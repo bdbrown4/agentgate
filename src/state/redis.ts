@@ -87,6 +87,15 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
       await client.del(k(key));
     },
 
+    async add<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean> {
+      const ttlMs = ttlSeconds !== undefined ? Math.max(1, Math.round(ttlSeconds * 1000)) : undefined;
+      const set = client.set as unknown as (...args: unknown[]) => Promise<unknown>;
+      const stored = isNodeRedis
+        ? await set.call(client, k(key), JSON.stringify(value), ttlMs !== undefined ? { NX: true, PX: ttlMs } : { NX: true })
+        : await set.call(client, k(key), JSON.stringify(value), ...(ttlMs !== undefined ? ['PX', ttlMs] : []), 'NX');
+      return stored !== null;
+    },
+
     async incr(key: string, ttlSeconds?: number): Promise<number> {
       const next = await client.incr(k(key));
       if (next === 1 && ttlSeconds !== undefined) {

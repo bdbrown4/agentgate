@@ -198,7 +198,32 @@ export class ApprovalGate {
       expiresAt: now + this.ttlMs,
     };
     await this.store.set(approvalKey(id), record, ttlSeconds);
-    await this.store.set(match, id, ttlSeconds);
+    // Claim the request slot atomically when the store can: two concurrent
+    // first requests must notify the approver once, not twice. Only the
+    // winner fires the notification; a loser reuses the winner's approval.
+    if (this.store.add) {
+      let claimed = false;
+      for (let attempt = 0; attempt < 3 && !claimed; attempt += 1) {
+        claimed = await this.store.add(match, id, ttlSeconds);
+        if (claimed) break;
+        const winnerId = await this.store.get<string>(match);
+        const winner = winnerId ? await this.store.get<ApprovalRecord>(approvalKey(winnerId)) : undefined;
+        if (winnerId && winner?.status === 'pending') {
+          await this.store.delete(approvalKey(id));
+          await this.releaseSlot(principal.id, now + this.ttlMs);
+          return { kind: 'pending', id: winnerId, url: this.url(winnerId) };
+        }
+        // A stale claim whose record expired: clear it and try again.
+        await this.store.delete(match);
+      }
+      if (!claimed) {
+        await this.store.delete(approvalKey(id));
+        await this.releaseSlot(principal.id, now + this.ttlMs);
+        throw new Error('Could not create an approval request; try again');
+      }
+    } else {
+      await this.store.set(match, id, ttlSeconds);
+    }
     const request: ApprovalRequest = { id, url: this.url(id), tool, principal, arguments: args, expiresAt: record.expiresAt };
     try {
       this.onRequest?.(request);
