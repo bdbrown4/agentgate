@@ -230,3 +230,15 @@ test('a principal cannot pile up unbounded pending approvals; identical requests
   await gate.check(agentPrincipal, 'charge_card', { amount: 3 });
   await assert.rejects(() => gate.check(agentPrincipal, 'charge_card', { amount: 4 }), /Too many pending approvals/);
 });
+
+test('deciding an approval frees its slot - the cap counts open approvals, not lifetime requests', async () => {
+  const store = new MemoryStore();
+  const gate = new ApprovalGate({ store, url: (id) => `https://approve.example/approvals/${id}`, pendingLimit: 2 });
+  const a = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 1 }));
+  await gate.check(agentPrincipal, 'charge_card', { amount: 2 });
+  await assert.rejects(() => gate.check(agentPrincipal, 'charge_card', { amount: 3 }), /Too many pending approvals/);
+  await gate.decide(a, 'deny', { id: 'ben-1', name: 'ben' });
+  // The decision freed a slot: a new request is allowed.
+  const c = await gate.check(agentPrincipal, 'charge_card', { amount: 3 });
+  assert.equal(c.kind, 'pending');
+});

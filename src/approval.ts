@@ -179,6 +179,8 @@ export class ApprovalGate {
     // counts, so deciding or withdrawing frees room within one TTL.
     const pending = await this.store.incr(pendingKey(principal.id), ttlSeconds);
     if (pending > this.pendingLimit) {
+      // The refused request must not keep the slot it just took.
+      await this.releaseSlot(principal.id, now + this.ttlMs);
       throw new Error(`Too many pending approvals for ${principal.name} (limit ${this.pendingLimit}); decide or withdraw the open ones first`);
     }
     const record: ApprovalRecord = {
@@ -222,6 +224,7 @@ export class ApprovalGate {
       : (await this.store.set(key, next), true);
     if (applied) {
       await this.store.delete(matchKey(record.principalId, record.tool, record.argsHash));
+      await this.release(record);
       this.emit({ type: 'approval', tool: record.tool, agent: 'revoked', approvalId: id, ok: false });
     }
     return applied;
@@ -257,6 +260,7 @@ export class ApprovalGate {
           '(MemoryStore and the SQLite/PostgreSQL/Redis adapters provide it).',
       );
     }
+    await this.release(record);
     this.emit({
       type: 'approval',
       tool: record.tool,
@@ -265,6 +269,24 @@ export class ApprovalGate {
       ok: decision === 'approve',
     });
     return updated;
+  }
+
+  /**
+   * A decided or withdrawn approval frees its slot in the pending cap, so the
+   * cap counts open approvals rather than every request ever made in the TTL
+   * window. The counter keeps the window of the approvals it counts.
+   */
+  private async release(record: ApprovalRecord): Promise<void> {
+    await this.releaseSlot(record.principalId, record.expiresAt);
+  }
+
+  private async releaseSlot(principalId: string, expiresAt: number): Promise<void> {
+    const key = pendingKey(principalId);
+    const current = await this.store.get<number>(key);
+    if (typeof current !== 'number') return;
+    const remaining = Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
+    if (current <= 1) await this.store.delete(key);
+    else await this.store.set(key, current - 1, remaining);
   }
 
   private emit(event: Omit<AuditEvent, 'ts'> & { ts?: string }): void {
