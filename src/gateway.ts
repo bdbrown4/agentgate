@@ -9,6 +9,7 @@ import { mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
 import { OAuthServer, mountOAuth, mountResourceMetadata } from './oauth.ts';
 import { ApprovalGate, mountApprovals } from './approval.ts';
+import { mountPayments } from './payments/surface.ts';
 
 interface Route {
   method: string;
@@ -382,6 +383,7 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
     gateway.mcpRuntime = mountMcp(gateway, gateway.options.mcp ?? {});
     mountWebMcp(gateway);
   }
+  if (gateway.options.payments) mountPayments(gateway, gateway.options.payments);
   if (gateway.options.surfaces.a2a) {
     const a2a = options.a2a ?? {};
     mountA2A(gateway, {

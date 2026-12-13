@@ -1,0 +1,324 @@
+// ── Payments: the orchestration engine (P0) ─────────────────────────
+//
+// One engine that wires the gateway's existing building blocks to real
+// payment decisions, so policy, approval, budget and journal are enforced
+// in the same path - not in demos that instantiate independent helpers.
+//
+// The rules it enforces (each one is tested):
+//   - deny/paused policy stops everything before a reservation or dispatch;
+//   - an approval must exist and cover the exact immutable terms
+//     (fingerprint) for the authenticated principal - a token, link or
+//     client-supplied "paid" flag never does;
+//   - budget is reserved before dispatch and settled/released exactly once;
+//   - one idempotency key per business action: same key + same terms
+//     returns the recorded outcome; same key + changed terms fails;
+//   - a lost response is 'unknown', reconciled against provider evidence,
+//     never blindly retried;
+//   - receipts are per-principal and contain no mandates or credentials.
+
+import { createHash } from 'node:crypto';
+import type { OperationJournal, OperationRecord } from '../operations.ts';
+import type { ApprovalGate } from '../approval.ts';
+import { stableStringify } from '../approval.ts';
+import type { ToolPolicy } from '../policy.ts';
+import type { StateStore } from '../state.ts';
+import type { Principal } from '../types.ts';
+import { SpendBudget, BudgetExceededError, type Reservation } from './budget.ts';
+import type { PaymentHost, PaymentMethod, PaymentReceipt, TermsFingerprintInput } from './contracts.ts';
+import { assertMoney, moneyToJSON, type Money } from './money.ts';
+
+/** Canonical immutable-terms fingerprint: any change produces a new hash. */
+export function termsFingerprint(input: TermsFingerprintInput): string {
+  const total = assertMoney(input.total);
+  const canonical = {
+    merchant: input.merchant,
+    action: input.action,
+    items: input.items.map((item) => ({ id: item.id, quantity: item.quantity, unit: moneyToJSON(assertMoney(item.unit)) })),
+    total: moneyToJSON(total),
+    currency: input.currency,
+    expiresAt: input.expiresAt ?? null,
+    method: input.method ?? null,
+    metadata: input.metadata ?? {},
+  };
+  return createHash('sha256').update(stableStringify(canonical)).digest('hex');
+}
+
+export type PaymentOutcome =
+  | { result: 'paid'; receipt: PaymentReceipt }
+  | { result: 'already-paid'; receipt: PaymentReceipt }
+  | { result: 'needs-approval'; approvalId: string; approvalUrl: string; fingerprint: string }
+  | { result: 'needs-reconcile'; operationId: string; note: string }
+  | { result: 'declined'; note: string }
+  | { result: 'failed'; note: string; definitive: boolean };
+
+export interface PayInput {
+  principal: Principal;
+  /** Business action, e.g. 'checkout:complete' or 'tool:widget'. */
+  action: string;
+  merchant: string;
+  items: { id: string; quantity: number; unit: Money }[];
+  total: Money;
+  /** Stable scoped key: the SAME key for every entry point of one action. */
+  idempotencyKey: string;
+  /** The tool name the journal and policy key on. */
+  tool: string;
+  method?: string;
+  description?: string;
+  expiresAt?: string;
+}
+
+export interface PaymentsEngineOptions {
+  /** Shared state: the same store the gateway uses. Keeps terms for reconcile. */
+  store: StateStore;
+  journal: OperationJournal;
+  host: PaymentHost;
+  policy?: ToolPolicy;
+  approvals?: ApprovalGate;
+  budget?: SpendBudget;
+  now?: () => number;
+}
+
+interface StoredTerms {
+  merchant: string;
+  total: Money;
+  fingerprint: string;
+  providerReference?: string;
+}
+
+export class PaymentsEngine {
+  readonly host: PaymentHost;
+  private readonly store: StateStore;
+  private readonly policy?: ToolPolicy;
+  private readonly approvals?: ApprovalGate;
+  private readonly journal: OperationJournal;
+  private readonly budget?: SpendBudget;
+  private readonly now: () => number;
+
+  constructor(options: PaymentsEngineOptions) {
+    this.host = options.host;
+    this.store = options.store;
+    this.policy = options.policy;
+    this.approvals = options.approvals;
+    this.journal = options.journal;
+    this.budget = options.budget;
+    this.now = options.now ?? Date.now;
+  }
+
+  private termsKey(operationId: string): string {
+    return `payments:engine:terms:${operationId}`;
+  }
+
+  private async terms(operationId: string): Promise<StoredTerms | undefined> {
+    return this.store.get<StoredTerms>(this.termsKey(operationId));
+  }
+
+  /** The configured method, or a refusal naming what is supported. */
+  method(name?: string): PaymentMethod {
+    const methods = this.host.methods ?? [];
+    if (methods.length === 0) throw new Error('No payment method is configured on this host');
+    if (name) {
+      const found = methods.find((method) => method.capabilities().name === name);
+      if (!found) throw new Error(`Unsupported payment method '${name}' (configured: ${methods.map((m) => m.capabilities().name).join(', ') || 'none'})`);
+      return found;
+    }
+    return methods[0];
+  }
+
+  fingerprint(input: PayInput): string {
+    return termsFingerprint({
+      merchant: input.merchant,
+      action: input.action,
+      items: input.items,
+      total: input.total,
+      currency: input.total.format.code,
+      expiresAt: input.expiresAt,
+      method: input.method,
+    });
+  }
+
+  /**
+   * The one payment entry point. Everything above (HTTP, MCP, A2A, browser)
+   * funnels here so the rules cannot be bypassed by choosing a surface.
+   */
+  async pay(input: PayInput): Promise<PaymentOutcome> {
+    if (!input.idempotencyKey?.trim()) throw new Error('A payment needs a stable idempotency key');
+    const total = assertMoney(input.total);
+    const fingerprint = this.fingerprint(input);
+
+    // 1. Policy first: a paused or denied policy stops everything.
+    if (this.policy) {
+      const decision = this.policy.decide(input.tool, input.principal);
+      if (decision.effect === 'deny') {
+        return { result: 'declined', note: `Policy ${decision.reason}: no payment was attempted` };
+      }
+    }
+
+    // 2. One operation per idempotency key, bound to the exact terms.
+    const operationId = `pay:${input.idempotencyKey}`;
+    const args = { action: input.action, merchant: input.merchant, total: moneyToJSON(total), fingerprint };
+    let record: OperationRecord;
+    try {
+      ({ record } = await this.journal.begin({ id: operationId, tool: input.tool, args, principal: input.principal, upstreamIdempotent: true }));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'OperationConflictError') {
+        // Same key, different terms: never a second payment.
+        return { result: 'declined', note: `Idempotency key '${input.idempotencyKey}' was already used with different terms` };
+      }
+      throw error;
+    }
+
+    // 3. Terminal states return the recorded outcome, never a second charge.
+    if (record.status === 'succeeded' || record.status === 'reconciled') {
+      const receipt = await this.host.receipts?.get(operationId);
+      if (receipt) return { result: 'already-paid', receipt };
+      return { result: 'already-paid', receipt: this.fallbackReceipt(operationId, input, 'captured') };
+    }
+    if (record.status === 'unknown') {
+      return { result: 'needs-reconcile', operationId, note: 'A previous attempt has an unknown outcome; reconcile against the provider before paying again' };
+    }
+    if (record.status === 'cancelled') {
+      return { result: 'declined', note: 'This payment was cancelled' };
+    }
+    if (record.status === 'running') {
+      return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
+    }
+
+    // 4. Human authority over exactly these terms.
+    if (this.approvals) {
+      const approval = await this.approvals.check(input.principal, input.tool, args);
+      if (approval.kind === 'pending') {
+        return { result: 'needs-approval', approvalId: approval.id, approvalUrl: approval.url, fingerprint };
+      }
+      if (approval.kind === 'denied') {
+        await this.journal.fail(operationId, 'approval denied');
+        return { result: 'declined', note: 'The payment was denied' };
+      }
+      if (approval.kind === 'approved') {
+        // The approval key includes the argument hash (which includes the
+        // fingerprint), and take() is atomic - this approval is for exactly
+        // these terms and was consumed once.
+      }
+    }
+
+    // 5. Persist the terms BEFORE anything leaves the process, so a lost
+    //    response can always be reconciled by idempotency key.
+    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint };
+    await this.store.set(this.termsKey(operationId), stored, 86400);
+
+    // 6. Reserve money atomically, then dispatch exactly once.
+    let reservation: Reservation | undefined;
+    if (this.budget) {
+      try {
+        reservation = await this.budget.reserve({ id: `${operationId}:${record.attempt}`, principalId: input.principal.id, operationId, amount: total });
+      } catch (error) {
+        if (error instanceof BudgetExceededError) {
+          await this.journal.fail(operationId, `budget: ${error.message}`);
+          return { result: 'declined', note: `Spend limit reached: ${error.message}` };
+        }
+        throw error;
+      }
+    }
+
+    try {
+      await this.journal.start(operationId);
+    } catch {
+      // Another worker moved it first: never dispatch twice.
+      if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+      return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
+    }
+
+    const method = this.method(input.method);
+    let dispatched;
+    try {
+      dispatched = await method.dispatch({
+        operationId,
+        idempotencyKey: input.idempotencyKey,
+        amount: total,
+        payee: input.merchant,
+        handlerId: method.handlerId,
+        description: input.description,
+      });
+    } catch {
+      // The provider may have committed before the connection dropped.
+      // The reservation stays held and the operation stays reconcilable.
+      await this.journal.markUnknown(operationId, 'dispatch threw');
+      return { result: 'needs-reconcile', operationId, note: 'The payment result is unknown; it will be reconciled, not retried blindly' };
+    }
+
+    if (!dispatched.ok) {
+      if (dispatched.definitive) {
+        await this.journal.fail(operationId, dispatched.reason);
+        if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+        return { result: 'failed', note: dispatched.reason, definitive: true };
+      }
+      await this.journal.markUnknown(operationId, dispatched.reason);
+      return { result: 'needs-reconcile', operationId, note: `Unverified result: ${dispatched.reason}` };
+    }
+
+    // 7. Record the success once, settle the budget once, receipt for the user.
+    stored.providerReference = dispatched.providerReference;
+    await this.store.set(this.termsKey(operationId), stored, 86400);
+    const receipt: PaymentReceipt = {
+      operationId,
+      status: dispatched.status,
+      payee: input.merchant,
+      total,
+      at: new Date(this.now()).toISOString(),
+      nextAction: dispatched.status === 'captured' ? 'Nothing further is needed.' : 'The payment is authorized; capture completes it.',
+      supportReference: operationId,
+      providerReference: dispatched.providerReference,
+    };
+    await this.journal.succeed(operationId, dispatched.providerReference);
+    if (reservation) await this.budget?.settle(reservation.id).catch(() => {});
+    await this.host.receipts?.save(receipt);
+    return { result: 'paid', receipt };
+  }
+
+  /**
+   * Reconcile an unknown outcome against authoritative provider evidence.
+   * Settles or releases the budget exactly once and closes the journal.
+   * Never dispatches a second payment.
+   */
+  async reconcile(operationId: string): Promise<{ result: 'succeeded' | 'failed' | 'still-unknown'; note: string; receipt?: PaymentReceipt }> {
+    const record = await this.journal.get(operationId);
+    if (!record) return { result: 'still-unknown', note: 'No operation with that id' };
+    if (record.status !== 'unknown') return { result: 'still-unknown', note: `Operation is ${record.status}, nothing to reconcile` };
+    const stored = await this.terms(operationId);
+    if (!stored) return { result: 'still-unknown', note: 'Terms were not recorded; support must check the provider by the idempotency key' };
+    const idempotencyKey = operationId.replace(/^pay:/, '');
+    const method = this.method();
+    const state = await method.status({ idempotencyKey, providerReference: stored.providerReference });
+    if (state.state === 'unknown') return { result: 'still-unknown', note: 'The provider does not know yet; try again later' };
+    if (state.state === 'failed') {
+      await this.journal.reconcile(operationId, { status: 'failed', note: state.detail });
+      await this.budget?.reconcile(`${operationId}:${record.attempt}`, 'released').catch(() => {});
+      return { result: 'failed', note: state.detail ?? 'The provider reports failure' };
+    }
+    const receipt: PaymentReceipt = {
+      operationId,
+      status: state.state === 'refunded' ? 'refunded' : state.state === 'authorized' ? 'authorized' : 'captured',
+      payee: stored.merchant,
+      total: state.amount ?? stored.total,
+      at: new Date(this.now()).toISOString(),
+      nextAction: 'Reconciled from provider evidence.',
+      supportReference: operationId,
+      providerReference: stored.providerReference,
+    };
+    await this.journal.reconcile(operationId, { status: 'succeeded', resultRef: stored.providerReference });
+    await this.budget?.reconcile(`${operationId}:${record.attempt}`, 'settled').catch(() => {});
+    await this.host.receipts?.save(receipt);
+    return { result: 'succeeded', note: `Provider reports ${state.state}`, receipt };
+  }
+
+  private fallbackReceipt(operationId: string, input: PayInput, status: PaymentReceipt['status']): PaymentReceipt {
+    return {
+      operationId,
+      status,
+      payee: input.merchant,
+      total: input.total,
+      at: new Date(this.now()).toISOString(),
+      nextAction: 'Already completed; nothing further is needed.',
+      supportReference: operationId,
+    };
+  }
+}

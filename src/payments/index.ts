@@ -1,0 +1,14 @@
+// Public payments API: @bdbrown4/agentgate/payments
+//
+// Optional - a free gateway never imports this. Zero runtime dependencies:
+// everything here is built on the core package and node built-ins.
+export * from './money.ts';
+export * from './contracts.ts';
+export { SpendBudget, BudgetExceededError } from './budget.ts';
+export type { Reservation, ReservationState, SpendLimit, BudgetOptions } from './budget.ts';
+export { PaymentsEngine, termsFingerprint } from './engine.ts';
+export type { PaymentOutcome, PayInput, PaymentsEngineOptions } from './engine.ts';
+export { mountPayments, PaymentsSurface, catalogPrice } from './surface.ts';
+export type { PaymentsSurfaceOptions } from './surface.ts';
+export { SandboxMethod } from './sandbox.ts';
+export type { SandboxBehavior, SandboxLedgerEntry } from './sandbox.ts';

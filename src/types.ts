@@ -374,6 +374,11 @@ export interface GatewayOptions {
   access?: {
     requireExplicitPolicy?: boolean;
   };
+  /**
+   * Optional payment protocols (AP2, ACP, MPP) over the shared engine.
+   * Absent: no payment routes, tools, providers or credentials.
+   */
+  payments?: import('./payments/surface.ts').PaymentsSurfaceOptions;
   /** Turn individual surfaces off. Everything is on by default. */
   surfaces?: Partial<{
     llmsTxt: boolean;
@@ -398,6 +403,7 @@ export interface ResolvedOptions {
   state: StateStore;
   approvals?: ApprovalOptions;
   access?: GatewayOptions['access'];
+  payments?: GatewayOptions['payments'];
   /**
    * Return raw error messages to clients (tool errors, internal errors).
    * Default false: clients get a generic message so internal details
@@ -461,6 +467,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     state: options.state ?? new MemoryStore(),
     approvals: options.approvals,
     access: options.access,
+    payments: options.payments,
     exposeErrors: options.exposeErrors === true,
     onEvent: options.onEvent,
     surfaces: {

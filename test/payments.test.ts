@@ -1,0 +1,202 @@
+// ── Payments (P0): contracts, invariants and the engine ─────────────
+// Acceptance cases first, then the happy paths - all against the real
+// OperationJournal, ApprovalGate, ToolPolicy and StateStore.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MemoryStore } from '../src/state.ts';
+import { OperationJournal } from '../src/operations.ts';
+import { ToolPolicy } from '../src/policy.ts';
+import { SpendBudget, BudgetExceededError } from '../src/payments/budget.ts';
+import { PaymentsEngine } from '../src/payments/engine.ts';
+import { SandboxMethod } from '../src/payments/sandbox.ts';
+import {
+  addMoney, assertMoney, formatMoney, money, moneyFormat, parseMoney,
+  actionsFromScopes, requirePaymentScope, SPENDING_ACTIONS,
+} from '../src/payments/money.ts';
+import type { PaymentReceipt } from '../src/payments/contracts.ts';
+import type { Principal } from '../src/types.ts';
+
+const USD = moneyFormat('USD', 2);
+const ben: Principal = { id: 'ben', name: 'ben', scopes: ['payments:read', 'payments:pay'], anonymous: false };
+
+const makeEngine = (options: {
+  sandbox?: SandboxMethod;
+  budget?: SpendBudget;
+  policy?: ToolPolicy;
+  withApprovals?: boolean;
+  store?: MemoryStore;
+} = {}) => {
+  const store = options.store ?? new MemoryStore();
+  const sandbox = options.sandbox ?? new SandboxMethod();
+  const receipts = new Map<string, PaymentReceipt>();
+  const journal = new OperationJournal({ store });
+  const engine = new PaymentsEngine({
+    store,
+    journal,
+    host: {
+      methods: [sandbox],
+      receipts: {
+        save: async (receipt) => { receipts.set(receipt.operationId, receipt); },
+        get: async (id) => receipts.get(id),
+      },
+    },
+    budget: options.budget,
+    policy: options.policy,
+  });
+  return { engine, sandbox, store, journal, receipts };
+};
+
+const pay = (engine: PaymentsEngine, overrides: Partial<Parameters<PaymentsEngine['pay']>[0]> = {}) =>
+  engine.pay({
+    principal: ben,
+    action: 'tool:widget',
+    merchant: 'Mentor Kitchen Supply',
+    items: [{ id: 'widget', quantity: 1, unit: money(1299, USD) }],
+    total: money(1299, USD),
+    idempotencyKey: 'order-1',
+    tool: 'widget',
+    ...overrides,
+  });
+
+// ── Money ───────────────────────────────────────────────────────────
+
+test('money is exact: no floats, no assumed cents', () => {
+  assert.equal(parseMoney('25.98', USD).minor, 2598);
+  assert.equal(formatMoney(parseMoney('25.98', USD)), '25.98 USD');
+  // Zero-decimal (JPY), three-decimal (KWD) and 6-decimal asset scales.
+  assert.equal(parseMoney('500', moneyFormat('JPY', 0)).minor, 500);
+  assert.equal(parseMoney('1.234', moneyFormat('KWD', 3)).minor, 1234);
+  assert.equal(parseMoney('0.000001', moneyFormat('USDC', 6, 'eip155:8453')).minor, 1);
+  assert.equal(formatMoney(money(1, moneyFormat('USDC', 6, 'eip155:8453'))), '0.000001 USDC (eip155:8453)');
+  // 0.1 + 0.2 stays exact.
+  assert.equal(addMoney(money(10, USD), money(20, USD)).minor, 30);
+});
+
+test('money rejects malformed, negative, ambiguous and mixed amounts', () => {
+  assert.throws(() => money(-1, USD), /negative/);
+  assert.throws(() => money(1.5, USD), /integer/);
+  assert.throws(() => parseMoney('1.999', USD), /decimals/);
+  assert.throws(() => parseMoney('12,99', USD), /Malformed/);
+  assert.throws(() => addMoney(money(1, USD), money(1, moneyFormat('EUR', 2))), /must match/);
+  // Same code but different scale is a different currency, never summed.
+  assert.throws(() => addMoney(money(1, USD), money(1, moneyFormat('USD', 4))), /must match/);
+  assert.throws(() => assertMoney({ minor: 100, format: { code: 'usd', decimals: 2 } }), /code/);
+  assert.throws(() => assertMoney({ minor: 100, format: { code: 'USD', decimals: 2 } }, { maxMinor: 50 }), /maximum/);
+});
+
+test('a read or quote grant never confers spending authority', () => {
+  assert.throws(() => requirePaymentScope(['payments:read'], 'pay'), /payments:pay/);
+  assert.throws(() => requirePaymentScope(['payments:quote'], 'capture'), /payments:capture/);
+  assert.doesNotThrow(() => requirePaymentScope(['payments:read'], 'quote')); // a quote is a read of a price
+  assert.doesNotThrow(() => requirePaymentScope(['payments:pay'], 'pay'));
+  assert.ok(SPENDING_ACTIONS.has('authorize') && SPENDING_ACTIONS.has('refund') && !SPENDING_ACTIONS.has('quote'));
+  assert.deepEqual([...actionsFromScopes(['payments:read'])].sort(), ['quote', 'read']);
+});
+
+// ── Engine ─────────────────────────────────────────────────────────
+
+test('a payment dispatches once and returns a receipt', async () => {
+  const { engine, sandbox } = makeEngine();
+  const outcome = await pay(engine);
+  assert.equal(outcome.result, 'paid');
+  if (outcome.result !== 'paid') return;
+  assert.equal(outcome.receipt.status, 'captured');
+  assert.equal(outcome.receipt.total.minor, 1299);
+  assert.equal(outcome.receipt.payee, 'Mentor Kitchen Supply');
+  assert.ok(outcome.receipt.supportReference);
+  assert.equal(sandbox.captures, 1);
+});
+
+test('the same idempotency key and terms never pays twice', async () => {
+  const { engine, sandbox } = makeEngine();
+  assert.equal((await pay(engine)).result, 'paid');
+  const again = await pay(engine);
+  assert.equal(again.result, 'already-paid');
+  assert.equal(sandbox.dispatches.length, 1);
+  assert.equal(sandbox.captures, 1);
+});
+
+test('the same idempotency key with CHANGED terms fails', async () => {
+  const { engine, sandbox } = makeEngine();
+  assert.equal((await pay(engine)).result, 'paid');
+  const changed = await pay(engine, { total: money(2598, USD), items: [{ id: 'widget', quantity: 2, unit: money(1299, USD) }] });
+  assert.equal(changed.result, 'declined');
+  assert.match(changed.result === 'declined' ? changed.note : '', /different terms/);
+  assert.equal(sandbox.dispatches.length, 1);
+});
+
+test('a denied policy stops the payment before any dispatch', async () => {
+  const { engine, sandbox } = makeEngine({ policy: new ToolPolicy([{ effect: 'deny', tool: 'widget' }]) });
+  const outcome = await pay(engine);
+  assert.equal(outcome.result, 'declined');
+  assert.equal(sandbox.dispatches.length, 0);
+});
+
+test('a paused policy stops new spending', async () => {
+  const policy = new ToolPolicy([{ effect: 'allow', tool: 'widget' }]);
+  policy.pause();
+  const { engine, sandbox } = makeEngine({ policy });
+  assert.equal((await pay(engine)).result, 'declined');
+  assert.equal(sandbox.dispatches.length, 0);
+});
+
+test('a dropped response is unknown, then reconciled - never double-charged', async () => {
+  const sandbox = new SandboxMethod({ behaviors: ['commit-then-drop'] });
+  const { engine } = makeEngine({ sandbox });
+  const first = await pay(engine);
+  assert.equal(first.result, 'needs-reconcile');
+  assert.equal(sandbox.captures, 1, 'the provider did commit');
+  // A retry under the same key must NOT dispatch again while unknown.
+  const retry = await pay(engine);
+  assert.equal(retry.result, 'needs-reconcile');
+  assert.equal(sandbox.dispatches.length, 1);
+  // Reconcile reads the provider's authoritative truth.
+  const reconciled = await engine.reconcile('pay:order-1');
+  assert.equal(reconciled.result, 'succeeded');
+  assert.equal(reconciled.receipt?.status, 'captured');
+  assert.equal(sandbox.captures, 1);
+  // Afterwards the same key returns already-paid.
+  const after = await pay(engine);
+  assert.equal(after.result, 'already-paid');
+});
+
+test('a definitive failure releases the budget exactly once', async () => {
+  const sandbox = new SandboxMethod({ behaviors: ['fail-before'] });
+  const budget = new SpendBudget({ store: new MemoryStore(), limits: [{ currency: 'USD', decimals: 2, perWindow: 10000, windowSeconds: 3600 }] });
+  const { engine } = makeEngine({ sandbox, budget });
+  const outcome = await pay(engine);
+  assert.equal(outcome.result, 'failed');
+  assert.equal(await budget.windowTotal('USD'), 0, 'the hold was released');
+  assert.equal(sandbox.captures, 0);
+});
+
+// ── Budget ─────────────────────────────────────────────────────────
+
+test('a concurrent pair cannot overspend a shared cap', async () => {
+  const store = new MemoryStore();
+  const limit = { currency: 'USD', decimals: 2, perWindow: 1500, windowSeconds: 3600 };
+  const a = new SpendBudget({ store, limits: [limit] });
+  const b = new SpendBudget({ store, limits: [limit] });
+  const results = await Promise.allSettled([
+    a.reserve({ id: 'a:1', principalId: 'ben', operationId: 'a', amount: money(1000, USD) }),
+    b.reserve({ id: 'b:1', principalId: 'ben', operationId: 'b', amount: money(1000, USD) }),
+  ]);
+  const fulfilled = results.filter((r) => r.status === 'fulfilled');
+  assert.equal(fulfilled.length, 1, 'exactly one reservation fits under 1500');
+  assert.ok(results.some((r) => r.status === 'rejected' && (r.reason as Error).name === 'BudgetExceededError'));
+});
+
+test('reservations settle and release exactly once', async () => {
+  const budget = new SpendBudget({ store: new MemoryStore(), limits: [{ currency: 'USD', decimals: 2, perOperation: 5000 }] });
+  const first = await budget.reserve({ id: 'r1', principalId: 'ben', operationId: 'op1', amount: money(1299, USD) });
+  await budget.settle(first.id);
+  await assert.rejects(() => budget.settle(first.id), /settled/);
+  const second = await budget.reserve({ id: 'r2', principalId: 'ben', operationId: 'op2', amount: money(1299, USD) });
+  await budget.release(second.id);
+  await assert.rejects(() => budget.release(second.id));
+  await assert.rejects(
+    () => budget.reserve({ id: 'r3', principalId: 'ben', operationId: 'op3', amount: money(6000, USD) }),
+    (error: Error) => error instanceof BudgetExceededError,
+  );
+});
