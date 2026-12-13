@@ -1,6 +1,7 @@
 import type { AgentGateway } from '../gateway.ts';
 import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { validateJsonSchema } from '../validate.ts';
+import { VERSION } from '../version.ts';
 
 // ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
 
@@ -193,7 +194,7 @@ function error(id: string | number | null, code: number, message: string, data?:
 }
 
 export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
-  const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: '0.1.0' };
+  const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: VERSION };
   // Tools, resources and prompts live in the gateway registry (the config is
   // registered at startup) and every surface reads it per request, so
   // registrations made after startup are served immediately.

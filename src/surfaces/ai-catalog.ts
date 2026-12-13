@@ -1,5 +1,6 @@
 import type { AgentGateway } from '../gateway.ts';
 import { json, type Principal } from '../types.ts';
+import { VERSION } from '../version.ts';
 
 // ── AI Catalog (https://ai-catalog.io/spec/) ─────────────────────────
 
@@ -42,7 +43,7 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
   return {
     name: mcp.serverInfo?.name ?? gateway.options.site.name,
     description: gateway.options.site.description ?? `MCP server for ${gateway.options.site.name}.`,
-    version: mcp.serverInfo?.version ?? '0.1.0',
+    version: mcp.serverInfo?.version ?? VERSION,
     protocolVersion: '2025-06-18',
     transport: { type: 'streamable-http', url: gateway.absolutePath('/mcp') },
     capabilities: {
