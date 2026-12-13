@@ -357,13 +357,17 @@ test('a completed session returns the same order to the owner and nothing to oth
 
 test('an in-flight Idempotency-Key is claimed atomically: a second worker cannot execute it', async () => {
   const { auth, post, store } = setup();
-  // Simulate a worker that won the claim and is still processing: the claim
-  // key exists but no finished record does. The write-then-read marker this
-  // replaced could be overwritten by a second worker between its write and
-  // its read, letting both execute the same Idempotency-Key.
   const body = { line_items: [{ id: 'widget', quantity: 1 }], currency: 'USD', capabilities: {} };
-  const key = 'acp:idem:ben:create:race-key';
-  assert.equal(await store.incr(`${key}:claim`, 600), 1);
+  const first = await post('', body, auth('ben-key'), 'race-key');
+  assert.equal(first.status, 201);
+  // The claim outlives the finished request; without a finished record (a
+  // worker still processing, or crashed mid-flight) it must block a second
+  // execution. The write-then-read marker this replaced could be overwritten
+  // between a worker's write and its read, letting both execute.
+  const keys = [...((store as any).entries.keys() as string[])];
+  const recordKey = keys.find((key) => key.includes('race-key') && !key.endsWith(':claim'))!;
+  assert.ok(recordKey, 'the finished record exists');
+  await store.delete(recordKey);
   const second = await post('', body, auth('ben-key'), 'race-key');
   assert.equal(second.status, 409);
   assert.equal((await second.json()).code, 'idempotency_in_flight');
