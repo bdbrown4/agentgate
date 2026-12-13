@@ -420,3 +420,20 @@ test('a paid checkout retried under a NEW client key still captures once', async
   assert.equal(redeemCalls(), 1);
   assert.equal(orderCalls(), 2);
 });
+
+test('an update or cancel is refused while a payment is in flight or unresolved', async () => {
+  const { create, post, auth, token } = setup({ orderFailsOnce: true });
+  const { body: session } = await create(auth('ben-key'));
+  const handlerId = session.capabilities.payment.handlers[0].id;
+  const first = await post(`/${session.id}/complete`, { payment_data: { handler_id: handlerId, token: token() } }, auth('ben-key'), 'busy-1');
+  assert.equal(first.status, 500);
+  const update = await post(`/${session.id}`, { line_items: [{ id: 'gadget', quantity: 1 }] }, auth('ben-key'), 'busy-2');
+  assert.equal(update.status, 409);
+  assert.equal(((await update.json()) as Record<string, any>).code, 'payment_in_progress');
+  const cancel = await post(`/${session.id}/cancel`, {}, auth('ben-key'), 'busy-3');
+  assert.equal(cancel.status, 409);
+  // The payment stayed recoverable: a retry finishes the order.
+  const retry = await post(`/${session.id}/complete`, { payment_data: { handler_id: handlerId, token: token() } }, auth('ben-key'), 'busy-4');
+  assert.equal(retry.status, 200);
+  assert.equal(((await retry.json()) as Record<string, any>).status, 'completed');
+});

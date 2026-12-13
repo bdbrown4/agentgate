@@ -557,6 +557,10 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         // Cancelling a completed checkout reverses nothing.
         return acpError(409, 'invalid_request', 'session_completed', 'The checkout already completed; a refund is a separate operation');
       }
+      if (session.status === 'complete_in_progress') {
+        // A payment is in flight or unresolved: cancelling now would strand it.
+        return acpError(409, 'invalid_request', 'payment_in_progress', 'A payment for this checkout is in progress or awaiting reconciliation; wait for it to finish before cancelling');
+      }
       if (session.status !== 'canceled') {
         session.status = 'canceled';
         session.updated_at = iso(now());
@@ -571,6 +575,10 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       // Update: new items mean new terms; an earlier approval no longer applies.
       if (session.status === 'completed' || session.status === 'canceled') {
         return acpError(409, 'invalid_request', 'session_closed', `The checkout is ${session.status} and cannot be updated`);
+      }
+      if (session.status === 'complete_in_progress') {
+        // Never move the terms under an in-flight or unresolved payment.
+        return acpError(409, 'invalid_request', 'payment_in_progress', 'A payment for this checkout is in progress or awaiting reconciliation; update after it finishes');
       }
       const rawItems = body.line_items ?? session.line_items.map((line) => ({ id: line.id, quantity: line.quantity }));
       try {
