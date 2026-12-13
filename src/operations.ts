@@ -138,10 +138,17 @@ export class OperationJournal {
       };
       // compareAndSet cannot create a missing key on every store, so creation
       // is guarded by an atomic incr: exactly one caller sees 1.
-      const won = (await this.store.incr(`${this.prefix}lock:${id}`, 60)) === 1;
+      const lockKey = `${this.prefix}lock:${id}`;
+      const won = (await this.store.incr(lockKey, 10)) === 1;
       if (won) {
-        await this.store.set(this.key(id), record);
-        return { record, created: true };
+        try {
+          await this.store.set(this.key(id), record);
+          return { record, created: true };
+        } finally {
+          // Release the creation lock at once: it only guards the insert, and
+          // a lingering lock would block a retry after a crash.
+          await this.store.delete(lockKey).catch(() => {});
+        }
       }
       // Someone else is creating it: brief wait, then re-read.
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -197,9 +204,15 @@ export class OperationJournal {
     return this.transition(id, ['running', 'pending'], 'unknown', detail ? { error: detail } : {});
   }
 
-  /** Cancel while it has not reached a terminal state. */
+  /**
+   * Cancel while it has not reached a terminal state.
+   *
+   * An 'unknown' outcome is NOT cancellable: the upstream may have committed
+   * (a late success), and cancel() would erase the only record of it. It must
+   * be reconciled against the provider first.
+   */
   async cancel(id: string): Promise<OperationRecord> {
-    return this.transition(id, ['pending', 'running', 'unknown'], 'cancelled');
+    return this.transition(id, ['pending', 'running'], 'cancelled');
   }
 
   /**

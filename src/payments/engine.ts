@@ -225,6 +225,11 @@ export class PaymentsEngine {
     if (record.status === 'cancelled') {
       return { result: 'declined', note: 'This payment was cancelled' };
     }
+    if (record.status === 'failed') {
+      // Definitive: never re-dispatch under the same key, and never consume an
+      // approval for an operation that can no longer run.
+      return { result: 'failed', note: `This payment already failed definitively${record.error ? `: ${record.error}` : ''}. Start a new operation with a new idempotency key.`, definitive: true };
+    }
     if (record.status === 'running') {
       return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
     }
@@ -247,9 +252,11 @@ export class PaymentsEngine {
     }
 
     // 5. Persist the terms BEFORE anything leaves the process, so a lost
-    //    response can always be reconciled by idempotency key.
+    //    response can always be reconciled by idempotency key. No TTL: an
+    //    operation that is still unresolved (or succeeded) must stay
+    //    reconcilable for as long as its journal record exists.
     const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, ap2: ap2Evidence };
-    await this.store.set(this.termsKey(operationId), stored, 86400);
+    await this.store.set(this.termsKey(operationId), stored);
 
     // 6. Reserve money atomically, then dispatch exactly once.
     let reservation: Reservation | undefined;

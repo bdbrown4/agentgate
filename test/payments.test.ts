@@ -200,3 +200,27 @@ test('reservations settle and release exactly once', async () => {
     (error: Error) => error instanceof BudgetExceededError,
   );
 });
+
+test('a definitively failed payment never re-dispatches under the same key', async () => {
+  const sandbox = new SandboxMethod({ behaviors: ['fail-before'] });
+  const { engine } = makeEngine({ sandbox });
+  const first = await pay(engine);
+  assert.equal(first.result, 'failed');
+  assert.equal(first.result === 'failed' && first.definitive, true);
+  const second = await pay(engine);
+  assert.equal(second.result, 'failed'); // stable, intelligible outcome - not "another worker is processing"
+  assert.equal(sandbox.dispatches.length, 1); // no second provider call
+});
+
+test('terms survive past the old 24h TTL so an unknown outcome stays reconcilable', async () => {
+  let clock = Date.now();
+  const store = new MemoryStore({ now: () => clock });
+  const sandbox = new SandboxMethod({ behaviors: ['commit-then-drop'] });
+  const { engine } = makeEngine({ store, sandbox });
+  const first = await pay(engine);
+  assert.equal(first.result, 'needs-reconcile');
+  clock += 25 * 60 * 60 * 1000; // 25 hours later
+  const reconciled = await engine.reconcile('pay:order-1');
+  assert.equal(reconciled.result, 'succeeded'); // provider evidence, not "terms were not recorded"
+  assert.equal(sandbox.captures, 1); // exactly one financial effect
+});

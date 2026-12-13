@@ -97,3 +97,22 @@ test('a succeeded operation never restarts', async () => {
 test('status lookup of an unknown id is undefined', async () => {
   assert.equal(await journal().status('never-seen'), undefined);
 });
+
+test('an unknown outcome cannot be cancelled away - a late success stays reconcilable', async () => {
+  const j = journal();
+  await j.begin({ id: 'op-1', tool: 'pay', args: {}, principal: alice });
+  await j.start('op-1');
+  await j.markUnknown('op-1', 'connection lost after dispatch');
+  // The upstream may have committed: cancel() would erase the only record of it.
+  await assert.rejects(() => j.cancel('op-1'), OperationTransitionError);
+  assert.equal(await j.status('op-1'), 'unknown');
+  await j.reconcile('op-1', { status: 'succeeded', resultRef: 'provider:tx-1' });
+  assert.equal(await j.status('op-1'), 'reconciled');
+});
+
+test('begin releases its creation lock so a retry is never blocked by it', async () => {
+  const store = new MemoryStore();
+  const j = new OperationJournal({ store });
+  await j.begin({ id: 'op-1', tool: 'quote', args: {}, principal: alice });
+  assert.deepEqual(await store.list('operations:lock:'), []);
+});
