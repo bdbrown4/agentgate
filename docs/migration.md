@@ -43,6 +43,17 @@ keep working.
 11. **Receipts and reconciliation require ownership.** A receipt is served
     only to the principal that owns it (403 otherwise, even when the journal
     entry has expired), and reconciling an unknown operation is a 404.
+12. **A budget policy refuses unlisted currencies.** With any limit
+    configured, an amount in a currency that has no limit is refused unless
+    `allowUnconfiguredCurrencies: true` (it previously had no cap at all).
+    Settled spend now counts for the whole window instead of vanishing with
+    the hold's TTL.
+13. **A dispatched payment consumes its policy use.** A bounded ToolPolicy
+    rule (`calls: N`) now counts paid calls, and an `ask` decision with no
+    approval channel configured is a refusal, not a pass.
+14. **A simulated payment method refuses to run in production.**
+    `NODE_ENV=production` with a `sandbox` method fails the payment unless
+    the method sets `allowInProduction: true`.
 
 ## Data and rollback
 

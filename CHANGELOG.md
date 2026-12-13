@@ -25,7 +25,13 @@ removed; several defaults and refusals are stricter (see migration notes).
 - MCP cancellation is scoped to the authenticated owner, session and request.
 - Pending approvals are capped per principal (`approvals.pendingLimit`, 10).
 - Budget reservations refuse id reuse with different terms; budget
-  transitions require `compareAndSet`.
+  transitions require `compareAndSet`; a policy that configures any limit
+  refuses an unlisted currency (unless `allowUnconfiguredCurrencies`), and
+  settled spend counts for the whole window.
+- A dispatched payment consumes its ToolPolicy use, and an `ask` decision
+  with no approval channel is a refusal.
+- A simulated payment method refuses to run when `NODE_ENV=production`
+  unless it sets `allowInProduction`.
 - A Redis conditional update without a ttl preserves the remaining lifetime.
 - Approval decisions fail closed without an authenticated approver
   (`approvals.allowAnonymousDecisions` opts out, for development only).
