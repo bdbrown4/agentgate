@@ -16,3 +16,5 @@ export { mountAcp, AcpSurface, sandboxAcpMerchant, ACP_SNAPSHOT, ACP_SUPPORTED_V
 export type { AcpSession, AcpOrder, AcpPaymentHandler, AcpMerchantHost, AcpSurfaceOptions, AcpCheckoutTerms, AcpTotals, AcpLineItem } from './acp.ts';
 export { Mpp, SandboxMppMethod, mountMpp, serializeChallenge, parseChallenge, encodeCredential, decodeCredential, encodeReceipt, MppError, MPP_DRAFT, MPP_MCP_BINDING } from './mpp.ts';
 export type { MppChallenge, MppCredential, MppReceipt, MppMethod, MppOptions, MppVerification, MppResourceOptions } from './mpp.ts';
+export { Ap2Verifier, Ap2Error, AP2_VERSIONS, AP2_HASH_ALG, readCheckoutTotal, checkoutPayload } from './ap2.ts';
+export type { Ap2Merchant, Ap2CheckoutView, Ap2VerifierOptions, MandateVerifier, CheckoutVerification, PaymentVerification } from './ap2.ts';
