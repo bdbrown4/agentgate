@@ -99,3 +99,40 @@ processor bodies. Hosts own retention: receipt and journal storage lives in
 the configured `StateStore`, so deletion follows its expiration rules.
 Evidence for this release lives outside the package under
 `C:/dev/agentgate-evidence/v2/payments/`.
+
+## Spend budget semantics
+
+`SpendBudget` keeps a shared money cap in minor units. What it guarantees,
+precisely:
+
+- **Window boundaries.** Limits are fixed epochs of `windowSeconds` (default
+  one day) anchored at the Unix epoch: window `n` starts at `n * windowSeconds`.
+  There is no cumulative counter to roll over - the window total is derived
+  from the live reservation records, so a record stops counting when its own
+  lifetime ends: a held reservation counts until its TTL (default 15 minutes),
+  a settled one until the end of the window it was settled in, a released one
+  never. At a boundary the previous window's settled records expire and the
+  total drops back; a hold that straddles the boundary keeps counting until it
+  is resolved or expires.
+- **Scope.** One cap per currency per store: every principal sharing a store
+  shares the cap (`principalId` is recorded for reconciliation, not subtracted
+  from the total). `perOperation` caps one reservation's amount.
+- **Currency.** Limits are per currency and must carry the same decimals as
+  the amounts. When any limit is configured, an amount in an unlisted currency
+  is refused (`No budget is configured for ...`) unless the host sets
+  `allowUnconfiguredCurrencies: true` - otherwise an unlisted currency would
+  have no cap at all.
+- **Amount mismatches.** A reservation id always means the same hold: reusing
+  it with a different amount, currency or operation id is refused. `settle`,
+  `release` and `reconcile` are exactly-once compare-and-set transitions on a
+  store with `compareAndSet` (MemoryStore and the SQLite, PostgreSQL and Redis
+  adapters): a settled hold can never be released, and two workers can never
+  both settle one hold.
+- **Upgrade behavior.** Nothing needs migrating: there is no counter, and old
+  records are read as they are. Spend that was never recorded (a deployment
+  without a budget, or operations from before it was enabled) cannot be
+  reconstructed and is not invented - the first window after an upgrade
+  starts from what the store actually holds. Settled records written by
+  earlier versions kept the hold's TTL, so after an upgrade they stop
+  counting when that TTL ends; records settled by this version stay for the
+  whole window.
