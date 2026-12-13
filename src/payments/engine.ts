@@ -96,6 +96,8 @@ interface StoredTerms {
   merchant: string;
   total: Money;
   fingerprint: string;
+  /** The method that dispatched, so reconciliation uses the original route. */
+  method?: string | null;
   providerReference?: string;
   ap2?: { checkoutReceipt: string; paymentReceipt: string; checkoutHash: string };
 }
@@ -260,7 +262,7 @@ export class PaymentsEngine {
     //    response can always be reconciled by idempotency key. No TTL: an
     //    operation that is still unresolved (or succeeded) must stay
     //    reconcilable for as long as its journal record exists.
-    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, ap2: ap2Evidence };
+    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: input.method ?? null, ap2: ap2Evidence };
     await this.store.set(this.termsKey(operationId), stored);
 
     // 6. Reserve money atomically, then dispatch exactly once.
@@ -348,7 +350,9 @@ export class PaymentsEngine {
     const stored = await this.terms(operationId);
     if (!stored) return { result: 'still-unknown', note: 'Terms were not recorded; support must check the provider by the idempotency key' };
     const idempotencyKey = operationId.replace(/^pay:/, '');
-    const method = this.method();
+    // The original provider route, not today's default: a changed default
+    // method must never make us ask the wrong provider about an old payment.
+    const method = this.method(stored.method ?? undefined);
     const state = await method.status({ idempotencyKey, providerReference: stored.providerReference });
     if (state.state === 'unknown') return { result: 'still-unknown', note: 'The provider does not know yet; try again later' };
     if (state.state === 'failed') {

@@ -307,3 +307,36 @@ test('a simulated method refuses to run in production unless explicitly allowed'
     else process.env.NODE_ENV = previous;
   }
 });
+
+test('reconciliation asks the method that dispatched, not the changed default', async () => {
+  class NamedSandbox extends SandboxMethod {
+    statusCalls = 0;
+    private readonly methodName: string;
+    constructor(name: string, options: ConstructorParameters<typeof SandboxMethod>[0] = {}) {
+      super(options);
+      this.methodName = name;
+    }
+    override capabilities() {
+      return { ...super.capabilities(), name: this.methodName };
+    }
+    override async status(input: { idempotencyKey: string; providerReference?: string }) {
+      this.statusCalls += 1;
+      return super.status(input);
+    }
+  }
+  const backup = new NamedSandbox('sandbox-backup', { behaviors: ['commit-then-drop'] });
+  const primary = new NamedSandbox('sandbox');
+  const store = new MemoryStore();
+  const journal = new OperationJournal({ store });
+  const engine = new PaymentsEngine({
+    store,
+    journal,
+    host: { methods: [primary, backup] },
+  });
+  const first = await pay(engine, { method: 'sandbox-backup' });
+  assert.equal(first.result, 'needs-reconcile');
+  const reconciled = await engine.reconcile((first as { operationId: string }).operationId);
+  assert.equal(reconciled.result, 'succeeded');
+  assert.equal(backup.statusCalls, 1);
+  assert.equal(primary.statusCalls, 0);
+});
