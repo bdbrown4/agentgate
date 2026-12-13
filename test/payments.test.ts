@@ -340,3 +340,74 @@ test('reconciliation asks the method that dispatched, not the changed default', 
   assert.equal(backup.statusCalls, 1);
   assert.equal(primary.statusCalls, 0);
 });
+
+// ── PAY-4: the budget under a controlled clock ─────────────────────
+
+const clockBudget = (at: { t: number }, store: MemoryStore, limits = [{ currency: 'USD', decimals: 2, perWindow: 100, windowSeconds: 100 }]) =>
+  new SpendBudget({ store, limits, now: () => at.t });
+
+test('settled spend counts to the end of its window, then rolls over', async () => {
+  const at = { t: 1_000_000_000 }
+  const store = new MemoryStore({ now: () => at.t });
+  const budget = clockBudget(at, store);
+  await budget.reserve({ id: 'r1', principalId: 'ben', operationId: 'op1', amount: money(80, USD) });
+  await budget.settle('r1');
+  at.t += 99_000; // inside the same window
+  assert.equal(await budget.windowTotal('USD'), 80);
+  await assert.rejects(
+    budget.reserve({ id: 'r2', principalId: 'ben', operationId: 'op2', amount: money(30, USD) }),
+    BudgetExceededError,
+  );
+  // Past the window end (and the safety margin the settled record keeps).
+  at.t += 65_000;
+  assert.equal(await budget.windowTotal('USD'), 0);
+  const next = await budget.reserve({ id: 'r3', principalId: 'ben', operationId: 'op3', amount: money(30, USD) });
+  assert.equal(next.state, 'held');
+});
+
+test('an outstanding hold still counts after the window rolls over', async () => {
+  const at = { t: 1_000_000_000 }
+  const store = new MemoryStore({ now: () => at.t });
+  const budget = clockBudget(at, store);
+  await budget.reserve({ id: 'h1', principalId: 'ben', operationId: 'op1', amount: money(90, USD) });
+  at.t += 130_000; // next window; the hold has not expired
+  assert.equal(await budget.windowTotal('USD'), 90);
+  await assert.rejects(
+    budget.reserve({ id: 'h2', principalId: 'ben', operationId: 'op2', amount: money(20, USD) }),
+    BudgetExceededError,
+  );
+});
+
+test('a restarted budget sees the same holds and settled spend', async () => {
+  const at = { t: 1_000_000_000 }
+  const store = new MemoryStore({ now: () => at.t });
+  const first = clockBudget(at, store);
+  await first.reserve({ id: 'r1', principalId: 'ben', operationId: 'op1', amount: money(60, USD) });
+  await first.settle('r1');
+  await first.reserve({ id: 'r2', principalId: 'ben', operationId: 'op2', amount: money(30, USD) });
+  const restarted = clockBudget(at, store);
+  assert.equal(await restarted.windowTotal('USD'), 90);
+  await assert.rejects(
+    restarted.reserve({ id: 'r3', principalId: 'ben', operationId: 'op3', amount: money(20, USD) }),
+    BudgetExceededError,
+  );
+});
+
+test('concurrent workers sharing a store never overspend the cap', async () => {
+  const at = { t: 1_000_000_000 }
+  const store = new MemoryStore({ now: () => at.t });
+  const workers = [clockBudget(at, store), clockBudget(at, store)];
+  const results = await Promise.allSettled(
+    Array.from({ length: 6 }, (_, index) =>
+      workers[index % 2].reserve({ id: `c${index}`, principalId: 'ben', operationId: `op${index}`, amount: money(40, USD) }),
+    ),
+  );
+  const held = results.filter((entry) => entry.status === 'fulfilled').length;
+  // The safety invariant: never over the cap. The current tie-break is
+  // conservative (only the last holder in order re-checks), so fewer than the
+  // cap allows may succeed under a burst - but never more than the cap.
+  assert.ok(held >= 1, 'at least one reservation should win');
+  const total = await workers[0].windowTotal('USD');
+  assert.ok(total <= 100, `window total ${total} must not exceed the cap`);
+  assert.equal(total, held * 40);
+});
