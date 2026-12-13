@@ -217,3 +217,16 @@ test('a decision is refused on a store without atomic compareAndSet', async () =
   const id = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 1 }));
   await assert.rejects(() => gate.decide(id, 'approve'), /compareAndSet/);
 });
+
+test('a principal cannot pile up unbounded pending approvals; identical requests reuse one', async () => {
+  const store = new MemoryStore();
+  const gate = new ApprovalGate({ store, url: (id) => `https://approve.example/approvals/${id}`, pendingLimit: 3 });
+  // The same terms always reuse the same pending approval (one human interrupt).
+  const a = await gate.check(agentPrincipal, 'charge_card', { amount: 1 });
+  const again = await gate.check(agentPrincipal, 'charge_card', { amount: 1 });
+  assert.deepEqual(again, a);
+  // Different terms are different interrupts, but the pile is capped.
+  await gate.check(agentPrincipal, 'charge_card', { amount: 2 });
+  await gate.check(agentPrincipal, 'charge_card', { amount: 3 });
+  await assert.rejects(() => gate.check(agentPrincipal, 'charge_card', { amount: 4 }), /Too many pending approvals/);
+});

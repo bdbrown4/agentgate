@@ -62,6 +62,7 @@ export function hashArguments(args: unknown): string {
 const approvalKey = (id: string) => `approval:${id}`;
 const matchKey = (principalId: string, tool: string, argsHash: string) =>
   `approval-match:${principalId}:${tool}:${argsHash}`;
+const pendingKey = (principalId: string) => `approval-pending:${principalId}`;
 
 export class ApprovalGate {
   private readonly store: StateStore;
@@ -72,11 +73,15 @@ export class ApprovalGate {
   private readonly require?: string[] | ((tool: string, principal: Principal) => boolean);
   private readonly describe?: (tool: string, args: unknown) => string;
   private readonly onEvent?: (event: Omit<AuditEvent, 'ts'> & { ts?: string }) => void;
+  /** Most pending approvals one principal may have open at once. Default 10. */
+  private readonly pendingLimit: number;
 
   constructor(options: {
     store: StateStore;
     /** How long an approval lives, in ms. Default 5 minutes. */
     ttlMs?: number;
+    /** Most pending approvals one principal may have open at once. Default 10. */
+    pendingLimit?: number;
     /** Absolute URL of the approval page for an id. */
     url: (id: string) => string;
     /** Called when a new approval is needed - deliver `request.url` to a human. */
@@ -95,6 +100,7 @@ export class ApprovalGate {
     this.require = options.require;
     this.describe = options.describe;
     this.onEvent = options.onEvent;
+    this.pendingLimit = options.pendingLimit ?? 10;
   }
 
   /** Whether this tool call needs an approval at all. */
@@ -167,6 +173,14 @@ export class ApprovalGate {
 
     const id = randomBytes(18).toString('base64url');
     const now = Date.now();
+    // A principal can only pile up so many pending approvals (each one is a
+    // human interrupt): an agent retrying with ever-changing arguments must
+    // not flood the approver. The counter expires with the approvals it
+    // counts, so deciding or withdrawing frees room within one TTL.
+    const pending = await this.store.incr(pendingKey(principal.id), ttlSeconds);
+    if (pending > this.pendingLimit) {
+      throw new Error(`Too many pending approvals for ${principal.name} (limit ${this.pendingLimit}); decide or withdraw the open ones first`);
+    }
     const record: ApprovalRecord = {
       id,
       status: 'pending',
