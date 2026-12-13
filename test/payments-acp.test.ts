@@ -91,6 +91,9 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOn
   let redeemCalls = 0;
   const redeemToken = merchant.redeemToken;
   merchant.redeemToken = (input) => { redeemCalls += 1; return redeemToken(input); };
+  let dispatchCalls = 0;
+  const dispatch = sandbox.dispatch;
+  sandbox.dispatch = (input) => { dispatchCalls += 1; return dispatch.call(sandbox, input); };
   mountAcp(gateway, { engine, merchant, store, method: () => 'sandbox' });
   const auth = (key: string) => ({ authorization: `Bearer ${key}` });
   // Same principal id the gateway derives for an API key.
@@ -122,7 +125,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOn
       ], paymentKey).compact,
     };
   };
-  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, store, orderCalls: () => orderCalls, redeemCalls: () => redeemCalls };
+  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, store, orderCalls: () => orderCalls, redeemCalls: () => redeemCalls, dispatchCalls: () => dispatchCalls };
 };
 
 test('create returns 201 with an authoritative, host-priced session', async () => {
@@ -397,4 +400,23 @@ test('a paid-but-order-failed completion recovers on retry: one payment, one red
   // The order was attempted twice; the payment and its token redemption once.
   assert.equal(orderCalls(), 2);
   assert.equal(redeemCalls(), 1);
+});
+
+test('a paid checkout retried under a NEW client key still captures once', async () => {
+  const { create, post, auth, token, orderCalls, redeemCalls, dispatchCalls } = setup({ orderFailsOnce: true });
+  const { body: session } = await create(auth('ben-key'));
+  const handlerId = session.capabilities.payment.handlers[0].id;
+  const complete = (idem: string) => post(`/${session.id}/complete`, { payment_data: { handler_id: handlerId, token: token() } }, auth('ben-key'), idem);
+  const first = await complete('pay-1');
+  assert.equal(first.status, 500);
+  // The client retries with a different Idempotency-Key: the checkout, not the
+  // key, is the economic identity, so there is still one capture.
+  const retry = await complete('pay-2');
+  assert.equal(retry.status, 200);
+  const done = await retry.json() as Record<string, any>;
+  assert.equal(done.status, 'completed');
+  assert.ok(done.order);
+  assert.equal(dispatchCalls(), 1);
+  assert.equal(redeemCalls(), 1);
+  assert.equal(orderCalls(), 2);
 });

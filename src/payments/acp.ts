@@ -665,9 +665,11 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         merchant: merchant.name,
         items: session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit: money(line.unit_amount, format()) })),
         total,
-        // The revision is part of the key: after an update the same ACP key is a
-        // NEW operation that needs fresh authority - never a stale approval.
-        idempotencyKey: `acp:${session.id}:r${record.revision}:${ctx.idem}`,
+        // The checkout and its revision are the economic identity - NOT the
+        // client's Idempotency-Key. A retry under a changed key must not open a
+        // second payment; after an update the revision makes a NEW operation
+        // that needs fresh authority - never a stale approval.
+        idempotencyKey: `acp:${session.id}:r${record.revision}`,
         tool: 'acp__checkout_complete',
         method: options.method ? options.method(handler) : handler.id,
         description: `ACP checkout ${session.id} revision ${record.revision}`,
