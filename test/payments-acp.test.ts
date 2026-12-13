@@ -512,3 +512,18 @@ test('a budget refusal happens before any order, redemption or dispatch', async 
   assert.equal(redeemCalls(), 0);
   assert.equal(dispatchCalls(), 0);
 });
+
+test('the payment token never appears in a response or in stored state', async () => {
+  const { create, post, get, auth, token, store } = setup();
+  const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'leak-1');
+  const tok = token();
+  const res = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: tok } }, auth('ben-key'), 'leak-pay');
+  assert.equal(res.status, 200);
+  assert.ok(!(await res.clone().text()).includes(tok));
+  const read = await get(body.id, auth('ben-key'));
+  assert.ok(!(await read.text()).includes(tok));
+  for (const key of await store.list()) {
+    const value = await store.get(key);
+    assert.ok(!JSON.stringify(value).includes(tok), `the token leaked into ${key}`);
+  }
+});

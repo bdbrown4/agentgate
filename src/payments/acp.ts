@@ -28,6 +28,7 @@ import { json } from '../types.ts';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
 import { assertMoney, money, moneyFormat, type Money } from './money.ts';
+import { sha256b64 } from './jose.ts';
 import { sandboxTestSecret } from './sandbox.ts';
 import type { PayInput, PaymentOutcome, PaymentsEngine } from './engine.ts';
 
@@ -372,7 +373,11 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   };
 
   const idemKey = (principalId: string, endpoint: string, idem: string) => `acp:idem:${principalId}:${endpoint}:${idem}`;
-  const hashBody = (body: unknown) => JSON.stringify(body ?? null);
+  // A digest, never the body itself: the idempotency record must not keep a
+  // payment token (or any other credential) in stored state.
+  const hashBody = (body: unknown) => sha256b64(JSON.stringify(body ?? null));
+  // Records written before the digest change hold the raw body; still replay them.
+  const sameBody = (stored: string, body: unknown) => stored === hashBody(body) || stored === JSON.stringify(body ?? null);
 
   /** Begin an idempotent POST: replay a cached response or claim the key. */
   const beginIdempotent = async (principalId: string, endpoint: string, idem: string, body: unknown): Promise<{ replay?: IdempotencyRecord; key: string; requestHash: string } | Response> => {
@@ -383,7 +388,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       if ('processing' in existing) {
         return json({ type: 'invalid_request', code: 'idempotency_in_flight', message: 'A request with this Idempotency-Key is currently being processed' }, 409, { 'Retry-After': '1' });
       }
-      if (existing.requestHash !== requestHash) {
+      if (!sameBody(existing.requestHash, body)) {
         return acpError(422, 'invalid_request', 'idempotency_conflict', 'Idempotency-Key has already been used with a different request body');
       }
       return { replay: existing, key, requestHash };
@@ -399,7 +404,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (!won) {
       const raced = await store.get<IdempotencyRecord>(key);
       if (raced) {
-        if (raced.requestHash !== requestHash) {
+        if (!sameBody(raced.requestHash, body)) {
           return acpError(422, 'invalid_request', 'idempotency_conflict', 'Idempotency-Key has already been used with a different request body');
         }
         return { replay: raced, key, requestHash };
