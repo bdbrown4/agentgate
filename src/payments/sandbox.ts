@@ -42,10 +42,26 @@ export class SandboxMethod implements PaymentMethod {
   private sequence = 0;
   private readonly simulated: boolean;
 
-  constructor(options: { handlerId?: string; behaviors?: SandboxBehavior[]; simulated?: boolean } = {}) {
+  private readonly allowInProduction: boolean;
+
+  constructor(options: { handlerId?: string; behaviors?: SandboxBehavior[]; simulated?: boolean; allowInProduction?: boolean } = {}) {
     this.handlerId = options.handlerId ?? 'sandbox-handler';
     this.behaviors = [...(options.behaviors ?? [])];
     this.simulated = options.simulated ?? true;
+    // Simulated money must never move by accident in production: a
+    // production process has to say yes explicitly.
+    this.allowInProduction = options.allowInProduction ?? false;
+  }
+
+  /** Why this method refuses to run here, if it does. */
+  private refusal(): { ok: false; definitive: boolean; reason: string } | undefined {
+    if (!this.simulated || this.allowInProduction) return undefined;
+    if (process.env.NODE_ENV !== 'production') return undefined;
+    return {
+      ok: false,
+      definitive: true,
+      reason: 'SandboxMethod is simulated and refuses to run in production (NODE_ENV=production); use a real payment method, or allowInProduction for a deliberate simulation',
+    };
   }
 
   capabilities(): AdapterCapabilities {
@@ -58,6 +74,8 @@ export class SandboxMethod implements PaymentMethod {
   }
 
   async dispatch(input: { operationId: string; idempotencyKey: string; amount: Money; payee: string; handlerId: string }): Promise<{ ok: true; providerReference: string; status: 'authorized' | 'captured' } | { ok: false; definitive: boolean; reason: string }> {
+    const refused = this.refusal();
+    if (refused) return refused;
     this.dispatches.push({ idempotencyKey: input.idempotencyKey, amount: input.amount });
     // The provider dedupes under the idempotency key: a repeated dispatch
     // returns the SAME reference and never a second effect.
@@ -83,6 +101,8 @@ export class SandboxMethod implements PaymentMethod {
   }
 
   async status(input: { idempotencyKey: string; providerReference?: string }): Promise<{ state: 'authorized' | 'captured' | 'failed' | 'refunded' | 'unknown'; amount?: Money; detail?: string }> {
+    const refused = this.refusal();
+    if (refused) return { state: 'unknown', detail: refused.reason };
     const entry = this.ledger.get(input.idempotencyKey);
     if (!entry) return { state: 'unknown', detail: 'no record for that idempotency key' };
     return { state: entry.state, amount: entry.amount };

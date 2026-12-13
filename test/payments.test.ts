@@ -287,3 +287,23 @@ test('a payment consumes its policy use - a bounded rule expires after its allow
   assert.equal(third.result, 'declined');
   assert.match(third.note ?? '', /Policy/);
 });
+
+test('a simulated method refuses to run in production unless explicitly allowed', async () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const strict = new SandboxMethod();
+    const refused = await pay(makeEngine({ sandbox: strict }).engine);
+    assert.equal(refused.result, 'failed');
+    assert.match(refused.note ?? '', /refuses to run in production/);
+    assert.equal(strict.dispatches.length, 0, 'nothing is simulated');
+
+    const deliberate = new SandboxMethod({ allowInProduction: true });
+    const allowed = await pay(makeEngine({ sandbox: deliberate }).engine);
+    assert.equal(allowed.result, 'paid');
+    assert.equal(deliberate.dispatches.length, 1);
+  } finally {
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
+  }
+});
