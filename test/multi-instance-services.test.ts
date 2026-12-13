@@ -53,6 +53,13 @@ const conformance = async (name: string, store: StateStore, cleanup: () => Promi
     ].filter(Boolean))).filter(Boolean).length;
     assert.equal(wins, 1, `${name}: exactly one compareAndSet wins`);
 
+    // A conditional update without a ttl keeps the remaining lifetime: in
+    // Redis a plain SET would clear it and make an expiring record immortal.
+    await store.set('cas-ttl', 'before', 1);
+    assert.equal(await store.compareAndSet?.('cas-ttl', 'before', 'after'), true);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal(await store.get('cas-ttl'), undefined, `${name}: compareAndSet preserves the TTL`);
+
     // take is single-use.
     await store.set('once', { ok: true });
     assert.deepEqual(await store.take('once'), { ok: true });

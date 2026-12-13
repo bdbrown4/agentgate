@@ -142,13 +142,21 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
 }
 
 // KEYS[1] = key; ARGV[1] = expected JSON; ARGV[2] = next JSON; ARGV[3] = TTL ms ('' = keep).
+// A plain SET clears the TTL in Redis, so a conditional update without an
+// explicit TTL must re-apply the remaining one: an update can never turn an
+// expiring record into an immortal one.
 const CAS_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
 if (not current) or current ~= ARGV[1] then return 0 end
 if ARGV[3] ~= '' then
   redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 else
-  redis.call('SET', KEYS[1], ARGV[2])
+  local pttl = redis.call('PTTL', KEYS[1])
+  if pttl and pttl > 0 then
+    redis.call('SET', KEYS[1], ARGV[2], 'PX', pttl)
+  else
+    redis.call('SET', KEYS[1], ARGV[2])
+  end
 end
 return 1
 `;
