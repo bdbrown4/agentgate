@@ -170,6 +170,12 @@ export interface AcpMerchantHost {
   handlers(): AcpPaymentHandler[];
   fulfillmentOptions?(): unknown[];
   /**
+   * Check a tokenized handler credential WITHOUT any side effect. Optional:
+   * when present it runs before consent, budget and policy; redemption is the
+   * only state change and runs only after the payment is authorized.
+   */
+  validateToken?(input: { handlerId: string; token: string; principalId: string; amount: Money; session: AcpSession }): Promise<void> | void;
+  /**
    * Redeem a tokenized handler credential. The raw token must never be
    * stored or returned: only a safe reference leaves this call.
    */
@@ -647,19 +653,16 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     }
 
     const total = money(surface['totalOf'](session), format());
-    // A retry of a paid-but-unfinished completion reuses the first redemption:
-    // the payment token is single-use, and the payment already went through.
-    let redeemed: { reference: string };
-    if (record.redemption) {
-      redeemed = record.redemption;
-    } else {
+    // Side-effect-free validation first: a bad token is refused before any
+    // consent, budget or policy work - and long before anything is redeemed.
+    if (!record.redemption && merchant.validateToken) {
       try {
-        redeemed = await merchant.redeemToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
+        await merchant.validateToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
       } catch (error) {
         return acpError(400, 'invalid_request', 'invalid_payment_token', (error as Error).message);
       }
-      record.redemption = redeemed;
     }
+
 
     session.status = 'complete_in_progress';
     session.updated_at = iso(now());
@@ -723,10 +726,23 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       return acpError(502, 'processing_error', 'payment_failed', outcome.note);
     }
 
-    // paid or already-paid: exactly one order for this session.
+    // paid or already-paid: exactly one order for this session. Only now, with
+    // the payment authorized, is the single-use token redeemed - a decline, a
+    // pending approval or a budget refusal never burns the buyer's credential.
+    if (!record.redemption) {
+      try {
+        record.redemption = await merchant.redeemToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
+        await surface.save(record);
+      } catch (error) {
+        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the payment token could not be redeemed: ${(error as Error).message}. Retry complete to recover.` }];
+        session.updated_at = iso(now());
+        await surface.save(record);
+        return acpError(500, 'processing_error', 'redemption_failed', (error as Error).message);
+      }
+    }
     if (!record.order) {
       try {
-        record.order = await merchant.createOrder({ session, payment: { reference: redeemed.reference, operationId: outcome.receipt.operationId } });
+        record.order = await merchant.createOrder({ session, payment: { reference: record.redemption.reference, operationId: outcome.receipt.operationId } });
       } catch (error) {
         session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the order could not be created: ${(error as Error).message}. Recover with the same Idempotency-Key.` }];
         session.updated_at = iso(now());
@@ -825,6 +841,12 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       const token = `spt_sbx_${createTokenDigest(secret, `${principalId}:${tokenCounter}`)}`;
       tokens.set(token, { principalId, sessionId });
       return token;
+    },
+    validateToken({ token, principalId, handlerId }) {
+      if (handlerId !== 'sandbox_token') throw new Error(`Unsupported handler '${handlerId}'`);
+      const entry = tokens.get(token);
+      // A token is scoped to the principal it was issued to. Check only - never burn it here.
+      if (!entry || entry.principalId !== principalId) throw new Error('The payment token is invalid for this user');
     },
     async redeemToken({ token, principalId, amount, handlerId }) {
       if (handlerId !== 'sandbox_token') throw new Error(`Unsupported handler '${handlerId}'`);

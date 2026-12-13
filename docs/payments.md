@@ -136,3 +136,23 @@ precisely:
   earlier versions kept the hold's TTL, so after an upgrade they stop
   counting when that TTL ends; records settled by this version stay for the
   whole window.
+
+## Token validation and redemption (ACP)
+
+A merchant host may implement two separate calls for a tokenized payment
+credential:
+
+- `validateToken({ handlerId, token, principalId, amount, session })` is
+  **side-effect free**. It runs before consent, budget and policy checks, so a
+  bad token is refused early with `invalid_payment_token` and nothing is
+  charged, held or approved.
+- `redeemToken(...)` is the **only state change**: it burns the single-use
+  token and returns a safe reference. It runs only after the payment is
+  authorized - never for a declined payment, a pending approval or a budget
+  refusal.
+
+If a payment succeeds but the redemption or the order fails, the session keeps
+the paid operation and the redeemed reference; retry `complete` (any
+Idempotency-Key for the same checkout revision) to finish the order without a
+second capture. A host that omits `validateToken` gets the same ordering, just
+without the early token check.

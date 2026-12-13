@@ -300,8 +300,8 @@ test('a changed total invalidates the earlier approval; the new terms need fresh
   assert.equal(sandbox.captures, 1);
 });
 
-test('a declined approval dispatches nothing', async () => {
-  const { create, post, auth, token, sandbox, gateway } = setup({ requireApproval: true });
+test('a declined approval dispatches nothing and redeems nothing', async () => {
+  const { create, post, auth, token, sandbox, gateway, redeemCalls } = setup({ requireApproval: true });
   const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'dec-1');
   const first = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'dec-pay');
   const pending = await first.json();
@@ -312,6 +312,22 @@ test('a declined approval dispatches nothing', async () => {
   const second = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'dec-pay');
   assert.equal(second.status, 402);
   assert.equal(sandbox.dispatches.length, 0);
+  assert.equal(redeemCalls(), 0);
+});
+
+test('a token is not redeemed while an approval is pending - only after the payment is authorized', async () => {
+  const { create, post, auth, token, gateway, redeemCalls } = setup({ requireApproval: true });
+  const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'pend-1');
+  const first = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'pend-pay');
+  assert.equal(first.status, 202);
+  assert.equal(redeemCalls(), 0); // the buyer's single-use token is untouched
+  const pending = await first.json();
+  const approvalId = (pending.links[0].url as string).split('/').pop();
+  const decided = await gateway.approvals!.decide(approvalId!, 'approve', { id: 'katie-1', name: 'katie' });
+  assert.ok(decided);
+  const second = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'pend-pay');
+  assert.equal(second.status, 200);
+  assert.equal(redeemCalls(), 1);
 });
 
 test('AP2: an ordinary ACP complete never bypasses a configured requirement', async () => {
