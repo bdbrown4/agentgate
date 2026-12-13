@@ -13,6 +13,7 @@ import { ToolPolicy } from '../src/policy.ts';
 import { PaymentsEngine } from '../src/payments/engine.ts';
 import { SandboxMethod } from '../src/payments/sandbox.ts';
 import { mountAcp, sandboxAcpMerchant, ACP_SNAPSHOT, type AcpCheckoutTerms } from '../src/payments/acp.ts';
+import { SpendBudget } from '../src/payments/budget.ts';
 import { Ap2Verifier } from '../src/payments/ap2.ts';
 import { money, moneyFormat } from '../src/payments/money.ts';
 import { sha256b64 } from '../src/payments/jose.ts';
@@ -23,7 +24,7 @@ import { validateAcp } from './fixtures/acp/schema.ts';
 const USD = moneyFormat('USD', 2);
 const MERCHANT = { id: 'merchant_acp', name: 'Mentor Kitchen Supply', website: 'https://kitchen.example' };
 
-const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOnce?: boolean } = {}) => {
+const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOnce?: boolean; budget?: SpendBudget } = {}) => {
   const store = new MemoryStore();
   const sandbox = new SandboxMethod();
   const receipts = new Map<string, PaymentReceipt>();
@@ -56,6 +57,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOn
     store,
     journal,
     policy,
+    budget: options.budget,
     approvals: gateway.approvals,
     ap2,
     host: {
@@ -478,4 +480,35 @@ test('the sandbox ACP merchant needs an explicit token secret in production', ()
   } finally {
     process.env.NODE_ENV = previous;
   }
+});
+
+test('malformed line items create no session and touch no merchant state', async () => {
+  const { create, auth, orderCalls, redeemCalls, dispatchCalls } = setup();
+  const bad = [
+    [{ id: 'widget', quantity: 0 }],
+    [{ id: 'widget', quantity: 1.5 }],
+    [{ id: 'widget', quantity: 1001 }],
+    [{ id: 'not-in-the-catalog', quantity: 1 }],
+    [{ id: 'widget', quantity: '2' as unknown as number }],
+  ];
+  for (const [index, items] of bad.entries()) {
+    const { res } = await create(auth('ben-key'), items, `bad-${index}`);
+    assert.equal(res.status, 400, JSON.stringify(items));
+  }
+  assert.equal(orderCalls(), 0);
+  assert.equal(redeemCalls(), 0);
+  assert.equal(dispatchCalls(), 0);
+});
+
+test('a budget refusal happens before any order, redemption or dispatch', async () => {
+  const budget = new SpendBudget({ store: new MemoryStore(), limits: [{ currency: 'USD', decimals: 2, perWindow: 100, windowSeconds: 3600 }] });
+  const { create, post, auth, token, orderCalls, redeemCalls, dispatchCalls } = setup({ budget });
+  const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 2 }], 'budget-1');
+  const res = await post(`/${body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'budget-pay');
+  assert.equal(res.status, 402);
+  const error = await res.json() as any;
+  assert.match(error.message, /spend limit|cap/i);
+  assert.equal(orderCalls(), 0);
+  assert.equal(redeemCalls(), 0);
+  assert.equal(dispatchCalls(), 0);
 });
