@@ -75,6 +75,8 @@ interface Session {
   createdAt: number;
   /** Principal that initialized the session. Requests must present the same one. */
   principal: string;
+  /** Version agreed at initialize. Requests on this session are served under it. */
+  protocolVersion?: string;
 }
 
 export interface McpHandlers {
@@ -349,10 +351,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         // Always mint a new id: a client-supplied one could address (or probe)
         // another caller's session.
         const sessionId = crypto.randomUUID();
-        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.id });
+        const negotiated = negotiateVersion(body.params?.protocolVersion, gateway.options.mcp?.protocolVersions);
+        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.id, protocolVersion: negotiated });
         pruneSessions();
         return result(id, {
-          protocolVersion: negotiateVersion(body.params?.protocolVersion, gateway.options.mcp?.protocolVersions),
+          protocolVersion: negotiated,
           capabilities: capabilities(),
           serverInfo,
           instructions: `Agent endpoint for ${gateway.options.site.name}.`,
@@ -685,9 +688,15 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
     if (Array.isArray(body)) {
       // JSON-RPC batching was removed in MCP 2025-06-18: refuse it once the
-      // client has negotiated that version or later.
-      if (versionHeader && versionHeader >= '2025-06-18') {
-        return error(null, -32600, `JSON-RPC batches are not supported in MCP ${versionHeader}`);
+      // client has negotiated that version or later. The session's agreed
+      // version counts even when the request carries no header.
+      const sessionVersion = sessionHeader ? sessions.get(sessionHeader)?.protocolVersion : undefined;
+      if (versionHeader && sessionVersion && versionHeader !== sessionVersion) {
+        return badRequest(`MCP-Protocol-Version ${versionHeader} does not match the negotiated session version ${sessionVersion}`);
+      }
+      const effectiveVersion = versionHeader ?? sessionVersion;
+      if (effectiveVersion && effectiveVersion >= '2025-06-18') {
+        return error(null, -32600, `JSON-RPC batches are not supported in MCP ${effectiveVersion}`);
       }
       if (!body.length) return error(null, -32600, 'Invalid Request');
       const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req, undefined, sessionHeader ?? undefined, undefined, modern, clientCapabilities)));

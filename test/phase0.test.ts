@@ -282,3 +282,24 @@ test('a cancellation is scoped to its caller: another principal cannot abort an 
   assert.equal(res.status, 200);
   assert.equal(((await res.json()) as { result: { content: { text: string }[] } }).result.content[0].text, 'done');
 });
+
+test('the negotiated session version governs batching even without a header', async () => {
+  const gateway = createAgentGateway({ site, mcp: { tools: [echoTool()] } });
+  const { sessionId } = await initialize(gateway);
+  const res = await rpc(gateway, [{ jsonrpc: '2.0', id: 2, method: 'ping' }], { 'mcp-session-id': sessionId });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(Array.isArray(body), false);
+  assert.equal(body.error.code, -32600);
+  assert.match(body.error.message, /batches are not supported in MCP 2025-06-18/);
+});
+
+test('a header contradicting the negotiated session version is refused', async () => {
+  const gateway = createAgentGateway({ site, mcp: { tools: [echoTool()] } });
+  const { sessionId } = await initialize(gateway);
+  const res = await rpc(gateway, [{ jsonrpc: '2.0', id: 3, method: 'ping' }], {
+    'mcp-session-id': sessionId,
+    'mcp-protocol-version': '2024-11-05',
+  });
+  assert.equal(res.status, 400);
+});
