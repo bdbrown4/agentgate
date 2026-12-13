@@ -23,7 +23,7 @@ import { validateAcp } from './fixtures/acp/schema.ts';
 const USD = moneyFormat('USD', 2);
 const MERCHANT = { id: 'merchant_acp', name: 'Mentor Kitchen Supply', website: 'https://kitchen.example' };
 
-const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
+const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOnce?: boolean } = {}) => {
   const store = new MemoryStore();
   const sandbox = new SandboxMethod();
   const receipts = new Map<string, PaymentReceipt>();
@@ -81,8 +81,16 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
       }, merchantKey, { kid: 'acp-merchant' }),
     } : {}),
   });
+  let orderFailures = options.orderFailsOnce ? 1 : 0;
   const createOrder = merchant.createOrder;
-  merchant.createOrder = (input) => { orderCalls += 1; return createOrder(input); };
+  merchant.createOrder = (input) => {
+    orderCalls += 1;
+    if (orderFailures > 0) { orderFailures -= 1; throw new Error('order service down'); }
+    return createOrder(input);
+  };
+  let redeemCalls = 0;
+  const redeemToken = merchant.redeemToken;
+  merchant.redeemToken = (input) => { redeemCalls += 1; return redeemToken(input); };
   mountAcp(gateway, { engine, merchant, store, method: () => 'sandbox' });
   const auth = (key: string) => ({ authorization: `Bearer ${key}` });
   // Same principal id the gateway derives for an API key.
@@ -114,7 +122,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
       ], paymentKey).compact,
     };
   };
-  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, store, orderCalls: () => orderCalls };
+  return { gateway, sandbox, journal, merchant, ap2, auth, post, get, create, token, mandates, store, orderCalls: () => orderCalls, redeemCalls: () => redeemCalls };
 };
 
 test('create returns 201 with an authoritative, host-priced session', async () => {
@@ -371,4 +379,22 @@ test('an in-flight Idempotency-Key is claimed atomically: a second worker cannot
   const second = await post('', body, auth('ben-key'), 'race-key');
   assert.equal(second.status, 409);
   assert.equal((await second.json()).code, 'idempotency_in_flight');
+});
+
+test('a paid-but-order-failed completion recovers on retry: one payment, one redemption, one order', async () => {
+  const { create, post, auth, token, orderCalls, redeemCalls } = setup({ orderFailsOnce: true });
+  const { body: session } = await create(auth('ben-key'));
+  const handlerId = session.capabilities.payment.handlers[0].id;
+  const complete = (idem: string) => post(`/${session.id}/complete`, { payment_data: { handler_id: handlerId, token: token() } }, auth('ben-key'), idem);
+  const first = await complete('pay-1');
+  assert.equal(first.status, 500);
+  assert.equal((await first.json() as Record<string, any>).code, 'order_failed');
+  const retry = await complete('pay-1');
+  assert.equal(retry.status, 200);
+  const done = await retry.json() as Record<string, any>;
+  assert.ok(done.order);
+  assert.equal(done.status, 'completed');
+  // The order was attempted twice; the payment and its token redemption once.
+  assert.equal(orderCalls(), 2);
+  assert.equal(redeemCalls(), 1);
 });

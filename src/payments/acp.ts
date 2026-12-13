@@ -190,6 +190,12 @@ interface AcpSessionRecord {
   /** The merchant-signed checkout for AP2, when the host can sign. */
   checkoutJwt?: string;
   order?: AcpOrder;
+  /**
+   * The redeemed payment token. Kept so a retry after a paid-but-order-failed
+   * completion reuses the redemption instead of redeeming (or failing on) an
+   * already-spent token a second time.
+   */
+  redemption?: { reference: string };
   createdAt: number;
 }
 
@@ -633,11 +639,18 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     }
 
     const total = money(surface['totalOf'](session), format());
+    // A retry of a paid-but-unfinished completion reuses the first redemption:
+    // the payment token is single-use, and the payment already went through.
     let redeemed: { reference: string };
-    try {
-      redeemed = await merchant.redeemToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
-    } catch (error) {
-      return acpError(400, 'invalid_request', 'invalid_payment_token', (error as Error).message);
+    if (record.redemption) {
+      redeemed = record.redemption;
+    } else {
+      try {
+        redeemed = await merchant.redeemToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
+      } catch (error) {
+        return acpError(400, 'invalid_request', 'invalid_payment_token', (error as Error).message);
+      }
+      record.redemption = redeemed;
     }
 
     session.status = 'complete_in_progress';
