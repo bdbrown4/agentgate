@@ -99,6 +99,8 @@
     "@modelcontextprotocol/client": "^2.5.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.10.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "ioredis": "^5.11.1",
     "pg": "^8.23.1",
     "redis": "^6.4.0",

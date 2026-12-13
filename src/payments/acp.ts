@@ -44,7 +44,6 @@ export interface AcpLineItem {
   name?: string;
   quantity: number;
   unit_amount: number;
-  subtotal: number;
   totals: AcpTotal[];
 }
 
@@ -69,6 +68,7 @@ export interface AcpTotals {
 export interface AcpMessage {
   type: 'info' | 'warning' | 'error';
   code?: string;
+  resolution?: 'recoverable' | 'requires_buyer_input' | 'requires_buyer_review';
   content_type: 'plain';
   content: string;
 }
@@ -112,10 +112,8 @@ export interface AcpOrder {
   permalink_url: string;
   order_number?: string;
   status: string;
-  currency: string;
-  total: number;
-  line_items: AcpLineItem[];
-  created_at: string;
+  line_items: { id: string; title: string; quantity: { ordered: number; current: number; fulfilled?: number } }[];
+  totals: AcpTotal[];
 }
 
 export interface AcpErrorBody {
@@ -128,13 +126,17 @@ export interface AcpErrorBody {
 export interface AcpPaymentHandler {
   id: string;
   name: string;
+  /** YYYY-MM-DD, per the official PaymentHandler. */
   version: string;
+  /** URL to the handler specification. */
   spec: string;
   requires_delegate_payment: boolean;
   requires_pci_compliance: boolean;
   psp: string;
-  config_schema: Record<string, unknown>;
-  instrument_schemas: Record<string, unknown>;
+  /** URL to the JSON Schema for handler configuration. */
+  config_schema: string;
+  /** URLs to JSON Schemas for accepted payment instruments. */
+  instrument_schemas: string[];
   config: Record<string, unknown>;
 }
 
@@ -149,14 +151,22 @@ export interface AcpCheckoutTerms {
 }
 
 /** What the merchant host owns: pricing, handlers, tokens and orders. */
+/** What a merchant host prices: the gateway adds the wire fields. */
+export interface AcpPricedItem {
+  id: string;
+  name?: string;
+  quantity: number;
+  unit_amount: number;
+}
+
 export interface AcpMerchantHost {
   /** Merchant name bound into payment terms and AP2 checkouts. */
   name: string;
   currency: string;
   /** Price the requested items. Never a client price. */
-  lineItems(items: AcpItem[]): Promise<AcpLineItem[]> | AcpLineItem[];
+  lineItems(items: AcpItem[]): Promise<AcpPricedItem[]> | AcpPricedItem[];
   /** Recalculate every total from the line items. */
-  totals(lineItems: AcpLineItem[]): Promise<AcpTotals> | AcpTotals;
+  totals(lineItems: AcpPricedItem[]): Promise<AcpTotals> | AcpTotals;
   handlers(): AcpPaymentHandler[];
   fulfillmentOptions?(): unknown[];
   /**
@@ -262,11 +272,11 @@ export class AcpSurface {
     if (!Array.isArray(lineItems) || lineItems.length === 0) throw new Error('the merchant priced no line items');
     for (const line of lineItems) {
       if (!Number.isInteger(line.unit_amount) || line.unit_amount < 0) throw new Error('unit_amount must be a non-negative integer in minor units');
-      if (line.subtotal !== line.unit_amount * line.quantity) throw new Error(`line '${line.id}' subtotal is not unit_amount x quantity`);
     }
     const totals = await this.options.merchant.totals(lineItems);
     assertMoney(money(totals.total, moneyFormat(totals.currency, 2)));
-    const subtotal = lineItems.reduce((sum, line) => sum + line.subtotal, 0);
+    const subtotalOf = (line: AcpPricedItem) => line.unit_amount * line.quantity;
+    const subtotal = lineItems.reduce((sum, line) => sum + subtotalOf(line), 0);
     if (totals.subtotal !== subtotal) throw new Error('totals.subtotal does not equal the sum of the line items');
     const expected = subtotal + (totals.tax ?? 0) + (totals.shipping ?? 0) - (totals.discount ?? 0);
     if (totals.total !== expected) throw new Error(`totals.total ${totals.total} is not subtotal + tax + shipping - discount (${expected})`);
@@ -274,11 +284,14 @@ export class AcpSurface {
     // The wire shape is the official schema's Total[] (not an object), and
     // every line item carries its own totals - both are required fields.
     const priced = lineItems.map((line) => ({
-      ...line,
+      id: line.id,
       item: { id: line.id },
+      ...(line.name !== undefined ? { name: line.name } : {}),
+      quantity: line.quantity,
+      unit_amount: line.unit_amount,
       totals: [
-        { type: 'items_base_amount' as const, display_text: 'Item(s) total', amount: line.subtotal },
-        { type: 'total' as const, display_text: 'Total', amount: line.subtotal },
+        { type: 'items_base_amount' as const, display_text: 'Item(s) total', amount: subtotalOf(line) },
+        { type: 'total' as const, display_text: 'Total', amount: subtotalOf(line) },
       ],
     }));
     const totalsLines: AcpTotal[] = [
@@ -309,7 +322,7 @@ export class AcpSurface {
       id: record.session.id,
       merchant: this.options.merchant.name,
       currency: record.session.currency,
-      line_items: record.session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit_amount: line.unit_amount, subtotal: line.subtotal })),
+      line_items: record.session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit_amount: line.unit_amount, subtotal: line.unit_amount * line.quantity })),
       total: this.totalOf(record.session),
       revision: record.revision,
     });
@@ -449,7 +462,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         fulfillment_options: merchant.fulfillmentOptions?.() ?? [],
         messages: [],
         links: [],
-        capabilities: Object.fromEntries(merchant.handlers().map((handler) => [handler.id, { payment: { handlers: [{ id: handler.id, name: handler.name, version: handler.version }] } }])),
+        capabilities: { payment: { handlers: merchant.handlers() } },
         buyer: (body.buyer as Record<string, unknown>) ?? undefined,
         fulfillment_details: (body.fulfillment_details as Record<string, unknown>) ?? undefined,
         created_at: iso(ts),
@@ -551,7 +564,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         if (changed) {
           record.revision += 1;
           record.order = undefined;
-          session.messages = [{ type: 'info', code: 'terms_changed', content_type: 'plain', content: 'The total changed: a previous approval or payment attempt no longer applies to these terms.' }];
+          session.messages = [{ type: 'warning', code: 'price_change', content_type: 'plain', content: 'The total changed: a previous approval or payment attempt no longer applies to these terms.' }];
         }
         session.status = surface['initialStatus'](record);
         session.updated_at = iso(now());
@@ -643,7 +656,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (outcome.result === 'needs-approval') {
       session.status = 'pending_approval';
       session.links = [{ type: 'approval', url: outcome.approvalUrl }];
-      session.messages = [{ type: 'warning', code: 'approval_required', content_type: 'plain', content: `A human must approve this payment at ${outcome.approvalUrl} - then retry complete with the same Idempotency-Key.` }];
+      session.messages = [{ type: 'error', code: 'approval_required', resolution: 'requires_buyer_review', content_type: 'plain', content: `A human must approve this payment at ${outcome.approvalUrl} - then retry complete with the same Idempotency-Key.` }];
       session.updated_at = iso(now());
       await surface.save(record);
       return json(sessionResponse(record), 202, { Location: outcome.approvalUrl });
@@ -651,7 +664,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
 
     if (outcome.result === 'needs-reconcile') {
       session.status = 'complete_in_progress';
-      session.messages = [{ type: 'error', code: 'outcome_unknown', content_type: 'plain', content: `The payment outcome is unknown (operation ${outcome.operationId}). It will be reconciled before any new payment; do not pay again.` }];
+      session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `The payment outcome is unknown (operation ${outcome.operationId}). It will be reconciled before any new payment; do not pay again.` }];
       session.updated_at = iso(now());
       await surface.save(record);
       return json({ ...sessionResponse(record), operation_id: outcome.operationId }, 409);
@@ -667,7 +680,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
 
     if (outcome.result === 'failed') {
       session.status = 'ready_for_payment';
-      session.messages = [{ type: 'error', code: 'payment_failed', content_type: 'plain', content: outcome.note }];
+      session.messages = [{ type: 'error', code: 'invalid', content_type: 'plain', content: outcome.note }];
       session.updated_at = iso(now());
       await surface.save(record);
       return acpError(502, 'processing_error', 'payment_failed', outcome.note);
@@ -678,7 +691,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       try {
         record.order = await merchant.createOrder({ session, payment: { reference: redeemed.reference, operationId: outcome.receipt.operationId } });
       } catch (error) {
-        session.messages = [{ type: 'error', code: 'order_failed', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the order could not be created: ${(error as Error).message}. Recover with the same Idempotency-Key.` }];
+        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the order could not be created: ${(error as Error).message}. Recover with the same Idempotency-Key.` }];
         session.updated_at = iso(now());
         await surface.save(record);
         return acpError(500, 'processing_error', 'order_failed', (error as Error).message);
@@ -739,29 +752,32 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       return items.map((item) => {
         const entry = options.catalog[item.id];
         if (!entry) throw new Error(`Unknown item '${item.id}'`);
-        return { id: item.id, name: entry.name, quantity: item.quantity, unit_amount: entry.price.minor, subtotal: entry.price.minor * item.quantity, item: { id: item.id }, totals: [{ type: 'items_base_amount' as const, display_text: 'Item(s) total', amount: entry.price.minor * item.quantity }, { type: 'total' as const, display_text: 'Total', amount: entry.price.minor * item.quantity }] };
+        return { id: item.id, name: entry.name, quantity: item.quantity, unit_amount: entry.price.minor };
       });
     },
     totals(lineItems) {
-      const subtotal = lineItems.reduce((sum, line) => sum + line.subtotal, 0);
+      const subtotal = lineItems.reduce((sum, line) => sum + line.unit_amount * line.quantity, 0);
       const shipping = options.shipping?.minor ?? 0;
       return { currency, subtotal, tax: 0, shipping, discount: 0, total: subtotal + shipping };
     },
     handlers() {
       return [{
         id: 'sandbox_token',
-        name: 'Sandbox tokenized card',
-        version: '1',
-        spec: 'agentgate.sandbox.token',
+        name: 'dev.agentgate.sandbox.token',
+        version: '2026-04-17',
+        spec: 'https://agentgate.dev/specs/sandbox-token',
         requires_delegate_payment: false,
         requires_pci_compliance: false,
         psp: 'agentgate-sandbox',
-        config_schema: {},
-        instrument_schemas: {},
+        config_schema: 'https://agentgate.dev/schemas/sandbox-config.json',
+        instrument_schemas: ['https://agentgate.dev/schemas/sandbox-instrument.json'],
         config: { mode: 'test' },
       }];
     },
-    fulfillmentOptions() { return [{ id: 'digital', name: 'Digital delivery', type: 'digital' }]; },
+    fulfillmentOptions() {
+      // Official FulfillmentOptionDigital shape: type, id, title and totals are required.
+      return [{ type: 'digital', id: 'digital', title: 'Digital delivery', totals: [{ type: 'fulfillment', display_text: 'Digital delivery', amount: 0 }] }];
+    },
     issueToken(principalId: string, sessionId?: string) {
       tokenCounter += 1;
       const token = `spt_sbx_${createTokenDigest(secret, `${principalId}:${tokenCounter}`)}`;
@@ -786,10 +802,8 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
         permalink_url: `https://sandbox.example/orders/ord_${orderCounter}`,
         order_number: String(1000 + orderCounter),
         status: 'confirmed',
-        currency: session.currency,
-        total: session.totals.find((line) => line.type === 'total')?.amount ?? 0,
-        line_items: session.line_items,
-        created_at: new Date().toISOString(),
+        line_items: session.line_items.map((line) => ({ id: line.id, title: line.name ?? line.id, quantity: { ordered: line.quantity, current: line.quantity } })),
+        totals: session.totals,
       };
       orders.set(order.id, order);
       void payment;

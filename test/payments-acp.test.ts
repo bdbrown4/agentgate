@@ -18,6 +18,7 @@ import { money, moneyFormat } from '../src/payments/money.ts';
 import { sha256b64 } from '../src/payments/jose.ts';
 import { buildSdJwt, ecKey, publicOf, signJwt } from './fixtures/ap2.ts';
 import type { PaymentReceipt } from '../src/payments/contracts.ts';
+import { validateAcp } from './fixtures/acp/schema.ts';
 
 const USD = moneyFormat('USD', 2);
 const MERCHANT = { id: 'merchant_acp', name: 'Mentor Kitchen Supply', website: 'https://kitchen.example' };
@@ -130,6 +131,7 @@ test('create returns 201 with an authoritative, host-priced session', async () =
   assert.deepEqual(body.line_items[0].item, { id: 'widget' });
   assert.ok(Array.isArray(body.fulfillment_options));
   assert.ok(Array.isArray(body.messages));
+  validateAcp(body, 'CheckoutSession');
 });
 
 test('a client price is never trusted: only items and quantities are accepted', async () => {
@@ -177,7 +179,9 @@ test('GET reads only the owner\'s session', async () => {
   const { body } = await create(auth('ben-key'));
   const own = await get(body.id, auth('ben-key'));
   assert.equal(own.status, 200);
-  assert.equal((await own.json()).id, body.id);
+  const read = await own.json();
+  assert.equal(read.id, body.id);
+  validateAcp(read, 'CheckoutSession');
   const other = await get(body.id, auth('mallory-key'));
   assert.equal(other.status, 404);
 });
@@ -191,7 +195,8 @@ test('update recalculates totals and bumps the revision', async () => {
   assert.equal(next.totals.find((t: { type: string }) => t.type === 'total').amount, 3897);
   assert.equal(next.line_items[0].quantity, 3);
   assert.notEqual(next.updated_at, body.updated_at);
-  assert.ok(next.messages.some((m: { code?: string }) => m.code === 'terms_changed'));
+  assert.ok(next.messages.some((m: { code?: string }) => m.code === 'price_change'));
+  validateAcp(next, 'CheckoutSession');
 });
 
 test('complete pays once, creates one order and replays without a second charge', async () => {
@@ -203,14 +208,17 @@ test('complete pays once, creates one order and replays without a second charge'
   const done = await first.json();
   assert.equal(done.status, 'completed');
   assert.equal(done.order.status, 'confirmed');
-  assert.equal(done.order.total, 2598);
+  assert.equal(done.order.totals.find((t: { type: string }) => t.type === 'total').amount, 2598);
   assert.equal(sandbox.captures, 1);
   assert.equal(orderCalls(), 1);
+  validateAcp(done, 'CheckoutSessionWithOrder');
 
   const replay = await post(`/${body.id}/complete`, bodyIn, auth('ben-key'), 'done-1');
   assert.equal(replay.status, 200);
   assert.equal(replay.headers.get('idempotent-replayed'), 'true');
-  assert.equal((await replay.json()).order.id, done.order.id);
+  const replayed = await replay.json();
+  assert.equal(replayed.order.id, done.order.id);
+  validateAcp(replayed, 'CheckoutSessionWithOrder');
   assert.equal(sandbox.captures, 1);
   assert.equal(orderCalls(), 1);
 });
@@ -231,7 +239,9 @@ test('cancel is consistent: no payment after it, no reversal claimed after compl
   const one = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'c-1');
   const canceled = await post(`/${one.body.id}/cancel`, {}, auth('ben-key'), 'cancel-1');
   assert.equal(canceled.status, 200);
-  assert.equal((await canceled.json()).status, 'canceled');
+  const canceledBody = await canceled.json();
+  assert.equal(canceledBody.status, 'canceled');
+  validateAcp(canceledBody, 'CheckoutSession');
   const after = await post(`/${one.body.id}/complete`, { payment_data: { handler_id: 'sandbox_token', token: token() } }, auth('ben-key'), 'pay-after-cancel');
   assert.equal(after.status, 409);
   assert.equal(sandbox.dispatches.length, 0);
