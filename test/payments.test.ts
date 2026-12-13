@@ -411,3 +411,26 @@ test('concurrent workers sharing a store never overspend the cap', async () => {
   assert.ok(total <= 100, `window total ${total} must not exceed the cap`);
   assert.equal(total, held * 40);
 });
+
+test('a consent is bound to its operation across a restart: a new engine never captures again', async () => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMethod();
+  let dispatches = 0;
+  const dispatch = sandbox.dispatch;
+  sandbox.dispatch = (input) => { dispatches += 1; return dispatch.call(sandbox, input); };
+  const build = () => {
+    const journal = new OperationJournal({ store });
+    const receipts = new Map<string, PaymentReceipt>();
+    return new PaymentsEngine({
+      store,
+      journal,
+      host: { methods: [sandbox], receipts: { save: async (r) => { receipts.set(r.operationId, r); }, get: async (id) => receipts.get(id) } },
+    });
+  };
+  const first = await pay(build(), { idempotencyKey: 'restart-1' });
+  assert.equal(first.result, 'paid');
+  // A new process over the same durable store: same operation, no second charge.
+  const second = await pay(build(), { idempotencyKey: 'restart-1' });
+  assert.equal(second.result, 'already-paid');
+  assert.equal(dispatches, 1);
+});
