@@ -105,6 +105,7 @@ interface LoadResult {
   errors: number;
   dispatched: number;
   achievedRate: number;
+  completedInWindow: number;
   wallMs: number;
 }
 
@@ -117,6 +118,7 @@ async function runLoad(kind: 'mixed' | 'upstream', seconds: number, record: bool
   const added: number[] = [];
   const quotes: number[] = [];
   const inFlight = new Set<Promise<void>>();
+  const completedAt: number[] = [];
   let errors = 0;
   let dispatched = 0;
   let index = 0;
@@ -151,6 +153,8 @@ async function runLoad(kind: 'mixed' | 'upstream', seconds: number, record: bool
     } catch {
       errors += 1;
       if (record) samples.push(performance.now() - begun, Number.NaN, isQuote ? 1 : 0, 0);
+    } finally {
+      completedAt.push(performance.now() - started);
     }
   };
 
@@ -186,6 +190,7 @@ async function runLoad(kind: 'mixed' | 'upstream', seconds: number, record: bool
     errors,
     dispatched,
     achievedRate: (dispatched / wall) * 1000,
+    completedInWindow: completedAt.filter((at) => at <= wallMs).length,
     wallMs: wall,
   };
 }
@@ -258,6 +263,9 @@ const summary = {
     // (dispatched / wall) includes the final drain and can never reach 100 by
     // construction, so it is reported for transparency but not judged.
     achievedFullRate: measured.dispatched >= durationS * rate,
+    // Real sustained throughput: requests finished inside the window, not
+    // merely dispatched by the drain that follows it.
+    achievedRateAtLeast98pct: measured.completedInWindow >= durationS * rate * 0.98,
   },
   upstreamHandlerMs: Number(catalog.stats().handlerMs.toFixed(1)),
   upstreamHandlerRequests: catalog.stats().requests,

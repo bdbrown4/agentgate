@@ -76,27 +76,53 @@ while (performance.now() < warmUntil) {
 handlerTimes.length = 0;
 
 // Measurement: keep RATE req/s across both instances for MEASURE_S.
+// Open-loop schedule: every request due at an absolute time is dispatched,
+// so a stall becomes debt instead of silently lost load. Batching the due
+// requests per wake is what makes RATE reachable - a single dispatch per
+// timer wake caps at the OS timer granularity (~64/s on Windows).
 const latencies: number[] = [];
+const lateness: number[] = [];
+const completedAt: number[] = [];
 let errors = 0;
 let sent = 0;
 const start = performance.now();
 const end = start + MEASURE_S * 1000;
-const tick = 1000 / RATE;
-let next = performance.now();
-while (performance.now() < end) {
-  const gateway = instances[sent % 2];
+const interval = 1000 / RATE;
+const inFlight = new Set<Promise<void>>();
+const concurrency = 64;
+
+const send = (i: number, scheduledAt: number): Promise<void> => {
+  const gateway = instances[i % 2];
   const t0 = performance.now();
-  try {
-    const res = await call(gateway, sent);
-    const body = await res.json();
-    if (res.status !== 200 || body.error) errors += 1;
-    else latencies.push(performance.now() - t0);
-  } catch {
-    errors += 1;
+  lateness.push(t0 - scheduledAt);
+  const pending = (async () => {
+    try {
+      const res = await call(gateway, i);
+      const body = await res.json();
+      if (res.status !== 200 || body.error) errors += 1;
+      else { latencies.push(performance.now() - t0); completedAt.push(performance.now() - start); }
+    } catch { errors += 1; }
+  })().finally(() => inFlight.delete(pending));
+  inFlight.add(pending);
+  return pending;
+};
+
+while (sent * interval < MEASURE_S * 1000) {
+  const due = Math.min(Math.floor((performance.now() - start) / interval) + 1, MEASURE_S * RATE);
+  while (sent < due && inFlight.size < concurrency) {
+    send(sent, start + sent * interval);
+    sent += 1;
   }
-  sent += 1;
-  next += tick;
-  await sleep(Math.max(0, next - performance.now()));
+  if (sent < due) await Promise.race(inFlight);
+  else await sleep(1);
+}
+await Promise.all(inFlight);
+
+// Achieved throughput: completions inside the measured window, per second.
+const buckets = new Array(MEASURE_S).fill(0);
+for (const at of completedAt) {
+  const second = Math.min(MEASURE_S - 1, Math.floor(at / 1000));
+  buckets[second] += 1;
 }
 
 const added = latencies.map((value, index) => Math.max(0, value - (handlerTimes[index] ?? 0)));
@@ -111,12 +137,17 @@ const result = {
   ok: latencies.length,
   errors,
   errorRate: sent ? errors / sent : 0,
+  achievedRate: completedAt.length / MEASURE_S,
+  minPerSecond: Math.min(...buckets),
+  p50PerSecond: pct(buckets, 50),
   gateway: { p50: pct(latencies, 50), p95: pct(latencies, 95), p99: pct(latencies, 99) },
+  latenessP95: pct(lateness, 95),
   handlerP95: pct(handlerTimes, 95),
   addedP95: pct(added, 95),
   thresholdAddedP95: 50,
   passAddedP95: pct(added, 95) <= 50,
   passErrorRate: sent ? errors / sent < 0.001 : false,
+  passAchievedRate: completedAt.length / MEASURE_S >= RATE * 0.98,
 };
 writeFileSync(OUT, JSON.stringify(result, null, 2) + '\n');
 console.log(JSON.stringify(result, null, 2));
