@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { nodeHandler } from './adapters/node.ts';
+import { VERSION } from './version.ts';
 import type { AgentGateway } from './gateway.ts';
 
 const HELP = `agentgate - the agent-consumer surface for your web app
@@ -302,7 +303,7 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
   };
   try {
     write(`simulating ${base}`);
-    const init = await rpc('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'agentgate simulate', version: '2.0.0' } } });
+    const init = await rpc('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'agentgate simulate', version: VERSION } } });
     step(init.status === 200 && !init.data.error, 'MCP initialize', init.data.result?.serverInfo?.name ?? init.data.error?.message);
     const list = await rpc('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const tools: any[] = list.data.result?.tools ?? [];
