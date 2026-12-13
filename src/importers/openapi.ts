@@ -197,21 +197,31 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
         handler: async (args: Record<string, unknown>, context) => {
           let resolvedPath = path;
           const query = new URLSearchParams();
-          const headers: Record<string, string> = {
-            ...(typeof options.headers === 'function' ? options.headers({ method, path }) : options.headers),
-          };
+          const parameterHeaders: Record<string, string> = {};
           for (const parameter of parameters) {
             const value = args?.[parameter.name];
             if (value === undefined || value === null) continue;
             if (parameter.in === 'path') {
-              resolvedPath = resolvedPath.replace(`{${parameter.name}}`, encodeURIComponent(String(value)));
+              const text = String(value);
+              // Dots are not escaped by encodeURIComponent: a `..` segment
+              // would walk the upstream path outside the declared route.
+              if (/(^|\/)\.\.?(\/|$)/.test(text)) {
+                throw new Error(`path parameter ${parameter.name} must not contain . or .. segments`);
+              }
+              resolvedPath = resolvedPath.replace(`{${parameter.name}}`, encodeURIComponent(text));
             } else if (parameter.in === 'query') {
               if (Array.isArray(value)) for (const entry of value) query.append(parameter.name, String(entry));
               else query.set(parameter.name, String(value));
             } else if (parameter.in === 'header') {
-              headers[parameter.name.toLowerCase()] = String(value);
+              parameterHeaders[parameter.name.toLowerCase()] = String(value);
             }
           }
+          // Host-configured headers win over document-declared parameters:
+          // upstream routes and credentials stay under host control.
+          const headers: Record<string, string> = {
+            ...parameterHeaders,
+            ...(typeof options.headers === 'function' ? options.headers({ method, path }) : options.headers),
+          };
           const qs = query.toString();
           if (options.upstreamAuth) {
             const upstream = options.upstreamAuth;

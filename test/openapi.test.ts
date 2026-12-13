@@ -177,3 +177,37 @@ test('the importer can assign scopes per operation, so imported tools fit an exp
   assert.equal(tools.length, 1);
   assert.deepEqual(tools[0].scopes, ['pets:read']);
 });
+
+test('host-configured headers win over document-declared header parameters', async () => {
+  const { calls, fetch } = fakeFetch();
+  const tools = importOpenApiTools({
+    document: {
+      openapi: '3.0.3',
+      paths: {
+        '/things': {
+          get: {
+            operationId: 'listThings',
+            parameters: [{ name: 'x-api-key', in: 'header', schema: { type: 'string' } }],
+          },
+        },
+      },
+    },
+    headers: { 'x-api-key': 'host-secret' },
+    fetch,
+  });
+  await tools[0]!.handler({ 'x-api-key': 'agent-chosen' }, ctx());
+  assert.equal((calls[0]!.init.headers as Record<string, string>)['x-api-key'], 'host-secret');
+});
+
+test('a path parameter cannot walk the upstream path with .. segments', async () => {
+  const { fetch } = fakeFetch();
+  const tools = importOpenApiTools({
+    document: {
+      openapi: '3.0.3',
+      servers: [{ url: 'https://pets.example/api' }],
+      paths: { '/pets/{petId}': { get: { operationId: 'getPet', parameters: [{ name: 'petId', in: 'path', required: true, schema: { type: 'string' } }] } } },
+    },
+    fetch,
+  });
+  await assert.rejects(async () => { await tools[0]!.handler({ petId: '../admin/keys' }, ctx()); }, /must not contain \. or \.\. segments/);
+});
