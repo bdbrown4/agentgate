@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Checkout - Mentor Kitchen Supply</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e5b45'/%3E%3Ctext x='16' y='22' font-family='Georgia' font-size='16' fill='%23f6f2e9' text-anchor='middle'%3EM%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<a class="skip-link" href="#checkoutForm">Skip to checkout</a>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="wordmark" href="/"><strong>Mentor Kitchen Supply</strong><span>Checkout</span></a>
+    <nav class="topnav" aria-label="Site">
+      <a href="/">Shop</a>
+      <a href="/checkout" class="active" aria-current="page">Checkout</a>
+      <a href="/console">Agent Console</a>
+    </nav>
+  </div>
+</header>
+
+<main class="shell">
+  <h1 class="page-title">Checkout</h1>
+  <p class="lede">A payment flow you can operate with a keyboard, a screen reader or just your eyes. It runs against a local sandbox - <strong>no real money moves</strong>.</p>
+
+  <form id="checkoutForm" class="stack" novalidate tabindex="-1">
+
+    <section class="panel" aria-labelledby="orderHeading">
+      <div class="panel-head"><h2 id="orderHeading">1. Your order</h2><span class="sub">review before approving</span></div>
+      <div class="panel-body stack">
+        <div class="row">
+          <div class="field">
+            <label for="product">Product</label>
+            <select id="product">
+              <option value="kettle">Copper kettle</option>
+              <option value="mitt">Oven mitt</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="quantity">Quantity</label>
+            <input id="quantity" type="number" inputmode="numeric" min="1" max="5" value="1">
+          </div>
+        </div>
+        <dl class="kv" id="quoteDl" aria-live="polite">
+          <dt>Total</dt><dd id="quoteTotal">-</dd>
+          <dt>Quote</dt><dd id="quoteRevision">-</dd>
+        </dl>
+        <p class="note" id="quoteNote">Quotes are short-lived: if the order or the price changes you review again before paying.</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="consentHeading">
+      <div class="panel-head"><h2 id="consentHeading">2. Approve the payment</h2><span class="sub">your explicit consent</span></div>
+      <div class="panel-body stack">
+        <p id="consentExplain">You are approving a charge to <strong>Mentor Kitchen Supply</strong> in the demo sandbox. Nothing is charged to a real card.</p>
+        <div class="check">
+          <input type="checkbox" id="consent">
+          <label for="consent">I approve this payment of <span id="consentAmount">-</span>.</label>
+        </div>
+        <div class="row">
+          <button type="submit" class="btn green" id="payBtn" disabled aria-describedby="consentExplain">Pay now</button>
+          <button type="button" class="btn ghost" id="cancelBtn">Cancel</button>
+        </div>
+        <p class="note" id="payHint">Choose an order and tick the consent box to enable payment.</p>
+      </div>
+    </section>
+
+    <fieldset class="panel" id="scenarioFieldset">
+      <legend class="panel-legend">Demo scenarios <span class="sub">each one exercises a different outcome</span></legend>
+      <div class="panel-body stack">
+        <div class="radio"><input type="radio" name="scenario" id="scenario-ok" value="ok" checked><label for="scenario-ok">Normal payment - succeeds, receipt issued</label></div>
+        <div class="radio"><input type="radio" name="scenario" id="scenario-declined" value="declined"><label for="scenario-declined">Declined - the demo spend limit refuses it, nothing charged</label></div>
+        <div class="radio"><input type="radio" name="scenario" id="scenario-unknown" value="unknown"><label for="scenario-unknown">Unknown outcome - the provider drops the connection, then you reconcile</label></div>
+        <div class="radio"><input type="radio" name="scenario" id="scenario-expired" value="expired"><label for="scenario-expired">Expired quote - you wait too long, the total must be reviewed again</label></div>
+      </div>
+    </fieldset>
+
+  </form>
+
+  <!-- One live region for every outcome. Focus moves to its heading. -->
+  <section class="panel" id="statusPanel" aria-labelledby="statusTitle" hidden>
+    <div class="panel-head"><h2 id="statusTitle" tabindex="-1">Status</h2><span class="sub" id="statusSub"></span></div>
+    <div class="panel-body stack">
+      <p id="statusText"></p>
+      <div class="row" id="statusActions"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="receiptPanel" aria-labelledby="receiptTitle" hidden>
+    <div class="panel-head"><h2 id="receiptTitle" tabindex="-1">Payment receipt</h2><span class="sub">safe to share - no credentials</span></div>
+    <div class="panel-body">
+      <dl class="kv" id="receiptDl"></dl>
+    </div>
+  </section>
+
+  <section class="panel" id="historyPanel" aria-labelledby="historyTitle">
+    <div class="panel-head"><h2 id="historyTitle">History</h2><span class="sub">payments this session</span></div>
+    <div class="panel-body stack">
+      <p class="note" id="historyEmpty">No payments yet.</p>
+      <div class="table-wrap" id="historyWrap" role="region" aria-label="Payment history table" tabindex="0" hidden>
+        <table id="historyTable">
+          <caption>Every payment made in this session, newest first</caption>
+          <thead>
+            <tr><th scope="col">When</th><th scope="col">Payee</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Reference</th></tr>
+          </thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="shell">
+    <span>Mentor Kitchen Supply &middot; Checkout</span>
+    <a href="/">back to the shop</a>
+    <span class="powered">agent surfaces by agentgate</span>
+  </div>
+</footer>
+
+<script src="/checkout.js"></script>
+</body>
+</html>

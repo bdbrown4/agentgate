@@ -420,3 +420,43 @@ pre.out.bad { border-left: 3px solid var(--bad); }
   html { scroll-behavior: auto; }
   * { transition: none !important; animation: none !important; }
 }
+
+/* ── Checkout ─────────────────────────────────────────── */
+
+.page-title { font-family: var(--serif); font-size: 34px; margin: 34px 0 6px; letter-spacing: -0.01em; }
+.lede { color: var(--muted); max-width: 66ch; margin: 0 0 22px; }
+
+fieldset.panel { padding: 0; margin: 0 0 22px; border: 1px solid var(--line); min-width: 0; }
+.panel-legend { padding: 16px 20px; border-bottom: 1px solid var(--line); font-family: var(--serif); font-weight: 600; font-size: 19px; }
+.panel-legend .sub { font-family: var(--sans); font-weight: 400; font-size: 13px; color: var(--muted); margin-left: 8px; }
+
+.check, .radio { display: flex; gap: 9px; align-items: flex-start; }
+.check input, .radio input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--green); flex: none; }
+.check label, .radio label { font-size: 14px; }
+
+#checkoutForm select, #checkoutForm input[type="number"] {
+  border: 1px solid var(--line-strong); background: var(--paper);
+  border-radius: 8px; padding: 9px 11px; font: inherit; color: inherit;
+}
+
+.status-bad { color: var(--bad); }
+.status-good { color: var(--ok); }
+
+.table-wrap { overflow-x: auto; }
+.table-wrap table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.table-wrap caption { text-align: left; color: var(--muted); font-size: 12px; padding-bottom: 8px; }
+.table-wrap th, .table-wrap td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.table-wrap th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.table-wrap td.mono { font-family: var(--mono); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+
+/* The global :focus-visible ring loses to .field input's outline:none -
+   restore a visible ring on keyboard focus for checkout fields. */
+#checkoutForm .field input:focus-visible,
+#checkoutForm select:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+
+.skip-link { position: absolute; left: -999px; top: 8px; background: var(--surface); color: var(--ink); padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line-strong); z-index: 10; }
+.skip-link:focus { left: 8px; }

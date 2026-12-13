@@ -5,6 +5,15 @@ import { extname, join, normalize } from 'node:path';
 import { nodeHandler } from '../../src/index.ts';
 import { subqInfer } from './brain.ts';
 import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, streamChat, subscribeAudit, taskStore } from './gateway.ts';
+import { money, moneyFormat } from '../../src/payments/money.ts';
+import { PaymentsEngine } from '../../src/payments/engine.ts';
+import { SandboxMethod, type SandboxBehavior } from '../../src/payments/sandbox.ts';
+import { SpendBudget } from '../../src/payments/budget.ts';
+import { OperationJournal } from '../../src/operations.ts';
+import { ToolPolicy } from '../../src/policy.ts';
+import { MemoryStore } from '../../src/state.ts';
+import type { PaymentReceipt } from '../../src/payments/contracts.ts';
+import type { Principal } from '../../src/types.ts';
 
 // Smart chat: on when the server has a SubQ key. The key stays in the
 // server's environment - it is never sent to the browser.
@@ -18,6 +27,104 @@ const port = Number(process.env.PORT ?? 8789);
 const origin = `http://localhost:${port}`;
 const publicDir = new URL('./public/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const handleGateway = nodeHandler(gateway);
+
+// ── Checkout demo: the real payments engine behind an accessible page ──
+// Scenarios select a distinctly named sandbox method so declined and
+// unknown outcomes are deterministic. All of it is simulated: no money.
+class NamedSandbox extends SandboxMethod {
+  readonly name: string;
+  constructor(name: string, behaviors: SandboxBehavior[] = []) {
+    super({ behaviors });
+    this.name = name;
+  }
+  capabilities() { return { ...super.capabilities(), name: this.name }; }
+}
+
+const USD = moneyFormat('USD', 2);
+const checkoutProducts = {
+  kettle: { title: 'Copper kettle', price: money(1299, USD) },
+  mitt: { title: 'Oven mitt', price: money(1299, USD) },
+};
+const checkoutStore = new MemoryStore();
+const checkoutReceipts = new Map<string, PaymentReceipt>();
+const checkoutSandboxes = {
+  ok: new NamedSandbox('sandbox-ok'),
+  unknown: new NamedSandbox('sandbox-unknown', ['commit-then-drop']),
+};
+const checkoutHost = {
+  // Reconcile looks the operation up on the default method (the first one),
+  // so the unknown-outcome sandbox is first; every pay call names its method.
+  methods: [checkoutSandboxes.unknown, checkoutSandboxes.ok],
+  receipts: { save: async (receipt: PaymentReceipt) => { checkoutReceipts.set(receipt.operationId, receipt); }, get: async (id: string) => checkoutReceipts.get(id) },
+};
+const checkoutEngine = new PaymentsEngine({
+  store: checkoutStore,
+  journal: new OperationJournal({ store: checkoutStore }),
+  policy: new ToolPolicy([{ effect: 'allow', tool: '*' }]),
+  budget: new SpendBudget({ store: checkoutStore, limits: [{ currency: 'USD', decimals: 2, perWindow: 5000, windowSeconds: 3600 }] }),
+  host: checkoutHost,
+});
+// A deliberately tight budget so the declined scenario is a real refusal,
+// not a fake one: $5 per operation against $12.99 items.
+const checkoutLimitedEngine = new PaymentsEngine({
+  store: checkoutStore,
+  journal: new OperationJournal({ store: checkoutStore }),
+  policy: new ToolPolicy([{ effect: 'allow', tool: '*' }]),
+  budget: new SpendBudget({ store: checkoutStore, limits: [{ currency: 'USD', decimals: 2, perOperation: 500, perWindow: 5000, windowSeconds: 3600 }] }),
+  host: checkoutHost,
+});
+const checkoutPrincipal = { id: 'storefront-visitor', name: 'storefront-visitor', scopes: ['payments:read', 'payments:pay'], anonymous: false } as unknown as Principal;
+
+async function handleCheckoutApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  if (url.pathname === '/api/checkout/preview' && req.method === 'GET') {
+    const productId = url.searchParams.get('product') ?? 'kettle';
+    const item = checkoutProducts[productId as keyof typeof checkoutProducts];
+    if (!item) return sendJson(res, 404, { error: 'Unknown product' });
+    const quantity = Math.max(1, Math.min(5, Number(url.searchParams.get('quantity') ?? 1)));
+    // A quote is short-lived by policy: the page must re-review before paying.
+    const ttl = Math.max(1, Math.min(300, Number(url.searchParams.get('ttl') ?? 60)));
+    const expiresAt = new Date(Date.now() + ttl * 1000).toISOString();
+    return sendJson(res, 200, { product: productId, title: item.title, quantity, unit: item.price, total: money(item.price.minor * quantity, USD), revision: `${productId}:${quantity}`, expiresAt });
+  }
+  if (url.pathname === '/api/checkout/pay' && req.method === 'POST') {
+    const body = await readJson(req);
+    const productId = String(body.product ?? 'kettle');
+    const item = checkoutProducts[productId as keyof typeof checkoutProducts];
+    if (!item) return sendJson(res, 404, { error: 'Unknown product' });
+    const quantity = Math.max(1, Math.min(5, Number(body.quantity ?? 1)));
+    // The price the visitor consented to must still be the price on offer.
+    if (String(body.expectedRevision ?? '') !== `${productId}:${quantity}`) {
+      return sendJson(res, 409, { error: 'quote-changed', note: 'The order changed since you reviewed it. Review the new total before paying.' });
+    }
+    const expiresAt = Date.parse(String(body.expiresAt ?? ''));
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      return sendJson(res, 409, { error: 'quote-expired', note: 'This quote expired. Review the total again before paying.' });
+    }
+    const scenario = String(body.scenario ?? 'ok') as 'ok' | 'unknown' | 'declined' | 'expired';
+    if (!['ok', 'unknown', 'declined', 'expired'].includes(scenario)) return sendJson(res, 400, { error: 'Unknown scenario' });
+    const engine = scenario === 'declined' ? checkoutLimitedEngine : checkoutEngine;
+    const outcome = await engine.pay({
+      principal: checkoutPrincipal,
+      action: 'checkout:pay',
+      merchant: 'Mentor Kitchen Supply',
+      items: [{ id: productId, quantity, unit: item.price }],
+      total: money(item.price.minor * quantity, USD),
+      idempotencyKey: String(body.idempotencyKey ?? randomUUID()),
+      tool: 'checkout__pay',
+      description: `${quantity} x ${item.title}`,
+      method: scenario === 'unknown' ? 'sandbox-unknown' : 'sandbox-ok',
+    });
+    return sendJson(res, 200, outcome);
+  }
+  if (url.pathname === '/api/checkout/history' && req.method === 'GET') {
+    return sendJson(res, 200, { receipts: [...checkoutReceipts.values()] });
+  }
+  if (url.pathname.startsWith('/api/checkout/reconcile/') && req.method === 'POST') {
+    const id = decodeURIComponent(url.pathname.slice('/api/checkout/reconcile/'.length));
+    return sendJson(res, 200, await checkoutEngine.reconcile(id));
+  }
+  sendJson(res, 404, { error: 'Not found' });
+}
 
 // Paths the agent gateway owns. Everything else is the storefront app.
 const AGENT_PATHS = ['/llms.txt', '/.well-known', '/mcp', '/a2a', '/webmcp.js', '/health', '/oauth'];
@@ -228,6 +335,12 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   try {
+    // Checkout demo API (the page itself is a static file).
+    if (path.startsWith('/api/checkout/')) {
+      await handleCheckoutApi(req, res, url);
+      return;
+    }
+
     // Agent surfaces: hand straight to the gateway.
     if (AGENT_PATHS.some((prefix) => path === prefix || path.startsWith(prefix + '/') || path.startsWith(prefix + '.'))) {
       await handleGateway(req, res);
@@ -377,7 +490,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     }
 
     // Pages and assets.
-    const page = path === '/' ? 'index.html' : path === '/console' || path === '/console/' ? 'console.html' : path.slice(1);
+    const page = path === '/' ? 'index.html' : path === '/console' || path === '/console/' ? 'console.html' : path === '/checkout' || path === '/checkout/' ? 'checkout.html' : path.slice(1);
     if (await sendStatic(res, page)) return;
 
     res.statusCode = 404;
