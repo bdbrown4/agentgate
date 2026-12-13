@@ -171,6 +171,10 @@ export class PaymentsEngine {
       if (decision.effect === 'deny') {
         return { result: 'declined', note: `Policy ${decision.reason}: no payment was attempted` };
       }
+      // 'ask' without anywhere to ask is a refusal, not a pass.
+      if (decision.effect === 'ask' && !this.approvals) {
+        return { result: 'declined', note: `Policy ${decision.reason}: a human approval is required but no approval channel is configured` };
+      }
     }
 
     // 1.5. AP2 authority, when this engine verifies mandates: fail closed
@@ -280,6 +284,9 @@ export class PaymentsEngine {
       if (reservation) await this.budget?.release(reservation.id).catch(() => {});
       return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
     }
+    // Once the dispatch is committed, the call counts as a use: bounded and
+    // per-principal policy rules must tick down, or they never expire.
+    this.policy?.consume(input.tool, input.principal);
 
     const method = this.method(input.method);
     let dispatched;

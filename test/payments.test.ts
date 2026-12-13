@@ -277,3 +277,13 @@ test('an unconfigured currency is refused under a limit policy unless allowed', 
   const reservation = await open.reserve({ id: 'e2', principalId: 'ben', operationId: 'op2', amount: money(100, { code: 'EUR', decimals: 2 }) });
   assert.equal(reservation.amount.format.code, 'EUR');
 });
+
+test('a payment consumes its policy use - a bounded rule expires after its allowance', async () => {
+  const policy = new ToolPolicy([{ effect: 'allow', tool: 'widget', maxUses: 2 }]);
+  const { engine } = makeEngine({ policy });
+  assert.equal((await pay(engine, { idempotencyKey: 'b-1' })).result, 'paid');
+  assert.equal((await pay(engine, { idempotencyKey: 'b-2' })).result, 'paid');
+  const third = await pay(engine, { idempotencyKey: 'b-3' });
+  assert.equal(third.result, 'declined');
+  assert.match(third.note ?? '', /Policy/);
+});
