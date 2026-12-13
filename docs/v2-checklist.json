@@ -96,7 +96,7 @@
       "id": "payments-F2",
       "task": "Resolve the accessibility evidence finding and test the whole journey",
       "status": "partial",
-      "evidence": "Historical accessibility-axe.json preserved. Re-scanned with axe-core 4.10.2 in a real browser at detailed level: storefront color-contrast incomplete = 2 nodes (aria-hidden decorative glyph + labelled icon button), console = 1 node (#toolArgs partially obscured); all manually measured 12.16:1-15.05:1 - not defects. One real defect found and fixed: console had no h1 (page-has-heading-one violation) - now h1.panel-title, re-run 0 violations. Merchant console: 0 violations, 0 incomplete. Detail + dispositions in C:/dev/agentgate-evidence/v2/payments/accessibility-f2-detail.md. PENDING: payment UI flows (consent/review/declined/expired/unknown/receipt/revoke/history), zoom 200%/400%, forced colors, keyboard automation and screen-reader runs (no screen reader available) - to be rerun after the payments UI exists."
+      "evidence": "Historical accessibility-axe.json preserved. Re-scanned with axe-core 4.10.2 in a real browser at detailed level: storefront color-contrast incomplete = 2 nodes (aria-hidden decorative glyph + labelled icon button), console = 1 node (#toolArgs partially obscured); all manually measured 12.16:1-15.05:1 - not defects. One real defect found and fixed: console had no h1 (page-has-heading-one violation) - now h1.panel-title, re-run 0 violations. Merchant console: 0 violations, 0 incomplete. Payment UI (/checkout, backed by the real payments engine): axe scan 0 violations / 46 passes with a payment and history visible (fixed scrollable-region-focusable on the history table with a named focusable region); keyboard-only pass reaches every focusable in order with a visible 2 px focus ring (fixed a hidden input ring, added a skip link); 320 CSS px reflow has no horizontal overflow; forced-colors emulation keeps the Pay button visible and bordered. Post-CSS re-scan: storefront 0 violations, console 0 violations. Detail + dispositions in C:/dev/agentgate-evidence/v2/payments/accessibility-f2-detail.md. PENDING: screen-reader runs - no screen reader exists on this host, so a human with assistive technology must test."
     },
     {
       "id": "payments-P0",
@@ -147,66 +147,61 @@
     },
     {
       "id": "payments-P2",
-      "task": "AP2 mandate verification",
+      "task": "ACP 2026-04-17 checkout lifecycle",
       "status": "done",
-      "revision": "538200e",
+      "revision": "6c7adbe",
       "files": [
-        "src/payments/jose.ts",
-        "src/payments/ap2.ts",
+        "src/payments/acp.ts",
         "src/payments/engine.ts",
-        "test/fixtures/ap2.ts",
-        "test/payments-ap2.test.ts"
+        "test/payments-acp.test.ts",
+        "scripts/acp-examples-interop.ts"
       ],
       "commands": [
         "npm run typecheck",
-        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+        "node --experimental-strip-types --test test/payments-acp.test.ts",
+        "node --experimental-strip-types scripts/acp-examples-interop.ts"
       ],
-      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
-      "evidence": "test/payments-acp.test.ts 16/16; src/payments/acp.ts; commit e73bb22",
-      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
-      "summary": "ACP 2026-04-17 checkout lifecycle on the shared engine (create/read/update/complete/cancel, idempotency, owner-only reads, approval invalidation on total change, AP2 checkout binding when configured)."
+      "results": "typecheck clean; 16/16 ACP tests pass",
+      "evidence": "ACP 2026-04-17 checkout lifecycle on the shared engine (create/read/update/complete/cancel, idempotency, owner-only reads, approval invalidation on total change, AP2 checkout binding when configured); session shape verified field-by-field against the official OpenAPI/schema/examples - protocol version, Total[] totals, line-item item/totals, order checkout_session_id + permalink_url; report C:/dev/agentgate-evidence/v2/payments/interop/acp-examples-report.json",
+      "gaps": "No independent ACP implementation installed; interop is against the official schema and examples only. Optional rich fields (fulfillment option details, buyer, line-item images) are not populated by the demo merchant."
     },
     {
       "id": "payments-P3",
-      "task": "AP2 mandate verification",
+      "task": "MPP one-time paid resources and tools",
       "status": "done",
-      "revision": "538200e",
+      "revision": "068dfd0",
       "files": [
-        "src/payments/jose.ts",
-        "src/payments/ap2.ts",
-        "src/payments/engine.ts",
-        "test/fixtures/ap2.ts",
-        "test/payments-ap2.test.ts"
+        "src/payments/mpp.ts",
+        "test/payments-mpp.test.ts"
       ],
       "commands": [
         "npm run typecheck",
-        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+        "node --experimental-strip-types --test test/payments-mpp.test.ts"
       ],
-      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
-      "evidence": "test/payments-mpp.test.ts 16/16; src/payments/mpp.ts",
-      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
-      "summary": "MPP one-time paid HTTP resources and MCP tools (draft-httpauth-payment-01, draft-payment-transport-mcp-00): 402 Payment challenge bound to realm/method/intent/request, single-use credentials, receipt header, replay recovery, -32042/-32043 MCP errors, credential in _meta only, sandbox method labelled simulated."
+      "results": "typecheck clean; 17/17 MPP tests pass",
+      "evidence": "MPP one-time paid HTTP resources and MCP tools (draft-httpauth-payment-01, draft-payment-transport-mcp-00): 402 Payment challenge bound to realm/method/intent/request, single-use credentials, receipt header, replay recovery, -32042/-32043 MCP errors, credential in _meta only, sandbox method labelled simulated; 402 problem bodies follow the official protocol (RFC 9457 type https://paymentauth.org/problems/{code}, hyphenated codes, Retry-After on in-progress, fresh Challenge on every retryable failure)",
+      "gaps": "No independent MPP implementation installed; conformance is against the published protocol text (mpp.dev/protocol)."
     },
     {
       "id": "payments-V1",
-      "task": "AP2 mandate verification",
+      "task": "Integrated evidence, packaging and regression",
       "status": "partial",
-      "revision": "538200e",
+      "revision": "068dfd0",
       "files": [
-        "src/payments/jose.ts",
-        "src/payments/ap2.ts",
-        "src/payments/engine.ts",
-        "test/fixtures/ap2.ts",
-        "test/payments-ap2.test.ts"
+        "C:/dev/agentgate-evidence/v2/payments/run-log.md",
+        "docs/payments.md",
+        "demo/payments.ts"
       ],
       "commands": [
         "npm run typecheck",
-        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+        "npm run build",
+        "npm test",
+        "node --experimental-strip-types demo/payments.ts",
+        "npm pack"
       ],
-      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
-      "evidence": "C:/dev/agentgate-evidence/v2/payments/run-log.md; npm test 447/447; bdbrown4-agentgate-2.0.0.tgz sha256 24f9aa4cc3d737d57d1eaac889c043c78e9c5642512208badeb26ad395388fc2",
-      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
-      "summary": "Integrated evidence + packaging: demo/payments.ts (checkout, paid HTTP tool, invariants), docs/payments.md (matrix, ownership, runbook, retention), full suite 447/447, build clean, pack sha 24f9aa4c, zero runtime dependencies. Remaining gaps: sustained Set D performance measurements and F2 screen-reader/payment-UI accessibility runs."
+      "results": "typecheck clean; build clean; 448/448 tests pass, 0 fail, 0 skipped; demo runs clean",
+      "evidence": "Run log C:/dev/agentgate-evidence/v2/payments/run-log.md; bdbrown4-agentgate-2.0.0.tgz sha256 d9a67cad362c5f969cf1a502d76725e9f8d72bcb2625c60c049fa968908bea7f; Set D sustained runs at 100/s achieved with all criteria true (raw samples in bench/setd-run-{1,2,3}.json); payment micro-benchmark in bench/",
+      "gaps": "Screen-reader accessibility runs need a human with assistive technology; independent AP2/ACP/MPP peer implementations are not installed. Everything else verified against the final candidate."
     }
   ]
 }
