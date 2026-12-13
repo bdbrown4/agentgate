@@ -25,6 +25,7 @@ import { json } from '../types.ts';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
 import { money, moneyFormat, type Money } from './money.ts';
+import { sandboxTestSecret } from './sandbox.ts';
 import { base64url, fromBase64url, hmac, jcs, sha256b64 } from './jose.ts';
 
 export const MPP_DRAFT = 'draft-httpauth-payment-01';
@@ -574,7 +575,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
  */
 export class SandboxMppMethod implements MppMethod {
   private readonly secret: string;
-  constructor(secret = 'mpp-sandbox-secret') { this.secret = secret; }
+  constructor(secret?: string) { this.secret = sandboxTestSecret(secret, 'mpp-sandbox-secret', 'SandboxMppMethod'); }
   capabilities() { return { name: 'sandbox', versions: ['1'], simulated: true }; }
   /** Issue the credential payload a client would present. */
   issue(challengeId: string): Record<string, unknown> {

@@ -364,3 +364,14 @@ test('a priced write is bound to its body: a credential for one payload cannot p
   const ok = await post({ authorization: credential }, '{"sku":"a"}');
   assert.equal(ok.status, 200);
 });
+
+test('the sandbox MPP method needs an explicit secret in production', () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    assert.throws(() => new SandboxMppMethod(), /explicit secret in production/);
+    assert.ok(new SandboxMppMethod('explicit-secret'));
+  } finally {
+    process.env.NODE_ENV = previous;
+  }
+});

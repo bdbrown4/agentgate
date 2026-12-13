@@ -467,3 +467,15 @@ test('an idempotency key is scoped to its authenticated owner', async () => {
   const again = await create(auth('ben-key'), [{ id: 'widget', quantity: 1 }], 'shared-key');
   assert.equal(again.body.id, one.body.id);
 });
+
+test('the sandbox ACP merchant needs an explicit token secret in production', () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  const catalog = { widget: { name: 'Widget', price: money(1299, USD) } };
+  try {
+    assert.throws(() => sandboxAcpMerchant({ catalog }), /explicit secret in production/);
+    assert.ok(sandboxAcpMerchant({ catalog, tokenSecret: 'explicit-secret' }));
+  } finally {
+    process.env.NODE_ENV = previous;
+  }
+});

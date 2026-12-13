@@ -31,6 +31,19 @@ export interface SandboxLedgerEntry {
   state: 'authorized' | 'captured' | 'failed';
 }
 
+/**
+ * A secret for a simulated method or a test merchant. The built-in defaults
+ * exist for local development only: in production an explicit secret is
+ * required, because a well-known test secret protects nothing.
+ */
+export function sandboxTestSecret(explicit: string | undefined, fallback: string, what: string): string {
+  if (explicit) return explicit;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(`${what} needs an explicit secret in production - the built-in test secret is not safe there`);
+  }
+  return fallback;
+}
+
 export class SandboxMethod implements PaymentMethod {
   readonly handlerId: string;
   readonly idempotent = true;

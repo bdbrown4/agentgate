@@ -28,6 +28,7 @@ import { json } from '../types.ts';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
 import { assertMoney, money, moneyFormat, type Money } from './money.ts';
+import { sandboxTestSecret } from './sandbox.ts';
 import type { PayInput, PaymentOutcome, PaymentsEngine } from './engine.ts';
 
 export const ACP_SNAPSHOT = '2026-04-17';
@@ -801,7 +802,7 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
   const orders = new Map<string, AcpOrder>();
   let orderCounter = 0;
   let tokenCounter = 0;
-  const secret = options.tokenSecret ?? 'sandbox-acp-token-secret';
+  const secret = sandboxTestSecret(options.tokenSecret, 'sandbox-acp-token-secret', 'sandboxAcpMerchant');
 
   const merchant: AcpMerchantHost & { issueToken(principalId: string, sessionId?: string): string } = {
     name: options.name ?? 'AgentGate Sandbox Merchant',
