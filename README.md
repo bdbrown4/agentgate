@@ -160,7 +160,7 @@ createAgentGateway({
 
 | Protocol | Supported | Notes |
 |---|---|---|
-| MCP | `2025-11-25` (default), `2025-06-18`, `2025-03-26`, `2024-11-05` | Streamable HTTP |
+| MCP | `2026-07-28` (default), `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | Streamable HTTP |
 | A2A | `1.0` and legacy card `0.3.0` | JSON-RPC; `A2A-Version: 1.x` selects the 1.0 wire format |
 | AI Catalog | `0.9` | spec version configurable |
 | WebMCP | `registerTool` | in-browser |
