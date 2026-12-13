@@ -28,6 +28,11 @@ export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }
 export interface McpToolResult {
   content: { type: string; text?: string; [key: string]: unknown }[];
   isError?: boolean;
+  /**
+   * Turn this call into a JSON-RPC error instead of a result (e.g. MPP's
+   * -32042 payment_required with the challenge in data).
+   */
+  error?: { code: number; message: string; data?: unknown };
   [key: string]: unknown;
 }
 
@@ -508,7 +513,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           } catch (err) {
             return hookError(err);
           }
-          const out = early ?? await tool.handler(checked.value, { principal, request, progress, signal: controller.signal });
+          const out = early ?? await tool.handler(checked.value, { principal, request, progress, signal: controller.signal, meta: body.params?._meta });
           const aborted = afterAbort();
           if (aborted) return aborted;
           let final = out;
@@ -517,7 +522,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           } catch (err) {
             return hookError(err);
           }
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError });
+          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError && !final.error });
+          if (final.error) return error(id, final.error.code, final.error.message, final.error.data);
           return respond( final);
         } catch (err) {
           const aborted = afterAbort();

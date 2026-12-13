@@ -144,6 +144,48 @@
       "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
       "evidence": "AP2 v0.2 merchant-role checkout verification binds checkout_jwt + sha-256 checkout_hash to the merchant-signed checkout and its authoritative total; payment mandate verification binds transaction_id to the checkout hash, payee and exact amount through the credential-provider boundary. Direct and delegated (open-to-closed chain, cnf holder binding, constraints) modes; no silent downgrade - an agent-audience mandate without its chain is refused (unsupported_mode). Zero-dependency JOSE/SD-JWT/JCS on node:crypto, ES256/EdDSA/RS256; never invents signatures. Authority verified before journal.begin so rejected mandates dispatch nothing.",
       "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only."
+    },
+    {
+      "id": "payments-P2",
+      "task": "AP2 mandate verification",
+      "status": "done",
+      "revision": "538200e",
+      "files": [
+        "src/payments/jose.ts",
+        "src/payments/ap2.ts",
+        "src/payments/engine.ts",
+        "test/fixtures/ap2.ts",
+        "test/payments-ap2.test.ts"
+      ],
+      "commands": [
+        "npm run typecheck",
+        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+      ],
+      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
+      "evidence": "test/payments-acp.test.ts 16/16; src/payments/acp.ts; commit e73bb22",
+      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
+      "summary": "ACP 2026-04-17 checkout lifecycle on the shared engine (create/read/update/complete/cancel, idempotency, owner-only reads, approval invalidation on total change, AP2 checkout binding when configured)."
+    },
+    {
+      "id": "payments-P3",
+      "task": "AP2 mandate verification",
+      "status": "done",
+      "revision": "538200e",
+      "files": [
+        "src/payments/jose.ts",
+        "src/payments/ap2.ts",
+        "src/payments/engine.ts",
+        "test/fixtures/ap2.ts",
+        "test/payments-ap2.test.ts"
+      ],
+      "commands": [
+        "npm run typecheck",
+        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+      ],
+      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
+      "evidence": "test/payments-mpp.test.ts 16/16; src/payments/mpp.ts",
+      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
+      "summary": "MPP one-time paid HTTP resources and MCP tools (draft-httpauth-payment-01, draft-payment-transport-mcp-00): 402 Payment challenge bound to realm/method/intent/request, single-use credentials, receipt header, replay recovery, -32042/-32043 MCP errors, credential in _meta only, sandbox method labelled simulated."
     }
   ]
 }

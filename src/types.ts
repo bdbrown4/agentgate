@@ -278,6 +278,11 @@ export interface ToolContext {
    * client sent _meta.progressToken and accepts an SSE response.
    */
   progress?: (progress: number, total?: number, message?: string) => void;
+  /**
+   * The request's `_meta` for this call (MCP `params._meta`), e.g. payment
+   * credentials under 'org.paymentauth/credential'. Never tool arguments.
+   */
+  meta?: Record<string, unknown>;
 }
 
 /** A tool result as hooks see it (structurally what MCP returns). */

@@ -14,3 +14,5 @@ export { SandboxMethod } from './sandbox.ts';
 export type { SandboxBehavior, SandboxLedgerEntry } from './sandbox.ts';
 export { mountAcp, AcpSurface, sandboxAcpMerchant, ACP_SNAPSHOT, ACP_SUPPORTED_VERSIONS } from './acp.ts';
 export type { AcpSession, AcpOrder, AcpPaymentHandler, AcpMerchantHost, AcpSurfaceOptions, AcpCheckoutTerms, AcpTotals, AcpLineItem } from './acp.ts';
+export { Mpp, SandboxMppMethod, mountMpp, serializeChallenge, parseChallenge, encodeCredential, decodeCredential, encodeReceipt, MppError, MPP_DRAFT, MPP_MCP_BINDING } from './mpp.ts';
+export type { MppChallenge, MppCredential, MppReceipt, MppMethod, MppOptions, MppVerification, MppResourceOptions } from './mpp.ts';

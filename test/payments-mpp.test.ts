@@ -1,0 +1,253 @@
+// ── MPP: one-time paid HTTP resources and MCP tools ──────────────────
+// HTTP 402 challenge -> credential -> resource + Payment-Receipt.
+// Replays recover the first outcome; they never pay twice.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAgentGateway } from '../src/gateway.ts';
+import { MemoryStore } from '../src/state.ts';
+import { money, moneyFormat } from '../src/payments/money.ts';
+import {
+  Mpp, SandboxMppMethod, mountMpp, parseChallenge, decodeCredential,
+  encodeCredential, encodeReceipt, serializeChallenge, MppError, MPP_DRAFT, MPP_MCP_BINDING,
+} from '../src/payments/mpp.ts';
+
+const USD = moneyFormat('USD', 2);
+
+const setup = (options: { clock?: { now: number }; requireAuth?: boolean } = {}) => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMppMethod('test-secret');
+  const clock = options.clock ?? { now: Date.now() };
+  const mpp = new Mpp({
+    store, realm: 'pay.example', challengeKey: 'server-challenge-key',
+    methods: [sandbox], defaultMethod: 'sandbox', ttlSeconds: 300,
+    now: () => clock.now,
+  });
+  let deliveries = 0;
+  const gateway = createAgentGateway({
+    site: { name: 'Pay Co', url: 'https://pay.example' },
+    ...(options.requireAuth ? { auth: { keys: [{ key: 'ben-key', name: 'ben', scopes: ['weather:read'] }] } } : {}),
+    state: store,
+  });
+  gateway.route('GET', '/free/summary', async () => new Response(JSON.stringify({ summary: 'free' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  mountMpp(gateway, {
+    mpp, store, path: '/paid/weather', price: money(1, USD),
+    description: 'One weather report',
+    auth: options.requireAuth ?? false,
+    async deliver() {
+      deliveries += 1;
+      return new Response(JSON.stringify({ weather: 'sunny', deliveries }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    mcpTool: {
+      name: 'mpp__weather',
+      inputSchema: { type: 'object', properties: { city: { type: 'string' } } },
+      deliver: (args) => ({ data: { city: args.city, weather: 'sunny' } }),
+    },
+  });
+  const credentialFor = (challengeHeader: string): string => {
+    const challenge = parseChallenge(challengeHeader);
+    return encodeCredential({ challenge: serializeChallenge(challenge), payload: sandbox.issue(challenge.id) });
+  };
+  const get = (headers: Record<string, string> = {}) =>
+    gateway.handle(new Request('https://pay.example/paid/weather', { headers }));
+  const callTool = (args: Record<string, unknown>, meta?: Record<string, unknown>) =>
+    gateway.handle(new Request('https://pay.example/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mpp__weather', arguments: args, ...(meta ? { _meta: meta } : {}) } }),
+    }));
+  return { gateway, mpp, sandbox, store, clock, get, callTool, credentialFor, deliveries: () => deliveries };
+};
+
+test('the protocol snapshots are pinned', () => {
+  assert.equal(MPP_DRAFT, 'draft-httpauth-payment-01');
+  assert.equal(MPP_MCP_BINDING, 'draft-payment-transport-mcp-00');
+});
+
+test('a challenge round-trips through the Payment scheme', () => {
+  const challenge = {
+    id: 'abc', realm: 'pay.example', method: 'sandbox', intent: 'charge',
+    request: 'eyJhIjoxfQ', expires: '2026-01-01T00:00:00.000Z', digest: 'sha-256=xyz',
+    description: 'One weather report', header: 'Payment-Authorization' as const,
+  };
+  const parsed = parseChallenge(serializeChallenge(challenge));
+  assert.deepEqual(parsed, challenge);
+});
+
+test('a priced HTTP resource answers 402 with a Payment challenge and a free route stays free', async () => {
+  const { gateway, get } = setup();
+  const free = await gateway.handle(new Request('https://pay.example/free/summary'));
+  assert.equal(free.status, 200);
+  assert.equal(free.headers.get('www-authenticate'), null);
+
+  const res = await get();
+  assert.equal(res.status, 402);
+  const header = res.headers.get('www-authenticate')!;
+  assert.match(header, /^Payment /);
+  const challenge = parseChallenge(header);
+  assert.equal(challenge.realm, 'pay.example');
+  assert.equal(challenge.method, 'sandbox');
+  assert.equal(challenge.intent, 'charge');
+  assert.ok(challenge.id && challenge.request && challenge.expires);
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  assert.match(res.headers.get('access-control-expose-headers')!, /Payment-Receipt/);
+  const body = await res.json();
+  assert.equal(body.error, 'payment_required');
+  assert.equal(body.amount.minor, 1);
+});
+
+test('a valid credential releases the resource once with a receipt', async () => {
+  const { get, credentialFor, deliveries } = setup();
+  const first = await get();
+  const credential = credentialFor(first.headers.get('www-authenticate')!);
+
+  const paid = await get({ authorization: credential });
+  assert.equal(paid.status, 200);
+  assert.equal((await paid.json()).weather, 'sunny');
+  const receipt = JSON.parse(Buffer.from(paid.headers.get('payment-receipt')!, 'base64url').toString('utf8'));
+  assert.equal(receipt.status, 'success');
+  assert.equal(receipt.method, 'sandbox');
+  assert.match(receipt.reference, /^mpp_sbx_/);
+  assert.equal(deliveries(), 1);
+});
+
+test('a replay returns the first outcome and never delivers twice', async () => {
+  const { get, credentialFor, deliveries } = setup();
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const first = await get({ authorization: credential });
+  const second = await get({ authorization: credential });
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get('payment-receipt'), first.headers.get('payment-receipt'));
+  assert.equal(deliveries(), 1);
+});
+
+test('a tampered proof is refused and delivers nothing', async () => {
+  const { get, credentialFor, deliveries } = setup();
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const parsed = decodeCredential(credential);
+  parsed.payload.proof = 'not-the-proof';
+  const res = await get({ authorization: encodeCredential(parsed) });
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'verification_failed');
+  assert.equal(deliveries(), 0);
+});
+
+test('a challenge issued for another request is refused', async () => {
+  const { mpp, get } = setup();
+  const other = mpp.issue({ method: 'GET', path: '/paid/other', query: '' });
+  const credential = encodeCredential({ challenge: serializeChallenge(other), payload: { proof: 'anything' } });
+  const res = await get({ authorization: credential });
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'request_mismatch');
+});
+
+test('an expired challenge is refused and a fresh challenge is offered', async () => {
+  const clock = { now: Date.now() };
+  const { get, credentialFor } = setup({ clock });
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  clock.now += 301_000;
+  const res = await get({ authorization: credential });
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'expired');
+  assert.match(res.headers.get('www-authenticate') ?? '', /^Payment /);
+});
+
+test('a challenge from another gateway (different key) is refused', async () => {
+  const { mpp, get } = setup();
+  const foreign = new Mpp({
+    store: new MemoryStore(), realm: 'pay.example', challengeKey: 'another-key',
+    methods: [new SandboxMppMethod('test-secret')], defaultMethod: 'sandbox',
+  });
+  const challenge = foreign.issue({ method: 'GET', path: '/paid/weather', query: '' });
+  const credential = encodeCredential({ challenge: serializeChallenge(challenge), payload: { proof: 'x' } });
+  const res = await get({ authorization: credential });
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'invalid_challenge');
+  assert.ok(mpp);
+});
+
+test('application Bearer auth is preserved and payment uses its own field', async () => {
+  const { get, credentialFor } = setup({ requireAuth: true });
+  const anonymous = await get();
+  assert.equal(anonymous.status, 401);
+
+  const bearer = { authorization: 'Bearer ben-key' };
+  const challenged = await get(bearer);
+  assert.equal(challenged.status, 402);
+  const header = challenged.headers.get('www-authenticate')!;
+  assert.match(header, /header="Payment-Authorization"/);
+  const credential = credentialFor(header);
+
+  // A credential in Authorization would replace the application token: unauthenticated.
+  const missing = await get({ authorization: credential });
+  assert.equal(missing.status, 401);
+
+  const paid = await get({ ...bearer, 'payment-authorization': credential });
+  assert.equal(paid.status, 200);
+  assert.ok(paid.headers.get('payment-receipt'));
+});
+
+test('MCP without a credential returns -32042 with the challenge; a credential in arguments is not accepted', async () => {
+  const { callTool } = setup();
+  const res = await callTool({ city: 'Mentor' });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.error.code, -32042);
+  assert.equal(body.error.message, 'Payment Required');
+  assert.match(body.error.data.challenge, /^Payment /);
+
+  const smuggled = await callTool({ city: 'Mentor', credential: body.error.data.challenge });
+  assert.equal((await smuggled.json()).error.code, -32042);
+});
+
+test('MCP with a credential in _meta returns the result with a receipt and recovers on replay', async () => {
+  const { callTool, credentialFor } = setup();
+  const challenge = (await (await callTool({ city: 'Mentor' })).json()).error.data.challenge;
+  const credential = credentialFor(challenge);
+
+  const paid = await callTool({ city: 'Mentor' }, { 'org.paymentauth/credential': credential });
+  const body = await paid.json();
+  assert.ok(body.result, JSON.stringify(body));
+  const receipt = body.result._meta['org.paymentauth/receipt'];
+  assert.equal(receipt.status, 'success');
+
+  const replay = await (await callTool({ city: 'Mentor' }, { 'org.paymentauth/credential': credential })).json();
+  assert.equal(replay.result._meta['org.paymentauth/receipt'].reference, receipt.reference);
+});
+
+test('MCP with a bad credential returns -32043', async () => {
+  const { callTool, credentialFor } = setup();
+  const challenge = (await (await callTool({ city: 'Mentor' })).json()).error.data.challenge;
+  const credential = decodeCredential(credentialFor(challenge));
+  credential.payload.proof = 'wrong';
+  const body = await (await callTool({ city: 'Mentor' }, { 'org.paymentauth/credential': encodeCredential(credential) })).json();
+  assert.equal(body.error.code, -32043);
+  assert.match(body.error.message, /verification failed/i);
+});
+
+test('a simulated method is labelled and a local receipt is not settlement', () => {
+  const sandbox = new SandboxMppMethod();
+  assert.equal(sandbox.capabilities().simulated, true);
+  assert.throws(() => new Mpp({ store: new MemoryStore(), realm: 'x', challengeKey: 'k', methods: [sandbox], defaultMethod: 'nope' }), /not among the configured methods/);
+});
+
+test('concurrent verifications of one credential produce one delivery', async () => {
+  const { get, credentialFor, deliveries } = setup();
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const [a, b] = await Promise.all([get({ authorization: credential }), get({ authorization: credential })]);
+  assert.equal(deliveries(), 1);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+});
+
+test('the receipt encoder emits base64url JSON', () => {
+  const value = encodeReceipt({ status: 'success', method: 'sandbox', timestamp: '2026-01-01T00:00:00.000Z', reference: 'r' });
+  assert.deepEqual(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')), {
+    status: 'success', method: 'sandbox', timestamp: '2026-01-01T00:00:00.000Z', reference: 'r',
+  });
+  assert.equal(new MppError('x', 'y').code, 'x');
+});
