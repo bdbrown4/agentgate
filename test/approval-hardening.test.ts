@@ -197,3 +197,21 @@ test('two concurrent decisions: exactly one wins', async () => {
   const record = await gateway.approvals!.get(id);
   assert.ok(record!.status === 'granted' || record!.status === 'denied');
 });
+
+test('without an authenticated approver, a decision is refused - the requester knows the link', async () => {
+  const gateway = createAgentGateway({
+    site: { name: 'Quotes Inc', url: 'https://quotes.example' },
+    auth: { keys: [{ key: 'agent-key', name: 'agent' }] },
+    mcp: { tools: [createQuote] },
+    approvals: { require: ['create_quote'] },
+  });
+  const text = await call(gateway, 'agent-key', { sku: 'WIDGET', quantity: 2 });
+  const id = /\/approvals\/([A-Za-z0-9_-]+)/.exec(text)![1];
+  const res = await gateway.handle(new Request(`https://quotes.example/approvals/${id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ decision: 'approve' }).toString(),
+  }));
+  assert.equal(res.status, 401);
+  assert.equal((await gateway.approvals!.get(id))?.status, 'pending');
+});

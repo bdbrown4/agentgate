@@ -39,7 +39,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean } = {}) => {
     },
     mcp: { tools: [] },
     state: store,
-    approvals: options.requireApproval ? { require: [], describe: () => 'Pay USD 25.98 once to Mentor Kitchen Supply' } : undefined,
+    approvals: options.requireApproval ? { require: [], allowAnonymousDecisions: true, describe: () => 'Pay USD 25.98 once to Mentor Kitchen Supply' } : undefined,
   });
   const merchantKey = ecKey('acp-merchant');
   const paymentKey = ecKey('acp-payment');

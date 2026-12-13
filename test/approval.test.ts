@@ -22,7 +22,7 @@ const makeGateway = (approvals: Record<string, unknown> = {}) => {
     site: { name: 'Approvals Inc', url: 'https://approve.example' },
     auth: { keys: [{ key: 'ben-key', name: 'ben' }, { key: 'mallory-key', name: 'mallory' }] },
     mcp: { tools: [chargeTool] },
-    approvals: { require: ['charge_card'], ...approvals },
+    approvals: { require: ['charge_card'], allowAnonymousDecisions: true, ...approvals },
   });
 };
 
@@ -152,7 +152,7 @@ test('the approval page escapes the arguments it shows', async () => {
         handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
       }],
     },
-    approvals: { require: ['echo_tool'] },
+    approvals: { require: ['echo_tool'], allowAnonymousDecisions: true },
   });
   const text = (await callText(gateway as ReturnType<typeof makeGateway>, undefined, { note: '<script>alert(1)</script>' }, 'echo_tool')).text;
   const html = await (await gateway.handle(new Request(`https://approve.example/approvals/${approvalIdFrom(text)}`))).text();

@@ -269,6 +269,13 @@ export interface ApprovalOptions {
     request: Request,
     record: ApprovableRecord,
   ) => Approver | undefined | Promise<Approver | undefined>;
+  /**
+   * Allow the approval page to record decisions with no authenticated
+   * approver. Default false: without authenticateApprover a decision is
+   * refused, because the agent that made the request also knows its link.
+   * Set it only for local development.
+   */
+  allowAnonymousDecisions?: boolean;
 }
 
 export interface ToolContext {

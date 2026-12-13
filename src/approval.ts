@@ -362,8 +362,15 @@ export function mountApprovals(gateway: AgentGateway, gate: ApprovalGate, base =
   const formToken = (record: ApprovalRecord) =>
     createHmac('sha256', secret).update(`${record.id}:${record.status}:${record.argsHash}`).digest('base64url');
 
-  const authorize = async (req: Request, record: ApprovalRecord) => {
-    if (!authenticate) return { ok: true as const, approver: undefined };
+  const authorize = async (req: Request, record: ApprovalRecord, forDecision = false) => {
+    if (!authenticate) {
+      // Fail closed: the requester knows the approval link, so an
+      // unauthenticated page could approve its own request.
+      if (forDecision && options.allowAnonymousDecisions !== true) {
+        return { ok: false as const, status: 401, reason: 'Approval decisions need an authenticated approver (approvals.authenticateApprover).' };
+      }
+      return { ok: true as const, approver: undefined };
+    }
     const approver = await authenticate(req, record);
     if (!approver) return { ok: false as const, status: 401, reason: 'Sign in to decide this request.' };
     const admin = approver.scopes?.includes('approvals:admin');
@@ -388,7 +395,7 @@ export function mountApprovals(gateway: AgentGateway, gate: ApprovalGate, base =
     const id = idFrom(req, prefix);
     const record = await gate.get(id);
     if (!record) return notFound();
-    const access = await authorize(req, record);
+    const access = await authorize(req, record, true);
     if (!access.ok) return html(notice(access.reason), access.status);
     const form = new URLSearchParams(await req.text());
     if (authenticate && form.get('csrf') !== formToken(record)) {

@@ -36,7 +36,7 @@ const setup = (options: { budget?: SpendBudget; policy?: ToolPolicy; requireAppr
     mcp: { tools: [] },
     state: store,
     approvals: options.requireApproval
-      ? { require: [], describe: () => 'Pay USD 12.99 once to Mentor Kitchen Supply' }
+      ? { require: [], allowAnonymousDecisions: true, describe: () => 'Pay USD 12.99 once to Mentor Kitchen Supply' }
       : undefined,
   });
   const engine = new PaymentsEngine({

@@ -34,7 +34,7 @@ const makeGateway = () => {
     site: { name: 'MRTR Co', url: 'https://mrtr.example' },
     auth: { keys: [{ key: 'ben-key', name: 'ben' }] },
     mcp: { tools: [chargeTool, echoTool], serverInfo: { name: 'agentgate', version: '2.0.0' } },
-    approvals: { require: ['charge_card'] },
+    approvals: { require: ['charge_card'], allowAnonymousDecisions: true },
   });
 };
 

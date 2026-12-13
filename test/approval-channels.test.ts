@@ -14,7 +14,7 @@ const makeGateway = (approvals: Record<string, unknown> = {}) =>
     site: { name: 'Approvals Inc', url: 'https://approve.example' },
     auth: { keys: [{ key: 'ben-key', name: 'ben' }] },
     mcp: { tools: [chargeTool] },
-    approvals: { require: ['charge_card'], ...approvals },
+    approvals: { require: ['charge_card'], allowAnonymousDecisions: true, ...approvals },
   });
 
 const call = async (gateway: ReturnType<typeof makeGateway>, args: unknown) => {
