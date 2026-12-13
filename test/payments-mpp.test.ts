@@ -14,13 +14,20 @@ import {
 
 const USD = moneyFormat('USD', 2);
 
-const setup = (options: { clock?: { now: number }; requireAuth?: boolean } = {}) => {
+const setup = (options: {
+  clock?: { now: number };
+  requireAuth?: boolean;
+  deliver?: () => Response | Promise<Response>;
+  onDeliveryFailure?: (error: unknown) => 'failed' | 'refund-review';
+  leaseSeconds?: number;
+} = {}) => {
   const store = new MemoryStore();
   const sandbox = new SandboxMppMethod('test-secret');
   const clock = options.clock ?? { now: Date.now() };
   const mpp = new Mpp({
     store, realm: 'pay.example', challengeKey: 'server-challenge-key',
     methods: [sandbox], defaultMethod: 'sandbox', ttlSeconds: 300,
+    ...(options.leaseSeconds !== undefined ? { leaseSeconds: options.leaseSeconds } : {}),
     now: () => clock.now,
   });
   let deliveries = 0;
@@ -34,8 +41,10 @@ const setup = (options: { clock?: { now: number }; requireAuth?: boolean } = {})
     mpp, store, path: '/paid/weather', price: money(1, USD),
     description: 'One weather report',
     auth: options.requireAuth ?? false,
+    ...(options.onDeliveryFailure ? { onDeliveryFailure: (error) => options.onDeliveryFailure!(error) } : {}),
     async deliver() {
       deliveries += 1;
+      if (options.deliver) return options.deliver();
       return new Response(JSON.stringify({ weather: 'sunny', deliveries }), { status: 200, headers: { 'content-type': 'application/json' } });
     },
     mcpTool: {
@@ -260,4 +269,78 @@ test('the receipt encoder emits base64url JSON', () => {
     status: 'success', method: 'sandbox', timestamp: '2026-01-01T00:00:00.000Z', reference: 'r',
   });
   assert.equal(new MppError('x', 'y').code, 'x');
+});
+
+test('a failed delivery after an accepted payment is retried without a second charge', async () => {
+  let attempts = 0;
+  const { get, credentialFor, deliveries } = setup({
+    deliver: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('service down');
+      return new Response('{"weather":"sunny"}', { status: 200 });
+    },
+  });
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const first = await get({ authorization: credential });
+  assert.equal(first.status, 502);
+  const failed = await first.json();
+  assert.equal(failed.error, 'delivery_failed');
+  const receipt = first.headers.get('payment-receipt');
+  assert.ok(receipt);
+  assert.equal(deliveries(), 1);
+  const second = await get({ authorization: credential });
+  assert.equal(second.status, 200);
+  assert.equal(await second.text(), '{"weather":"sunny"}');
+  // The same receipt: the retry recovered the payment, it did not pay again.
+  assert.equal(second.headers.get('payment-receipt'), receipt);
+  assert.equal(deliveries(), 2);
+});
+
+test('an interrupted delivery is recoverable after its lease - without another charge', async () => {
+  const clock = { now: 1_000_000 };
+  let attempts = 0;
+  const { get, credentialFor, store, deliveries } = setup({
+    clock,
+    leaseSeconds: 30,
+    deliver: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('worker died mid-delivery');
+      return new Response('{"weather":"sunny"}', { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const challenge = parseChallenge(challengeHeader);
+  const credential = credentialFor(challengeHeader);
+  const first = await get({ authorization: credential });
+  assert.equal(first.status, 502);
+  // The retry crashed before it could record anything: the outcome stays
+  // pending, as if the worker died mid-delivery.
+  const outcome = await store.get<Record<string, unknown>>(`mpp:outcome:${challenge.id}`);
+  assert.equal(outcome?.status, 'failed');
+  await store.set(`mpp:outcome:${challenge.id}`, { ...outcome, status: 'pending', at: clock.now }, 360);
+  // While the lease runs, a retry is told to wait - not to pay again.
+  const early = await get({ authorization: credential });
+  assert.equal(early.status, 402);
+  // After the lease, the retry takes over and delivers - no new payment.
+  clock.now += 31_000;
+  const late = await get({ authorization: credential });
+  assert.equal(late.status, 200);
+  assert.equal(await late.text(), '{"weather":"sunny"}');
+  assert.equal(deliveries(), 2);
+});
+
+test('a refund-review delivery is recorded durably and is not retried', async () => {
+  const { get, credentialFor, deliveries } = setup({
+    onDeliveryFailure: () => 'refund-review',
+    deliver: () => { throw new Error('merchant gone'); },
+  });
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const first = await get({ authorization: credential });
+  assert.equal(first.status, 502);
+  assert.equal((await first.json()).error, 'refund_review');
+  const second = await get({ authorization: credential });
+  assert.equal(second.status, 402);
+  assert.equal(deliveries(), 1);
 });

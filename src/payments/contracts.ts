@@ -87,6 +87,12 @@ export interface ReceiptStore {
 /** The safe receipt a user sees. No mandate, no credentials, no raw provider body. */
 export interface PaymentReceipt {
   operationId: string;
+  /**
+   * Owner of the receipt. Stored with it so entitlement can be proven even
+   * when the operation journal is unavailable or has expired. Never sent to
+   * the caller.
+   */
+  principalId?: string;
   status: 'authorized' | 'captured' | 'failed' | 'refunded' | 'unknown';
   payee: string;
   total: Money;

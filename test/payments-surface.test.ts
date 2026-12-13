@@ -192,3 +192,45 @@ test('a store outage after approval never dispatches and never marks success', a
   assert.notEqual(res.status, 200);
   assert.equal(sandbox.dispatches.length, 0);
 });
+
+test('a receipt is only served to its owner - even when the journal record is gone', async () => {
+  const { gateway, receipts, auth } = setup();
+  // A receipt whose operation journal entry has expired away.
+  receipts.set('pay:expired-op', {
+    operationId: 'pay:expired-op',
+    principalId: 'key:someone-else',
+    status: 'captured',
+    payee: 'Mentor Kitchen Supply',
+    total: money(1299, USD),
+    at: new Date().toISOString(),
+    nextAction: 'Nothing further is needed.',
+    supportReference: 'pay:expired-op',
+  });
+  const res = await gateway.handle(new Request('https://pay.example/payments/receipts/pay:expired-op', { headers: auth('ben-key') }));
+  assert.equal(res.status, 403);
+});
+
+test('a receipt with no provable owner is refused, never served', async () => {
+  const { gateway, receipts, auth } = setup();
+  receipts.set('pay:ownerless', {
+    operationId: 'pay:ownerless',
+    status: 'captured',
+    payee: 'Mentor Kitchen Supply',
+    total: money(1299, USD),
+    at: new Date().toISOString(),
+    nextAction: 'Nothing further is needed.',
+    supportReference: 'pay:ownerless',
+  });
+  const res = await gateway.handle(new Request('https://pay.example/payments/receipts/pay:ownerless', { headers: auth('ben-key') }));
+  assert.equal(res.status, 403);
+});
+
+test('reconciling an operation the journal does not know is a 404, not a free pass', async () => {
+  const { gateway, auth } = setup();
+  const res = await gateway.handle(new Request('https://pay.example/payments/reconcile', {
+    method: 'POST',
+    headers: { ...auth('ben-key'), 'content-type': 'application/json' },
+    body: JSON.stringify({ operationId: 'pay:does-not-exist' }),
+  }));
+  assert.equal(res.status, 404);
+});

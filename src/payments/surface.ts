@@ -137,12 +137,16 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     const pathname = new URL(req.url).pathname;
     const operationId = decodeURIComponent(pathname.slice(pathname.indexOf(prefix) + prefix.length).replace(/^\/+/, ''));
     if (!operationId) return badRequest('operationId is required');
-    // Entitlement: the operation must belong to this principal.
+    // Entitlement is proven, never assumed: the journal record's owner, or
+    // the receipt's own owner when the journal is unavailable or expired.
+    // Without one of them the receipt is not served.
     const record = await surface.engine['journal'].get(operationId).catch(() => undefined);
-    if (record && record.principalId !== auth.principal.id) return forbidden('This receipt belongs to another user');
     const receipt = await surface.engine.host.receipts?.get(operationId);
+    const owner = record?.principalId ?? receipt?.principalId;
+    if (!owner || owner !== auth.principal.id) return forbidden('This receipt belongs to another user');
     if (!receipt) return json({ error: 'No receipt for that operation' }, 404);
-    return json(receipt);
+    const { principalId: _owner, ...visible } = receipt;
+    return json(visible);
   });
 
   gateway.route('POST', gateway.path('/payments/reconcile'), async (req) => {
@@ -157,8 +161,11 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
       return badRequest('Expected a JSON body');
     }
     if (!body.operationId) return badRequest('operationId is required');
+    // Reconciliation needs the operation itself: an id with no record is not
+    // reconciled on a stranger's say-so.
     const record = await surface.engine['journal'].get(body.operationId);
-    if (record && record.principalId !== auth.principal.id) return forbidden('This operation belongs to another user');
+    if (!record) return json({ error: 'Unknown operation' }, 404);
+    if (record.principalId !== auth.principal.id) return forbidden('This operation belongs to another user');
     const outcome = await surface.engine.reconcile(body.operationId);
     return json(outcome, outcome.result === 'still-unknown' ? 202 : 200);
   });

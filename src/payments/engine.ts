@@ -314,6 +314,7 @@ export class PaymentsEngine {
     await this.store.set(this.termsKey(operationId), stored, 86400);
     const receipt: PaymentReceipt = {
       operationId,
+      principalId: input.principal.id,
       status: dispatched.status,
       payee: input.merchant,
       total,
@@ -350,6 +351,7 @@ export class PaymentsEngine {
     }
     const receipt: PaymentReceipt = {
       operationId,
+      principalId: record.principalId,
       status: state.state === 'refunded' ? 'refunded' : state.state === 'authorized' ? 'authorized' : 'captured',
       payee: stored.merchant,
       total: state.amount ?? stored.total,
@@ -367,6 +369,7 @@ export class PaymentsEngine {
   private fallbackReceipt(operationId: string, input: PayInput, status: PaymentReceipt['status']): PaymentReceipt {
     return {
       operationId,
+      principalId: input.principal.id,
       status,
       payee: input.merchant,
       total: input.total,

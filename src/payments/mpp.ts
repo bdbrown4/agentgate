@@ -167,6 +167,11 @@ export interface MppOptions {
   defaultMethod: string;
   intent?: string;
   ttlSeconds?: number;
+  /**
+   * How long a pending delivery is assumed to be in flight before a retry may
+   * take it over (a crashed worker's delivery is recoverable after this).
+   */
+  leaseSeconds?: number;
   now?: () => number;
 }
 
@@ -180,6 +185,17 @@ export interface MppVerification {
 interface StoredOutcome {
   receipt: MppReceipt;
   delivered: Record<string, unknown>;
+  /**
+   * Durable service state, independent of fulfillment:
+   * pending - accepted, delivery not finished; failed - delivery failed and a
+   * retry with the same credential is safe (no second charge); delivered -
+   * served; refund-review - accepted but undelivered, a human must decide on
+   * a refund. Older records have no status and are treated as delivered.
+   */
+  status?: 'pending' | 'failed' | 'delivered' | 'refund-review';
+  error?: string;
+  /** When the pending delivery started - the lease that bounds a takeover. */
+  at?: number;
 }
 
 export class Mpp {
@@ -193,6 +209,12 @@ export class Mpp {
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
   private ttl(): number { return this.options.ttlSeconds ?? 300; }
+  private lease(): number { return (this.options.leaseSeconds ?? 30) * 1000; }
+
+  /** A pending delivery younger than the lease is still in flight. */
+  private inFlight(prior: StoredOutcome): boolean {
+    return prior.status === 'pending' && this.now() - (prior.at ?? 0) < this.lease();
+  }
 
   method(name: string): MppMethod {
     const found = this.options.methods.find((m) => m.capabilities().name === name);
@@ -256,7 +278,14 @@ export class Mpp {
       const presented = await this.options.store.get<string>(payloadKey);
       if (presented !== payloadHash) throw new MppError('verification_failed', 'This challenge was already used with different evidence');
       const prior = await this.options.store.get<StoredOutcome>(outcomeKey);
-      if (!prior) throw new MppError('in_progress', 'This payment is already being processed; check its outcome before paying again');
+      if (!prior) {
+        // Accepted but never recorded (the process died in between): the
+        // receipt is the proof of acceptance, so retrying is safe - the
+        // caller re-delivers under the same challenge, never pays again.
+        throw new MppError('in_progress', 'This payment is already being processed; retry with the same credential');
+      }
+      if (prior.status === 'refund-review') throw new MppError('verification_failed', 'The payment was accepted but not delivered; it is under refund review');
+      if (this.inFlight(prior)) throw new MppError('in_progress', 'This payment is being delivered; retry with the same credential shortly');
       return { challenge, receipt: prior.receipt, recovered: true };
     }
     const method = this.method(challenge.method);
@@ -272,18 +301,32 @@ export class Mpp {
       const presented = await this.options.store.get<string>(payloadKey);
       if (presented !== payloadHash) throw new MppError('verification_failed', 'This challenge was already used with different evidence');
       const prior = await this.options.store.get<StoredOutcome>(outcomeKey);
-      if (!prior) throw new MppError('in_progress', 'This payment is already being processed; check its outcome before paying again');
+      if (!prior) throw new MppError('in_progress', 'This payment is already being processed; retry with the same credential');
+      if (prior.status === 'refund-review') throw new MppError('verification_failed', 'The payment was accepted but not delivered; it is under refund review');
+      if (this.inFlight(prior)) throw new MppError('in_progress', 'This payment is being delivered; retry with the same credential shortly');
       return { challenge, receipt: prior.receipt, recovered: true };
     }
     await this.options.store.set(payloadKey, payloadHash, this.ttl() + 60);
     const receipt: MppReceipt = { status: 'success', method: challenge.method, timestamp: new Date(this.now()).toISOString(), reference };
+    // Acceptance is durable BEFORE fulfillment: a crash after the charge but
+    // before the service ran leaves a pending outcome a retry can recover.
+    await this.options.store.set<StoredOutcome>(outcomeKey, { receipt, delivered: {}, status: 'pending', at: this.now() }, this.ttl() + 60);
     return { challenge, receipt };
   }
 
   /** Persist the outcome of a delivered resource so a retry recovers it. */
   async record(verification: MppVerification, delivered: Record<string, unknown>): Promise<void> {
-    if (verification.recovered) return;
-    await this.options.store.set<StoredOutcome>(`mpp:outcome:${verification.challenge.id}`, { receipt: verification.receipt, delivered }, this.ttl() + 60);
+    await this.options.store.set<StoredOutcome>(`mpp:outcome:${verification.challenge.id}`, { receipt: verification.receipt, delivered, status: 'delivered' }, this.ttl() + 60);
+  }
+
+  /** Persist a failed delivery: the payment stands, the service did not run. */
+  async fail(verification: MppVerification, error: unknown, state: 'failed' | 'refund-review' = 'failed'): Promise<void> {
+    const note = error instanceof Error ? error.message : String(error);
+    await this.options.store.set<StoredOutcome>(
+      `mpp:outcome:${verification.challenge.id}`,
+      { receipt: verification.receipt, delivered: {}, status: state, error: note },
+      this.ttl() + 60,
+    );
   }
 
   /** The stored outcome of an already-consumed challenge, when it exists. */
@@ -307,6 +350,12 @@ export interface MppResourceOptions {
   deliver(req: Request, ctx: { challenge: MppChallenge; receipt: MppReceipt }): Response | Promise<Response>;
   /** Require the gateway's application auth first. Default true. */
   auth?: boolean;
+  /**
+   * What a failed delivery after an accepted payment becomes: 'failed' lets
+   * the caller retry with the same credential (no second charge),
+   * 'refund-review' parks it for a human. Default 'failed'.
+   */
+  onDeliveryFailure?(error: unknown, info: { challenge: MppChallenge; receipt: MppReceipt }): 'failed' | 'refund-review';
   /** Also offer the resource as an MCP tool. */
   mcpTool?: {
     name: string;
@@ -392,14 +441,31 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
     if (!credential) return unauthorizedChallenge(req, challenge, 'payment_required');
     try {
       const verification = await mpp.verify(credential, { request: boundRequest(request) });
-      if (verification.recovered) {
-        const prior = await mpp.outcome(verification.challenge.id);
-        const headers = new Headers((prior?.delivered.headers as Record<string, string>) ?? {});
+      const prior = verification.recovered ? await mpp.outcome(verification.challenge.id) : undefined;
+      const served = (prior?.status === 'delivered' || (prior && prior.status === undefined && prior.delivered.body !== undefined));
+      if (served && prior) {
+        const headers = new Headers((prior.delivered.headers as Record<string, string>) ?? {});
         headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
         headers.set('Cache-Control', 'private, no-store');
-        return new Response((prior?.delivered.body as string) ?? '', { status: prior?.receipt ? (prior.delivered.status as number) : 200, headers });
+        return new Response((prior.delivered.body as string) ?? '', { status: prior.receipt ? (prior.delivered.status as number) : 200, headers });
       }
-      const response = await options.deliver(req, verification);
+      // Accepted but never delivered (interrupted) or delivered failed: run
+      // the service again under the SAME challenge - the payment is not repeated.
+      let response: Response;
+      try {
+        response = await options.deliver(req, verification);
+      } catch (deliveryError) {
+        const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt }) ?? 'failed';
+        await mpp.fail(verification, deliveryError, state);
+        const detail = deliveryError instanceof Error ? deliveryError.message : String(deliveryError);
+        return json({
+          error: state === 'refund-review' ? 'refund_review' : 'delivery_failed',
+          detail: state === 'refund-review'
+            ? `Payment accepted (${verification.receipt.reference}) but delivery failed: ${detail}. It is under refund review - do not pay again.`
+            : `Payment accepted (${verification.receipt.reference}) but delivery failed: ${detail}. Retry with the same credential - no second charge.`,
+          receipt: verification.receipt,
+        }, 502, { 'Payment-Receipt': encodeReceipt(verification.receipt), 'Cache-Control': 'private, no-store' });
+      }
       const body = await response.text();
       const headers = new Headers(response.headers);
       headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
@@ -447,10 +513,29 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
             }
             try {
               const verification = await mpp.verify(credential, { request });
-              const delivered = verification.recovered
-                ? ((await mpp.outcome(verification.challenge.id))?.delivered ?? {})
-                : await tool.deliver(args, verification);
-              await mpp.record(verification, delivered);
+              const prior = verification.recovered ? await mpp.outcome(verification.challenge.id) : undefined;
+              const served = prior?.status === 'delivered' || (prior && prior.status === undefined && Object.keys(prior.delivered).length > 0);
+              let delivered: Record<string, unknown>;
+              if (served && prior) {
+                delivered = prior.delivered;
+              } else {
+                // Accepted but not delivered (interrupted) or failed: deliver
+                // again under the same challenge; the payment is not repeated.
+                try {
+                  delivered = await tool.deliver(args, verification);
+                } catch (deliveryError) {
+                  const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt }) ?? 'failed';
+                  await mpp.fail(verification, deliveryError, state);
+                  return {
+                    content: [{ type: 'text', text: state === 'refund-review'
+                      ? `Payment accepted (${verification.receipt.reference}) but delivery failed; it is under refund review - do not pay again.`
+                      : `Payment accepted (${verification.receipt.reference}) but delivery failed. Retry with the same credential - no second charge.` }],
+                    isError: true,
+                    _meta: { 'org.paymentauth/receipt': verification.receipt },
+                  };
+                }
+                await mpp.record(verification, delivered);
+              }
               return {
                 content: [{ type: 'text', text: `Paid ${price.minor} ${price.format.code}; receipt ${verification.receipt.reference}.` }],
                 ...delivered,
