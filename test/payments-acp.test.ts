@@ -121,9 +121,13 @@ test('create returns 201 with an authoritative, host-priced session', async () =
   assert.match(body.id, /^cs_/);
   assert.equal(body.status, 'ready_for_payment');
   assert.equal(body.currency, 'USD');
-  assert.equal(body.totals.subtotal, 2598);
-  assert.equal(body.totals.total, 2598);
+  assert.equal(body.protocol.version, '2026-04-17');
+  const total = (s: Record<string, any>) => s.totals.find((t: { type: string }) => t.type === 'total')?.amount;
+  assert.equal(body.totals.find((t: { type: string }) => t.type === 'subtotal').amount, 2598);
+  assert.equal(total(body), 2598);
   assert.equal(body.line_items[0].unit_amount, 1299);
+  assert.ok(Array.isArray(body.line_items[0].totals));
+  assert.deepEqual(body.line_items[0].item, { id: 'widget' });
   assert.ok(Array.isArray(body.fulfillment_options));
   assert.ok(Array.isArray(body.messages));
 });
@@ -132,7 +136,7 @@ test('a client price is never trusted: only items and quantities are accepted', 
   const { create, auth } = setup();
   const { body } = await create(auth('ben-key'), [{ id: 'widget', quantity: 2, unit_amount: 1 } as { id: string; quantity: number }]);
   assert.equal(body.line_items[0].unit_amount, 1299);
-  assert.equal(body.totals.total, 2598);
+  assert.equal(body.totals.find((t: { type: string }) => t.type === 'total').amount, 2598);
 });
 
 test('API-Version is required and must be supported', async () => {
@@ -184,7 +188,7 @@ test('update recalculates totals and bumps the revision', async () => {
   const updated = await post(`/${body.id}`, { line_items: [{ id: 'widget', quantity: 3 }] }, auth('ben-key'), 'upd-1');
   assert.equal(updated.status, 200);
   const next = await updated.json();
-  assert.equal(next.totals.total, 3897);
+  assert.equal(next.totals.find((t: { type: string }) => t.type === 'total').amount, 3897);
   assert.equal(next.line_items[0].quantity, 3);
   assert.notEqual(next.updated_at, body.updated_at);
   assert.ok(next.messages.some((m: { code?: string }) => m.code === 'terms_changed'));

@@ -40,12 +40,23 @@ export interface AcpItem { id: string; quantity: number }
 
 export interface AcpLineItem {
   id: string;
+  item: { id: string };
   name?: string;
   quantity: number;
   unit_amount: number;
   subtotal: number;
+  totals: AcpTotal[];
 }
 
+/** One cost-breakdown line, per the official schema's Total. */
+export interface AcpTotal {
+  type: 'items_base_amount' | 'items_discount' | 'subtotal' | 'discount' | 'fulfillment' | 'tax' | 'fee' | 'gift_wrap' | 'tip' | 'store_credit' | 'total' | 'amount_refunded';
+  display_text: string;
+  amount: number;
+  description?: string;
+}
+
+/** The money as the merchant quoted it; validated before it becomes a session. */
 export interface AcpTotals {
   currency: string;
   subtotal: number;
@@ -69,10 +80,12 @@ export type AcpStatus =
 
 export interface AcpSession {
   id: string;
+  /** Protocol metadata, as the official schema requires on every session. */
+  protocol: { version: string };
   status: AcpStatus;
   currency: string;
   line_items: AcpLineItem[];
-  totals: AcpTotals;
+  totals: AcpTotal[];
   fulfillment_options: unknown[];
   messages: AcpMessage[];
   links: { type: string; url: string }[];
@@ -93,6 +106,10 @@ export interface AcpSession {
 
 export interface AcpOrder {
   id: string;
+  /** Required by the official Order schema. */
+  checkout_session_id: string;
+  /** Required by the official Order schema. */
+  permalink_url: string;
   order_number?: string;
   status: string;
   currency: string;
@@ -235,7 +252,7 @@ export class AcpSurface {
   }
 
   /** Price and total from the host; validates that the totals add up. */
-  private async price(items: AcpItem[]): Promise<{ lineItems: AcpLineItem[]; totals: AcpTotals }> {
+  private async price(items: AcpItem[]): Promise<{ lineItems: AcpLineItem[]; totals: AcpTotal[] }> {
     if (!Array.isArray(items) || items.length === 0) throw new Error('line_items must be a non-empty array');
     for (const item of items) {
       if (!item || typeof item.id !== 'string' || !item.id) throw new Error('each line item needs an id');
@@ -254,7 +271,30 @@ export class AcpSurface {
     const expected = subtotal + (totals.tax ?? 0) + (totals.shipping ?? 0) - (totals.discount ?? 0);
     if (totals.total !== expected) throw new Error(`totals.total ${totals.total} is not subtotal + tax + shipping - discount (${expected})`);
     if (totals.currency !== this.options.merchant.currency) throw new Error(`totals currency '${totals.currency}' is not the merchant currency`);
-    return { lineItems, totals };
+    // The wire shape is the official schema's Total[] (not an object), and
+    // every line item carries its own totals - both are required fields.
+    const priced = lineItems.map((line) => ({
+      ...line,
+      item: { id: line.id },
+      totals: [
+        { type: 'items_base_amount' as const, display_text: 'Item(s) total', amount: line.subtotal },
+        { type: 'total' as const, display_text: 'Total', amount: line.subtotal },
+      ],
+    }));
+    const totalsLines: AcpTotal[] = [
+      { type: 'items_base_amount', display_text: 'Item(s) total', amount: subtotal },
+      ...(totals.discount ? [{ type: 'discount' as const, display_text: 'Discount', amount: -totals.discount }] : []),
+      { type: 'subtotal', display_text: 'Subtotal', amount: subtotal - (totals.discount ?? 0) },
+      ...(totals.shipping ? [{ type: 'fulfillment' as const, display_text: 'Fulfillment', amount: totals.shipping }] : []),
+      ...(totals.tax ? [{ type: 'tax' as const, display_text: 'Tax', amount: totals.tax }] : []),
+      { type: 'total', display_text: 'Total', amount: totals.total },
+    ];
+    return { lineItems: priced, totals: totalsLines };
+  }
+
+  /** The 'total' line of a session's totals, in minor units. */
+  private totalOf(session: AcpSession): number {
+    return session.totals.find((line) => line.type === 'total')?.amount ?? 0;
   }
 
   private initialStatus(record: { session: AcpSession }): AcpStatus {
@@ -270,7 +310,7 @@ export class AcpSurface {
       merchant: this.options.merchant.name,
       currency: record.session.currency,
       line_items: record.session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit_amount: line.unit_amount, subtotal: line.subtotal })),
-      total: record.session.totals.total,
+      total: this.totalOf(record.session),
       revision: record.revision,
     });
   }
@@ -401,8 +441,9 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       const id = surface['newId']('cs');
       const session: AcpSession = {
         id,
+        protocol: { version: ACP_SNAPSHOT },
         status: 'incomplete',
-        currency: totals.currency,
+        currency: merchant.currency,
         line_items: lineItems,
         totals,
         fulfillment_options: merchant.fulfillmentOptions?.() ?? [],
@@ -501,7 +542,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       const rawItems = body.line_items ?? session.line_items.map((line) => ({ id: line.id, quantity: line.quantity }));
       try {
         const { lineItems, totals } = await surface['price'](rawItems as AcpItem[]);
-        const changed = totals.total !== session.totals.total || JSON.stringify(lineItems) !== JSON.stringify(session.line_items);
+        const changed = surface['totalOf'](session) !== surface['totalOf']({ ...session, totals }) || JSON.stringify(lineItems) !== JSON.stringify(session.line_items);
         session.line_items = lineItems;
         session.totals = totals;
         if (body.buyer !== undefined) session.buyer = body.buyer as Record<string, unknown>;
@@ -564,7 +605,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       };
     }
 
-    const total = money(session.totals.total, format());
+    const total = money(surface['totalOf'](session), format());
     let redeemed: { reference: string };
     try {
       redeemed = await merchant.redeemToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
@@ -698,7 +739,7 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       return items.map((item) => {
         const entry = options.catalog[item.id];
         if (!entry) throw new Error(`Unknown item '${item.id}'`);
-        return { id: item.id, name: entry.name, quantity: item.quantity, unit_amount: entry.price.minor, subtotal: entry.price.minor * item.quantity };
+        return { id: item.id, name: entry.name, quantity: item.quantity, unit_amount: entry.price.minor, subtotal: entry.price.minor * item.quantity, item: { id: item.id }, totals: [{ type: 'items_base_amount' as const, display_text: 'Item(s) total', amount: entry.price.minor * item.quantity }, { type: 'total' as const, display_text: 'Total', amount: entry.price.minor * item.quantity }] };
       });
     },
     totals(lineItems) {
@@ -741,10 +782,12 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       orderCounter += 1;
       const order: AcpOrder = {
         id: `ord_${orderCounter}`,
+        checkout_session_id: session.id,
+        permalink_url: `https://sandbox.example/orders/ord_${orderCounter}`,
         order_number: String(1000 + orderCounter),
         status: 'confirmed',
         currency: session.currency,
-        total: session.totals.total,
+        total: session.totals.find((line) => line.type === 'total')?.amount ?? 0,
         line_items: session.line_items,
         created_at: new Date().toISOString(),
       };
