@@ -161,8 +161,8 @@
         "node --experimental-strip-types --test test/payments-acp.test.ts",
         "node --experimental-strip-types scripts/acp-examples-interop.ts"
       ],
-      "results": "typecheck clean; 16/16 ACP tests pass",
-      "evidence": "ACP 2026-04-17 checkout lifecycle on the shared engine (create/read/update/complete/cancel, idempotency, owner-only reads, approval invalidation on total change, AP2 checkout binding when configured); session shape verified field-by-field against the official OpenAPI/schema/examples - protocol version, Total[] totals, line-item item/totals, order checkout_session_id + permalink_url; report C:/dev/agentgate-evidence/v2/payments/interop/acp-examples-report.json",
+      "results": "typecheck clean; 16/16 ACP tests pass, each lifecycle response validated against the official schema",
+      "evidence": "ACP 2026-04-17 checkout lifecycle on the shared engine (create/read/update/complete/cancel, idempotency, owner-only reads, approval invalidation on total change, AP2 checkout binding when configured); every response is validated in test/payments-acp.test.ts with Ajv 2020 + ajv-formats against the vendored official JSON Schema (test/fixtures/acp/schema.agentic_checkout.json) for both CheckoutSession and CheckoutSessionWithOrder; an examples field comparison also runs (report C:/dev/agentgate-evidence/v2/payments/interop/acp-examples-report.json)",
       "gaps": "No independent ACP implementation installed; interop is against the official schema and examples only. Optional rich fields (fulfillment option details, buyer, line-item images) are not populated by the demo merchant."
     },
     {
@@ -199,8 +199,8 @@
         "node --experimental-strip-types demo/payments.ts",
         "npm pack"
       ],
-      "results": "typecheck clean; build clean; 448/448 tests pass, 0 fail, 0 skipped; demo runs clean",
-      "evidence": "Run log C:/dev/agentgate-evidence/v2/payments/run-log.md records the final pack sha256 and the Set D sustained results (100/s achieved, all criteria true, raw samples in bench/setd-run-1..3.json); payment micro-benchmark in bench/",
+      "results": "typecheck clean; build clean; 449/449 tests pass, 0 fail, 0 skipped; demo runs clean; both example apps consume the final artifact after clean installs and match it byte-for-byte",
+      "evidence": "Run log C:/dev/agentgate-evidence/v2/payments/run-log.md records the final pack sha256 (6686eee0...), the byte-for-byte example comparison and the Set D sustained results (raw samples in bench/); payment micro-benchmark in bench/",
       "gaps": "Screen-reader accessibility runs need a human with assistive technology; independent AP2/ACP/MPP peer implementations are not installed. Everything else verified against the final candidate."
     }
   ]
