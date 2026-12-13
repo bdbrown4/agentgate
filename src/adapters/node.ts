@@ -2,13 +2,23 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AgentGateway } from '../gateway.ts';
 
 /** Convert a Node request stream into a Fetch Request. */
-export async function toWebRequest(req: IncomingMessage): Promise<Request> {
+export interface NodeAdapterOptions {
+  /**
+   * Honor x-forwarded-proto / x-forwarded-host. Off by default: those headers
+   * are client-controlled unless a proxy you run sets them, so the request
+   * URL keeps the connection's own scheme and Host.
+   */
+  trustProxy?: boolean;
+}
+
+export async function toWebRequest(req: IncomingMessage, options: NodeAdapterOptions = {}): Promise<Request> {
   const header = (name: string): string | undefined => {
     const value = req.headers[name];
     return Array.isArray(value) ? value[0] : value;
   };
-  const proto = header('x-forwarded-proto') ?? 'http';
-  const host = header('host') ?? 'localhost';
+  const encrypted = Boolean((req.socket as { encrypted?: boolean }).encrypted);
+  const proto = options.trustProxy ? header('x-forwarded-proto') ?? (encrypted ? 'https' : 'http') : encrypted ? 'https' : 'http';
+  const host = options.trustProxy ? header('x-forwarded-host') ?? header('host') ?? 'localhost' : header('host') ?? 'localhost';
   // Express rewrites req.url when mounted under a prefix; originalUrl keeps
   // the path the gateway's basePath expects.
   const url = new URL(`${proto}://${host}${(req as IncomingMessage & { originalUrl?: string }).originalUrl ?? req.url ?? '/'}`);
@@ -106,10 +116,10 @@ export async function writeWebResponse(response: Response, res: ServerResponse):
 }
 
 /** Drop-in handler for node:http createServer(). */
-export function nodeHandler(gateway: AgentGateway) {
+export function nodeHandler(gateway: AgentGateway, options: NodeAdapterOptions = {}) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
-      const response = await gateway.handle(await toWebRequest(req), { remoteAddress: req.socket.remoteAddress });
+      const response = await gateway.handle(await toWebRequest(req, options), { remoteAddress: req.socket.remoteAddress });
       await writeWebResponse(response, res);
     } catch (err) {
       if (err instanceof BodyTooLarge) {

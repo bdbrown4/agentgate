@@ -124,3 +124,20 @@ test('an oversized body gets a 413 response, not a dropped socket', async () => 
     await app.close();
   }
 });
+
+test('proxy headers cannot rewrite the request URL unless the host trusts them', async () => {
+  const g = gateway();
+  g.route('GET', '/echo-origin', (req) => Response.json({ origin: new URL(req.url).origin }));
+  const untrusted = await serve(nodeHandler(g));
+  const trusted = await serve(nodeHandler(g, { trustProxy: true }));
+  const spoof = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example' };
+  try {
+    const plain = await fetch(`${untrusted.url}/echo-origin`, { headers: spoof });
+    assert.deepEqual(await plain.json(), { origin: untrusted.url });
+    const trusting = await fetch(`${trusted.url}/echo-origin`, { headers: spoof });
+    assert.deepEqual(await trusting.json(), { origin: 'https://evil.example' });
+  } finally {
+    await untrusted.close();
+    await trusted.close();
+  }
+});

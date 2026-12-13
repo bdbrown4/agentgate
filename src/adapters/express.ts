@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AgentGateway } from '../gateway.ts';
-import { toWebRequest, writeWebResponse } from './node.ts';
+import { toWebRequest, writeWebResponse, type NodeAdapterOptions } from './node.ts';
 
 export type NextFunction = (err?: unknown) => void;
 
@@ -9,7 +9,7 @@ export type NextFunction = (err?: unknown) => void;
  * The gateway's own paths still decide routing, so mount at the root unless
  * every surface lives under a prefix.
  */
-export function expressMiddleware(gateway: AgentGateway) {
+export function expressMiddleware(gateway: AgentGateway, options: NodeAdapterOptions = {}) {
   return async (req: IncomingMessage, res: ServerResponse, next?: NextFunction): Promise<void> => {
     // Only gateway paths are ours: everything else belongs to the host app,
     // and answering it here would 404 every route registered after us.
@@ -22,7 +22,7 @@ export function expressMiddleware(gateway: AgentGateway) {
       return;
     }
     try {
-      const response = await gateway.handle(await toWebRequest(req), { remoteAddress: req.socket.remoteAddress });
+      const response = await gateway.handle(await toWebRequest(req, options), { remoteAddress: req.socket.remoteAddress });
       await writeWebResponse(response, res);
     } catch (err) {
       if (next) next(err);
