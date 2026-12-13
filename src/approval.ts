@@ -113,12 +113,16 @@ export class ApprovalGate {
    * `options.revision` is the immutable revision of the object the arguments
    * refer to (e.g. a quote version). A granted approval for a different
    * revision is stale: it authorizes nothing and a fresh one is required.
+   *
+   * `options.independent` demands that the grant came from an identified
+   * human other than the requester (payments always set it): an anonymous
+   * or self-issued grant authorizes nothing and a fresh approval is required.
    */
   async check(
     principal: Principal,
     tool: string,
     args: unknown,
-    options: { clientId?: string; revision?: string } = {},
+    options: { clientId?: string; revision?: string; independent?: boolean } = {},
   ): Promise<ApprovalOutcome> {
     const argsHash = hashArguments(args);
     const match = matchKey(principal.id, tool, argsHash);
@@ -146,7 +150,11 @@ export class ApprovalGate {
         const claimed = await this.store.take<ApprovalRecord>(approvalKey(knownId));
         if (claimed?.status === 'granted') {
           await this.store.delete(match);
-          return { kind: 'approved' };
+          const identified = claimed.approverId !== undefined && claimed.approverId !== principal.id;
+          if (!options.independent || identified) return { kind: 'approved' };
+          // A grant with no identified approver, or one issued by the
+          // requester, authorizes nothing: fall through to a fresh request.
+          this.emit({ type: 'approval', tool, agent: principal.name, approvalId: knownId, ok: false });
         }
         // Lost the race - fall through and ask for a fresh approval.
       } else if (record?.status === 'denied') {
@@ -228,8 +236,12 @@ export class ApprovalGate {
       const won = await this.store.compareAndSet(key, record, updated, remainingMs / 1000);
       if (!won) return undefined;
     } else {
-      // Fallback for stores without compareAndSet - not atomic across workers.
-      await this.store.set(key, updated, remainingMs / 1000);
+      // A non-atomic decision could let two workers both "win", so it is
+      // refused rather than raced: approvals need a store with compareAndSet.
+      throw new Error(
+        'Approval decisions need a state store with atomic compareAndSet ' +
+          '(MemoryStore and the SQLite/PostgreSQL/Redis adapters provide it).',
+      );
     }
     this.emit({
       type: 'approval',

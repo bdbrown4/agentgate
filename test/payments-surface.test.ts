@@ -109,14 +109,10 @@ test('approval gates the payment; the same request after approval pays once', as
   const pending = await first.json();
   assert.equal(pending.result, 'needs-approval');
   assert.equal(sandbox.dispatches.length, 0);
-  // The human decides on the approval page.
+  // The human decides - as an identified approver, since payments demand one.
   const approvalId = pending.approvalUrl.split('/').pop();
-  const decided = await gateway.handle(new Request(`https://pay.example/approvals/${approvalId}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: 'decision=approve',
-  }));
-  assert.equal(decided.status, 200);
+  const decided = await gateway.approvals!.decide(approvalId!, 'approve', { id: 'ben-1', name: 'ben' });
+  assert.ok(decided);
   const second = await payHttp(gateway, auth('ben-key'), { item: 'widget', idempotencyKey: 'o1' });
   assert.equal(second.status, 200);
   assert.equal((await second.json()).result, 'paid');

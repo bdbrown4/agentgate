@@ -236,7 +236,8 @@ export class PaymentsEngine {
 
     // 4. Human authority over exactly these terms.
     if (this.approvals) {
-      const approval = await this.approvals.check(input.principal, input.tool, args);
+      // Payments always demand an identified, independent human grant.
+      const approval = await this.approvals.check(input.principal, input.tool, args, { independent: true });
       if (approval.kind === 'pending') {
         return { result: 'needs-approval', approvalId: approval.id, approvalUrl: approval.url, fingerprint };
       }

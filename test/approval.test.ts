@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
+import { ApprovalGate } from '../src/approval.ts';
 import { MemoryStore } from '../src/state.ts';
 import type { McpTool } from '../src/surfaces/mcp.ts';
+import type { Principal } from '../src/types.ts';
 
 let runs = 0;
 const chargeTool: McpTool = {
@@ -162,4 +164,56 @@ test('an unknown approval id is a 404', async () => {
   const gateway = makeGateway();
   const res = await gateway.handle(new Request('https://approve.example/approvals/nope'));
   assert.equal(res.status, 404);
+});
+
+// ── Independent human authorization ──────────────────────────────────
+
+const agentPrincipal: Principal = { id: 'agent-1', name: 'agent', scopes: [], anonymous: false };
+const pendingId = (outcome: { kind: string; id?: string }) => {
+  assert.equal(outcome.kind, 'pending');
+  return outcome.id!;
+};
+
+test('an anonymous grant authorizes nothing when independence is required', async () => {
+  const gateway = makeGateway();
+  const gate = gateway.approvals!;
+  const id = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 7 }, { independent: true }));
+  await gate.decide(id, 'approve'); // granted, but no identified approver
+  const next = await gate.check(agentPrincipal, 'charge_card', { amount: 7 }, { independent: true });
+  assert.equal(next.kind, 'pending'); // never 'approved'
+  assert.notEqual((next as { id: string }).id, id);
+});
+
+test('the requester cannot approve their own request when independence is required', async () => {
+  const gateway = makeGateway();
+  const gate = gateway.approvals!;
+  const id = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 8 }, { independent: true }));
+  await gate.decide(id, 'approve', { id: 'agent-1', name: 'agent' });
+  const next = await gate.check(agentPrincipal, 'charge_card', { amount: 8 }, { independent: true });
+  assert.equal(next.kind, 'pending');
+});
+
+test('an identified other human unlocks the call', async () => {
+  const gateway = makeGateway();
+  const gate = gateway.approvals!;
+  const id = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 9 }, { independent: true }));
+  await gate.decide(id, 'approve', { id: 'ben-1', name: 'ben' });
+  const next = await gate.check(agentPrincipal, 'charge_card', { amount: 9 }, { independent: true });
+  assert.equal(next.kind, 'approved');
+});
+
+test('a decision is refused on a store without atomic compareAndSet', async () => {
+  const base = new MemoryStore();
+  const store = {
+    get: base.get.bind(base),
+    set: base.set.bind(base),
+    delete: base.delete.bind(base),
+    incr: base.incr.bind(base),
+    take: base.take.bind(base),
+    list: base.list.bind(base),
+    takeIsAtomic: true,
+  } as unknown as MemoryStore;
+  const gate = new ApprovalGate({ store, url: (id) => `https://approve.example/approvals/${id}` });
+  const id = pendingId(await gate.check(agentPrincipal, 'charge_card', { amount: 1 }));
+  await assert.rejects(() => gate.decide(id, 'approve'), /compareAndSet/);
 });

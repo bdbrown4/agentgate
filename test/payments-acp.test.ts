@@ -273,9 +273,7 @@ test('a changed total invalidates the earlier approval; the new terms need fresh
   assert.notEqual(url2, url1);
 
   // Approving the OLD terms does not authorize the new ones.
-  const decide = (id: string) => gateway.handle(new Request(`https://shop.example/approvals/${id}`, {
-    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=approve',
-  }));
+  const decide = (id: string) => gateway.approvals!.decide(id, 'approve', { id: 'ben-1', name: 'ben' });
   await decide(approvalId1!);
   const still = await post(`/${body.id}/complete`, payload(), auth('ben-key'), 'ra-pay');
   assert.equal(still.status, 202);
