@@ -49,6 +49,11 @@ export interface BudgetOptions {
   limits: SpendLimit[];
   prefix?: string;
   now?: () => number;
+  /**
+   * Allow a currency that has no configured limit. Default false when any
+   * limit exists: an unlisted currency would otherwise have no cap at all.
+   */
+  allowUnconfiguredCurrencies?: boolean;
 }
 
 export class BudgetExceededError extends Error {
@@ -63,22 +68,38 @@ export class SpendBudget {
   private readonly limits: SpendLimit[];
   private readonly prefix: string;
   private readonly now: () => number;
+  private readonly allowUnconfigured: boolean | undefined;
 
   constructor(options: BudgetOptions) {
     this.store = options.store;
     this.limits = options.limits;
     this.prefix = options.prefix ?? 'payments:budget:';
+    this.allowUnconfigured = options.allowUnconfiguredCurrencies;
     this.now = options.now ?? Date.now;
   }
 
   private limitFor(currency: string): SpendLimit | undefined {
-    return this.limits.find((limit) => limit.currency === currency);
+    const limit = this.limits.find((entry) => entry.currency === currency);
+    // Under a configured limit policy an unlisted currency has no cap at all,
+    // so it is refused unless the host explicitly allows unconfigured ones.
+    if (!limit && this.limits.length > 0 && this.allowUnconfigured !== true) {
+      throw new BudgetExceededError(`No budget is configured for ${currency}; add a limit or set allowUnconfiguredCurrencies`);
+    }
+    return limit;
   }
 
   private windowKey(currency: string): string {
     const limit = this.limitFor(currency);
     const seconds = limit?.windowSeconds ?? 86400;
     return `${this.prefix}window:${currency}:${Math.floor(this.now() / (seconds * 1000))}`;
+  }
+
+  /** Seconds until the current accounting window rolls over (plus a margin). */
+  private secondsToWindowEnd(currency?: string): number {
+    const limit = currency ? this.limitFor(currency) : undefined;
+    const seconds = limit?.windowSeconds ?? this.limits[0]?.windowSeconds ?? 86400;
+    const span = seconds * 1000;
+    return Math.max(60, Math.ceil(span / 1000 - (this.now() % span) / 1000) + 60);
   }
 
   private orderKey(reservation: Reservation): string {
@@ -198,7 +219,11 @@ export class SpendBudget {
       if (!current) throw new Error(`Unknown reservation ${id}`);
       if (!from.includes(current.state)) throw new Error(`Reservation ${id} is ${current.state}, not ${from.join('/')}`);
       const next: Reservation = { ...current, state: to, ...(to === 'settled' ? { settledAt: new Date(this.now()).toISOString() } : {}) };
-      const wrote = await this.store.compareAndSet(key, current, next);
+      // Settled spend must count for the whole accounting window, not just
+      // until the hold's TTL: the record outlives the reservation.
+      const wrote = to === 'settled'
+        ? await this.store.compareAndSet(key, current, next, this.secondsToWindowEnd())
+        : await this.store.compareAndSet(key, current, next);
       if (wrote) return next;
     }
     throw new Error(`Reservation ${id} kept changing under us`);

@@ -250,3 +250,30 @@ test('a refused reservation leaves no creation lock behind', async () => {
   const ok = await budget.reserve({ id: 'r-2', principalId: 'ben', operationId: 'op-1', amount: money(400, USD) });
   assert.equal(ok.state, 'held');
 });
+
+test('settled spend counts for the whole window, not just until the hold expires', async () => {
+  const clock = { now: 1_000_000_000 };
+  const store = new MemoryStore({ now: () => clock.now });
+  const budget = new SpendBudget({ store, now: () => clock.now, limits: [{ currency: 'USD', decimals: 2, perWindow: 2000, windowSeconds: 3600 }] });
+  const hold = await budget.reserve({ id: 'r1', principalId: 'ben', operationId: 'op1', amount: money(1500, USD), ttlSeconds: 30 });
+  await budget.settle(hold.id);
+  // Long past the hold's TTL, but still inside the accounting window.
+  clock.now += 120_000;
+  assert.equal(await budget.windowTotal('USD'), 1500, 'settled spend is kept for the window');
+  await assert.rejects(
+    () => budget.reserve({ id: 'r2', principalId: 'ben', operationId: 'op2', amount: money(1000, USD) }),
+    (error: Error) => error instanceof BudgetExceededError,
+  );
+});
+
+test('an unconfigured currency is refused under a limit policy unless allowed', async () => {
+  const limits = [{ currency: 'USD', decimals: 2, perWindow: 1000 }];
+  const strict = new SpendBudget({ store: new MemoryStore(), limits });
+  await assert.rejects(
+    () => strict.reserve({ id: 'e1', principalId: 'ben', operationId: 'op1', amount: money(100, { code: 'EUR', decimals: 2 }) }),
+    /No budget is configured for EUR/,
+  );
+  const open = new SpendBudget({ store: new MemoryStore(), limits, allowUnconfiguredCurrencies: true });
+  const reservation = await open.reserve({ id: 'e2', principalId: 'ben', operationId: 'op2', amount: money(100, { code: 'EUR', decimals: 2 }) });
+  assert.equal(reservation.amount.format.code, 'EUR');
+});

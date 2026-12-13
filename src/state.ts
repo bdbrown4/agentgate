@@ -105,7 +105,9 @@ export class MemoryStore implements StateStore {
     if (!entry || JSON.stringify(entry.value) !== JSON.stringify(expected)) return false;
     this.entries.set(key, {
       value: next,
-      expiresAt: entry.expiresAt ?? (ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined),
+      // An explicit ttl replaces the lifetime; without one the existing
+      // lifetime is kept, so a conditional update never resurrects a key.
+      expiresAt: ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : entry.expiresAt,
     });
     return true;
   }
