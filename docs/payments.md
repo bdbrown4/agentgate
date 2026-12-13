@@ -1,0 +1,95 @@
+# Payments (optional)
+
+AgentGate can front payment protocols, but it never custodies funds. It
+orchestrates: policy, authenticated approval, budget reservation, the
+operation journal and receipts. Payment capability is **absent unless
+configured** - a free gateway registers no payment routes, initializes no
+provider and advertises nothing.
+
+Import from the subpath so the core stays untouched:
+
+```ts
+import { mountPayments, catalogPrice } from '@bdbrown4/agentgate/payments';
+```
+
+## Capability matrix
+
+| Protocol | Version | AgentGate role | Transport | Methods | Evidence | Limitations |
+|---|---|---|---|---|---|---|
+| Shared engine | 2.0.0 | orchestration, policy, approval, journal, budget, receipts | HTTP + MCP | host adapters | `test/payments*.test.ts` | no custody, no settlement |
+| AP2 | v0.2 | merchant role: verify checkout + payment mandates, issue receipts | library (host calls) | ES256 / EdDSA / RS256 via `node:crypto` | `test/payments-ap2.test.ts` | merchant role only; credential-provider role is a host adapter |
+| ACP | 2026-04-17 | merchant checkout session lifecycle | HTTP | host payment handler | `test/payments-acp.test.ts` | dated snapshot; extensions beyond the pinned OpenAPI are unsupported |
+| MPP | draft-httpauth-payment-01 / draft-payment-transport-mcp-00 | paid HTTP resource + paid MCP tool | HTTP + MCP | host `MppMethod` adapters | `test/payments-mpp.test.ts` | one-time `charge` only; no subscriptions, sessions, streaming or wallets |
+
+All sandbox providers are **simulated** and label themselves so. A local
+receipt is never settlement.
+
+## When to use which
+
+- **AP2** - you need signed user authority (mandates) checked before money moves.
+- **ACP** - you are the merchant serving a checkout session to an agent consumer.
+- **MPP** - you are selling one-time access to a resource or tool.
+- They compose: ACP completion can require AP2; MPP works alone.
+
+## What each party owns
+
+- **Merchant**: prices, inventory, payment handler, order, fulfillment.
+- **Trusted user surface**: the human decision (approval page / mandate).
+- **Agent**: proposes; never approves its own spending.
+- **Payment provider**: verifies and settles; returns authoritative evidence.
+- **AgentGate**: binds the decision to the exact terms, journals it, reserves
+  the budget, dispatches once, records the receipt.
+
+## Keeping payments off
+
+Do not pass `payments` to `createAgentGateway` and do not call
+`mountPayments` / `mountAcp` / `mountMpp`. Nothing else is required: no
+credentials, no endpoints, no tools.
+
+## Minimal opt-in
+
+```ts
+import { createAgentGateway } from '@bdbrown4/agentgate';
+import { mountPayments, catalogPrice, PaymentsEngine, SpendBudget, SandboxMethod } from '@bdbrown4/agentgate/payments';
+
+const gateway = createAgentGateway({ site: { name: 'Shop', url: 'https://shop.example' }, state: store });
+const engine = new PaymentsEngine({
+  store, journal, policy, approvals: gateway.approvals,
+  budget: new SpendBudget({ store, limits: [{ currency: 'USD', decimals: 2, perWindow: 10_00, windowSeconds: 3600 }] }),
+  host: { methods: [new SandboxMethod()], receipts },
+});
+mountPayments(gateway, { engine, merchant: 'Shop', price: catalogPrice({ widget: money(1299, USD) }, 'widget') });
+```
+
+MCP paid tool (MPP):
+
+```ts
+mountMpp(gateway, { mpp, store, path: '/paid/forecast', price: money(1, USD), deliver, mcpTool: { name: 'forecast', inputSchema, deliver } });
+```
+
+## Demo
+
+```bash
+node --experimental-strip-types demo/payments.ts            # all flows
+node --experimental-strip-types demo/payments.ts checkout   # one flow
+```
+
+## Failure runbook
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| `needs-approval` (202) | a human decision is pending | open the approval URL; the engine re-reads the decision |
+| `needs-reconcile` (409) | outcome unknown after dispatch | `POST /payments/reconcile` with the operation id; never retry blindly |
+| `already-paid` | same key and terms replayed | nothing; use the existing receipt |
+| conflict on the same key | terms changed | new operation, fresh approval |
+| MPP `in_progress` (409) | a concurrent use is delivering | check the outcome before paying again |
+| MPP `verification_failed` | bad, changed or reused evidence | obtain a fresh challenge |
+
+## Privacy and retention
+
+Receipts and journal entries hold operation references, payee, totals and a
+support reference - never bearer tokens, card data, mandates or raw
+processor bodies. Hosts own retention: receipt and journal storage lives in
+the configured `StateStore`, so deletion follows its expiration rules.
+Evidence for this release lives outside the package under
+`C:/dev/agentgate-evidence/v2/payments/`.

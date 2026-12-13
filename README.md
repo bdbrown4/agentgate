@@ -174,6 +174,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the tested matrix and
 npm run demo      # http://localhost:8787 - a small kitchen-supply store
 npm run showcase  # http://localhost:8789 - the full app: storefront + Agent Console
 npm run contextmax # http://localhost:8792 - whole-corpus agent (see below)
+node --experimental-strip-types demo/payments.ts  # payments: checkout, paid tool, invariants (synthetic, no money)
 ```
 
 ### Whole-corpus agent (built with SubQ Savant)
@@ -288,6 +289,7 @@ records is simulated except the scenario itself, which is clearly fictional.
 - [Extending AgentGate](docs/extending.md) - plugins, schemas, stores
 - [Deployment and recovery](docs/deployment.md) - state stores, multi-instance
 - [Compatibility matrix](docs/compatibility.md)
+- [Payments (optional)](docs/payments.md) - AP2, ACP, MPP: roles, capability matrix, runbook
 - [Migration notes](docs/migration.md)
 - [Operations](docs/operations.md) - operation ids, retries, reconciliation
 - [Troubleshooting](docs/troubleshooting.md) - by observed symptom

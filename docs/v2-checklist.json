@@ -186,6 +186,27 @@
       "evidence": "test/payments-mpp.test.ts 16/16; src/payments/mpp.ts",
       "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
       "summary": "MPP one-time paid HTTP resources and MCP tools (draft-httpauth-payment-01, draft-payment-transport-mcp-00): 402 Payment challenge bound to realm/method/intent/request, single-use credentials, receipt header, replay recovery, -32042/-32043 MCP errors, credential in _meta only, sandbox method labelled simulated."
+    },
+    {
+      "id": "payments-V1",
+      "task": "AP2 mandate verification",
+      "status": "partial",
+      "revision": "538200e",
+      "files": [
+        "src/payments/jose.ts",
+        "src/payments/ap2.ts",
+        "src/payments/engine.ts",
+        "test/fixtures/ap2.ts",
+        "test/payments-ap2.test.ts"
+      ],
+      "commands": [
+        "npm run typecheck",
+        "node --experimental-strip-types --test test/payments-ap2.test.ts"
+      ],
+      "results": "typecheck clean; 13/13 AP2 tests pass; 54/54 across payments, surface, AP2, MCP and CLI",
+      "evidence": "C:/dev/agentgate-evidence/v2/payments/run-log.md; npm test 447/447; bdbrown4-agentgate-2.0.0.tgz sha256 24f9aa4cc3d737d57d1eaac889c043c78e9c5642512208badeb26ad395388fc2",
+      "gaps": "Independent AP2 vector set not run (fixtures are locally generated with disposable keys); role coverage is merchant + credential-provider verification only.",
+      "summary": "Integrated evidence + packaging: demo/payments.ts (checkout, paid HTTP tool, invariants), docs/payments.md (matrix, ownership, runbook, retention), full suite 447/447, build clean, pack sha 24f9aa4c, zero runtime dependencies. Remaining gaps: sustained Set D performance measurements and F2 screen-reader/payment-UI accessibility runs."
     }
   ]
 }

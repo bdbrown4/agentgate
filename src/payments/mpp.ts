@@ -249,8 +249,12 @@ export class Mpp {
 
     const usedKey = `mpp:used:${challenge.id}`;
     const outcomeKey = `mpp:outcome:${challenge.id}`;
+    const payloadKey = `mpp:payload:${challenge.id}`;
+    const payloadHash = sha256b64(jcs(credential.payload));
     const used = await this.options.store.get<boolean>(usedKey);
     if (used) {
+      const presented = await this.options.store.get<string>(payloadKey);
+      if (presented !== payloadHash) throw new MppError('verification_failed', 'This challenge was already used with different evidence');
       const prior = await this.options.store.get<StoredOutcome>(outcomeKey);
       if (!prior) throw new MppError('in_progress', 'This payment is already being processed; check its outcome before paying again');
       return { challenge, receipt: prior.receipt, recovered: true };
@@ -265,10 +269,13 @@ export class Mpp {
     // Claim before the effect: a concurrent pair can never both proceed.
     const claim = await this.options.store.incr(usedKey, this.ttl() + 60);
     if (claim > 1) {
+      const presented = await this.options.store.get<string>(payloadKey);
+      if (presented !== payloadHash) throw new MppError('verification_failed', 'This challenge was already used with different evidence');
       const prior = await this.options.store.get<StoredOutcome>(outcomeKey);
       if (!prior) throw new MppError('in_progress', 'This payment is already being processed; check its outcome before paying again');
       return { challenge, receipt: prior.receipt, recovered: true };
     }
+    await this.options.store.set(payloadKey, payloadHash, this.ttl() + 60);
     const receipt: MppReceipt = { status: 'success', method: challenge.method, timestamp: new Date(this.now()).toISOString(), reference };
     return { challenge, receipt };
   }
