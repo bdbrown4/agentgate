@@ -832,6 +832,93 @@ test('PAY-7: the claim stays renewed through an MCP completion and the result is
   assert.equal(calls, 1);
 });
 
+/** A store whose first `delivered` compare-and-set stalls like a slow disk:
+ *  reads, renewals and unrelated writes stay available while it is pending. */
+const delayedDeliveredWrite = (inner: StateStore) => {
+  const hit = deferred();
+  const gate = deferred();
+  let delayed = false;
+  const store = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: unknown, next: Record<string, unknown>, ttl?: number) => {
+          if (!delayed && next?.status === 'delivered') {
+            delayed = true;
+            hit.resolve();
+            await gate.promise;
+          }
+          return target.compareAndSet!(key, prior, next, ttl);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { store, persisting: hit.promise, release: () => gate.resolve() };
+};
+
+test('PAY-7: a delayed HTTP completion write keeps the claim - retry waits, one delivery', async () => {
+  const clock = { now: 1_000_000 };
+  const inner = testStore();
+  const slow = delayedDeliveredWrite(inner);
+  let attempts = 0;
+  const { get, credentialFor } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    store: slow.store,
+    deliver: () => {
+      attempts += 1;
+      return new Response(`sample ${attempts}`, { status: 200 });
+    },
+  });
+  const challenge = parseChallenge((await get()).headers.get('www-authenticate')!);
+  const headers = { authorization: credentialFor(serializeChallenge(challenge)) };
+  const first = get(headers);
+  await slow.persisting;
+  // The outcome write is stalled; the lease runs out on the clock. Renewals
+  // must keep the claim alive until the write is durable.
+  clock.now += 5_000;
+  await waitFor(async () => (await inner.get<Record<string, any>>(`mpp:outcome:${challenge.id}`))?.claim?.at === clock.now, 'the renewed claim during the delayed write');
+  const retry = await get(headers);
+  assert.equal(retry.status, 402);
+  assert.equal((await retry.json()).error, 'in_progress');
+  slow.release();
+  const done = await first;
+  assert.equal(done.status, 200);
+  assert.equal(await done.text(), 'sample 1');
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), 'sample 1');
+  assert.equal(attempts, 1);
+});
+
+test('PAY-7: a delayed MCP completion write keeps the claim - retry waits, one call', async () => {
+  const clock = { now: 1_000_000 };
+  const inner = testStore();
+  const slow = delayedDeliveredWrite(inner);
+  let calls = 0;
+  const { callTool, credentialFor } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    store: slow.store,
+    mcpDeliver: async () => ({ data: { attempt: ++calls } }),
+  });
+  const challenge = (await (await callTool({ city: 'Mentor-slow-write' })).json()).error.data.challenge;
+  const meta = { 'org.paymentauth/credential': credentialFor(challenge) };
+  const first = callTool({ city: 'Mentor-slow-write' }, meta);
+  await slow.persisting;
+  clock.now += 5_000;
+  await waitFor(async () => (await inner.get<Record<string, any>>(`mpp:outcome:${parseChallenge(challenge).id}`))?.claim?.at === clock.now, 'the renewed MCP claim during the delayed write');
+  const retry = await callTool({ city: 'Mentor-slow-write' }, meta);
+  assert.equal((await retry.json()).error?.code, -32043);
+  slow.release();
+  const done = await first;
+  assert.equal((await done.json()).result?.data?.attempt, 1);
+  const replay = await callTool({ city: 'Mentor-slow-write' }, meta);
+  assert.equal((await replay.json()).result?.data?.attempt, 1);
+  assert.equal(calls, 1);
+});
+
 test('PAY-7: a worker that lost its claim serves the recorded outcome, never its own body', async () => {
   const clock = { now: 1_000_000 };
   let failures = false;

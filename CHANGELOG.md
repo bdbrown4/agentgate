@@ -15,6 +15,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused final write serves the recorded outcome instead of the worker's own
   content. A duplicate delivery after settlement is answered from the stored
   receipt instead of being re-executed.
+- A completion write that is delayed past the lease no longer lets a retry
+  deliver the paid order twice: the claim is kept through the durable record,
+  and the record's compare-and-set retries while the same worker still owns
+  the claim (a concurrent renewal of the same claim is not an ownership
+  loss), so the first delivery's outcome is the one that is served.
 - A MemoryStore expires entries with bounded cleanup backed by a deadline
   index, and sweeps on an unref'd idle timer, so expired records are released
   without a scan of every stored key and without pinning the process open.

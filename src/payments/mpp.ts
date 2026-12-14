@@ -292,14 +292,23 @@ export class Mpp {
    * Complete or fail an outcome, but only from the worker that currently owns
    * its claim - a late worker's write is refused rather than clobbering the
    * owner's result.
+   *
+   * The heartbeat keeps renewing the claim while this write is in flight, so
+   * the compare-and-set can lose to a concurrent renewal that only moved the
+   * owner's own timestamp. That is not a lost claim: re-read and retry while
+   * the claim is still ours and unsettled. A retry that finds another token,
+   * a settled record, or a missing one is a genuine loss and returns false.
    */
   private async finish(verification: MppVerification, next: (prior: StoredOutcome) => StoredOutcome): Promise<boolean> {
     if (!verification.claim) return false;
     const key = `mpp:outcome:${verification.challenge.id}`;
-    const prior = await this.options.store.get<StoredOutcome>(key);
-    if (!prior || prior.claim?.token !== verification.claim) return false;
-    const updated = next(prior);
-    return this.atomic.compareAndSet(key, prior, updated, this.ttl() + 60);
+    for (;;) {
+      const prior = await this.options.store.get<StoredOutcome>(key);
+      if (!prior || prior.claim?.token !== verification.claim) return false;
+      if (prior.status !== 'pending') return false;
+      const updated = next(prior);
+      if (await this.atomic.compareAndSet(key, prior, updated, this.ttl() + 60)) return true;
+    }
   }
 
   /**
@@ -648,6 +657,8 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       };
       // Accepted but never delivered (interrupted) or delivered failed: run
       // the service again under the SAME challenge - the payment is not repeated.
+      // The claim stays renewed until the result is durably recorded: a slow
+      // final write is not an abandoned delivery.
       const keeper = startHeartbeat(verification);
       let response: Response;
       let body: string;
@@ -657,11 +668,16 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
         // until every byte is read - and only then is the outcome recorded.
         body = await response.text();
       } catch (deliveryError) {
-        await keeper.stop();
         const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt, fulfillmentId: verification.challenge.id }) ?? 'failed';
         // A refused write means another worker owns the outcome; report what
         // the outcome says, never a lone story of our own.
-        if (!(await mpp.fail(verification, deliveryError, state))) return await serveOutcome();
+        let failed: boolean;
+        try {
+          failed = await mpp.fail(verification, deliveryError, state);
+        } finally {
+          await keeper.stop();
+        }
+        if (!failed) return await serveOutcome();
         // The exception text is private: the caller gets a stable outcome and
         // the receipt, which is what support needs to trace the payment.
         return json({
@@ -672,13 +688,18 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
           receipt: verification.receipt,
         }, 502, { 'Payment-Receipt': encodeReceipt(verification.receipt), 'Cache-Control': 'private, no-store' });
       }
-      // Completion is serialized after the last renewal; its compare-and-set
-      // decides whether this worker's content is the recorded one.
-      await keeper.stop();
       const headers = new Headers(response.headers);
       headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
       headers.set('Cache-Control', 'private, no-store');
-      if (!(await mpp.record(verification, { status: response.status, body, headers: Object.fromEntries(headers) }))) return await serveOutcome();
+      // The record is written while the claim is still renewed; its
+      // compare-and-set decides whether this worker's content is the recorded one.
+      let recorded: boolean;
+      try {
+        recorded = await mpp.record(verification, { status: response.status, body, headers: Object.fromEntries(headers) });
+      } finally {
+        await keeper.stop();
+      }
+      if (!recorded) return await serveOutcome();
       return new Response(body, { status: response.status, headers });
     } catch (error) {
       const code = error instanceof MppError ? error.code : 'verification_failed';
@@ -766,10 +787,15 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
                 try {
                   delivered = await tool.deliver(args, { ...verification, fulfillmentId: verification.challenge.id });
                 } catch (deliveryError) {
-                  await keeper.stop();
                   const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt, fulfillmentId: verification.challenge.id }) ?? 'failed';
                   // A refused write means another worker owns the outcome.
-                  if (!(await mpp.fail(verification, deliveryError, state))) return await serveOutcome();
+                  let failed: boolean;
+                  try {
+                    failed = await mpp.fail(verification, deliveryError, state);
+                  } finally {
+                    await keeper.stop();
+                  }
+                  if (!failed) return await serveOutcome();
                   return {
                     content: [{ type: 'text', text: state === 'refund-review'
                       ? `Payment accepted (${verification.receipt.reference}) but delivery failed; it is under refund review - do not pay again.`
@@ -778,8 +804,13 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
                     _meta: { 'org.paymentauth/receipt': verification.receipt },
                   };
                 }
-                await keeper.stop();
-                if (!(await mpp.record(verification, delivered))) return await serveOutcome();
+                let recorded: boolean;
+                try {
+                  recorded = await mpp.record(verification, delivered);
+                } finally {
+                  await keeper.stop();
+                }
+                if (!recorded) return await serveOutcome();
               }
               return {
                 content: [{ type: 'text', text: `Paid ${price.minor} ${price.format.code}; receipt ${verification.receipt.reference}.` }],
