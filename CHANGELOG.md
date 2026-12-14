@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-14
+
+### Security
+
+- A downgrade to the 2.0.1 journal keys is refused (exit 3) while the
+  operation journal holds settled or unresolved operations, so a rollback
+  cannot re-capture an already-paid order. 2.0.1 started on an already
+  migrated journal captures nothing.
+
+### Fixed
+
+- Payment status is reconstructed from the provider key when no receipt was
+  stored, instead of reporting `needs-reconcile` forever.
+
+### Added
+
+- `agentgate operations-migrate` CLI: migrate the operation journal between
+  stores (sqlite, redis, postgres) and directions, dry run by default.
+
 ## [2.0.1] - 2026-12-13
 
 A security patch for the independent Review 4 findings. No exported API was

@@ -8,7 +8,7 @@ CORS and an audit hook.
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
 
-- Current release: **v2.0.1**
+- Current release: **v2.0.2**
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 
@@ -155,6 +155,7 @@ createAgentGateway({
 - **Audit events** carry method, path, status, duration, tool and principal name - never the key itself.
 - **CORS** grants nothing by default; pass `cors: { origins: ['*'] }` to opt in.
 - Discovery endpoints stay public so agents can find you; protocol endpoints (`/mcp`, `/a2a`) are what `auth.required` protects.
+- **Downgrades are fenced**: `agentgate operations-migrate` refuses to migrate the operation journal back to the 2.0.1 keys (exit 3) while settled or unresolved operations are recorded, so a rollback cannot re-capture an already-paid order. Resolve or reconcile first - the command prints what blocks it.
 
 ## Protocols
 
@@ -290,7 +291,7 @@ records is simulated except the scenario itself, which is clearly fictional.
 - [Deployment and recovery](docs/deployment.md) - state stores, multi-instance
 - [Compatibility matrix](docs/compatibility.md)
 - [Payments (optional)](docs/payments.md) - AP2, ACP, MPP: roles, capability matrix, runbook
-- [Migration notes](docs/migration.md)
+- [Migration notes](docs/migration.md) - store migrations and the `operations-migrate` CLI
 - [Operations](docs/operations.md) - operation ids, retries, reconciliation
 - [Troubleshooting](docs/troubleshooting.md) - by observed symptom
 - [Contributing](CONTRIBUTING.md) - setup, ground rules, pull requests
