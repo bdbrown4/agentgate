@@ -520,11 +520,13 @@ test('PAY-7: MCP recovery after a crashed worker is claimed once and replayed st
   const failed = await callTool({ city: 'Mentor' }, meta);
   const failedBody = await failed.json();
   assert.ok(failedBody.result?._meta?.['org.paymentauth/receipt']);
-  // A worker died mid-delivery: the outcome is pending under a stale claim.
+  // A worker died mid-delivery: the outcome is pending under a stale claim,
+  // and its lease marker is stale too - a crashed worker stops renewing.
   const outcome = await store.get<Record<string, unknown>>(`mpp:outcome:${challenge.id}`);
   await store.set(`mpp:outcome:${challenge.id}`, {
     ...outcome, status: 'pending', at: clock.now - 31_000, claim: { token: 'crashed-worker', at: clock.now - 31_000 },
   }, 360);
+  await store.set(`mpp:claim:${challenge.id}`, { token: 'crashed-worker', at: clock.now - 31_000 }, 360);
   const first = callTool({ city: 'Mentor' }, meta);
   await inside.promise;
   const second = await callTool({ city: 'Mentor' }, meta);
@@ -1459,4 +1461,466 @@ test('MPP-2: MCP - a completion delayed past the heartbeat still lands once', as
   const res = await callTool({ city: 'Mentor-slow-mcp' }, meta);
   assert.equal((await res.json()).result?.data?.attempt, 1);
   assert.equal(calls, 1);
+});
+
+// ── MPP-3: the lease transition is conditional on the observed lease ─
+// A takeover must be conditional on the exact lease value it observed: a
+// renewal that lands in between changes that value, so a retry holding an
+// old read can never acquire ownership from an active worker.
+
+/** A queue that parks selected store operations until released. */
+const parkedOps = () => {
+  let armed = false;
+  const waiters: Array<() => void> = [];
+  return {
+    arm(on = true) { armed = on; },
+    get waiting() { return waiters.length; },
+    async hold() {
+      if (!armed) return;
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    },
+    release(count = 1) {
+      for (let i = 0; i < count; i += 1) waiters.shift()?.();
+    },
+    drain() {
+      armed = false;
+      while (waiters.length > 0) waiters.shift()?.();
+    },
+  };
+};
+
+/** A store whose claim-marker reads, renewals and takeovers can be parked. */
+const parkedStore = (inner: StateStore) => {
+  const reads = parkedOps();
+  const renewals = parkedOps();
+  const takeovers = parkedOps();
+  const stats = { renewals: 0, takeovers: 0 };
+  const store = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'get') {
+        return async (key: string) => {
+          const value = await target.get(key);
+          if (String(key).startsWith('mpp:claim:')) await reads.hold();
+          return value;
+        };
+      }
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: Record<string, any>, next: Record<string, any>, ttl?: number) => {
+          const marker = String(key).startsWith('mpp:claim:');
+          const renewal = marker && prior?.token === next?.token;
+          if (renewal) await renewals.hold();
+          else if (marker) await takeovers.hold();
+          const ok = await target.compareAndSet!(key, prior, next, ttl);
+          if (ok && renewal) stats.renewals += 1;
+          if (ok && marker && !renewal) stats.takeovers += 1;
+          return ok;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { store, reads, renewals, takeovers, stats };
+};
+
+/** Leave one payment as a crashed worker would: a pending outcome and claim marker, both stale. */
+const crash = async (store: StateStore, id: string, at: number) => {
+  const outcome = await store.get<Record<string, any>>(`mpp:outcome:${id}`);
+  await store.set(`mpp:outcome:${id}`, { ...outcome, status: 'pending', error: undefined, at, claim: { token: 'crashed-worker', at } }, 360);
+  await store.set(`mpp:claim:${id}`, { token: 'crashed-worker', at }, 360);
+};
+
+test('MPP-3: a delayed claim-marker read cannot authorize a takeover', async () => {
+  const clock = { now: 1_000_000 };
+  const { store, reads, renewals, stats } = parkedStore(testStore());
+  const inside = deferred();
+  const release = deferred();
+  const { get, credentialFor, deliveries } = setup({
+    clock, leaseSeconds: 0.3, store,
+    deliver: async () => { inside.resolve(); await release.promise; return new Response(JSON.stringify({ sample: 'sample 1' }), { status: 200 }); },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const first = get(headers);
+  await inside.promise;
+  // Park the heartbeat: renewals cannot touch the marker while the retry's
+  // reads are held, and both reads return the value from before them.
+  renewals.arm();
+  await waitFor(() => renewals.waiting > 0, 'a parked renewal');
+  // The retry already sees the lease as expired when it starts reading.
+  clock.now += 400;
+  reads.arm();
+  const retry = get(headers);
+  await waitFor(() => reads.waiting === 1, 'the first delayed read');
+  reads.release();
+  await waitFor(() => reads.waiting === 1, 'the second delayed read');
+  reads.arm(false);
+  // Three successful renewals while the retry holds the old marker value.
+  for (let i = 1; i <= 3; i += 1) {
+    clock.now += 100;
+    renewals.release();
+    await waitFor(() => stats.renewals === i, `renewal ${i}`);
+    await waitFor(() => renewals.waiting > 0, `the next parked renewal ${i}`);
+  }
+  // The latest marker is still within its lease when the read returns.
+  renewals.drain();
+  const latest = (await store.get(`mpp:claim:${id}`)) as Record<string, any>;
+  clock.now = (latest.at as number) + 100;
+  reads.release();
+  reads.drain();
+  const retryResponse = await retry;
+  assert.equal(retryResponse.status, 402);
+  assert.equal(deliveries(), 1);
+  release.resolve();
+  const firstResponse = await first;
+  assert.equal(firstResponse.status, 200);
+  assert.equal(await firstResponse.text(), JSON.stringify({ sample: 'sample 1' }));
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), JSON.stringify({ sample: 'sample 1' }));
+  assert.equal(deliveries(), 1);
+});
+
+test('MPP-3: a renewal that lands before the takeover commits defeats it', async () => {
+  const clock = { now: 1_000_000 };
+  const { store, renewals, takeovers, stats } = parkedStore(testStore());
+  const inside = deferred();
+  const release = deferred();
+  const { get, credentialFor, deliveries } = setup({
+    clock, leaseSeconds: 0.3, store,
+    deliver: async () => { inside.resolve(); await release.promise; return new Response(JSON.stringify({ sample: 'sample 1' }), { status: 200 }); },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const first = get(headers);
+  await inside.promise;
+  // The lease looks expired to the retry, and the owner renews before the
+  // takeover's compare-and-set commits.
+  clock.now += 400;
+  renewals.arm();
+  takeovers.arm();
+  const retry = get(headers);
+  await waitFor(() => takeovers.waiting > 0, 'the takeover transition');
+  await waitFor(() => renewals.waiting > 0, 'the renewal');
+  renewals.release();
+  await waitFor(() => stats.renewals >= 1, 'the renewal to land');
+  renewals.drain();
+  takeovers.release();
+  takeovers.drain();
+  const retryResponse = await retry;
+  assert.equal(retryResponse.status, 402);
+  assert.equal(stats.takeovers, 0);
+  assert.equal(deliveries(), 1);
+  release.resolve();
+  assert.equal((await first).status, 200);
+});
+
+test('MPP-3: concurrent recovery attempts elect exactly one claimant', async () => {
+  const clock = { now: 1_000_000 };
+  let attempts = 0;
+  const inside = deferred();
+  const release = deferred();
+  const { get, credentialFor, store, deliveries } = setup({
+    clock, leaseSeconds: 30,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('worker crashed');
+      inside.resolve();
+      await release.promise;
+      return new Response(JSON.stringify({ sample: 'recovered' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  assert.equal((await get(headers)).status, 502);
+  await crash(store, id, clock.now - 31_000);
+  const retries = [get(headers), get(headers), get(headers)];
+  await inside.promise;
+  release.resolve();
+  const responses = await Promise.all(retries);
+  // Exactly one worker delivers the new content; the others get either
+  // in_progress or the owner's recorded outcome - never their own delivery.
+  for (const response of responses) {
+    assert.ok(response.status === 200 || response.status === 402, `unexpected ${response.status}`);
+    if (response.status === 200) assert.equal(await response.text(), JSON.stringify({ sample: 'recovered' }));
+  }
+  assert.ok(responses.some((response) => response.status === 200));
+  assert.equal(deliveries(), 2);
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), JSON.stringify({ sample: 'recovered' }));
+  assert.equal(deliveries(), 2);
+});
+
+test('MPP-3: a genuinely abandoned claim is recovered after expiry', async () => {
+  const clock = { now: 1_000_000 };
+  let attempts = 0;
+  const { get, credentialFor, store, deliveries } = setup({
+    clock, leaseSeconds: 30,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('worker crashed');
+      return new Response(JSON.stringify({ sample: 'recovered' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const failed = await get(headers);
+  assert.equal(failed.status, 502);
+  const receipt = failed.headers.get('payment-receipt');
+  await crash(store, id, clock.now - 31_000);
+  const before = (await store.get(`mpp:claim:${id}`)) as Record<string, any>;
+  const late = await get(headers);
+  assert.equal(late.status, 200);
+  const after = (await store.get(`mpp:claim:${id}`)) as Record<string, any>;
+  assert.notEqual(after.token, before.token);
+  assert.equal(late.headers.get('payment-receipt'), receipt);
+  assert.equal(deliveries(), 2);
+});
+
+test('MPP-3: a late previous owner cannot overwrite the new owner', async () => {
+  const clock = { now: 1_000_000 };
+  const { store, renewals } = parkedStore(testStore());
+  const inside = deferred();
+  const release = deferred();
+  let attempts = 0;
+  const { get, credentialFor, deliveries } = setup({
+    clock, leaseSeconds: 0.3, store,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        inside.resolve();
+        await release.promise;
+        return new Response(JSON.stringify({ sample: 'late' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ sample: 'winner' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const first = get(headers);
+  await inside.promise;
+  // The old owner's heartbeat is stalled, so its lease genuinely expires.
+  renewals.arm();
+  await waitFor(() => renewals.waiting > 0, 'a parked renewal');
+  clock.now += 400;
+  const retry = await get(headers);
+  assert.equal(retry.status, 200);
+  assert.equal(await retry.text(), JSON.stringify({ sample: 'winner' }));
+  const winner = (await store.get(`mpp:claim:${id}`)) as Record<string, any>;
+  // The old owner's renewal and completion lose to the new owner.
+  renewals.release();
+  renewals.drain();
+  release.resolve();
+  const late = await first;
+  assert.equal(late.status, 200);
+  assert.equal(await late.text(), JSON.stringify({ sample: 'winner' }));
+  clock.now += 1_000;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const after = (await store.get(`mpp:claim:${id}`)) as Record<string, any>;
+  assert.equal(after.token, winner.token);
+  assert.equal(deliveries(), 2);
+});
+
+test('MPP-3: completion makes progress while the heartbeat keeps renewing', async () => {
+  const clock = { now: 1_000_000 };
+  const inner = new MemoryStore();
+  const { store, stats } = instrumented(inner);
+  const slow = new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: Record<string, any>, next: Record<string, any>, ttl?: number) => {
+          // Longer than three heartbeat intervals.
+          if (String(key).startsWith('mpp:outcome:') && next?.status === 'delivered') await new Promise((resolve) => setTimeout(resolve, 320));
+          return (target as any).compareAndSet(key, prior, next, ttl);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const { get, credentialFor, deliveries } = setup({ clock, leaseSeconds: 0.3, store: slow });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const res = await get(headers);
+  assert.equal(res.status, 200);
+  assert.equal(stats.completionAttempts, 1, 'the completion landed on its first write');
+  assert.equal(stats.completionMisses, 0);
+  assert.ok(stats.markerRenewals >= 2, 'the heartbeat renewed during the completion');
+  assert.equal(stats.outcomeRenewals, 0, 'the heartbeat never writes the outcome record');
+  assert.equal(deliveries(), 1);
+});
+
+test('MPP-3: a failed takeover transition starts no second delivery', async () => {
+  const clock = { now: 1_000_000 };
+  let deliveriesSeen = 0;
+  let failNextTakeover = false;
+  const inner = testStore();
+  const store = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: Record<string, any>, next: Record<string, any>, ttl?: number) => {
+          if (failNextTakeover && String(key).startsWith('mpp:claim:') && prior?.token !== next?.token) {
+            failNextTakeover = false;
+            throw new Error('store unavailable');
+          }
+          return target.compareAndSet!(key, prior, next, ttl);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const { get, credentialFor, deliveries } = setup({
+    clock, leaseSeconds: 30, store,
+    deliver: async () => {
+      deliveriesSeen += 1;
+      if (deliveriesSeen === 1) throw new Error('worker crashed');
+      return new Response(JSON.stringify({ sample: 'recovered' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  assert.equal((await get(headers)).status, 502);
+  await crash(store, id, clock.now - 31_000);
+  failNextTakeover = true;
+  const blocked = await get(headers);
+  assert.equal(blocked.status, 402);
+  assert.equal(deliveries(), 1);
+  const late = await get(headers);
+  assert.equal(late.status, 200);
+  assert.equal(deliveries(), 2);
+});
+
+test('MPP-3: a failed renewal stops the heartbeat but not the completion', async () => {
+  const clock = { now: 1_000_000 };
+  let failNextRenewal = false;
+  let failedRenewals = 0;
+  const inner = testStore();
+  const store = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: Record<string, any>, next: Record<string, any>, ttl?: number) => {
+          if (failNextRenewal && String(key).startsWith('mpp:claim:') && prior?.token === next?.token) {
+            failNextRenewal = false;
+            failedRenewals += 1;
+            throw new Error('store unavailable');
+          }
+          return target.compareAndSet!(key, prior, next, ttl);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const inside = deferred();
+  const release = deferred();
+  const { get, credentialFor, deliveries } = setup({
+    clock, leaseSeconds: 0.3, store,
+    deliver: async () => { inside.resolve(); await release.promise; return new Response(JSON.stringify({ sample: 'sample 1' }), { status: 200 }); },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const first = get(headers);
+  await inside.promise;
+  failNextRenewal = true;
+  await waitFor(() => failedRenewals === 1, 'the failed renewal');
+  release.resolve();
+  const res = await first;
+  assert.equal(res.status, 200);
+  // The heartbeat is dead: the marker does not move even as time passes.
+  const at = ((await store.get(`mpp:claim:${id}`)) as Record<string, any>).at;
+  clock.now += 10_000;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(((await store.get(`mpp:claim:${id}`)) as Record<string, any>).at, at);
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(deliveries(), 1);
+});
+
+test('MPP-3: a transient completion failure is retried to a durable record', async () => {
+  const clock = { now: 1_000_000 };
+  let completionAttempts = 0;
+  const inner = testStore();
+  const store = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: Record<string, any>, next: Record<string, any>, ttl?: number) => {
+          if (String(key).startsWith('mpp:outcome:') && next?.status === 'delivered') {
+            completionAttempts += 1;
+            if (completionAttempts <= 2) throw new Error('store unavailable');
+          }
+          return target.compareAndSet!(key, prior, next, ttl);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const { get, credentialFor, deliveries } = setup({ clock, leaseSeconds: 30, store });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const res = await get(headers);
+  assert.equal(res.status, 200);
+  assert.equal(completionAttempts, 3);
+  assert.equal(deliveries(), 1);
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(deliveries(), 1);
+});
+
+test('MPP-3 H: a pending record without a marker is honored by its outcome lease', async () => {
+  const clock = { now: 1_000_000 };
+  let attempts = 0;
+  const { get, credentialFor, store, deliveries } = setup({
+    clock, leaseSeconds: 30,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('worker crashed');
+      return new Response(JSON.stringify({ sample: 'recovered' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  assert.equal((await get(headers)).status, 502);
+  await crash(store, id, clock.now);
+  // A record written before the marker existed: the outcome's claim time is
+  // the only lease evidence.
+  await store.delete(`mpp:claim:${id}`);
+  assert.equal((await get(headers)).status, 402);
+  clock.now += 31_000;
+  assert.equal((await get(headers)).status, 200);
+  assert.equal(deliveries(), 2);
+});
+
+test('MPP-3 H: an accepted receipt whose outcome write was interrupted is rebuilt', async () => {
+  const clock = { now: 1_000_000 };
+  let attempts = 0;
+  const { get, credentialFor, store, deliveries } = setup({
+    clock, leaseSeconds: 30,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('worker crashed');
+      return new Response(JSON.stringify({ sample: 'recovered' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const id = parseChallenge(challengeHeader).id;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const failed = await get(headers);
+  assert.equal(failed.status, 502);
+  const receipt = failed.headers.get('payment-receipt');
+  await store.delete(`mpp:outcome:${id}`);
+  await store.delete(`mpp:claim:${id}`);
+  const retry = await get(headers);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.headers.get('payment-receipt'), receipt);
+  assert.equal(deliveries(), 2);
 });

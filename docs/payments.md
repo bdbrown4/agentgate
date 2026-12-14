@@ -101,6 +101,13 @@ What the gateway itself guarantees, per accepted payment:
   that lives exactly as long as the request - through the handler, the
   response body and the durable outcome write - and is stopped on every exit
   path, including a throwing `onDeliveryFailure`.
+- A lease marker (`mpp:claim:<id>`) is the authoritative ownership record. A
+  renewal is a conditional write on that marker alone, so it can never block
+  its own completion, and a takeover is a compare-and-set against the exact
+  marker value the retry observed: any intervening renewal changes that value,
+  so a delayed read can only delay a takeover, never authorize one. A retry
+  that loses the transition serves `in_progress` and starts no second
+  delivery.
 - A completion is refused, not written, when the claim was legitimately taken
   over; a late worker serves the owner's recorded outcome instead of its own
   content. A completed outcome never returns to pending.
@@ -114,11 +121,18 @@ What the gateway itself guarantees, per accepted payment:
   determined is parked as `refund-review` (a human decides), with the receipt
   preserved and no internal exception text published.
 
+These guarantees hold on every `StateStore` backend (memory, SQLite, Redis,
+PostgreSQL): they rest only on single-key compare-and-set (or add-if-absent),
+which the store contract already provides. A takeover is only honored after
+the lease has genuinely expired; a failed transition or a storage error fails
+closed - the retry gets `in_progress` and no delivery starts.
+
 What still depends on the merchant: AgentGate cannot promise exactly-once
 external side effects across a process crash between the effect and its
-record. `ctx.fulfillmentId` (stable across retries, recoveries and restarts)
-is the idempotency key downstream fulfillment must use. That guarantee is
-merchant-side, not unconditional.
+record, or after a genuine lease loss (a worker that stalls past its lease
+while its delivery is still running). `ctx.fulfillmentId` (stable across
+retries, recoveries and restarts) is the idempotency key downstream
+fulfillment must use. That guarantee is merchant-side, not unconditional.
 
 ## Privacy and retention
 

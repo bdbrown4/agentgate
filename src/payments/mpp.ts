@@ -259,16 +259,17 @@ export class Mpp {
   private lease(): number { return (this.options.leaseSeconds ?? 30) * 1000; }
 
   /**
-   * A pending delivery whose claim is younger than the lease is in flight.
-   * The claim marker (renewed by the heartbeat) and the outcome's own claim
-   * time (frozen at takeover; renewed only by older versions) are both
-   * honored, so a record left by a previous version is still respected.
+   * A pending delivery whose lease has not expired is in flight. The claim
+   * marker (moved by the heartbeat) is the authoritative lease; the
+   * outcome's frozen claim time is only a fallback for records written by
+   * older versions or an interrupted accept. This is advisory: the takeover
+   * itself re-validates the exact marker it observed, so a delayed read can
+   * only delay a takeover, never authorize one.
    */
   private async inFlight(prior: StoredOutcome, id: string): Promise<boolean> {
     if (prior.status !== 'pending') return false;
     const marker = await this.options.store.get<ClaimMarker>(`mpp:claim:${id}`);
-    const markerAt = marker && marker.token === prior.claim?.token ? marker.at : 0;
-    const at = Math.max(markerAt, prior.claim?.at ?? prior.at ?? 0);
+    const at = Math.max(marker?.at ?? 0, prior.claim?.at ?? prior.at ?? 0);
     return this.now() - at < this.lease();
   }
 
@@ -277,8 +278,9 @@ export class Mpp {
    * fulfillment longer than the lease is not mistaken for an abandoned one
    * and re-executed by a retry. Returns false once the claim is no longer ours.
    *
-   * Renewal moves a marker key of its own - never the outcome record - so a
-   * completion write on the outcome can never race the owner's heartbeat.
+   * Renewal is a conditional transition on the marker alone - never the
+   * outcome record - so it can neither starve the owner's completion nor
+   * blind-overwrite another owner's lease.
    */
   async renew(verification: MppVerification): Promise<boolean> {
     if (!verification.claim) return false;
@@ -288,14 +290,17 @@ export class Mpp {
     if (!prior?.claim || prior.claim.token !== verification.claim || prior.status !== 'pending') return false;
     const claimKey = `mpp:claim:${id}`;
     const held = await this.options.store.get<ClaimMarker>(claimKey);
-    if (held?.token === verification.claim) {
-      return this.atomic.compareAndSet(claimKey, held, { token: verification.claim, at: this.now() }, this.ttl() + 60);
+    const at = this.now();
+    if (held) {
+      // Only the holder of this exact marker may move it. A marker of
+      // another token belongs to a newer owner or an interrupted
+      // transition: refuse instead of overwriting it.
+      if (held.token !== verification.claim) return false;
+      return this.atomic.compareAndSet(claimKey, held, { token: verification.claim, at }, this.ttl() + 60);
     }
-    // No marker yet (a record written by an older version): we own the claim
-    // per the outcome, so write ours. A marker of another token is a leftover
-    // from a previous owner and is ignored by inFlight until replaced.
-    await this.options.store.set(claimKey, { token: verification.claim, at: this.now() }, this.ttl() + 60);
-    return true;
+    // No marker (an interrupted accept or a record written by an older
+    // version): create it atomically; losing means someone else did.
+    return this.atomic.add(claimKey, { token: verification.claim, at }, this.ttl() + 60);
   }
 
   /** How long a fulfillment claim lasts without renewal, in milliseconds. */
@@ -309,19 +314,67 @@ export class Mpp {
     return this.atomic.add(key, record, this.ttl() + 60);
   }
 
-  /** Publish the renewable claim marker for a token this worker owns. Best effort: the outcome's claim time is the fallback. */
+  /**
+   * Publish the claim marker for a token this worker just made authoritative.
+   * Only used right after a successful outcome write (accept or rebuild):
+   * it creates the marker atomically, and replaces an older leftover
+   * conditionally - never blindly.
+   */
   private async markClaim(id: string, token: string, at: number): Promise<void> {
-    await this.options.store.set(`mpp:claim:${id}`, { token, at }, this.ttl() + 60).catch(() => undefined);
+    const claimKey = `mpp:claim:${id}`;
+    try {
+      const mine: ClaimMarker = { token, at };
+      if (await this.atomic.add(claimKey, mine, this.ttl() + 60)) return;
+      const held = await this.options.store.get<ClaimMarker>(claimKey);
+      if (held) await this.atomic.compareAndSet(claimKey, held, mine, this.ttl() + 60);
+    } catch {
+      // Best effort: the outcome's frozen claim time is the fallback lease.
+    }
   }
 
-  /** Atomically take the fulfillment claim on an existing outcome; undefined when another worker holds it. */
+  /**
+   * Atomically take the fulfillment claim on an existing pending outcome.
+   *
+   * The claim marker is the authoritative lease, so the ownership transition
+   * is a compare-and-set on the exact marker value observed here: a renewal
+   * that lands between the observation and the transition changes the value
+   * and the takeover fails. Expiry is decided from that same observed value,
+   * never from a read taken earlier. The outcome write then commits the new
+   * ownership; if it loses - the previous owner completed meanwhile - the
+   * marker is given back and the outcome is served instead of delivered.
+   */
   private async takeClaim(key: string, prior: StoredOutcome): Promise<string | undefined> {
+    const id = key.slice('mpp:outcome:'.length);
+    const claimKey = `mpp:claim:${id}`;
+    const observed = await this.options.store.get<ClaimMarker>(claimKey);
+    // Expiry of the lease: the marker is authoritative, and the outcome's
+    // frozen claim time is honored too (a record whose marker write failed,
+    // or an older record) - the conservative maximum. The transition below
+    // still requires the exact marker observed here, so a renewal always
+    // invalidates this decision. A non-pending outcome has no running owner
+    // (a failed delivery ended), so only a pending one needs an expired lease.
+    const leaseAt = Math.max(observed?.at ?? 0, prior.claim?.at ?? prior.at ?? 0);
+    if (prior.status === 'pending' && this.now() - leaseAt < this.lease()) return undefined;
     const token = randomUUID();
-    const at = this.now();
-    const next: StoredOutcome = { ...prior, status: 'pending', error: undefined, at: undefined, claim: { token, at } };
-    if (!(await this.atomic.compareAndSet(key, prior, next, this.ttl() + 60))) return undefined;
-    await this.markClaim(key.slice('mpp:outcome:'.length), token, at);
-    return token;
+    const mine: ClaimMarker = { token, at: this.now() };
+    try {
+      if (observed) {
+        if (!(await this.atomic.compareAndSet(claimKey, observed, mine, this.ttl() + 60))) return undefined;
+      } else if (!(await this.atomic.add(claimKey, mine, this.ttl() + 60))) {
+        return undefined;
+      }
+    } catch {
+      // Fail safe: without the lease no delivery may start.
+      return undefined;
+    }
+    const next: StoredOutcome = { ...prior, status: 'pending', error: undefined, at: undefined, claim: { token, at: mine.at } };
+    try {
+      if (await this.atomic.compareAndSet(key, prior, next, this.ttl() + 60)) return token;
+    } catch {
+      // The outcome write failed: the marker is still ours; give it back.
+    }
+    if (observed) await this.atomic.compareAndSet(claimKey, mine, observed, this.ttl() + 60).catch(() => undefined);
+    return undefined;
   }
 
   /**

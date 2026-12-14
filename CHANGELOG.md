@@ -25,6 +25,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   outcome record, so a completion write cannot lose a compare-and-set to the
   owner's renewals. The claim's timestamp is frozen at takeover, and a
   completion is refused only when the record really changed.
+- MPP stale claim takeover is closed: the claim marker is the authoritative
+  lease, and a takeover is a compare-and-set against the exact marker value
+  the retry observed, so any intervening heartbeat renewal invalidates a
+  takeover based on an older read - a delayed read can only delay a takeover,
+  never authorize one. A retry that loses the transition gets `in_progress`
+  and starts no second delivery; a failed transition or storage error fails
+  closed and leaves a recoverable state. A non-pending outcome (a failed
+  delivery) is retried without waiting for its old lease to expire, while a
+  pending one still requires a genuinely expired lease.
 - MPP heartbeat cleanup now spans the whole ownership lifetime: a failure
   callback that throws, a refusing store, or a serialization error can no
   longer leave a renewal running after the response. A throwing
