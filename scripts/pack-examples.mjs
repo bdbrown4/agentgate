@@ -111,6 +111,16 @@ for (const name of examples) {
   const manifest = readExample(name);
   manifest.dependencies = { ...manifest.dependencies, [pkg.name]: `file:../artifacts/${packed}` };
   writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+  // npm treats an unchanged file: spec as satisfied and never re-extracts a
+  // changed tarball, so the old copy AND its lockfile entry must go before
+  // installing the new one (otherwise the pinned old integrity wins).
+  rmSync(join(dir, 'node_modules', ...pkg.name.split('/')), { recursive: true, force: true });
+  const lockPath = join(dir, 'package-lock.json');
+  if (existsSync(lockPath)) {
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+    delete lock.packages?.[`node_modules/${pkg.name}`];
+    writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+  }
   npm(['install', '--no-audit', '--no-fund', '--ignore-scripts'], { cwd: dir, stdio: 'inherit' });
   // Prove the fixture resolves the packed artifact, not a workspace copy.
   const probe = execFileSync(
