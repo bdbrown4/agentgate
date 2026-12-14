@@ -98,8 +98,11 @@ const redisTest = (lib: 'redis' | 'ioredis') => {
     if (lib === 'redis') {
       const { createClient } = load('redis');
       clients = [createClient({ url: redisUrl }), createClient({ url: redisUrl })];
+      // A closing socket surfaces as an 'error' event; without a listener
+      // that is an uncaught exception and the run never exits.
+      clients.forEach((client) => client.on('error', () => {}));
       await Promise.all(clients.map((client) => client.connect()));
-      close = async () => { for (const client of clients) if (client.isOpen) await client.quit(); };
+      close = async () => { for (const client of clients) if (client.isOpen) await client.quit().catch(() => client.destroy()); };
     } else {
       const Redis = load('ioredis');
       clients = [new Redis(redisUrl), new Redis(redisUrl)];

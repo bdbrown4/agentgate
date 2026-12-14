@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-14
+
+### Fixed
+
+- Long-running MPP payments no longer lose a paid order when fulfillment
+  outlives the claim: the claim is renewed while fulfillment is in progress,
+  and a duplicate delivery after settlement is answered from the stored
+  receipt instead of being re-executed.
+- A MemoryStore expires entries with bounded cleanup backed by a deadline
+  index, and sweeps on an unref'd idle timer, so expired records are released
+  without a scan of every stored key and without pinning the process open.
+- Destructive MCP session deletion requires verified ownership: an
+  authenticated session can be ended only by the principal that created it,
+  and an anonymous session cannot be ended by DELETE at all (a session id is
+  a shared bearer value), so it ends by idle expiry instead.
+- The release version has a single source of truth, and a mismatch between
+  package.json and src/version.ts now blocks packaging.
+
+### Added
+
+- `agentgate --version` / `agentgate version` CLI command.
+- Regression tests for the MPP claim/delivery, MemoryStore expiry, anonymous
+  MCP ownership and version-mismatch behaviors.
+
 ## [2.0.2] - 2026-12-14
 
 ### Security

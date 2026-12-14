@@ -59,7 +59,9 @@ if (grant.effect === 'allow') {
 
 `authorize()` is the single pre-effect gate: it decides and, when the effective
 rule allows, records the use in one synchronous step, so a caller never acts on
-a permission it has not paid for. `decide()` is the non-consuming preview (safe
+a permission it has not paid for. Enforce the returned decision immediately
+before the effect: act only when `grant.effect === 'allow'`, and never act on a
+`decide()` preview. `decide()` is the non-consuming preview (safe
 to call repeatedly, e.g. to render a prompt or to branch on `ask` before asking
 a human) - it grants nothing. When the answer is `ask`, the human's approval is
 the grant; afterwards call `consume(tool, principal, rule)` with the rule the

@@ -42,6 +42,8 @@ npx agentgate check         # validates settings, interfaces and tools
 npx agentgate serve         # http://127.0.0.1:3000
 ```
 
+`agentgate --version` (or `agentgate version`) prints the installed version.
+
 `init` ships a small product catalog and a `search_products` tool. Open the
 config, set your real `site.name` and `site.url`, then point an MCP client at
 `http://127.0.0.1:3000/mcp` and call the tool.

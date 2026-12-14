@@ -98,6 +98,61 @@ test('ANON: an anonymous MCP session is owned by its session id through its life
   const ended = await gateway.handle(
     new Request('https://anon.example/mcp', { method: 'DELETE', headers: { 'mcp-session-id': session } }),
   );
-  assert.ok(ended.status === 200 || ended.status === 204, `DELETE ends the session (${ended.status})`);
-  assert.equal((await list()).status, 404, 'a returning visitor with an ended session starts over');
+  // A session id is a shared bearer value: two anonymous callers presenting it
+  // are indistinguishable, so destructive deletion is refused and the session
+  // ends by idle expiry instead (MCP allows 405 for DELETE).
+  assert.equal(ended.status, 405, 'anonymous DELETE is refused');
+  assert.equal((await list()).status, 200, 'the refused DELETE leaves the session intact');
+});
+
+test('ANON: an authenticated session is deleted only by its verified owner', async () => {
+  const gateway = createAgentGateway({
+    site: { name: 'Anon Co', url: 'https://anon.example' },
+    mcp: { tools: [] },
+    auth: {
+      keys: [
+        { key: 'owner-key', name: 'owner', scopes: ['*'] },
+        { key: 'other-key', name: 'other', scopes: ['*'] },
+      ],
+    },
+  });
+  const call = (body: unknown, session?: string, key?: string) =>
+    gateway.handle(
+      new Request('https://anon.example/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...(session ? { 'mcp-session-id': session } : {}),
+          ...(key ? { authorization: `Bearer ${key}` } : {}),
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+  const init = await call(
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+    },
+    undefined,
+    'owner-key',
+  );
+  const session = init.headers.get('mcp-session-id');
+  assert.ok(session, 'initialize mints a session');
+  const list = (key?: string) => call({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, session, key);
+  const del = (key?: string) =>
+    gateway.handle(
+      new Request('https://anon.example/mcp', {
+        method: 'DELETE',
+        headers: { 'mcp-session-id': session, ...(key ? { authorization: `Bearer ${key}` } : {}) },
+      }),
+    );
+
+  assert.equal((await del('other-key')).status, 404, 'an unrelated principal cannot delete it');
+  assert.equal((await del()).status, 405, 'no credentials cannot delete it');
+  assert.equal((await list('owner-key')).status, 200, 'the session survives refused deletions');
+  assert.equal((await del('owner-key')).status, 204, 'the owner ends it');
+  assert.equal((await list('owner-key')).status, 404, 'an ended session starts over');
 });

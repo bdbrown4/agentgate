@@ -50,12 +50,15 @@ const backends = (): Backend[] => {
           name: 'redis',
           store: () => {
             const client = load('redis').createClient({ url: redisUrl });
+            // A closing socket surfaces as an 'error' event; without a
+            // listener that is an uncaught exception and the run never exits.
+            client.on('error', () => {});
             client.connect().catch(() => undefined);
             (clients.redis ??= []).push(client);
             return createRedisStore(client as RedisLike, { prefix: `agentgate-test:journal:${process.pid}:${Date.now()}:` });
           },
           cleanup: async () => {
-            for (const client of clients.redis ?? []) if (client.isOpen) await client.quit();
+            for (const client of clients.redis ?? []) if (client.isOpen) await client.quit().catch(() => client.destroy());
             clients.redis = [];
           },
         }

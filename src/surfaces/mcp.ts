@@ -791,6 +791,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const auth = await gateway.requireAuth(req);
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
+    // Ownership policy for destructive lifecycle actions:
+    // - Authenticated sessions: only the principal that created the session.
+    // - Anonymous sessions: a session id is a shared bearer value, so two
+    //   anonymous callers presenting it are indistinguishable and ownership
+    //   cannot be established independently. Refuse (the MCP spec allows
+    //   405) and let idle expiry end the session. See README "Ending a
+    //   session".
+    if (auth.principal.anonymous) return new Response(null, { status: 405, headers: { allow: 'GET, POST' } });
     if (!sessionId || !ownsSession(sessionId, auth.principal.id)) return sessionNotFound();
     runtime.close(sessionId);
     return new Response(null, { status: 204 });

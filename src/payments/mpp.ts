@@ -257,6 +257,23 @@ export class Mpp {
   }
 
   /**
+   * Extend the fulfillment claim while delivery is still running, so a
+   * fulfillment longer than the lease is not mistaken for an abandoned one
+   * and re-executed by a retry. Returns false once the claim is no longer ours.
+   */
+  async renew(verification: MppVerification): Promise<boolean> {
+    if (!verification.claim) return false;
+    const key = `mpp:outcome:${verification.challenge.id}`;
+    const prior = await this.options.store.get<StoredOutcome>(key);
+    if (!prior?.claim || prior.claim.token !== verification.claim) return false;
+    const next: StoredOutcome = { ...prior, claim: { token: prior.claim.token, at: this.now() } };
+    return this.atomic.compareAndSet(key, prior, next, this.ttl() + 60);
+  }
+
+  /** How long a fulfillment claim lasts without renewal, in milliseconds. */
+  leaseMs(): number { return this.lease(); }
+
+  /**
    * Durably record acceptance exactly once: the first writer wins, every later
    * one observes the existing outcome instead of overwriting it.
    */
@@ -496,6 +513,19 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       header,
     });
 
+  // Renew the fulfillment claim while a slow delivery runs: without this a
+  // delivery longer than the lease looks abandoned, and a retry re-executes it.
+  const withHeartbeat = async <T>(verification: MppVerification, run: () => T | Promise<T>): Promise<T> => {
+    const every = Math.max(10, Math.floor(mpp.leaseMs() / 3));
+    const timer = setInterval(() => { void mpp.renew(verification); }, every);
+    timer.unref?.();
+    try {
+      return await run();
+    } finally {
+      clearInterval(timer);
+    }
+  };
+
   // The official MPP problem codes are hyphenated; our internal codes are not.
   const problemCode = (code: string): string =>
     ({
@@ -576,7 +606,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       // the service again under the SAME challenge - the payment is not repeated.
       let response: Response;
       try {
-        response = await options.deliver(req, { ...verification, fulfillmentId: verification.challenge.id });
+        response = await withHeartbeat(verification, () => options.deliver(req, { ...verification, fulfillmentId: verification.challenge.id }));
       } catch (deliveryError) {
         const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt, fulfillmentId: verification.challenge.id }) ?? 'failed';
         await mpp.fail(verification, deliveryError, state);
@@ -654,7 +684,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
                 // Accepted but not delivered (interrupted) or failed: deliver
                 // again under the same challenge; the payment is not repeated.
                 try {
-                  delivered = await tool.deliver(args, { ...verification, fulfillmentId: verification.challenge.id });
+                  delivered = await withHeartbeat(verification, () => tool.deliver(args, { ...verification, fulfillmentId: verification.challenge.id }));
                 } catch (deliveryError) {
                   const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt, fulfillmentId: verification.challenge.id }) ?? 'failed';
                   await mpp.fail(verification, deliveryError, state);

@@ -52,11 +52,14 @@ test('redis: expired records are unreadable and unresolved obligations are kept'
   const { createRedisStore } = await import('../src/state/redis.ts');
   const { createClient } = await import('redis');
   const client = createClient({ url: redisUrl });
+  // A closing socket surfaces as an 'error' event; without a listener that
+  // is an uncaught exception and the run never exits.
+  client.on('error', () => {});
   await client.connect();
   try {
     await retentionCheck(createRedisStore(client, { prefix: `r4-retention:${Date.now()}:` }));
   } finally {
-    await client.quit();
+    await client.quit().catch(() => client.destroy());
   }
 });
 

@@ -79,12 +79,15 @@ const backends = (): Backend[] => {
   if (redisUrl && load('redis')) {
     // One connection per backend list; adapters are stateless and share it.
     const client = load('redis').createClient({ url: redisUrl });
+    // A closing socket surfaces as an 'error' event; without a listener that
+    // is an uncaught exception and the run never exits.
+    client.on('error', () => {});
     client.connect().catch(() => undefined);
     list.push({
       name: 'redis',
       store: () => createRedisStore(client as RedisLike, { prefix: `agentgate-test:payments:${Date.now()}:` }),
       cleanup: async () => {
-        if (client.isOpen) await client.quit();
+        if (client.isOpen) await client.quit().catch(() => client.destroy());
       },
     });
   }

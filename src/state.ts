@@ -60,16 +60,119 @@ interface Entry {
 }
 
 /**
+ * A binary min-heap of (key, expiresAt) pairs, so expiring entries costs
+ * O(expired × log n) instead of scanning every stored key. Entries are
+ * advisory: the map is the source of truth, and a heap entry whose key was
+ * overwritten or deleted is skipped on pop.
+ */
+class ExpiryHeap {
+  private readonly items: Array<{ key: string; expiresAt: number }> = [];
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  push(key: string, expiresAt: number): void {
+    const items = this.items;
+    items.push({ key, expiresAt });
+    let i = items.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (items[parent]!.expiresAt <= items[i]!.expiresAt) break;
+      [items[parent], items[i]] = [items[i]!, items[parent]!];
+      i = parent;
+    }
+  }
+
+  peek(): { key: string; expiresAt: number } | undefined {
+    return this.items[0];
+  }
+
+  pop(): { key: string; expiresAt: number } | undefined {
+    const items = this.items;
+    const top = items[0];
+    const last = items.pop();
+    if (items.length > 0 && last) {
+      items[0] = last;
+      let i = 0;
+      for (;;) {
+        const left = 2 * i + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < items.length && items[left]!.expiresAt < items[smallest]!.expiresAt) smallest = left;
+        if (right < items.length && items[right]!.expiresAt < items[smallest]!.expiresAt) smallest = right;
+        if (smallest === i) break;
+        [items[smallest], items[i]] = [items[i]!, items[smallest]!];
+        i = smallest;
+      }
+    }
+    return top;
+  }
+
+  clear(): void {
+    this.items.length = 0;
+  }
+}
+
+/**
  * The default backend: one process, no dependencies. Good for a single
  * instance; use Redis/Postgres/SQLite when several instances must share state.
+ *
+ * Expiry is bounded: a min-heap tracks deadlines so cleanup costs work in
+ * the number of EXPIRED entries, not the number stored, and an unref'd
+ * interval releases expired entries even while the process is idle. Keys
+ * without a TTL are never swept.
  */
 export class MemoryStore implements StateStore {
   private readonly entries = new Map<string, Entry>();
+  private readonly expiries = new ExpiryHeap();
   private readonly now: () => number;
+  private readonly timer?: ReturnType<typeof setInterval>;
   readonly takeIsAtomic = true;
 
-  constructor(options: { now?: () => number } = {}) {
+  constructor(options: { now?: () => number; pruneIntervalMs?: number } = {}) {
     this.now = options.now ?? Date.now;
+    const interval = options.pruneIntervalMs ?? 60_000;
+    if (interval > 0) {
+      // unref: the sweep must never keep a finished process alive.
+      this.timer = setInterval(() => this.prune(), interval);
+      this.timer.unref?.();
+    }
+  }
+
+  /** Entries currently retained (live or not yet swept). Inspects only. */
+  get retainedEntries(): number {
+    return this.entries.size;
+  }
+
+  /**
+   * Drop every entry whose deadline has passed. Costs work proportional to
+   * the number of EXPIRED entries (plus skipped stale heap items), never a
+   * scan of all stored keys. Runs lazily on writes and on the idle timer.
+   */
+  prune(): number {
+    const now = this.now();
+    let removed = 0;
+    for (let top = this.expiries.peek(); top && top.expiresAt <= now; top = this.expiries.peek()) {
+      this.expiries.pop();
+      const entry = this.entries.get(top.key);
+      // Skip stale heap items: the key was deleted, overwritten with a
+      // later deadline, or refreshed to a longer lifetime.
+      if (entry && entry.expiresAt === top.expiresAt) {
+        this.entries.delete(top.key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  /** Stop the idle sweep timer. */
+  dispose(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  private arm(key: string, expiresAt: number | undefined): void {
+    if (expiresAt !== undefined) this.expiries.push(key, expiresAt);
   }
 
   /** Drop the entry if it has expired. Every operation goes through this. */
@@ -88,7 +191,10 @@ export class MemoryStore implements StateStore {
   }
 
   async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-    this.entries.set(key, { value, expiresAt: ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined });
+    const expiresAt = ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined;
+    this.entries.set(key, { value, expiresAt });
+    this.arm(key, expiresAt);
+    this.prune();
   }
 
   async delete(key: string): Promise<void> {
@@ -98,10 +204,10 @@ export class MemoryStore implements StateStore {
   async incr(key: string, ttlSeconds?: number): Promise<number> {
     const entry = this.live(key);
     const next = (entry ? Number(entry.value) : 0) + 1;
-    this.entries.set(key, {
-      value: next,
-      expiresAt: entry?.expiresAt ?? (ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined),
-    });
+    const expiresAt = entry?.expiresAt ?? (ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined);
+    this.entries.set(key, { value: next, expiresAt });
+    if (!entry) this.arm(key, expiresAt);
+    this.prune();
     return next;
   }
 
@@ -113,19 +219,20 @@ export class MemoryStore implements StateStore {
 
   async add<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean> {
     if (this.live(key)) return false;
-    this.entries.set(key, { value, expiresAt: ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined });
+    const expiresAt = ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : undefined;
+    this.entries.set(key, { value, expiresAt });
+    this.arm(key, expiresAt);
+    this.prune();
     return true;
   }
 
   async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
     const entry = this.live(key);
     if (!entry || JSON.stringify(entry.value) !== JSON.stringify(expected)) return false;
-    this.entries.set(key, {
-      value: next,
-      // An explicit ttl replaces the lifetime; without one the existing
-      // lifetime is kept, so a conditional update never resurrects a key.
-      expiresAt: ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : entry.expiresAt,
-    });
+    const expiresAt = ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : entry.expiresAt;
+    this.entries.set(key, { value: next, expiresAt });
+    if (expiresAt !== entry.expiresAt) this.arm(key, expiresAt);
+    this.prune();
     return true;
   }
 
@@ -139,5 +246,6 @@ export class MemoryStore implements StateStore {
 
   async clear(): Promise<void> {
     this.entries.clear();
+    this.expiries.clear();
   }
 }

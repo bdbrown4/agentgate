@@ -22,6 +22,7 @@ Usage:
                          Move the operations journal across the 2.0.1 cutover
                          (dry run unless --apply; see docs/operations.md)
   agentgate --help       Show this help
+  agentgate --version    Show the installed version
 
 Then mount the gateway in your app:
 
@@ -346,6 +347,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h' || command === 'help') {
     process.stdout.write(HELP);
+    return 0;
+  }
+  if (command === '--version' || command === '-v' || command === 'version') {
+    process.stdout.write(`agentgate ${VERSION}\n`);
     return 0;
   }
   if (command === 'init') {

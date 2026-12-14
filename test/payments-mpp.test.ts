@@ -39,6 +39,9 @@ const testStore = (): StateStore => {
     case 'redis': {
       redisClient ??= (() => {
         const client = load('redis').createClient({ url: process.env.AGENTGATE_TEST_REDIS_URL });
+        // A closing socket surfaces as an 'error' event; without a listener
+        // that is an uncaught exception and the run never exits.
+        client.on('error', () => {});
         client.connect().catch(() => undefined);
         return client;
       })();
@@ -52,10 +55,11 @@ const testStore = (): StateStore => {
   }
 };
 after(async () => {
-  if (redisClient?.isOpen) await redisClient.quit();
+  if (redisClient?.isOpen) await redisClient.quit().catch(() => redisClient.destroy());
   if (pgPool) await pgPool.end();
 });
 
+let setupCount = 0;
 const setup = (options: {
   clock?: { now: number };
   requireAuth?: boolean;
@@ -66,6 +70,11 @@ const setup = (options: {
   leaseSeconds?: number;
 } = {}) => {
   const store = testStore();
+  // A challenge id is derived from the request, so every setup gets its own
+  // URL: on a SHARED store (redis/postgres) two tests with the same fake
+  // clock would otherwise collide on one used/outcome key and one test would
+  // recover the other's delivered payment instead of exercising its own.
+  const nonce = (setupCount += 1);
   const sandbox = new SandboxMppMethod('test-secret');
   // A method registered under the same name that throws a caller-supplied
   // error: lets a test prove the gateway never republishes method text.
@@ -107,7 +116,7 @@ const setup = (options: {
     return encodeCredential({ challenge: serializeChallenge(challenge), payload: sandbox.issue(challenge.id) });
   };
   const get = (headers: Record<string, string> = {}) =>
-    gateway.handle(new Request('https://pay.example/paid/weather', { headers }));
+    gateway.handle(new Request(`https://pay.example/paid/weather?case=${nonce}`, { headers }));
   const callTool = (args: Record<string, unknown>, meta?: Record<string, unknown>) =>
     gateway.handle(new Request('https://pay.example/mcp', {
       method: 'POST',
@@ -526,6 +535,48 @@ test('PAY-7: MCP recovery after a crashed worker is claimed once and replayed st
   const replay = await callTool({ city: 'Mentor' }, meta);
   assert.equal((await replay.json()).result?.data?.attempt, 2);
   assert.equal(calls, 2);
+});
+
+test('PAY-7: a delivery that outlives its lease keeps its claim - a retry waits, never repeats it', async () => {
+  const clock = { now: 1_000_000 };
+  let attempts = 0;
+  const inside = deferred();
+  const release = deferred();
+  const { get, credentialFor, store } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) { inside.resolve(); await release.promise; }
+      return new Response(JSON.stringify({ attempt: attempts }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const challenge = parseChallenge(challengeHeader);
+  const credential = credentialFor(challengeHeader);
+  const headers: Record<string, string> = Object.fromEntries([['authorization', credential]]);
+  const first = get(headers);
+  await inside.promise;
+  // The fulfillment runs far past its lease on the clock.
+  clock.now += 5_000;
+  // The heartbeat renews the claim at the current time; wait for that renewal.
+  let renewed: Record<string, any> | undefined;
+  for (let i = 0; i < 40; i += 1) {
+    renewed = await store.get<Record<string, any>>(`mpp:outcome:${challenge.id}`);
+    if (renewed?.claim?.at === clock.now) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(renewed?.claim?.at, clock.now, 'the heartbeat renewed the claim');
+  // A retry arrives while the delivery is still live: it is told to wait, and
+  // the still-running delivery is never re-executed.
+  const retry = await get(headers);
+  assert.equal(retry.status, 402);
+  assert.equal((await retry.json()).error, 'in_progress');
+  release.resolve();
+  const done = await first;
+  assert.equal(done.status, 200);
+  assert.equal((await done.json()).attempt, 1);
+  assert.equal(attempts, 1);
 });
 
 test('PAY-7: a restart recovers under a new claim and a late worker cannot overwrite it', async () => {

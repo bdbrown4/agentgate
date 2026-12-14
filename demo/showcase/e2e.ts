@@ -288,11 +288,13 @@ async function main(): Promise<void> {
     assert.equal(unknown.status, 404);
   });
 
-  await check('MCP DELETE terminates the session', async () => {
+  await check('MCP DELETE is refused for an anonymous session', async () => {
     const res = await fetch(base + '/mcp', { method: 'DELETE', headers: { 'mcp-session-id': sessionId } });
-    assert.equal(res.status, 204);
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get('allow'), 'GET, POST');
     const after = await fetch(base + '/mcp', { headers: { accept: 'text/event-stream', 'mcp-session-id': sessionId } });
-    assert.equal(after.status, 404);
+    assert.equal(after.status, 200);
+    await after.body?.cancel();
   });
 
   // ── A2A ─────────────────────────────────────────

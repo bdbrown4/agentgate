@@ -78,13 +78,15 @@ test('a session id that was never issued is a 404', async () => {
   assert.equal(res.status, 404);
 });
 
-test('DELETE /mcp terminates the session', async () => {
+test('DELETE /mcp is refused for an anonymous session and the session survives', async () => {
   const gw = makeGateway();
   const session = await init(gw);
   const del = await gw.handle(new Request('https://stream.example/mcp', { method: 'DELETE', headers: { 'mcp-session-id': session } }));
-  assert.equal(del.status, 204);
+  assert.equal(del.status, 405);
+  assert.equal(del.headers.get('allow'), 'GET, POST');
   const after = await gw.handle(new Request('https://stream.example/mcp', { headers: { 'mcp-session-id': session, accept: 'text/event-stream' } }));
-  assert.equal(after.status, 404);
+  assert.equal(after.status, 200);
+  await after.body!.cancel();
 });
 
 test('a POST that accepts text/event-stream streams progress then the result', async () => {

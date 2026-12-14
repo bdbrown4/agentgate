@@ -42,6 +42,28 @@ Both SDKs are dev dependencies only; the core has zero runtime dependencies.
   Both formats are handled by the same code path, so ownership, scopes and
   errors are identical.
 
+## Ending a session
+
+MCP streamable HTTP lets a client end its session with `DELETE /mcp` and an
+`mcp-session-id` header. The gateway only performs that deletion when
+ownership is independently established:
+
+- **Authenticated sessions** (API key, OAuth, or your own verifier): the
+  `DELETE` succeeds only for the principal that created the session. Any other
+  caller, and any caller with no credentials, gets `404` (or `405` when
+  anonymous).
+- **Anonymous sessions** (no credential presented): a session id is a shared
+  bearer value, so two anonymous callers presenting the same id are
+  indistinguishable and there is no independent ownership to verify. The
+  gateway refuses the `DELETE` with `405` and the session ends by idle expiry
+  instead.
+
+Compatibility consequence: a client that sends `DELETE` for cleanup of an
+anonymous session will see `405` instead of `204`. This is allowed by the MCP
+spec (servers MAY reject `DELETE`), is safe to ignore, and does not affect the
+session's usability - it simply expires on its idle timeout. Clients using
+credentials are unaffected.
+
 ## Still open
 
 - MCP `2026-07-28` `subscriptions/listen` (the long-lived stream that replaced
