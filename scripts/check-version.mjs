@@ -28,4 +28,5 @@ else if (match[1] !== expected) failures.push(`src/version.ts VERSION ${match[1]
 
 for (const failure of failures) console.error(`check-version: ${failure}`);
 if (failures.length) process.exit(1);
-console.log(`check-version: all version sources agree on ${expected}`);
+// stderr: runs from `prepack`, and `npm pack --json` output must stay pure JSON.
+console.error(`check-version: all version sources agree on ${expected}`);
