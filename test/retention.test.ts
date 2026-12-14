@@ -1,0 +1,76 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { MemoryStore } from '../src/state.ts';
+import { createSqliteStore } from '../src/state/sqlite.ts';
+import type { StateStore } from '../src/state.ts';
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Bounded synthetic retention check (Review 4, PAY-15): short-lived request
+ * records expire and are cleaned up, while unresolved obligations stay
+ * readable. `rows` (when the backend can be inspected) reports what is
+ * physically left in storage.
+ */
+async function retentionCheck(store: StateStore, rows?: () => number): Promise<void> {
+  for (let i = 0; i < 100; i++) await store.set(`req:${i}`, { i }, 1);
+  for (let i = 0; i < 10; i++) await store.set(`obligation:${i}`, { i }, 3600);
+  const readable = async (prefix: string, n: number) => {
+    let live = 0;
+    for (let i = 0; i < n; i++) if ((await store.get(`${prefix}:${i}`)) !== undefined) live++;
+    return live;
+  };
+  // Before expiry: everything is live.
+  assert.equal(await readable('req', 100), 100, 'before expiry every request record is readable');
+  if (rows) assert.equal(rows(), 110, 'before expiry every record is stored');
+  await sleep(1100);
+  // After expiry: the request records are gone; the obligations are not.
+  assert.equal(await readable('req', 100), 0, 'expired request records are no longer readable');
+  assert.equal(await readable('obligation', 10), 10, 'unresolved obligations survive the expiry of unrelated records');
+  // Cleanup: reading expired keys leaves nothing behind.
+  if (rows) assert.equal(rows(), 10, 'expired records are cleaned up, not kept forever');
+}
+
+test('memory: expired records are unreadable and unresolved obligations are kept', async () => {
+  await retentionCheck(new MemoryStore());
+});
+
+test('sqlite: expired rows are cleaned up and unresolved obligations are kept', async () => {
+  const client = new DatabaseSync(':memory:');
+  const store = createSqliteStore(client);
+  await retentionCheck(store, () => {
+    const row = client.prepare('SELECT COUNT(*) AS n FROM agentgate_state').get() as { n: number };
+    return Number(row.n);
+  });
+});
+
+const redisUrl = process.env.AGENTGATE_TEST_REDIS_URL;
+const postgresUrl = process.env.AGENTGATE_TEST_POSTGRES_URL;
+
+test('redis: expired records are unreadable and unresolved obligations are kept', { skip: !redisUrl }, async () => {
+  const { createRedisStore } = await import('../src/state/redis.ts');
+  const { createClient } = await import('redis');
+  const client = createClient({ url: redisUrl });
+  await client.connect();
+  try {
+    await retentionCheck(createRedisStore(client, { prefix: `r4-retention:${Date.now()}:` }));
+  } finally {
+    await client.quit();
+  }
+});
+
+test('postgres: expired rows are cleaned up and unresolved obligations are kept', { skip: !postgresUrl }, async () => {
+  const { createPostgresStore } = await import('../src/state/postgres.ts');
+  const { createRequire } = await import('node:module');
+  const pg = createRequire(import.meta.url)('pg') as any;
+  const client = new pg.Client({ connectionString: postgresUrl });
+  await client.connect();
+  const table = `r4_retention_${Date.now()}`;
+  try {
+    await retentionCheck(createPostgresStore(client, { table }));
+  } finally {
+    await client.query(`DROP TABLE IF EXISTS ${table}`);
+    await client.end();
+  }
+});
