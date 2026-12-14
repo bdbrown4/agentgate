@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { anonymousPrincipal } from '../middleware.ts';
 import { json, type Principal } from '../types.ts';
 import { VERSION } from '../version.ts';
 
@@ -27,8 +28,8 @@ export const MCP_SERVER_CARD_TYPE = 'application/mcp-server-card+json';
 export const A2A_AGENT_CARD_TYPE = 'application/a2a-agent-card+json';
 export const DEFAULT_AI_CATALOG_SPEC_VERSION = '0.9';
 
-/** What an unauthenticated caller is: no identity, no scopes. */
-export const ANONYMOUS: Principal = { id: 'anon', name: 'anonymous', scopes: [], anonymous: true };
+/** What an unauthenticated caller is: no identity, no scopes. Never a shared 'anon': see anonymousPrincipal(). */
+export const ANONYMOUS: Principal = anonymousPrincipal();
 
 /**
  * The MCP Server Card: our own card schema for the MCP endpoint at /mcp.
@@ -110,6 +111,24 @@ export function agentRobotsTxt(gateway: AgentGateway): string {
   return `# Agent discovery\nAgentmap: ${gateway.absolutePath('/.well-known/ai-catalog.json')}\n`;
 }
 
+/**
+ * The server card is per-caller (it lists exactly what THIS caller may call),
+ * so it must never be stored by a shared cache: private, no-store, and Vary on
+ * both identity headers so a cache that ignores no-store still keys correctly.
+ * The generic catalog stays cacheable - it is identical for every caller.
+ */
+const CARD_CACHE_HEADERS = {
+  'cache-control': 'private, no-store',
+  vary: 'Authorization, X-API-Key',
+};
+
+function cardJson(gateway: AgentGateway, principal: Principal): Response {
+  return json(buildMcpServerCard(gateway, principal), 200, {
+    'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8`,
+    ...CARD_CACHE_HEADERS,
+  });
+}
+
 export function mountAiCatalog(gateway: AgentGateway): void {
   const catalog = () => buildAiCatalog(gateway);
 
@@ -125,10 +144,17 @@ export function mountAiCatalog(gateway: AgentGateway): void {
       const auth = await gateway.requireAuth(req);
       const sentKey = Boolean(req.headers.get('x-api-key') ?? req.headers.get('authorization'));
       if ('response' in auth) {
-        if (sentKey) return auth.response;
-        return json(buildMcpServerCard(gateway, ANONYMOUS), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` });
+        if (sentKey) {
+          // The rejection is about the caller's credential: keep it out of
+          // shared caches for the same reason as the personalized card.
+          const rejected = new Response(auth.response.body, auth.response);
+          rejected.headers.set('cache-control', CARD_CACHE_HEADERS['cache-control']);
+          rejected.headers.append('vary', CARD_CACHE_HEADERS.vary);
+          return rejected;
+        }
+        return cardJson(gateway, ANONYMOUS);
       }
-      return json(buildMcpServerCard(gateway, auth.principal), 200, { 'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8` });
+      return cardJson(gateway, auth.principal);
     });
   }
 }

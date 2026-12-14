@@ -15,8 +15,8 @@ surface-specific permission path.
 
 | Caller | `id` | scopes |
 | --- | --- | --- |
-| No credential, gateway open (no keys configured) | `anon` | `['*']` |
-| No credential, keys configured | `anon` | `[]` |
+| No credential, gateway open (no keys configured) | `anon:sess:<hash>` (per transport session) or `anon:req:<uuid>` | `['*']` |
+| No credential, keys configured | same isolated anonymous id | `[]` |
 | Valid API key | `key:<sha256-8>` | the key's `scopes`, or `['*']` when unset |
 | OAuth client | `oauth:<clientId>` | granted scopes |
 | Your `verify` / authenticators | whatever you return | whatever you return |
@@ -49,14 +49,34 @@ const policy = new ToolPolicy([
   policyPresets.bounded(3, 'create_quote'),   // three calls, then ask
   policyPresets.timeLimited(60_000, 'refund'), // allowed for one minute
   policyPresets.denied('delete_account'),
-]);
+], { isReadOnly: (tool) => tool.startsWith('search_') || tool === 'list_orders' });
 
-const decision = policy.decide('create_quote', principal); // allow | ask | deny
-if (decision.effect === 'allow') {
-  // run the tool ...
-  policy.consume('create_quote', principal); // tick bounded/per-principal limits
+const grant = policy.authorize('create_quote', principal); // allow | ask | deny, consuming
+if (grant.effect === 'allow') {
+  // run the tool - the use is already recorded, atomically with the decision
 }
 ```
+
+`authorize()` is the single pre-effect gate: it decides and, when the effective
+rule allows, records the use in one synchronous step, so a caller never acts on
+a permission it has not paid for. `decide()` is the non-consuming preview (safe
+to call repeatedly, e.g. to render a prompt or to branch on `ask` before asking
+a human) - it grants nothing. When the answer is `ask`, the human's approval is
+the grant; afterwards call `consume(tool, principal, rule)` with the rule the
+decision named, which records the use against that one rule and refuses when it
+was exhausted meanwhile.
+
+`readOnly` rules only match tools the policy can positively classify as reads:
+pass `isReadOnly` when constructing the policy. No classifier - or a tool it
+does not recognize - means the rule matches nothing, because an `allow` that
+silently covers a write is not read-only.
+
+Guarantees: within one process a `ToolPolicy` instance is safe across
+simultaneous calls - check and increment happen with no `await` between them,
+so two concurrent calls can never both take the last use. `ToolPolicy` state is
+in memory, per process: limits are enforced per process, not across workers or
+replicas. A fleet that must share a budget should funnel the effect through one
+enforcing process (or wrap the rules in a shared store of your own).
 
 Precedence, enforced in that order: a paused policy denies everything; an
 explicit deny beats every allow; otherwise the most specific rule wins (an exact
@@ -64,7 +84,9 @@ tool name beats `'*'`, and among equally specific rules the earlier one wins);
 with no matching rule the default effect is `ask` (configurable). Rules stop
 matching when they expire (`expiresAt`, absolute milliseconds) or run out of
 uses (`maxUses` shared, `perPrincipal` per caller). `pause()`, `resume()`,
-`revoke(tool?)` and `addRule()` take effect immediately. Presets: `readOnly`,
+`revoke(tool?)` and `addRule()` take effect immediately. `revoke(tool)` drops
+only that tool's exact rules and leaves wildcard rules alone; `revoke('*')`
+clears the wildcard rules; `revoke()` clears everything. Presets: `readOnly`,
 `askEveryTime`, `allowOnce`, `timeLimited(ms)`, `bounded(n)`, `denied`.
 
 ## Hiding vs refusing
@@ -82,6 +104,15 @@ With `requireExplicitPolicy`:
 - if any tool is protected (or `auth.required` is set), at least one identity
   source must be configured (`keys`, `oauth`, `verify` or `authenticators`);
 - the same rules apply to tools registered later through plugins.
+
+Approval and scope policy are also snapshotted when a tool is registered. A
+registered tool object is live, so anything holding it could flip
+`requiresApproval` or widen `scopes` after validation; dispatch compares the
+object against the snapshot and refuses a changed policy
+(`ToolPolicyChangedError`) instead of running the handler under it. To change a
+tool's policy, `gateway.registry.tools.unregister(name)` and register the
+corrected tool - registration re-runs validation - rather than mutating the
+registered object.
 
 ```ts
 createAgentGateway({

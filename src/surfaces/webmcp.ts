@@ -1,9 +1,10 @@
 import type { AgentGateway } from '../gateway.ts';
+import { anonymousPrincipal } from '../middleware.ts';
 import type { Principal } from '../types.ts';
 import { text } from '../types.ts';
 
-/** What an unauthenticated browser is: no scopes, no identity. */
-const ANONYMOUS: Principal = { id: 'anon', name: 'anonymous', scopes: [], anonymous: true };
+/** What an unauthenticated browser is: no scopes, no identity. Never a shared 'anon'. */
+const ANONYMOUS: Principal = anonymousPrincipal();
 
 /**
  * WebMCP (https://webmachinelearning.github.io/webmcp/): the browser-side

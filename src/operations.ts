@@ -40,6 +40,18 @@ export interface OperationRecord {
   error?: string;
   /** What reconciliation concluded for an 'unknown' outcome. */
   reconciledAs?: 'succeeded' | 'failed';
+  /**
+   * A success reported AFTER the operation was cancelled. The effect did
+   * happen upstream, so the record says so instead of pretending the
+   * cancellation held.
+   */
+  lateOutcome?: boolean;
+  /**
+   * The terminal-ish status a forced retry restarted from ('cancelled' or
+   * 'unknown'). Kept for the audit trail: the earlier attempt may already
+   * have taken effect upstream.
+   */
+  restartedFrom?: OperationStatus;
 }
 
 export interface BeginOperationInput {
@@ -70,24 +82,54 @@ export class OperationTransitionError extends Error {
   }
 }
 
+/**
+ * A caller tried to read, cancel or retry an operation owned by someone else.
+ * Reads answer `undefined` instead (no existence leak); mutations throw this.
+ */
+export class OperationOwnershipError extends Error {
+  constructor(id: string) {
+    super(`Operation ${id} belongs to another principal`);
+    this.name = 'OperationOwnershipError';
+  }
+}
+
 export interface OperationJournalOptions {
   store: StateStore;
   prefix?: string;
   now?: () => number;
+  /**
+   * The scope that grants the trusted administrative capability: a caller
+   * with it may read, cancel or retry any operation. Ownership (the record's
+   * principalId) is the normal rule; administration is a separate, explicit
+   * capability, never implied by an empty principal id.
+   */
+  adminScope?: string;
 }
 
 export class OperationJournal {
   private readonly store: StateStore;
   private readonly prefix: string;
   private readonly now: () => number;
+  private readonly adminScope: string;
 
   constructor(options: OperationJournalOptions) {
     this.store = options.store;
     this.prefix = options.prefix ?? 'operations:';
     this.now = options.now ?? Date.now;
+    this.adminScope = options.adminScope ?? 'operations:admin';
   }
 
+  /**
+   * Records live under `op:` and creation locks under `lock:` - disjoint
+   * namespaces, so an operation whose id starts with `lock:` can never be
+   * mistaken for a lock (2.0.1 shared one namespace for both).
+   */
   private key(id: string): string {
+    return `${this.prefix}op:${id}`;
+  }
+
+  /** Where 2.0.1 stored the record: the bare prefix plus the id. */
+  private legacyKey(id: string): string {
     return `${this.prefix}${id}`;
   }
 
@@ -95,16 +137,48 @@ export class OperationJournal {
     return new Date(this.now()).toISOString();
   }
 
-  async get(id: string): Promise<OperationRecord | undefined> {
-    return this.store.get<OperationRecord>(this.key(id));
+  /**
+   * Read a record, migrating a 2.0.1 record forward on first sight. The old
+   * key is copied, never deleted: a mixed-version fleet must keep working
+   * during a rollout, and the copy is idempotent.
+   */
+  private async read(id: string): Promise<OperationRecord | undefined> {
+    const current = await this.store.get<OperationRecord>(this.key(id));
+    if (current) return current;
+    const legacy = await this.store.get<OperationRecord>(this.legacyKey(id));
+    // Shape check: a 2.0.1 lock (a number) or an unrelated value under the
+    // colliding key must never be adopted as a record.
+    if (!legacy || typeof legacy !== 'object' || legacy.id !== id || typeof legacy.status !== 'string') return undefined;
+    await this.store.set(this.key(id), legacy);
+    return legacy;
+  }
+
+  private mayAct(record: OperationRecord, caller: Principal): boolean {
+    return record.principalId === caller.id || caller.scopes.includes(this.adminScope);
+  }
+
+  /** No caller = a trusted internal path; a caller is enforced. */
+  private async assertOwned(id: string, caller?: Principal): Promise<void> {
+    if (!caller) return;
+    const record = await this.read(id);
+    if (!record) throw new Error(`Unknown operation ${id}`);
+    if (!this.mayAct(record, caller)) throw new OperationOwnershipError(id);
+  }
+
+  async get(id: string, caller?: Principal): Promise<OperationRecord | undefined> {
+    const record = await this.read(id);
+    if (!record) return undefined;
+    if (caller && !this.mayAct(record, caller)) return undefined;
+    return record;
   }
 
   /**
    * Status lookup by id. Unknown ids resolve to undefined - a retried request
    * arriving after the record expired is distinguishable from a live one.
+   * Pass the authenticated caller to enforce ownership.
    */
-  async status(id: string): Promise<OperationStatus | undefined> {
-    const record = await this.get(id);
+  async status(id: string, caller?: Principal): Promise<OperationStatus | undefined> {
+    const record = await this.get(id, caller);
     return record?.status;
   }
 
@@ -188,8 +262,18 @@ export class OperationJournal {
     return this.transition(id, ['pending'], 'running');
   }
 
+  /**
+   * Record a success. Accepted from 'cancelled' too: if the effect completed
+   * after the cancellation, the outcome is preserved (flagged `lateOutcome`)
+   * instead of being erased by the earlier cancel.
+   */
   async succeed(id: string, resultRef?: string): Promise<OperationRecord> {
-    return this.transition(id, ['running', 'pending'], 'succeeded', resultRef ? { resultRef } : {});
+    const current = await this.read(id);
+    const late = current?.status === 'cancelled';
+    return this.transition(id, ['running', 'pending', 'cancelled'], 'succeeded', {
+      ...(resultRef ? { resultRef } : {}),
+      ...(late ? { lateOutcome: true } : {}),
+    });
   }
 
   async fail(id: string, error: string): Promise<OperationRecord> {
@@ -210,8 +294,12 @@ export class OperationJournal {
    * An 'unknown' outcome is NOT cancellable: the upstream may have committed
    * (a late success), and cancel() would erase the only record of it. It must
    * be reconciled against the provider first.
+   *
+   * Pass the authenticated caller to enforce ownership; a caller holding the
+   * admin scope may cancel any operation.
    */
-  async cancel(id: string): Promise<OperationRecord> {
+  async cancel(id: string, caller?: Principal): Promise<OperationRecord> {
+    await this.assertOwned(id, caller);
     return this.transition(id, ['pending', 'running'], 'cancelled');
   }
 
@@ -232,12 +320,17 @@ export class OperationJournal {
    *   - in flight  -> no (it is being worked on)
    *   - succeeded  -> no-op (return the success)
    *   - unknown    -> only when the upstream is idempotent, or after reconcile
-   *   - cancelled  -> only with force
-   *   - failed     -> yes (a new attempt)
+   *   - cancelled  -> only with force, and the record keeps `restartedFrom`
    * When allowed, the attempt counter is bumped atomically and the operation
    * returns to 'pending'.
+   *
+   * A forced restart of a 'cancelled' or 'unknown' operation is never silent:
+   * the record retains the status it restarted from and the reason says the
+   * earlier attempt may already have taken effect upstream. Pass the
+   * authenticated caller to enforce ownership.
    */
-  async retry(id: string, options: { force?: boolean } = {}): Promise<RetryOutcome> {
+  async retry(id: string, options: { force?: boolean; caller?: Principal } = {}): Promise<RetryOutcome> {
+    await this.assertOwned(id, options.caller);
     const record = await this.get(id);
     if (!record) throw new Error(`Unknown operation ${id}`);
     if (record.status === 'pending' || record.status === 'running') {
@@ -255,7 +348,17 @@ export class OperationJournal {
     if (record.status === 'reconciled' && record.reconciledAs === 'succeeded') {
       return { allowed: false, record, reason: 'reconciled as succeeded' };
     }
-    const next = await this.transition(id, [record.status], 'pending', { attempt: record.attempt + 1 });
-    return { allowed: true, record: next, reason: `attempt ${next.attempt}` };
+    const restartedFrom = record.status === 'cancelled' || record.status === 'unknown' ? record.status : undefined;
+    const next = await this.transition(id, [record.status], 'pending', {
+      attempt: record.attempt + 1,
+      ...(restartedFrom ? { restartedFrom } : {}),
+    });
+    return {
+      allowed: true,
+      record: next,
+      reason: restartedFrom
+        ? `attempt ${next.attempt}; restarted after ${restartedFrom} - the earlier attempt may already have taken effect upstream`
+        : `attempt ${next.attempt}`,
+    };
   }
 }

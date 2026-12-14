@@ -260,9 +260,16 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
    * by v0.3 handlers or custom stores may still carry a display name as the
    * owner, so that form keeps working - but a name can't tell two same-named
    * keys apart, which is why the gateway itself now stamps ids.
+   *
+   * Anonymous callers have no verified identity to own anything with: the
+   * server-issued, unguessable task id is the only capability they hold, and
+   * a shared 'anon' label must never confer ownership. They may therefore
+   * continue anonymously-owned tasks (including records written by 2.0.1
+   * under the old 'anon' label) but never a task owned by a keyed principal.
    */
-  function ownsTask(task: A2ATask, principal: { id: string; name: string }): boolean {
+  function ownsTask(task: A2ATask, principal: { id: string; name: string; anonymous?: boolean }): boolean {
     const owner = handlers.taskOwner ? handlers.taskOwner(task) : (task.metadata as { owner?: string } | undefined)?.owner;
+    if (principal.anonymous) return owner === undefined || owner === 'anon' || owner === 'anonymous' || owner.startsWith('anon:');
     return owner === undefined || owner === principal.id || owner === principal.name;
   }
 

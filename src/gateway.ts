@@ -30,6 +30,22 @@ export class ConfigurationError extends Error {
 }
 
 /**
+ * A registered tool's approval or scope policy changed after registration.
+ * Dispatch refuses it: the changed policy never passed validateTool, so the
+ * handler must not run under it. Unregister the tool and register a corrected
+ * version (which re-runs validation) instead of mutating the registered object.
+ */
+export class ToolPolicyChangedError extends Error {
+  constructor(toolName: string) {
+    super(
+      `Tool "${toolName}" changed its approval or scope policy after registration. ` +
+        `Unregister it and register the corrected tool so the new policy is validated.`,
+    );
+    this.name = 'ToolPolicyChangedError';
+  }
+}
+
+/**
  * What a plugin sees while it sets itself up. Registrations go through these
  * methods (never the raw registry) so the plugin's name is recorded as owner
  * and its namespace, when it opted into one, is applied.
@@ -86,6 +102,8 @@ export class AgentGateway {
   };
   private routes: Route[] = [];
   private limiter?: RateLimiter;
+  /** The approval/scope policy each tool was validated with at registration. */
+  private readonly toolPolicy = new Map<string, { requiresApproval: boolean; scopes: readonly string[] }>();
 
   /** Read-only view of the live tool set, for handlers, plugins and hosts. */
   get tools(): ToolProvider<McpTool<any>> {
@@ -102,7 +120,12 @@ export class AgentGateway {
   constructor(options: GatewayOptions) {
     this.options = resolveOptions(options);
     this.registry = {
-      tools: new Registry((tool) => tool.name, (tool) => this.validateTool(tool)),
+      tools: new Registry((tool) => tool.name, (tool) => this.validateTool(tool), {
+        onRegistered: (tool) => this.recordToolPolicy(tool),
+        onUnregistered: (name) => {
+          this.toolPolicy.delete(name);
+        },
+      }),
       resources: new Registry((resource) => resource.uri),
       prompts: new Registry((prompt) => prompt.name),
       skills: new Registry((skill) => skill.id),
@@ -174,6 +197,49 @@ export class AgentGateway {
             `declare public: true or at least one scope.`,
         );
       }
+    }
+  }
+
+  private recordToolPolicy(tool: McpTool<any>): void {
+    this.toolPolicy.set(tool.name, {
+      requiresApproval: tool.requiresApproval === true,
+      scopes: Object.freeze([...(tool.scopes ?? [])]),
+    });
+  }
+
+  /**
+   * The approval/scope policy recorded when the tool was registered. A
+   * registered tool object is live: a plugin (or anything else holding it) can
+   * flip requiresApproval or widen scopes after validation. Dispatch compares
+   * the live object against this snapshot and refuses mismatches instead of
+   * running a handler under a policy that was never validated.
+   */
+  registeredPolicy(tool: Pick<McpTool<any>, 'name' | 'requiresApproval' | 'scopes'>): {
+    requiresApproval: boolean;
+    scopes: readonly string[];
+  } {
+    const recorded = this.toolPolicy.get(tool.name);
+    if (recorded === undefined) {
+      // Unregistered tools (e.g. a bare object passed straight to a surface)
+      // are judged by what they declare right now.
+      return { requiresApproval: tool.requiresApproval === true, scopes: [...(tool.scopes ?? [])] };
+    }
+    return recorded;
+  }
+
+  /**
+   * Throws when a tool's live policy no longer matches what was validated at
+   * registration. The safe path is to unregister the tool and register a
+   * corrected version, which re-runs validateTool.
+   */
+  assertToolPolicyUnchanged(tool: Pick<McpTool<any>, 'name' | 'requiresApproval' | 'scopes'>): void {
+    const recorded = this.registeredPolicy(tool);
+    const liveApproval = tool.requiresApproval === true;
+    const liveScopes = [...(tool.scopes ?? [])];
+    const scopesEqual =
+      liveScopes.length === recorded.scopes.length && liveScopes.every((scope) => recorded.scopes.includes(scope));
+    if (liveApproval !== recorded.requiresApproval || !scopesEqual) {
+      throw new ToolPolicyChangedError(tool.name);
     }
   }
 

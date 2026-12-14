@@ -10,7 +10,7 @@ accounts and no analytics. Here is exactly what it does send, and where.
 | An MCP/A2A client calls your gateway | nowhere - inbound only | - |
 | Your tool handler / A2A handler calls something | whatever your code calls | your code's choice, not AgentGate's |
 | OpenAPI import executes an imported tool | the API's `baseUrl` (or your override) | the request you configured, plus `upstreamAuth` / `headers` - never the calling agent's token |
-| OAuth `onAuthorize` with a CIMD `client_id` | that client's metadata URL | a GET for the client metadata document (can be disabled with `allowClientMetadataDocuments: false`) |
+| OAuth `onAuthorize` with a CIMD `client_id` | that client's metadata URL | a GET for the client metadata document - off by default, only sent when enabled with `allowClientMetadataDocuments: true` |
 | OAuth token validation against an external IdP | the `authorizationServer` you configured | only what your `authenticators` send |
 | The demo's chat feature (`brain.ts`, `demo/` only - not the library) | SubQ API | the conversation, when you set `SUBQ_API_KEY` |
 | The whole-corpus example (`demo/contextmax/`, not the library) | SubQ API | the entire corpus you point it at plus your question, on every ask - that is the design; keep non-public corpora off the API |

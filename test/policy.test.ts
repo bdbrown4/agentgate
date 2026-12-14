@@ -16,16 +16,21 @@ test('no rules means the default effect (ask)', () => {
   assert.equal(permissive.decide('quote', alice).effect, 'allow');
 });
 
-test('read-only allows and denied refuses', () => {
-  const policy = new ToolPolicy([policyPresets.readOnly('search'), policyPresets.denied('delete')]);
+const reads = { isReadOnly: (tool: string) => tool === 'search' || tool === 'quote' };
+
+test('read-only allows classified reads and denied refuses', () => {
+  const policy = new ToolPolicy(
+    [policyPresets.readOnly('search'), policyPresets.denied('delete')],
+    reads,
+  );
   assert.deepEqual([policy.decide('search', alice).effect, policy.decide('delete', alice).effect], ['allow', 'deny']);
 });
 
 test('an explicit deny beats an allow, exact match beats wildcard, and an earlier rule wins a tie', () => {
-  const policy = new ToolPolicy([policyPresets.readOnly('*'), policyPresets.denied('delete')]);
+  const policy = new ToolPolicy([policyPresets.readOnly('*'), policyPresets.denied('delete')], reads);
   assert.equal(policy.decide('delete', alice).effect, 'deny');
 
-  const ordered = new ToolPolicy([policyPresets.askEveryTime('quote'), policyPresets.readOnly('quote')]);
+  const ordered = new ToolPolicy([policyPresets.askEveryTime('quote'), policyPresets.readOnly('quote')], reads);
   assert.equal(ordered.decide('quote', alice).effect, 'ask'); // earlier rule wins the tie
 });
 
@@ -64,7 +69,7 @@ test('scope-gated rules only match principals holding every scope', () => {
 });
 
 test('pause denies everything immediately and resume restores it', () => {
-  const policy = new ToolPolicy([policyPresets.readOnly('*')]);
+  const policy = new ToolPolicy([policyPresets.readOnly('*')], reads);
   policy.pause();
   assert.deepEqual([policy.decide('search', alice).effect, policy.decide('search', alice).reason], ['deny', 'paused']);
   policy.resume();
@@ -72,7 +77,7 @@ test('pause denies everything immediately and resume restores it', () => {
 });
 
 test('revoke drops the rules for a tool immediately', () => {
-  const policy = new ToolPolicy([policyPresets.readOnly('search'), policyPresets.readOnly('quote')]);
+  const policy = new ToolPolicy([policyPresets.readOnly('search'), policyPresets.readOnly('quote')], reads);
   assert.equal(policy.revoke('search'), 1);
   assert.equal(policy.decide('search', alice).effect, 'ask');
   assert.equal(policy.decide('quote', alice).effect, 'allow');

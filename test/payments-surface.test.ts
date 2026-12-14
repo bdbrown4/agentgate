@@ -155,11 +155,12 @@ test('the MCP entry enforces the same policy: a paused policy stops it', async (
 
 test('receipts are restricted to the entitled principal', async () => {
   const { gateway, auth } = setup();
-  await payHttp(gateway, auth('ben-key'), { item: 'widget', idempotencyKey: 'mine' });
-  const own = await gateway.handle(new Request('https://pay.example/payments/receipts/pay:mine', { headers: auth('ben-key') }));
+  const paid = await payHttp(gateway, auth('ben-key'), { item: 'widget', idempotencyKey: 'mine' });
+  const receiptId = (await paid.json()).receipt.operationId as string;
+  const own = await gateway.handle(new Request(`https://pay.example/payments/receipts/${receiptId}`, { headers: auth('ben-key') }));
   assert.equal(own.status, 200);
   assert.equal((await own.json()).total.minor, 1299);
-  const other = await gateway.handle(new Request('https://pay.example/payments/receipts/pay:mine', { headers: auth('mallory-key') }));
+  const other = await gateway.handle(new Request(`https://pay.example/payments/receipts/${receiptId}`, { headers: auth('mallory-key') }));
   assert.equal(other.status, 403);
 });
 

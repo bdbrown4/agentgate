@@ -37,17 +37,32 @@ export interface ToolProvider<T> {
   ownerOf(key: string): string | undefined;
 }
 
+/**
+ * Change notifications for the owner of a registry. The gateway uses them to
+ * keep a policy snapshot per tool, so a tool whose approval or scope policy
+ * changed after registration can be refused at dispatch instead of run under
+ * a policy nobody validated.
+ */
+export interface RegistryHooks<T> {
+  /** Called after an entry is successfully registered. */
+  onRegistered?: (item: T, owner: string) => void;
+  /** Called after an entry is removed. */
+  onUnregistered?: (key: string, item: T) => void;
+}
+
 export class Registry<T> implements ToolProvider<T> {
   private items = new Map<string, T>();
   private owners = new Map<string, string>();
   private revisionCounter = 0;
   private readonly keyOf: (item: T) => string;
   private readonly validate?: (item: T) => void;
+  private readonly hooks: RegistryHooks<T>;
 
   /** `keyOf` picks the unique key of an entry (a tool's name, a resource's uri). */
-  constructor(keyOf: (item: T) => string, validate?: (item: T) => void) {
+  constructor(keyOf: (item: T) => string, validate?: (item: T) => void, hooks: RegistryHooks<T> = {}) {
     this.keyOf = keyOf;
     this.validate = validate;
+    this.hooks = hooks;
   }
 
   /** Bumped on every change, so listChanged notifications can follow it later. */
@@ -68,7 +83,24 @@ export class Registry<T> implements ToolProvider<T> {
     this.items.set(key, item);
     this.owners.set(key, owner);
     this.revisionCounter += 1;
+    this.hooks.onRegistered?.(item, owner);
     return item;
+  }
+
+  /**
+   * Remove an entry. This is the supported way to change an entry's policy:
+   * mutating the object the registry handed out bypasses validation, so
+   * dispatch refuses a changed entry - unregister it and register a corrected
+   * version instead, which runs the validator again.
+   */
+  unregister(key: string): boolean {
+    const item = this.items.get(key);
+    if (item === undefined) return false;
+    this.items.delete(key);
+    this.owners.delete(key);
+    this.revisionCounter += 1;
+    this.hooks.onUnregistered?.(key, item);
+    return true;
   }
 
   get(key: string): T | undefined {

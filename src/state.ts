@@ -1,7 +1,11 @@
 /**
- * One small state interface for everything the gateway keeps between
- * requests: OAuth codes and tokens, MCP sessions, rate-limit counters,
- * A2A tasks and approval decisions.
+ * One small state interface for what the gateway keeps between requests in a
+ * SHARED store: approval records, rate-limit counters, A2A tasks, the
+ * operations journal and payment outcomes/budgets.
+ *
+ * OAuth clients, codes and tokens and MCP sessions are NOT kept here - they
+ * are process-local Maps owned by their surfaces, so multi-instance
+ * deployments need sticky routing for them (see docs/multi-instance.md).
  *
  * The in-memory default lives in this file; Redis, Postgres and SQLite
  * adapters are subpath exports (`@bdbrown4/agentgate/state/redis`, ...) that

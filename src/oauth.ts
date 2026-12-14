@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { AgentGateway } from './gateway.ts';
 import { json, type OAuthOptions, type Principal } from './types.ts';
 import { extractApiKey, matchApiKey, unauthorized } from './middleware.ts';
+import { getPublicHttps } from './public-https.ts';
 
 // A small OAuth 2.1 authorization server (RFC 6749 + PKCE, RFC 8414,
 // RFC 9728, RFC 7591). In-memory state, like the rest of the gateway.
@@ -11,10 +12,29 @@ const CIMD_TIMEOUT_MS = 5_000;
 /** Most bytes a client metadata document may be. */
 const CIMD_MAX_BYTES = 64 * 1024;
 
-/** Read at most `max` bytes of a body; undefined when it is larger. */
+/** Read at most `max` bytes of a body; undefined when it is larger (the rest is cancelled). */
 const readCapped = async (res: Response, max: number): Promise<string | undefined> => {
-  const text = await res.text();
-  return text.length > max ? undefined : text;
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > max) {
+        await reader.cancel('client metadata document too large').catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return undefined;
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
 };
 
 export interface RegisteredClient {
@@ -168,8 +188,9 @@ export class OAuthServer {
   /**
    * Resolve a CIMD client_id: fetch the https URL and accept it only when the
    * document names itself as the client. Cached like a registered client.
-   * The fetch is bounded: no redirects, a deadline, a size limit, public
-   * hosts only, and an optional host allowlist.
+   * The fetch is bounded: no redirects, a deadline, a streaming byte cap,
+   * public destinations only (the default transport checks the address the
+   * connection resolves to), and an optional host allowlist.
    */
   private async resolveClientMetadata(clientId: string): Promise<(RegisteredClient & { registeredAt: number }) | Response> {
     const url = new URL(clientId);
@@ -184,15 +205,17 @@ export class OAuthServer {
     if (privateHost) {
       return oauthError('invalid_client', 'client metadata must be served from a public https host');
     }
-    const doFetch = this.options.fetch ?? globalThis.fetch;
+    const doFetch = this.options.fetch;
     let doc: any;
     try {
-      const res = await doFetch(clientId, {
-        headers: { accept: 'application/json' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(CIMD_TIMEOUT_MS),
-      });
-      if (!res.ok) return oauthError('invalid_client', `Could not fetch client metadata (${res.status})`);
+      const signal = AbortSignal.timeout(CIMD_TIMEOUT_MS);
+      // A host-supplied fetch is the transport: it is trusted to enforce the
+      // same destination policy. Without one, getPublicHttps checks the
+      // address the socket actually resolves to (no DNS rebinding window).
+      const res = doFetch
+        ? await doFetch(clientId, { headers: { accept: 'application/json' }, redirect: 'error', signal })
+        : await getPublicHttps(clientId, signal);
+      if (!res.ok) return oauthError('invalid_client', 'Could not fetch client metadata');
       // Bounded read: a metadata document is small; an endless body is not one.
       const text = await readCapped(res, CIMD_MAX_BYTES);
       if (text === undefined) return oauthError('invalid_client', 'Could not fetch client metadata');

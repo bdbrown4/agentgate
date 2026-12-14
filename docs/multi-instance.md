@@ -36,6 +36,9 @@ below is per-instance by design.
 | Approval match index `approval-match:<principal>:<tool>:<hash>` | `ApprovalGate` | Same TTL as the decision | get, set, delete | Same: fail closed |
 | Rate-limit counters `rate:<key>:<windowStart>` | `RateLimiter` via `rateLimit.store` | One window | incr (atomic) | Degrades to a per-instance cap, never to no limit |
 | A2A tasks `a2a:task:<id>` | `createStateTaskStore` (opt-in) | Until terminal, or TTL | get, set | Requests fail; in-memory store remains the default |
+| Operations journal `operations:op:<id>` (locks `operations:lock:<id>`) | `OperationsJournal` | Operation TTL, or until terminal | get, set, incr, compareAndSet (optional) | Requests fail; no write |
+| MPP payment outcomes `mpp:outcome:<id>`, payloads `mpp:payload:<id>`, used challenges `mpp:used:<id>` | `MppPayments` | Payment TTL | get, set, incr | Payment requests fail; no write |
+| Payment budget `payments:budget:*` | `PaymentBudget` | Rolling window | get, set, add | Payment requests fail; no write |
 | MCP sessions, SSE streams, in-flight cancellations | `mcp` surface | Connection | process-local Maps | Instance-local: requires sticky routing |
 | OAuth clients, codes, access and refresh tokens | `OAuthServer` | Token TTL | process-local Maps | Instance-local: requires sticky routing |
 

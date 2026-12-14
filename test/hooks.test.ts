@@ -61,7 +61,8 @@ test('hooks receive the tool name, arguments and principal', async () => {
     },
   });
   await rpc(gateway, 'charge', { amount: 7 });
-  assert.deepEqual(seen, ['before charge 7 anon', 'after charge']);
+  assert.equal(seen[0]!.startsWith('before charge 7 anon:'), true, `an isolated anonymous id, got ${seen[0]}`);
+  assert.deepEqual(seen.slice(1), ['after charge']);
 });
 
 test('a throwing hook becomes an isError result, not a crash', async () => {

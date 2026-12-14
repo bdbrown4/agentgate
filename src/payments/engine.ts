@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import type { OperationJournal, OperationRecord } from '../operations.ts';
 import type { ApprovalGate } from '../approval.ts';
 import { stableStringify } from '../approval.ts';
-import type { ToolPolicy } from '../policy.ts';
+import type { PolicyRule, ToolPolicy } from '../policy.ts';
 import type { StateStore } from '../state.ts';
 import type { Principal } from '../types.ts';
 import { SpendBudget, BudgetExceededError, type Reservation } from './budget.ts';
@@ -99,6 +99,10 @@ interface StoredTerms {
   /** The method that dispatched, so reconciliation uses the original route. */
   method?: string | null;
   providerReference?: string;
+  /** The key sent to the provider; absent on 2.0.1 records (derived then). */
+  providerKey?: string;
+  /** The client's original key, for support and reconciliation notes. */
+  idempotencyKey?: string;
   ap2?: { checkoutReceipt: string; paymentReceipt: string; checkoutHash: string };
 }
 
@@ -129,6 +133,47 @@ export class PaymentsEngine {
 
   private async terms(operationId: string): Promise<StoredTerms | undefined> {
     return this.store.get<StoredTerms>(this.termsKey(operationId));
+  }
+
+  /**
+   * The trusted identity scope of an operation: the authenticated principal
+   * plus the gateway's configured merchant (tenant) identity. Never a
+   * client-supplied owner or merchant id, and never the payee - a changed
+   * payee must be a conflict on the same operation, not a second payment.
+   */
+  private operationScope(input: PayInput): string {
+    const tenant = this.ap2?.options.merchant.id ?? null;
+    return createHash('sha256')
+      .update(JSON.stringify(['agentgate.payments.v2', input.principal.id, tenant]))
+      .digest('hex').slice(0, 16);
+  }
+
+  private scopedOperationId(input: PayInput): string {
+    return `pay2:${this.operationScope(input)}:${encodeURIComponent(input.idempotencyKey)}`;
+  }
+
+  /**
+   * Resolve which operation this request owns.
+   *
+   * 2.0.1 keyed operations by the client key alone (`pay:<key>`), so two
+   * independent callers reusing one key collided: one could receive the
+   * other's outcome, or be refused because of it. New operations are scoped
+   * by trusted identity (`pay2:<scope>:<key>`), a namespace no legacy id can
+   * occupy. A 2.0.1 record is adopted only by the SAME owner, keeping its id
+   * canonical so its receipt and provider-side dedupe still match; another
+   * owner gets their own operation. When both a legacy and a scoped record
+   * exist for one owner (a mixed-version upgrade), the outcome is ambiguous
+   * and is reported for reconciliation rather than guessed.
+   */
+  private async resolveOperation(input: PayInput): Promise<{ operationId: string; providerKey: string; ambiguous?: boolean }> {
+    const scoped = this.scopedOperationId(input);
+    const legacyId = `pay:${input.idempotencyKey}`;
+    const legacy = await this.journal.get(legacyId);
+    if (legacy && legacy.principalId === input.principal.id) {
+      if (await this.journal.get(scoped)) return { operationId: legacyId, providerKey: input.idempotencyKey, ambiguous: true };
+      return { operationId: legacyId, providerKey: input.idempotencyKey };
+    }
+    return { operationId: scoped, providerKey: scoped };
   }
 
   /** The configured method, or a refusal naming what is supported. */
@@ -168,8 +213,10 @@ export class PaymentsEngine {
     const fingerprint = this.fingerprint(input);
 
     // 1. Policy first: a paused or denied policy stops everything.
+    let policyRule: PolicyRule | undefined;
     if (this.policy) {
       const decision = this.policy.decide(input.tool, input.principal);
+      policyRule = decision.rule;
       if (decision.effect === 'deny') {
         return { result: 'declined', note: `Policy ${decision.reason}: no payment was attempted` };
       }
@@ -205,8 +252,12 @@ export class PaymentsEngine {
       }
     }
 
-    // 2. One operation per idempotency key, bound to the exact terms.
-    const operationId = `pay:${input.idempotencyKey}`;
+    // 2. One operation per (owner, idempotency key), bound to the exact
+    //    terms. The scope is trusted identity only; see resolveOperation.
+    const { operationId, providerKey, ambiguous } = await this.resolveOperation(input);
+    if (ambiguous) {
+      return { result: 'needs-reconcile', operationId, note: 'Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again' };
+    }
 
     // 1.6. Single-use consent: a verified AP2 mandate chain is redeemed once,
     //      durably, and bound to the operation that redeemed it. A replay
@@ -283,7 +334,7 @@ export class PaymentsEngine {
     //    response can always be reconciled by idempotency key. No TTL: an
     //    operation that is still unresolved (or succeeded) must stay
     //    reconcilable for as long as its journal record exists.
-    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: input.method ?? null, ap2: ap2Evidence };
+    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: input.method ?? null, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
     await this.store.set(this.termsKey(operationId), stored);
 
     // 6. Reserve money atomically, then dispatch exactly once.
@@ -309,9 +360,10 @@ export class PaymentsEngine {
     }
     // Once the dispatch is committed, the call counts as a use: bounded and
     // per-principal policy rules must tick down, or they never expire. The
-    // consume re-checks the limits atomically, so a concurrent call that took
-    // the last use stops this one before anything is dispatched.
-    if (this.policy && !this.policy.consume(input.tool, input.principal)) {
+    // consume ticks only the effective rule and re-checks its limit, so a
+    // concurrent call that took the last use stops this one before anything
+    // is dispatched.
+    if (this.policy && !this.policy.consume(input.tool, input.principal, policyRule)) {
       if (reservation) await this.budget?.release(reservation.id).catch(() => {});
       await this.journal.fail(operationId, 'policy: the permitted use was exhausted by a concurrent call');
       return { result: 'declined', note: 'Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched' };
@@ -322,7 +374,7 @@ export class PaymentsEngine {
     try {
       dispatched = await method.dispatch({
         operationId,
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: providerKey,
         amount: total,
         payee: input.merchant,
         handlerId: method.handlerId,
@@ -375,8 +427,10 @@ export class PaymentsEngine {
     if (!record) return { result: 'still-unknown', note: 'No operation with that id' };
     if (record.status !== 'unknown') return { result: 'still-unknown', note: `Operation is ${record.status}, nothing to reconcile` };
     const stored = await this.terms(operationId);
-    if (!stored) return { result: 'still-unknown', note: 'Terms were not recorded; support must check the provider by the idempotency key' };
-    const idempotencyKey = operationId.replace(/^pay:/, '');
+    if (!stored) return { result: 'still-unknown', note: `Terms were not recorded; support must check the provider by idempotency key '${operationId}'` };
+    // The exact key the provider saw: stored at dispatch, or - for a 2.0.1
+    // record - the raw client key inside the legacy operation id.
+    const idempotencyKey = stored.providerKey ?? operationId.replace(/^pay:/, '');
     // The original provider route, not today's default: a changed default
     // method must never make us ask the wrong provider about an old payment.
     const method = this.method(stored.method ?? undefined);

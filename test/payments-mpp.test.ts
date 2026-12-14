@@ -18,15 +18,22 @@ const setup = (options: {
   clock?: { now: number };
   requireAuth?: boolean;
   deliver?: () => Response | Promise<Response>;
+  mcpDeliver?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
+  methodError?: Error;
   onDeliveryFailure?: (error: unknown) => 'failed' | 'refund-review';
   leaseSeconds?: number;
 } = {}) => {
   const store = new MemoryStore();
   const sandbox = new SandboxMppMethod('test-secret');
+  // A method registered under the same name that throws a caller-supplied
+  // error: lets a test prove the gateway never republishes method text.
+  const method = options.methodError
+    ? { capabilities: () => sandbox.capabilities(), verify: (): never => { throw options.methodError!; } }
+    : sandbox;
   const clock = options.clock ?? { now: Date.now() };
   const mpp = new Mpp({
     store, realm: 'pay.example', challengeKey: 'server-challenge-key',
-    methods: [sandbox], defaultMethod: 'sandbox', ttlSeconds: 300,
+    methods: [method], defaultMethod: 'sandbox', ttlSeconds: 300,
     ...(options.leaseSeconds !== undefined ? { leaseSeconds: options.leaseSeconds } : {}),
     now: () => clock.now,
   });
@@ -50,7 +57,7 @@ const setup = (options: {
     mcpTool: {
       name: 'mpp__weather',
       inputSchema: { type: 'object', properties: { city: { type: 'string' } } },
-      deliver: (args) => ({ data: { city: args.city, weather: 'sunny' } }),
+      deliver: (args) => options.mcpDeliver ? options.mcpDeliver() : { data: { city: args.city, weather: 'sunny' } },
     },
   });
   const credentialFor = (challengeHeader: string): string => {
@@ -374,4 +381,217 @@ test('the sandbox MPP method needs an explicit secret in production', () => {
   } finally {
     process.env.NODE_ENV = previous;
   }
+});
+
+// ── PAY-7: recovery claims, ownership and replay ─────────────────────
+
+const deferred = <T = void>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+};
+
+test('PAY-7: concurrent retries after one failed attempt produce one recovery and one effect', async () => {
+  let attempts = 0;
+  const inside = deferred();
+  const release = deferred();
+  const { get, credentialFor, deliveries } = setup({
+    leaseSeconds: 30,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('service down');
+      if (attempts === 2) { inside.resolve(); await release.promise; }
+      return new Response(JSON.stringify({ weather: 'sunny' }), { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challengeHeader);
+  const failed = await get({ authorization: credential });
+  assert.equal(failed.status, 502);
+  const receipt = failed.headers.get('payment-receipt')!;
+  const first = get({ authorization: credential });
+  await inside.promise;
+  const second = await get({ authorization: credential });
+  release.resolve();
+  const recovered = await first;
+  assert.equal(recovered.status, 200);
+  const body = await recovered.text();
+  assert.equal(second.status, 402);
+  assert.equal((await second.json()).error, 'in_progress');
+  // One failed attempt plus exactly one recovery: never two effects.
+  assert.equal(deliveries(), 2);
+  // Stable replay: the same body and the same receipt, no third delivery.
+  const replay = await get({ authorization: credential });
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), body);
+  assert.equal(replay.headers.get('payment-receipt'), receipt);
+  assert.equal(deliveries(), 2);
+});
+
+test('PAY-7: MCP recovery after a crashed worker is claimed once and replayed stably', async () => {
+  const clock = { now: 1_000_000 };
+  let calls = 0;
+  const inside = deferred();
+  const release = deferred();
+  const { callTool, credentialFor, store } = setup({
+    clock,
+    leaseSeconds: 30,
+    mcpDeliver: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('tool crashed');
+      if (calls === 2) { inside.resolve(); await release.promise; }
+      return { data: { attempt: calls } };
+    },
+  });
+  const challengeHeader = (await (await callTool({ city: 'Mentor' })).json()).error.data.challenge as string;
+  const challenge = parseChallenge(challengeHeader);
+  const credential = credentialFor(challengeHeader);
+  const meta = { 'org.paymentauth/credential': credential };
+  const failed = await callTool({ city: 'Mentor' }, meta);
+  const failedBody = await failed.json();
+  assert.ok(failedBody.result?._meta?.['org.paymentauth/receipt']);
+  // A worker died mid-delivery: the outcome is pending under a stale claim.
+  const outcome = await store.get<Record<string, unknown>>(`mpp:outcome:${challenge.id}`);
+  await store.set(`mpp:outcome:${challenge.id}`, {
+    ...outcome, status: 'pending', at: clock.now - 31_000, claim: { token: 'crashed-worker', at: clock.now - 31_000 },
+  }, 360);
+  const first = callTool({ city: 'Mentor' }, meta);
+  await inside.promise;
+  const second = await callTool({ city: 'Mentor' }, meta);
+  release.resolve();
+  const recovered = await first;
+  assert.equal((await recovered.json()).result?.data?.attempt, 2);
+  assert.equal((await second.json()).error?.code, -32043);
+  assert.equal(calls, 2);
+  const replay = await callTool({ city: 'Mentor' }, meta);
+  assert.equal((await replay.json()).result?.data?.attempt, 2);
+  assert.equal(calls, 2);
+});
+
+test('PAY-7: a restart recovers under a new claim and a late worker cannot overwrite it', async () => {
+  const store = new MemoryStore();
+  const clock = { now: 1_000_000 };
+  const sandbox = new SandboxMppMethod('test-secret');
+  const options = {
+    store, realm: 'pay.example', challengeKey: 'k', methods: [sandbox], defaultMethod: 'sandbox',
+    ttlSeconds: 300, leaseSeconds: 30, now: () => clock.now,
+  };
+  const mpp1 = new Mpp(options);
+  const request = { tool: 'weather', arguments: { city: 'Mentor' } };
+  const challenge = mpp1.issue(request);
+  const credential = encodeCredential({ challenge: serializeChallenge(challenge), payload: sandbox.issue(challenge.id) });
+  const v1 = await mpp1.verify(credential, { request });
+  assert.ok(v1.claim);
+  // The worker dies before recording; its claim expires.
+  clock.now += 31_000;
+  const mpp2 = new Mpp(options); // a restarted process over the same durable outcome
+  const v2 = await mpp2.verify(credential, { request });
+  assert.equal(v2.recovered, true);
+  assert.ok(v2.claim);
+  assert.notEqual(v2.claim, v1.claim);
+  // The late worker's completion write is refused: it no longer owns the claim.
+  assert.equal(await mpp1.record(v1, { body: 'stale' }), false);
+  assert.equal((await mpp2.outcome(challenge.id))?.status, 'pending');
+  // The current owner completes; a late failure write cannot undo it either.
+  assert.equal(await mpp2.record(v2, { body: 'fresh' }), true);
+  assert.equal(await mpp1.fail(v1, new Error('late')), false);
+  const done = await mpp2.outcome(challenge.id);
+  assert.equal(done?.status, 'delivered');
+  assert.equal(done?.delivered.body, 'fresh');
+});
+
+test('PAY-7: concurrent first presentations run the payment method once', async () => {
+  const store = new MemoryStore();
+  const sandbox = new SandboxMppMethod('test-secret');
+  let verifications = 0;
+  const counting = {
+    capabilities: () => sandbox.capabilities(),
+    verify: (input: { challenge: ReturnType<typeof parseChallenge>; payload: Record<string, unknown> }) => {
+      verifications += 1;
+      return sandbox.verify(input);
+    },
+  };
+  const mpp = new Mpp({ store, realm: 'pay.example', challengeKey: 'k', methods: [counting], defaultMethod: 'sandbox' });
+  const gateway = createAgentGateway({ site: { name: 'Pay Co', url: 'https://pay.example' }, state: store });
+  let deliveries = 0;
+  mountMpp(gateway, {
+    mpp, store, path: '/paid/weather', price: money(1, USD), auth: false,
+    deliver: () => { deliveries += 1; return new Response('ok', { status: 200 }); },
+  });
+  const get = (headers: Record<string, string> = {}) =>
+    gateway.handle(new Request('https://pay.example/paid/weather', { headers }));
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const challenge = parseChallenge(challengeHeader);
+  const credential = encodeCredential({ challenge: serializeChallenge(challenge), payload: sandbox.issue(challenge.id) });
+  const [a, b] = await Promise.all([get({ authorization: credential }), get({ authorization: credential })]);
+  assert.equal(verifications, 1);
+  assert.equal(deliveries, 1);
+  assert.deepEqual([a.status, b.status].sort(), [200, 402]);
+});
+
+test('PAY-7: private exception text never reaches an HTTP caller or the durable record', async () => {
+  const marker = 'INTERNAL_MARKER_7f3a9c';
+  let attempts = 0;
+  const { get, credentialFor, store } = setup({
+    deliver: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error(`provider declined: ${marker} sk_live_secret`);
+      return new Response('{"weather":"sunny"}', { status: 200 });
+    },
+  });
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const failed = await get({ authorization: credential });
+  assert.equal(failed.status, 502);
+  const text = await failed.text();
+  assert.ok(!text.includes(marker), 'the HTTP response must not disclose the exception text');
+  assert.ok(!text.includes('sk_live_secret'), 'the HTTP response must not disclose provider secrets');
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.error, 'delivery_failed');
+  assert.match(parsed.detail, /Retry with the same credential/);
+  assert.ok(parsed.receipt?.reference, 'the error links the receipt');
+  assert.ok(failed.headers.get('payment-receipt'), 'the receipt travels as a header');
+  const stored = async (): Promise<string> => {
+    const values: unknown[] = [];
+    for (const key of await store.list('mpp:')) values.push(await store.get(key));
+    return JSON.stringify(values);
+  };
+  assert.ok(!(await stored()).includes(marker), 'the durable record must not persist the exception text');
+  // Same credential again: the payment is recovered, never repeated, and the
+  // marker still appears nowhere.
+  const second = await get({ authorization: credential });
+  assert.equal(second.status, 200);
+  assert.ok(!(await second.text()).includes(marker));
+  assert.ok(!(await stored()).includes(marker), 'replay must not persist the exception text either');
+});
+
+test('PAY-7: private exception text never reaches an MCP caller or the durable record', async () => {
+  const marker = 'INTERNAL_MARKER_7f3a9c';
+  const { callTool, credentialFor, store } = setup({
+    mcpDeliver: () => { throw new Error(`tool exploded: ${marker}`); },
+  });
+  const challenge = (await (await callTool({ city: 'Mentor' })).json()).error.data.challenge;
+  const credential = credentialFor(challenge);
+  const meta = { 'org.paymentauth/credential': credential };
+  const failed = JSON.stringify(await (await callTool({ city: 'Mentor' }, meta)).json());
+  assert.ok(!failed.includes(marker), 'the MCP response must not disclose the exception text');
+  for (const key of await store.list('mpp:')) {
+    assert.ok(!JSON.stringify(await store.get(key)).includes(marker), `stored ${key} must not persist the exception text`);
+  }
+  const replay = JSON.stringify(await (await callTool({ city: 'Mentor' }, meta)).json());
+  assert.ok(!replay.includes(marker), 'replay must not disclose the exception text');
+});
+
+test('PAY-7: a payment method error is not disclosed to the caller', async () => {
+  const marker = 'INTERNAL_MARKER_7f3a9c';
+  const { get, credentialFor } = setup({ methodError: new Error(`declined at provider: ${marker}`) });
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const credential = credentialFor(challenge);
+  const res = await get({ authorization: credential });
+  assert.equal(res.status, 402);
+  const text = await res.text();
+  assert.ok(!text.includes(marker), 'the method error must not be republished');
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.error, 'verification_failed');
+  assert.match(parsed.detail, /could not be verified/);
 });

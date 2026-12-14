@@ -1,7 +1,33 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { json, type AuthOptions, type Principal, type RateLimitOptions } from './types.ts';
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
+
+/** The transport header that carries a server-issued MCP session id. */
+export const SESSION_HEADER = 'mcp-session-id';
+
+/** Stable anonymous identity for a transport session (the session id is server-issued and unguessable). */
+export function anonymousSessionId(sessionId: string): string {
+  return `anon:sess:${createHash('sha256').update(sessionId).digest('hex').slice(0, 16)}`;
+}
+
+/**
+ * Identity for a caller who presented no credential.
+ *
+ * - With a transport session id there is something verifiable to bind to, so
+ *   the same session is the same caller across requests (`anon:sess:<hash>`).
+ * - Without one, nothing distinguishes two visitors, so the identity is
+ *   per-request and unguessable (`anon:req:<uuid>`): it confers no ownership
+ *   of private state - it cannot read, consume or approve anything that a
+ *   different request created.
+ *
+ * It is NEVER a shared constant: a shared anonymous label would make every
+ * visitor the owner of every other visitor's session, approval and receipt.
+ */
+export function anonymousPrincipal(sessionId?: string): Principal {
+  if (sessionId) return { id: anonymousSessionId(sessionId), name: 'anonymous', scopes: [], anonymous: true };
+  return { id: `anon:req:${randomUUID()}`, name: 'anonymous', scopes: [], anonymous: true };
+}
 
 /** Pull the key from `Authorization: Bearer <key>` or `X-Api-Key`. */
 export function extractApiKey(req: Request): string | undefined {
@@ -50,8 +76,10 @@ export async function authenticate(
     if (options?.required && (keys.length || verifyToken || options.authenticators?.length))
       return { response: unauthorized(resourceMetadata) };
     // Open gateways get no scopes: tools that declare scopes stay closed to
-    // anonymous callers. Unscoped tools remain callable.
-    return { principal: { id: 'anon', name: 'anonymous', scopes: [], anonymous: true } };
+    // anonymous callers. Unscoped tools remain callable. The identity is
+    // isolated per visitor (never a shared 'anon'), so it owns nothing that
+    // another visitor created.
+    return { principal: anonymousPrincipal(req.headers.get(SESSION_HEADER) ?? undefined) };
   }
   const match = matchApiKey(provided, keys);
   if (match) {

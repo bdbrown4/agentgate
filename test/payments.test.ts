@@ -13,7 +13,7 @@ import { PaymentsEngine } from '../src/payments/engine.ts';
 import { SandboxMethod } from '../src/payments/sandbox.ts';
 import {
   addMoney, assertMoney, formatMoney, money, moneyFormat, parseMoney,
-  actionsFromScopes, requirePaymentScope, SPENDING_ACTIONS,
+  actionsFromScopes, requirePaymentScope, SPENDING_ACTIONS, moneyToJSON,
 } from '../src/payments/money.ts';
 import type { PaymentReceipt } from '../src/payments/contracts.ts';
 import type { Principal } from '../src/types.ts';
@@ -153,7 +153,7 @@ test('a dropped response is unknown, then reconciled - never double-charged', as
   assert.equal(retry.result, 'needs-reconcile');
   assert.equal(sandbox.dispatches.length, 1);
   // Reconcile reads the provider's authoritative truth.
-  const reconciled = await engine.reconcile('pay:order-1');
+  const reconciled = await engine.reconcile((first as { operationId: string }).operationId);
   assert.equal(reconciled.result, 'succeeded');
   assert.equal(reconciled.receipt?.status, 'captured');
   assert.equal(sandbox.captures, 1);
@@ -221,7 +221,7 @@ test('terms survive past the old 24h TTL so an unknown outcome stays reconcilabl
   const first = await pay(engine);
   assert.equal(first.result, 'needs-reconcile');
   clock += 25 * 60 * 60 * 1000; // 25 hours later
-  const reconciled = await engine.reconcile('pay:order-1');
+  const reconciled = await engine.reconcile((first as { operationId: string }).operationId);
   assert.equal(reconciled.result, 'succeeded'); // provider evidence, not "terms were not recorded"
   assert.equal(sandbox.captures, 1); // exactly one financial effect
 });
@@ -491,9 +491,10 @@ test('ask with a configured gate holds the payment for a human, then pays once a
 test('a definitive failure is terminal: it never reads as another worker still processing', async () => {
   const store = new MemoryStore();
   let dispatches = 0;
+  let operationId = '';
   const sandbox = new SandboxMethod({ behaviors: ['fail-before'] });
   const dispatch = sandbox.dispatch;
-  sandbox.dispatch = (input) => { dispatches += 1; return dispatch.call(sandbox, input); };
+  sandbox.dispatch = (input) => { dispatches += 1; operationId = input.operationId; return dispatch.call(sandbox, input); };
   const engine = new PaymentsEngine({ store, journal: new OperationJournal({ store }), host: { methods: [sandbox] } });
   const first = await pay(engine, { idempotencyKey: 'dead-1' });
   assert.equal(first.result, 'failed');
@@ -501,7 +502,7 @@ test('a definitive failure is terminal: it never reads as another worker still p
   assert.equal(second.result, 'failed');
   assert.equal(second.definitive, true);
   assert.notEqual(second.result, 'needs-reconcile');
-  const reconciled = await engine.reconcile('pay:dead-1');
+  const reconciled = await engine.reconcile(operationId);
   assert.equal(reconciled.result, 'still-unknown');
   assert.match(reconciled.note, /failed/);
   assert.equal(dispatches, 1);
@@ -546,4 +547,133 @@ test('budget accounting work does not grow with history', async () => {
   const withLongHistory = await readsPerReserve();
   // Five times the history, the same accounting work: the check reads the current window, not the history.
   assert.equal(withLongHistory, withShortHistory);
+});
+
+// ── PAY-9: idempotency is scoped to the owner, never global ──────────
+
+const mallory: Principal = { id: 'mallory', name: 'mallory', scopes: ['payments:read', 'payments:pay'], anonymous: false };
+
+const widgetInput = (overrides: Partial<Parameters<PaymentsEngine['pay']>[0]> = {}) => ({
+  principal: ben,
+  action: 'tool:widget',
+  merchant: 'Mentor Kitchen Supply',
+  items: [{ id: 'widget', quantity: 1, unit: money(1299, USD) }],
+  total: money(1299, USD),
+  idempotencyKey: 'order-1',
+  tool: 'widget',
+  ...overrides,
+});
+
+// Seed the durable state exactly as 2.0.1 wrote it: the operation at
+// `pay:<key>` and the terms beside it. The fixture is a disposable local copy
+// of the old on-disk shape, so it pins the old key format on purpose.
+const seedLegacy = async (
+  env: ReturnType<typeof makeEngine>,
+  input: ReturnType<typeof widgetInput>,
+  status: 'succeeded' | 'unknown',
+) => {
+  const operationId = `pay:${input.idempotencyKey}`;
+  const args = {
+    action: input.action,
+    merchant: input.merchant,
+    total: moneyToJSON(input.total),
+    fingerprint: env.engine.fingerprint(input),
+  };
+  await env.journal.begin({ id: operationId, tool: input.tool, args, principal: input.principal, upstreamIdempotent: true });
+  await env.store.set(`payments:engine:terms:${operationId}`, {
+    merchant: input.merchant,
+    total: input.total,
+    fingerprint: args.fingerprint,
+    method: null,
+  });
+  if (status === 'succeeded') {
+    await env.journal.succeed(operationId, 'legacy-provider-ref');
+    env.receipts.set(operationId, {
+      operationId,
+      principalId: input.principal.id,
+      status: 'captured',
+      payee: input.merchant,
+      total: input.total,
+      at: new Date().toISOString(),
+      nextAction: 'Nothing further is needed.',
+      supportReference: operationId,
+    });
+  } else {
+    await env.journal.start(operationId);
+    await env.journal.markUnknown(operationId, 'response dropped');
+  }
+  return operationId;
+};
+
+test('PAY-9: two independent owners reusing one idempotency key each get their own result', async () => {
+  const { engine, sandbox } = makeEngine();
+  const first = await pay(engine, { idempotencyKey: 'shared-1' });
+  assert.equal(first.result, 'paid');
+  const second = await pay(engine, { principal: mallory, idempotencyKey: 'shared-1' });
+  // The second owner pays their own payment - never ben's outcome.
+  assert.equal(second.result, 'paid');
+  const r1 = (first as { receipt: PaymentReceipt }).receipt;
+  const r2 = (second as { receipt: PaymentReceipt }).receipt;
+  assert.notEqual(r1.operationId, r2.operationId);
+  assert.equal(r1.principalId, 'ben');
+  assert.equal(r2.principalId, 'mallory');
+  assert.equal(sandbox.dispatches.length, 2, 'each owner dispatches once');
+  assert.notEqual(sandbox.dispatches[0]!.idempotencyKey, sandbox.dispatches[1]!.idempotencyKey, 'the provider sees two distinct keys');
+  // Each owner's retry stays theirs.
+  const again = await pay(engine, { principal: mallory, idempotencyKey: 'shared-1' });
+  assert.equal(again.result, 'already-paid');
+  assert.equal((again as { receipt: PaymentReceipt }).receipt.operationId, r2.operationId);
+});
+
+test('PAY-9: changed terms are refused for the same owner even after another owner used the key', async () => {
+  const { engine, sandbox } = makeEngine();
+  await pay(engine, { idempotencyKey: 'k-terms' });
+  await pay(engine, { principal: mallory, idempotencyKey: 'k-terms' });
+  const changed = await pay(engine, {
+    idempotencyKey: 'k-terms',
+    total: money(999, USD),
+    items: [{ id: 'gadget', quantity: 1, unit: money(999, USD) }],
+  });
+  assert.equal(changed.result, 'declined');
+  assert.match((changed as { note: string }).note, /different terms/);
+  assert.equal(sandbox.dispatches.length, 2, 'a refused change never dispatches');
+});
+
+test('PAY-9: a 2.0.1 settled record is adopted by its owner and only its owner', async () => {
+  const env = makeEngine();
+  const input = widgetInput({ idempotencyKey: 'legacy-settled' });
+  const operationId = await seedLegacy(env, input, 'succeeded');
+  const mine = await pay(env.engine, input);
+  assert.equal(mine.result, 'already-paid');
+  assert.equal((mine as { receipt: PaymentReceipt }).receipt.operationId, operationId, 'the original receipt is preserved');
+  assert.equal(env.sandbox.dispatches.length, 0, 'no second charge for the owner');
+  const theirs = await pay(env.engine, { ...input, principal: mallory });
+  assert.equal(theirs.result, 'paid');
+  assert.notEqual((theirs as { receipt: PaymentReceipt }).receipt.operationId, operationId);
+  assert.equal(env.sandbox.dispatches.length, 1);
+});
+
+test('PAY-9: an uncertain 2.0.1 outcome is reconciled, never bypassed by a new payment', async () => {
+  const env = makeEngine();
+  const input = widgetInput({ idempotencyKey: 'legacy-unknown' });
+  const operationId = await seedLegacy(env, input, 'unknown');
+  const mine = await pay(env.engine, input);
+  assert.equal(mine.result, 'needs-reconcile');
+  assert.equal((mine as { operationId: string }).operationId, operationId);
+  assert.equal(env.sandbox.dispatches.length, 0, 'the owner never dispatches over an uncertain record');
+  const theirs = await pay(env.engine, { ...input, principal: mallory });
+  assert.equal(theirs.result, 'paid', 'another owner is not blocked by someone else\'s uncertain record');
+  assert.equal(env.sandbox.dispatches.length, 1);
+});
+
+test('PAY-9: an ACP session/revision key keeps its identity through scoping', async () => {
+  const { engine, sandbox } = makeEngine();
+  const key = 'acp:session-1:r2';
+  const first = await pay(engine, { idempotencyKey: key });
+  assert.equal(first.result, 'paid');
+  const retry = await pay(engine, { idempotencyKey: key });
+  assert.equal(retry.result, 'already-paid');
+  assert.equal(sandbox.dispatches.length, 1);
+  assert.ok(sandbox.dispatches[0]!.idempotencyKey.includes('session-1'), 'the provider key preserves the session');
+  assert.ok(sandbox.dispatches[0]!.idempotencyKey.includes('r2'), 'the provider key preserves the revision');
 });

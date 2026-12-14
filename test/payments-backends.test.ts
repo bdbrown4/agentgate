@@ -114,9 +114,10 @@ for (const backend of backends()) {
       const first = await pay(a.engine);
       assert.equal(first.result, 'paid');
       if (first.result === 'paid') assert.ok(first.receipt);
+      const op1 = (first as { receipt: { operationId: string } }).receipt.operationId;
       assert.equal(a.sandbox.dispatches.length, 1);
       assert.equal(a.sandbox.captures, 1);
-      assert.equal(await a.journal.status('pay:order-1'), 'succeeded');
+      assert.equal(await a.journal.status(op1), 'succeeded');
 
       // 2. A retry with the same key adds no second economic effect.
       const dup = await pay(a.engine);
@@ -130,12 +131,13 @@ for (const backend of backends()) {
       const b = makeEngine(store, dropped);
       const unknown = await pay(b.engine, 'order-2');
       assert.equal(unknown.result, 'needs-reconcile');
-      assert.equal(await b.journal.status('pay:order-2'), 'unknown');
+      const op2 = (unknown as { operationId: string }).operationId;
+      assert.equal(await b.journal.status(op2), 'unknown');
       const restarted = makeEngine(store, dropped);
-      const reconciled = await restarted.engine.reconcile('pay:order-2');
+      const reconciled = await restarted.engine.reconcile(op2);
       assert.equal(reconciled.result, 'succeeded');
       assert.equal(dropped.captures, 1);
-      assert.equal(await restarted.journal.status('pay:order-2'), 'reconciled');
+      assert.equal(await restarted.journal.status(op2), 'reconciled');
 
       // 4. Two workers, one key: exactly one dispatch between them.
       const shared = new SandboxMethod();

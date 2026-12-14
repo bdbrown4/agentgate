@@ -53,7 +53,8 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `authorizationServer` | `string \| string[]` | none | Your IdP, advertised in `/.well-known/oauth-protected-resource` |
 
 `oauth` options: `issuer`, `accessTokenTtlMs` (1 hour), `refreshTokenTtlMs`
-(30 days), `codeTtlMs` (5 minutes), `allowClientMetadataDocuments` (true),
+(30 days), `codeTtlMs` (5 minutes), `allowClientMetadataDocuments` (false -
+client metadata documents are fetched only when a host opts in),
 `fetch`, `onAuthorize`, `allowWildcardScope` (false).
 
 Credentials are read from `Authorization: Bearer <token>` or `X-Api-Key`.

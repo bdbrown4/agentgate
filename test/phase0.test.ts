@@ -50,11 +50,15 @@ test('API key principals get an id derived from the key, never the display name'
   assert.notEqual(a.id, b.id);
 });
 
-test('anonymous principals get a fixed id', async () => {
+test('anonymous principals get an isolated, unguessable id', async () => {
   const out = await authenticate(new Request('http://localhost/'), undefined);
   assert.ok('principal' in out);
-  assert.equal(out.principal.id, 'anon');
+  assert.notEqual(out.principal.id, 'anon', 'never a shared label');
+  assert.match(out.principal.id, /^anon:req:[0-9a-f-]{36}$/);
   assert.equal(out.principal.anonymous, true);
+  const again = await authenticate(new Request('http://localhost/'), undefined);
+  assert.ok('principal' in again);
+  assert.notEqual(again.principal.id, out.principal.id, 'two visitors are two principals');
 });
 
 test('an authenticator-provided id passes through the chain', async () => {

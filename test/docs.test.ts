@@ -53,6 +53,21 @@ test('documented protocol versions match what the surfaces advertise', () => {
   assert.match(compatibility, /0\.3\.0/);
 });
 
+test('documented client-metadata default matches the code (off unless enabled)', () => {
+  const source = read('src/oauth.ts');
+  assert.match(source, /allowClientMetadataDocuments !== true/, 'the code treats the option as an explicit opt-in');
+  const reference = read('docs/config-reference.md');
+  assert.match(reference, /`allowClientMetadataDocuments` \(false/, 'the reference documents the real default');
+  assert.ok(!/`allowClientMetadataDocuments` \(true\)/.test(reference), 'the reference does not claim a true default');
+  const boundaries = read('docs/data-boundaries.md');
+  assert.match(boundaries, /off by default/, 'the data-boundaries doc says the fetch is off by default');
+  const multi = read('docs/multi-instance.md');
+  assert.match(multi, /OAuth clients, codes, access and refresh tokens.*process-local Maps/s, 'OAuth state is documented as process-local');
+  assert.match(multi, /MCP sessions.*process-local Maps/s, 'MCP sessions are documented as process-local');
+  const state = read('src/state.ts');
+  assert.match(state, /NOT kept here/, 'the state interface does not claim OAuth or session state');
+});
+
 test('every tool option documented in the reference exists in the public types', () => {
   const reference = read('docs/config-reference.md');
   for (const option of ['basePath', 'surfaces', 'auth', 'rateLimit', 'cors', 'exposeErrors', 'onEvent', 'hooks', 'validator', 'state', 'approvals', 'access', 'mcp', 'a2a', 'aiCatalog']) {

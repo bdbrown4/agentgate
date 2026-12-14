@@ -50,12 +50,38 @@ try {
   and closes the operation as `reconciled` with `reconciledAs`.
 - **Cancellation is final** unless the caller forces a retry; a succeeded
   operation never restarts.
+- **A late outcome is preserved.** If the upstream reports success after the
+  operation was cancelled, `succeed()` records it as `succeeded` with
+  `lateOutcome: true` instead of losing it.
+- **A forced retry is never silent.** Restarting a `cancelled` or `unknown`
+  operation keeps `restartedFrom` on the record and the returned reason says
+  the earlier attempt may already have taken effect upstream. A forced retry
+  is an explicit acceptance of that risk, not a clean slate.
+- **Callers are bound to ownership.** `get`, `status`, `cancel` and `retry`
+  accept the authenticated `Principal`. Another principal's operation reads as
+  `undefined` (no existence leak) and cannot be cancelled or retried
+  (`OperationOwnershipError`). A caller holding `adminScope` (default
+  `operations:admin`, configured on the journal) may act on any operation -
+  a separate, explicit administrative capability, never implied by ownership.
+  Omitting the caller is the trusted internal path (workers, the payment
+  engine); pass it at every caller-facing surface.
+
+## Storage layout and upgrading from 2.0.1
+
+Records live under `operations:op:<id>` and creation locks under
+`operations:lock:<id>` - disjoint namespaces, so an operation id that starts
+with `lock:` cannot be confused with a lock. 2.0.1 stored records at
+`operations:<id>`, sharing the namespace with locks. On first read of a
+2.0.1 record the journal copies it forward to the `op:` key and leaves the
+old key in place, so a mixed-version rollout keeps working and the copy is
+idempotent. Locks are transient and are never migrated.
 
 ## Statuses
 
 `pending → running → succeeded | failed | unknown → reconciled`, plus
-`cancelled` from `pending`/`running`/`unknown`. Records carry `attempt`,
-`upstreamIdempotent`, `reason` (the last note), `resultRef` and timestamps.
+`cancelled` from `pending`/`running`, and `succeeded` from `cancelled` when a
+late outcome arrives. Records carry `attempt`, `upstreamIdempotent`, `reason`
+(the last note), `resultRef`, `lateOutcome`, `restartedFrom` and timestamps.
 
 ## Where it fits
 

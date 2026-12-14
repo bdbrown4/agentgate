@@ -52,7 +52,13 @@ export interface OAuthOptions {
   allowClientMetadataDocuments?: boolean;
   /** When set, only these hosts may serve a client metadata document. */
   clientMetadataHosts?: string[];
-  /** Fetch used to retrieve metadata documents (tests, proxies). Default globalThis.fetch. */
+  /**
+   * Fetch used to retrieve metadata documents (tests, proxies). Default: a
+   * built-in https transport that refuses to connect to a non-public
+   * resolved address. A host-supplied fetch is the transport and is trusted
+   * to enforce the same destination policy - the gateway cannot inspect the
+   * connection it makes.
+   */
   fetch?: typeof fetch;
   /**
    * Consent decision at /oauth/authorize: true grants the requested scopes
@@ -142,8 +148,10 @@ export interface CorsOptions {
 export interface Principal {
   /**
    * Stable identity for ownership and quota checks: `key:<hash8>`,
-   * `oauth:<clientId>`, `jwt:<iss>#<sub>` or `anon`. Keys never collide the
-   * way display names can; never key a security check on `name`.
+   * `oauth:<clientId>`, `jwt:<iss>#<sub>`, or for callers with no credential
+   * `anon:sess:<hash>` (transport session) / `anon:req:<uuid>` (per request).
+   * Keys never collide the way display names can; never key a security check
+   * on `name`.
    */
   id: string;
   /** Human display name for audit events. Not an identity. */

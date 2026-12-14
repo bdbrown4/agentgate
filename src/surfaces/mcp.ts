@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { anonymousSessionId } from '../middleware.ts';
 import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { validateJsonSchema } from '../validate.ts';
 import { VERSION } from '../version.ts';
@@ -356,7 +357,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         // another caller's session.
         const sessionId = crypto.randomUUID();
         const negotiated = negotiateVersion(body.params?.protocolVersion, gateway.options.mcp?.protocolVersions);
-        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: principal.id, protocolVersion: negotiated });
+        // The session is the anonymous caller's identity thereafter: bind it
+        // to the session-derived id, not to a shared 'anon' label, or every
+        // anonymous visitor would own every anonymous session.
+        const owner = principal.anonymous ? anonymousSessionId(sessionId) : principal.id;
+        sessions.set(sessionId, { id: sessionId, streams: new Set(), createdAt: Date.now(), principal: owner, protocolVersion: negotiated });
         pruneSessions();
         return result(id, {
           protocolVersion: negotiated,
@@ -390,6 +395,17 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const args = body.params?.arguments ?? {};
         const checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
         if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
+        // The registered object is live: approval and scope policy can be
+        // changed after validation. Refuse a changed policy before anything
+        // else looks at it, so no handler runs under a policy nobody validated.
+        const policy = gateway.registeredPolicy(tool);
+        try {
+          gateway.assertToolPolicyUnchanged(tool);
+        } catch (err) {
+          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+          const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool policy changed after registration; refusing to run it';
+          return respond( { content: [{ type: 'text', text }], isError: true });
+        }
         const decision = gateway.decideToolCall(principal, tool);
         if (!decision.allowed) {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
@@ -398,7 +414,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             isError: true,
           });
         }
-        if (gateway.approvals && (tool.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
+        if (gateway.approvals && (policy.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
           let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
           // Modern continuation: requestState is single-use and bound to this
           // principal, tool and argument set. It is only a hint that a prompt
