@@ -9,8 +9,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Long-running MPP payments no longer lose a paid order when fulfillment
-  outlives the claim: the claim is renewed while fulfillment is in progress,
-  and a duplicate delivery after settlement is answered from the stored
+  outlives the claim: the claim is renewed while fulfillment is in progress
+  (through handler execution, complete response-body consumption and the
+  durable outcome write), renewals are serialized with completion, and a
+  refused final write serves the recorded outcome instead of the worker's own
+  content. A duplicate delivery after settlement is answered from the stored
   receipt instead of being re-executed.
 - A MemoryStore expires entries with bounded cleanup backed by a deadline
   index, and sweeps on an unref'd idle timer, so expired records are released

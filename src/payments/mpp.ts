@@ -513,17 +513,41 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       header,
     });
 
-  // Renew the fulfillment claim while a slow delivery runs: without this a
-  // delivery longer than the lease looks abandoned, and a retry re-executes it.
-  const withHeartbeat = async <T>(verification: MppVerification, run: () => T | Promise<T>): Promise<T> => {
+  // Renew the fulfillment claim while a delivery runs - through the handler,
+  // the response body and the durable record: without it a delivery longer
+  // than the lease looks abandoned and a retry re-executes it. Renewals are
+  // serialized (at most one in flight, in order) and stop() waits for it, so a
+  // late renewal can never overwrite the completion that follows. A renewal
+  // that fails or finds the claim gone stops the heartbeat; completion still
+  // runs and its compare-and-set decides who owns the outcome.
+  const startHeartbeat = (verification: MppVerification) => {
     const every = Math.max(10, Math.floor(mpp.leaseMs() / 3));
-    const timer = setInterval(() => { void mpp.renew(verification); }, every);
+    let chain: Promise<void> = Promise.resolve();
+    let stopped = false;
+    let lost = false;
+    const tick = () => {
+      chain = chain.then(async () => {
+        if (stopped || lost) return;
+        let held = false;
+        try {
+          held = await mpp.renew(verification);
+        } catch {
+          held = false;
+        }
+        if (!held) lost = true;
+      });
+    };
+    const timer = setInterval(tick, every);
     timer.unref?.();
-    try {
-      return await run();
-    } finally {
-      clearInterval(timer);
-    }
+    return {
+      /** Stop renewing, wait for the renewal in flight; true when the claim was never lost. */
+      async stop(): Promise<boolean> {
+        stopped = true;
+        clearInterval(timer);
+        await chain;
+        return !lost;
+      },
+    };
   };
 
   // The official MPP problem codes are hyphenated; our internal codes are not.
@@ -602,14 +626,42 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
         headers.set('Cache-Control', 'private, no-store');
         return new Response((prior.delivered.body as string) ?? '', { status: prior.receipt ? (prior.delivered.status as number) : 200, headers });
       }
+      // Serve what the durable outcome holds, for a worker that lost its
+      // claim before finishing: it must never return content the stored
+      // outcome does not have - a replay would then disagree with it.
+      const serveOutcome = async (): Promise<Response> => {
+        const stored = await mpp.outcome(verification.challenge.id);
+        const receiptHeaders = { 'Payment-Receipt': encodeReceipt(verification.receipt), 'Cache-Control': 'private, no-store' };
+        if (stored && (stored.status === 'delivered' || (stored.status === undefined && stored.delivered.body !== undefined))) {
+          const headers = new Headers((stored.delivered.headers as Record<string, string>) ?? {});
+          headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
+          headers.set('Cache-Control', 'private, no-store');
+          return new Response((stored.delivered.body as string) ?? '', { status: (stored.delivered.status as number) ?? 200, headers });
+        }
+        if (stored?.status === 'refund-review') {
+          return json({ error: 'refund_review', detail: 'Payment accepted but delivery failed. It is under refund review - do not pay again.', receipt: verification.receipt }, 502, receiptHeaders);
+        }
+        if (stored?.status === 'pending') {
+          return json({ error: 'in_progress', ...problem('in_progress'), receipt: verification.receipt }, 402, { ...receiptHeaders, 'Retry-After': '1' });
+        }
+        return json({ error: 'delivery_failed', detail: 'Payment accepted but delivery failed. Retry with the same credential - no second charge.', receipt: verification.receipt }, 502, receiptHeaders);
+      };
       // Accepted but never delivered (interrupted) or delivered failed: run
       // the service again under the SAME challenge - the payment is not repeated.
+      const keeper = startHeartbeat(verification);
       let response: Response;
+      let body: string;
       try {
-        response = await withHeartbeat(verification, () => options.deliver(req, { ...verification, fulfillmentId: verification.challenge.id }));
+        response = await options.deliver(req, { ...verification, fulfillmentId: verification.challenge.id });
+        // The claim covers the body too: a streamed response is not delivered
+        // until every byte is read - and only then is the outcome recorded.
+        body = await response.text();
       } catch (deliveryError) {
+        await keeper.stop();
         const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt, fulfillmentId: verification.challenge.id }) ?? 'failed';
-        await mpp.fail(verification, deliveryError, state);
+        // A refused write means another worker owns the outcome; report what
+        // the outcome says, never a lone story of our own.
+        if (!(await mpp.fail(verification, deliveryError, state))) return await serveOutcome();
         // The exception text is private: the caller gets a stable outcome and
         // the receipt, which is what support needs to trace the payment.
         return json({
@@ -620,11 +672,13 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
           receipt: verification.receipt,
         }, 502, { 'Payment-Receipt': encodeReceipt(verification.receipt), 'Cache-Control': 'private, no-store' });
       }
-      const body = await response.text();
+      // Completion is serialized after the last renewal; its compare-and-set
+      // decides whether this worker's content is the recorded one.
+      await keeper.stop();
       const headers = new Headers(response.headers);
       headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
       headers.set('Cache-Control', 'private, no-store');
-      await mpp.record(verification, { status: response.status, body, headers: Object.fromEntries(headers) });
+      if (!(await mpp.record(verification, { status: response.status, body, headers: Object.fromEntries(headers) }))) return await serveOutcome();
       return new Response(body, { status: response.status, headers });
     } catch (error) {
       const code = error instanceof MppError ? error.code : 'verification_failed';
@@ -677,17 +731,45 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
               const verification = await mpp.verify(credential, { request });
               const prior = verification.recovered ? await mpp.outcome(verification.challenge.id) : undefined;
               const served = prior?.status === 'delivered' || (prior && prior.status === undefined && Object.keys(prior.delivered).length > 0);
+              // What the durable outcome holds, for a worker that lost its
+              // claim: it never returns content the outcome does not have.
+              const serveOutcome = async () => {
+                const stored = await mpp.outcome(verification.challenge.id);
+                if (stored && (stored.status === 'delivered' || (stored.status === undefined && Object.keys(stored.delivered).length > 0))) {
+                  return {
+                    content: [{ type: 'text', text: `Paid ${price.minor} ${price.format.code}; receipt ${verification.receipt.reference}.` }],
+                    ...stored.delivered,
+                    _meta: { 'org.paymentauth/receipt': verification.receipt },
+                  };
+                }
+                if (stored?.status === 'refund-review') {
+                  return {
+                    content: [{ type: 'text', text: `Payment accepted (${verification.receipt.reference}) but delivery failed; it is under refund review - do not pay again.` }],
+                    isError: true,
+                    _meta: { 'org.paymentauth/receipt': verification.receipt },
+                  };
+                }
+                return {
+                  content: [{ type: 'text', text: `Payment accepted (${verification.receipt.reference}); delivery is still in progress elsewhere. Retry with the same credential - no second charge.` }],
+                  isError: true,
+                  _meta: { 'org.paymentauth/receipt': verification.receipt },
+                };
+              };
               let delivered: Record<string, unknown>;
               if (served && prior) {
                 delivered = prior.delivered;
               } else {
                 // Accepted but not delivered (interrupted) or failed: deliver
                 // again under the same challenge; the payment is not repeated.
+                // The claim stays renewed until the result is durably recorded.
+                const keeper = startHeartbeat(verification);
                 try {
-                  delivered = await withHeartbeat(verification, () => tool.deliver(args, { ...verification, fulfillmentId: verification.challenge.id }));
+                  delivered = await tool.deliver(args, { ...verification, fulfillmentId: verification.challenge.id });
                 } catch (deliveryError) {
+                  await keeper.stop();
                   const state = options.onDeliveryFailure?.(deliveryError, { challenge: verification.challenge, receipt: verification.receipt, fulfillmentId: verification.challenge.id }) ?? 'failed';
-                  await mpp.fail(verification, deliveryError, state);
+                  // A refused write means another worker owns the outcome.
+                  if (!(await mpp.fail(verification, deliveryError, state))) return await serveOutcome();
                   return {
                     content: [{ type: 'text', text: state === 'refund-review'
                       ? `Payment accepted (${verification.receipt.reference}) but delivery failed; it is under refund review - do not pay again.`
@@ -696,7 +778,8 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
                     _meta: { 'org.paymentauth/receipt': verification.receipt },
                   };
                 }
-                await mpp.record(verification, delivered);
+                await keeper.stop();
+                if (!(await mpp.record(verification, delivered))) return await serveOutcome();
               }
               return {
                 content: [{ type: 'text', text: `Paid ${price.minor} ${price.format.code}; receipt ${verification.receipt.reference}.` }],

@@ -68,8 +68,9 @@ const setup = (options: {
   methodError?: Error;
   onDeliveryFailure?: (error: unknown) => 'failed' | 'refund-review';
   leaseSeconds?: number;
+  store?: StateStore;
 } = {}) => {
-  const store = testStore();
+  const store = options.store ?? testStore();
   // A challenge id is derived from the request, so every setup gets its own
   // URL: on a SHARED store (redis/postgres) two tests with the same fake
   // clock would otherwise collide on one used/outcome key and one test would
@@ -123,7 +124,7 @@ const setup = (options: {
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mpp__weather', arguments: args, ...(meta ? { _meta: meta } : {}) } }),
     }));
-  return { gateway, mpp, sandbox, store, clock, get, callTool, credentialFor, deliveries: () => deliveries };
+  return { gateway, mpp, sandbox, store, clock, nonce, get, callTool, credentialFor, deliveries: () => deliveries };
 };
 
 test('the protocol snapshots are pinned', () => {
@@ -705,4 +706,239 @@ test('PAY-7: a payment method error is not disclosed to the caller', async () =>
   const parsed = JSON.parse(text);
   assert.equal(parsed.error, 'verification_failed');
   assert.match(parsed.detail, /could not be verified/);
+});
+
+// ── PAY-7: the fulfillment claim covers the body and the durable record ──
+// One accepted payment, one delivery - even when the handler returns a
+// Response before its body finishes, or the worker loses its claim.
+
+/** A Response whose body only arrives when the test releases it. The stream
+ *  starts when the handler runs, so `started` means the delivery is in flight. */
+const slowBody = (text: string) => {
+  const started = deferred();
+  const release = deferred();
+  const response = () => new Response(new ReadableStream<Uint8Array>({
+    async start(controller) {
+      started.resolve();
+      await release.promise;
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/plain' } });
+  return { response, started: started.promise, release: () => release.resolve() };
+};
+
+const waitFor = async (check: () => boolean | Promise<boolean>, what: string, attempts = 150) => {
+  for (let i = 0; i < attempts; i += 1) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+};
+
+test('PAY-7: the claim stays renewed while a slow HTTP response body is consumed', async () => {
+  const clock = { now: 1_000_000 };
+  const stalled = slowBody('sample 1');
+  let attempts = 0;
+  const { get, credentialFor, store } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    deliver: () => {
+      attempts += 1;
+      return attempts === 1 ? stalled.response() : new Response('sample 2', { status: 200 });
+    },
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const challenge = parseChallenge(challengeHeader);
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const first = get(headers);
+  await stalled.started;
+  // The handler has returned a Response, but its body is still unread and the
+  // lease runs out on the clock.
+  clock.now += 5_000;
+  await waitFor(async () => (await store.get<Record<string, any>>(`mpp:outcome:${challenge.id}`))?.claim?.at === clock.now, 'the renewed claim');
+  // A retry arrives mid-body: it waits for the claim, it never delivers again.
+  const retry = await get(headers);
+  assert.equal(retry.status, 402);
+  assert.equal((await retry.json()).error, 'in_progress');
+  stalled.release();
+  const done = await first;
+  assert.equal(done.status, 200);
+  assert.equal(await done.text(), 'sample 1');
+  // The replay is the same content - one acceptance, one delivery.
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), 'sample 1');
+  assert.equal(attempts, 1);
+});
+
+test('PAY-7: a body that breaks mid-stream is a paid delivery failure, not a new payment', async () => {
+  let attempts = 0;
+  const { get, credentialFor } = setup({
+    deliver: () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('partial'));
+            controller.error(new Error('stream broke'));
+          },
+        }), { status: 200 });
+      }
+      return new Response('complete', { status: 200 });
+    },
+  });
+  const challenge = (await get()).headers.get('www-authenticate')!;
+  const headers = { authorization: credentialFor(challenge) };
+  const failed = await get(headers);
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).error, 'delivery_failed');
+  assert.ok(failed.headers.get('payment-receipt'), 'the failure still carries the receipt');
+  // Same credential again: recovered under the same challenge - no 402.
+  const retry = await get(headers);
+  assert.equal(retry.status, 200);
+  assert.equal(await retry.text(), 'complete');
+  assert.equal(attempts, 2);
+});
+
+test('PAY-7: the claim stays renewed through an MCP completion and the result is recorded once', async () => {
+  const clock = { now: 1_000_000 };
+  const inside = deferred();
+  const release = deferred();
+  let calls = 0;
+  const { callTool, credentialFor, store } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    mcpDeliver: async () => {
+      calls += 1;
+      if (calls === 1) { inside.resolve(); await release.promise; }
+      return { data: { attempt: calls } };
+    },
+  });
+  const challenge = (await (await callTool({ city: 'Mentor-renewal' })).json()).error.data.challenge;
+  const meta = { 'org.paymentauth/credential': credentialFor(challenge) };
+  const first = callTool({ city: 'Mentor-renewal' }, meta);
+  await inside.promise;
+  clock.now += 5_000;
+  const id = parseChallenge(challenge).id;
+  await waitFor(async () => (await store.get<Record<string, any>>(`mpp:outcome:${id}`))?.claim?.at === clock.now, 'the renewed MCP claim');
+  const retry = await callTool({ city: 'Mentor-renewal' }, meta);
+  assert.equal((await retry.json()).error?.code, -32043);
+  release.resolve();
+  const done = await first;
+  assert.equal((await done.json()).result?.data?.attempt, 1);
+  const replay = await callTool({ city: 'Mentor-renewal' }, meta);
+  assert.equal((await replay.json()).result?.data?.attempt, 1);
+  assert.equal(calls, 1);
+});
+
+test('PAY-7: a worker that lost its claim serves the recorded outcome, never its own body', async () => {
+  const clock = { now: 1_000_000 };
+  let failures = false;
+  const inner = testStore();
+  // Renewal writes fail while `failures` is set: the worker keeps running but
+  // can no longer prove it owns the claim.
+  // The Mpp binds compareAndSet once at construction, so the wrapper must be
+  // returned for every access and check the flag when it is CALLED.
+  const lossy = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: unknown, next: unknown, ttl?: number) =>
+          failures ? false : target.compareAndSet!(key, prior, next, ttl);
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const stalled = slowBody('sample 1');
+  const { get, credentialFor, sandbox, nonce } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    store: lossy,
+    deliver: () => stalled.response(),
+  });
+  const challengeHeader = (await get()).headers.get('www-authenticate')!;
+  const headers = { authorization: credentialFor(challengeHeader) };
+  const first = get(headers);
+  await stalled.started;
+  // Renewals fail; after the lost renewal the worker stops renewing.
+  failures = true;
+  clock.now += 5_000;
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  failures = false;
+  // A second worker on the SAME store takes over the expired claim and
+  // completes the fulfillment with different content.
+  const mpp2 = new Mpp({
+    store: inner, realm: 'pay.example', challengeKey: 'server-challenge-key',
+    methods: [sandbox], defaultMethod: 'sandbox', ttlSeconds: 300, leaseSeconds: 0.3,
+    now: () => clock.now,
+  });
+  const request = { method: 'GET', path: '/paid/weather', query: `?case=${nonce}`, amount: { minor: 1, currency: 'USD', decimals: 2 } };
+  const v2 = await mpp2.verify(credentialFor(challengeHeader), { request });
+  assert.equal(v2.recovered, true);
+  assert.equal(await mpp2.record(v2, { status: 200, body: 'sample 2', headers: {} }), true);
+  // The first worker finishes its body late: its write is refused and it must
+  // serve the recorded outcome rather than its own conflicting content.
+  stalled.release();
+  const done = await first;
+  assert.equal(done.status, 200);
+  assert.equal(await done.text(), 'sample 2');
+  const replay = await get(headers);
+  assert.equal(await replay.text(), 'sample 2');
+});
+
+test('PAY-7: an MCP worker that lost its claim serves the recorded result, never its own', async () => {
+  const clock = { now: 1_000_000 };
+  let failures = false;
+  const inner = testStore();
+  // The Mpp binds compareAndSet once at construction, so the wrapper must be
+  // returned for every access and check the flag when it is CALLED.
+  const lossy = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: unknown, next: unknown, ttl?: number) =>
+          failures ? false : target.compareAndSet!(key, prior, next, ttl);
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const inside = deferred();
+  const release = deferred();
+  const { callTool, credentialFor, sandbox } = setup({
+    clock,
+    leaseSeconds: 0.3,
+    store: lossy,
+    mcpDeliver: async () => {
+      inside.resolve();
+      await release.promise;
+      return { data: { attempt: 1 } };
+    },
+  });
+  const challenge = (await (await callTool({ city: 'Mentor-takeover' })).json()).error.data.challenge;
+  const meta = { 'org.paymentauth/credential': credentialFor(challenge) };
+  const first = callTool({ city: 'Mentor-takeover' }, meta);
+  await inside.promise;
+  failures = true;
+  clock.now += 5_000;
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  failures = false;
+  // The last successful renewal set the claim to the then-current time; time
+  // passes once more so the claim is genuinely expired.
+  clock.now += 5_000;
+  const mpp2 = new Mpp({
+    store: inner, realm: 'pay.example', challengeKey: 'server-challenge-key',
+    methods: [sandbox], defaultMethod: 'sandbox', ttlSeconds: 300, leaseSeconds: 0.3,
+    now: () => clock.now,
+  });
+  // mountMpp binds the tool request plus the amount into the challenge.
+  const request = { tool: 'mpp__weather', arguments: { city: 'Mentor-takeover' }, amount: { minor: 1, currency: 'USD', decimals: 2 } };
+  const v2 = await mpp2.verify(credentialFor(challenge), { request });
+  assert.equal(v2.recovered, true);
+  assert.equal(await mpp2.record(v2, { data: { attempt: 2 } }), true);
+  release.resolve();
+  const done = await first;
+  assert.equal((await done.json()).result?.data?.attempt, 2);
+  const replay = await callTool({ city: 'Mentor-takeover' }, meta);
+  assert.equal((await replay.json()).result?.data?.attempt, 2);
 });

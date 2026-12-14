@@ -12,24 +12,41 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * records expire and are cleaned up, while unresolved obligations stay
  * readable. `rows` (when the backend can be inspected) reports what is
  * physically left in storage.
+ *
+ * The live-state assertion and the expiry assertion are separate phases on
+ * purpose: a 1s TTL racing a 100-write/100-read loop is a wall-clock race on a
+ * loaded machine, so liveness is measured with a generous TTL (nothing can
+ * expire mid-read) and expiry is exercised with short-lived records that are
+ * polled down to zero.
  */
+const readable = async (store: StateStore, prefix: string, n: number) => {
+  let live = 0;
+  for (let i = 0; i < n; i++) if ((await store.get(`${prefix}:${i}`)) !== undefined) live++;
+  return live;
+};
+
 async function retentionCheck(store: StateStore, rows?: () => number): Promise<void> {
-  for (let i = 0; i < 100; i++) await store.set(`req:${i}`, { i }, 1);
+  // Live state: long TTLs, so these assertions measure storage and
+  // readability, never the clock.
+  for (let i = 0; i < 100; i++) await store.set(`req:${i}`, { i }, 60);
   for (let i = 0; i < 10; i++) await store.set(`obligation:${i}`, { i }, 3600);
-  const readable = async (prefix: string, n: number) => {
-    let live = 0;
-    for (let i = 0; i < n; i++) if ((await store.get(`${prefix}:${i}`)) !== undefined) live++;
-    return live;
-  };
-  // Before expiry: everything is live.
-  assert.equal(await readable('req', 100), 100, 'before expiry every request record is readable');
-  if (rows) assert.equal(rows(), 110, 'before expiry every record is stored');
-  await sleep(1100);
-  // After expiry: the request records are gone; the obligations are not.
-  assert.equal(await readable('req', 100), 0, 'expired request records are no longer readable');
-  assert.equal(await readable('obligation', 10), 10, 'unresolved obligations survive the expiry of unrelated records');
+  assert.equal(await readable(store, 'req', 100), 100, 'while live, every request record is readable');
+  assert.equal(await readable(store, 'obligation', 10), 10, 'while live, every obligation is readable');
+  if (rows) assert.equal(rows(), 110, 'while live, every record is stored');
+
+  // Expiry: short-lived records next to obligations that outlive them.
+  const ttl = 2;
+  for (let i = 0; i < 100; i++) await store.set(`short:${i}`, { i }, ttl);
+  if (rows) assert.equal(rows(), 210, 'the short-lived records were stored');
+  await store.set('short:control', { i: -1 }, ttl);
+  assert.notEqual(await store.get('short:control'), undefined, 'a freshly written short-lived record is readable');
+  await sleep((ttl + 0.5) * 1000);
+  // After expiry: the short-lived records are gone; the obligations are not.
+  assert.equal(await readable(store, 'short', 100), 0, 'expired request records are no longer readable');
+  assert.equal(await store.get('short:control'), undefined, 'the control record expired too');
+  assert.equal(await readable(store, 'obligation', 10), 10, 'unresolved obligations survive the expiry of unrelated records');
   // Cleanup: reading expired keys leaves nothing behind.
-  if (rows) assert.equal(rows(), 10, 'expired records are cleaned up, not kept forever');
+  if (rows) assert.equal(rows(), 110, 'expired records are cleaned up, not kept forever');
 }
 
 test('memory: expired records are unreadable and unresolved obligations are kept', async () => {
