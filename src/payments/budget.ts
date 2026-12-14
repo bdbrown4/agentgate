@@ -106,16 +106,76 @@ export class SpendBudget {
     return `${reservation.createdAt}:${reservation.id}`;
   }
 
+  /** Start of the current accounting window, in ms. */
+  private windowStart(currency: string): number {
+    const limit = this.limitFor(currency);
+    const span = (limit?.windowSeconds ?? 86400) * 1000;
+    return Math.floor(this.now() / span) * span;
+  }
+
+  private liveKey(currency: string): string {
+    return `${this.prefix}live:${currency}`;
+  }
+
+  /**
+   * The reservations that still count: held, or settled inside the current
+   * window. Kept as an index so the work is bounded by what is live, not by
+   * everything that ever happened - entries that stopped counting are pruned.
+   * A store written by an older version has no index; it is rebuilt once from
+   * the reservation history (the first window after an upgrade may therefore
+   * start conservatively from what can be reconstructed).
+   */
   private async liveReservations(currency: string): Promise<Reservation[]> {
-    const live: Reservation[] = [];
-    for (const key of await this.store.list(`${this.prefix}reservation:`)) {
-      if (key.endsWith(':lock')) continue;
-      const reservation = await this.store.get<Reservation>(key);
-      if (!reservation || reservation.amount.format.code !== currency) continue;
-      if (reservation.state === 'released') continue;
-      live.push(reservation);
+    const key = this.liveKey(currency);
+    let ids = await this.store.get<string[]>(key);
+    if (ids === undefined) {
+      const rebuilt: string[] = [];
+      for (const entry of await this.store.list(`${this.prefix}reservation:`)) {
+        if (!entry.endsWith(':lock')) rebuilt.push(entry.slice(`${this.prefix}reservation:`.length));
+      }
+      ids = rebuilt;
+      if (this.store.add) await this.store.add(key, rebuilt);
+      ids = (await this.store.get<string[]>(key)) ?? rebuilt;
     }
+    const windowStart = this.windowStart(currency);
+    const live: Reservation[] = [];
+    const keep: string[] = [];
+    for (const id of ids) {
+      const reservation = await this.store.get<Reservation>(`${this.prefix}reservation:${id}`);
+      if (!reservation || reservation.state === 'released') continue;
+      if (reservation.state === 'settled' && reservation.settledAt !== undefined && Date.parse(reservation.settledAt) < windowStart) continue;
+      live.push(reservation);
+      keep.push(id);
+    }
+    if (keep.length !== ids.length) await this.pruneIndex(key, ids, keep);
     return live;
+  }
+
+  /** Drop index entries that stopped counting; a concurrent writer's list is never lost. */
+  private async pruneIndex(key: string, seen: string[], keep: string[]): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const current = (await this.store.get<string[]>(key)) ?? [];
+      // Someone else changed the list since we read it: their version is fresher.
+      if (current.length !== seen.length || current.some((id, index) => id !== seen[index])) return;
+      if (!this.store.compareAndSet) return;
+      if (await this.store.compareAndSet(key, current, keep)) return;
+    }
+  }
+
+  /** Add a reservation id to the live index exactly once. */
+  private async index(id: string, currency: string): Promise<void> {
+    const key = this.liveKey(currency);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const stored = await this.store.get<string[]>(key);
+      const current = stored ?? [];
+      if (current.includes(id)) return;
+      if (!this.store.compareAndSet || !this.store.add) throw new Error('Budget reservations need a state store with atomic compareAndSet and add');
+      const wrote = stored === undefined
+        ? await this.store.add(key, [id])
+        : await this.store.compareAndSet(key, current, [...current, id]);
+      if (wrote) return;
+    }
+    throw new BudgetExceededError(`Could not record reservation ${id} in the live index`);
   }
 
   /**
@@ -172,6 +232,13 @@ export class SpendBudget {
       const raced = await this.store.get<Reservation>(key);
       if (raced) return sameHold(raced);
       await this.store.set(key, reservation, ttl + 60);
+      // Index our own hold before the cap re-check so it is never counted twice or missed.
+      try {
+        await this.index(input.id, amount.format.code);
+      } catch (error) {
+        await this.release(input.id);
+        throw error;
+      }
       if (limit?.perWindow === undefined) return reservation;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const live = await this.liveReservations(amount.format.code);
@@ -196,15 +263,8 @@ export class SpendBudget {
 
   /** Sum of live reservations in this window (held or settled). */
   async windowTotal(currency: string): Promise<number> {
-    let total = 0;
-    for (const key of await this.store.list(`${this.prefix}reservation:`)) {
-      if (key.endsWith(':lock')) continue;
-      const reservation = await this.store.get<Reservation>(key);
-      if (!reservation || reservation.amount.format.code !== currency) continue;
-      if (reservation.state === 'released') continue;
-      total += reservation.amount.minor;
-    }
-    return total;
+    const live = await this.liveReservations(currency);
+    return live.reduce((sum, item) => sum + item.amount.minor, 0);
   }
 
   private async transition(id: string, from: ReservationState[], to: ReservationState): Promise<Reservation> {

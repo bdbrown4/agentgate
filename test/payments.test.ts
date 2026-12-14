@@ -506,3 +506,44 @@ test('a definitive failure is terminal: it never reads as another worker still p
   assert.match(reconciled.note, /failed/);
   assert.equal(dispatches, 1);
 });
+
+test('budget accounting work does not grow with history', async () => {
+  const store = new MemoryStore();
+  let clock = 1_000_000;
+  const budget = new SpendBudget({
+    store,
+    limits: [{ currency: 'USD', decimals: 2, perWindow: 10000, windowSeconds: 60 }],
+    now: () => clock,
+  });
+  // Build up a long history: one settled reservation in each of many windows.
+  for (let window = 0; window < 100; window += 1) {
+    clock += 60_000;
+    const hold = await budget.reserve({ id: `old:${window}`, principalId: 'ben', amount: money(1, USD), operationId: `old-${window}` });
+    await budget.settle(hold.id);
+  }
+  const readsPerReserve = async () => {
+    // One reserve first: it prunes what stopped counting, so the next one is steady state.
+    const warm = await budget.reserve({ id: `warm:${Math.random()}`, principalId: 'ben', amount: money(5, USD), operationId: `warm-${Math.random()}` });
+    await budget.settle(warm.id);
+    let reads = 0;
+    const raw = store.get.bind(store);
+    store.get = async (key: string) => { reads += 1; return raw(key); };
+    let probe;
+    try {
+      probe = await budget.reserve({ id: `probe:${Math.random()}`, principalId: 'ben', amount: money(5, USD), operationId: `probe-${Math.random()}` });
+    } finally {
+      store.get = raw;
+    }
+    await budget.settle(probe.id);
+    return reads;
+  };
+  const withShortHistory = await readsPerReserve();
+  for (let window = 0; window < 400; window += 1) {
+    clock += 60_000;
+    const hold = await budget.reserve({ id: `more:${window}`, principalId: 'ben', amount: money(1, USD), operationId: `more-${window}` });
+    await budget.settle(hold.id);
+  }
+  const withLongHistory = await readsPerReserve();
+  // Five times the history, the same accounting work: the check reads the current window, not the history.
+  assert.equal(withLongHistory, withShortHistory);
+});
