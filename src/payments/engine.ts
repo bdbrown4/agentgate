@@ -14,7 +14,9 @@
 //     returns the recorded outcome; same key + changed terms fails;
 //   - a lost response is 'unknown', reconciled against provider evidence,
 //     never blindly retried;
-//   - receipts are per-principal and contain no mandates or credentials.
+//   - receipts are per-principal and contain no mandates or credentials;
+//   - a replay returns the exact provider outcome that was recorded
+//     (authorized, captured, refunded) - a capture is never invented.
 
 import { createHash } from 'node:crypto';
 import type { OperationJournal, OperationRecord } from '../operations.ts';
@@ -27,6 +29,13 @@ import { SpendBudget, BudgetExceededError, type Reservation } from './budget.ts'
 import type { PaymentHost, PaymentMethod, PaymentReceipt, TermsFingerprintInput } from './contracts.ts';
 import { assertMoney, moneyToJSON, type Money } from './money.ts';
 import type { Ap2Verifier } from './ap2.ts';
+
+/**
+ * Id prefix of an owner-scoped payment operation. 2.0.1 has no such ids and
+ * cannot represent one, which is why a journal holding them is never rolled
+ * back (see operations-migrate.ts).
+ */
+export const SCOPED_PAYMENT_ID_PREFIX = 'pay2:';
 
 /** Canonical immutable-terms fingerprint: any change produces a new hash. */
 export function termsFingerprint(input: TermsFingerprintInput): string {
@@ -106,6 +115,17 @@ interface StoredTerms {
   ap2?: { checkoutReceipt: string; paymentReceipt: string; checkoutHash: string };
 }
 
+/**
+ * The exact provider outcome of a settled operation, kept by the engine
+ * itself (no TTL) so a replay never depends on the host's receipt store.
+ */
+interface StoredOutcome {
+  receipt: PaymentReceipt;
+  /** The key the provider saw and the method that dispatched. */
+  providerKey: string;
+  method?: string | null;
+}
+
 export class PaymentsEngine {
   readonly host: PaymentHost;
   private readonly store: StateStore;
@@ -135,6 +155,60 @@ export class PaymentsEngine {
     return this.store.get<StoredTerms>(this.termsKey(operationId));
   }
 
+  private outcomeKey(operationId: string): string {
+    return `payments:engine:outcome:${operationId}`;
+  }
+
+  private async saveOutcome(receipt: PaymentReceipt, providerKey: string, method: string | null | undefined): Promise<void> {
+    const outcome: StoredOutcome = { receipt, providerKey, method: method ?? null };
+    await this.store.set(this.outcomeKey(receipt.operationId), outcome);
+  }
+
+  /** The key the provider saw for an operation whose terms are gone. */
+  private derivedProviderKey(operationId: string): string {
+    // 2.0.1 sent the raw client key (`pay:<key>`); scoped operations send their id.
+    return operationId.startsWith('pay:') ? operationId.slice('pay:'.length) : operationId;
+  }
+
+  /**
+   * The receipt of an operation: the host's receipt store first, then the
+   * outcome the engine recorded itself. Undefined when neither has one -
+   * never a synthesized receipt.
+   */
+  async receipt(operationId: string): Promise<PaymentReceipt | undefined> {
+    const hosted = await this.host.receipts?.get(operationId);
+    if (hosted) return hosted;
+    return (await this.store.get<StoredOutcome>(this.outcomeKey(operationId)))?.receipt;
+  }
+
+  /**
+   * Rebuild the outcome of a settled operation from authoritative provider
+   * evidence and record it. Read-only at the provider: it asks for status
+   * and never dispatches. Undefined when the provider cannot say.
+   */
+  private async recoverOutcome(record: OperationRecord, basis: { payee: string; total: Money; method?: string | null }): Promise<PaymentReceipt | undefined> {
+    const stored = await this.terms(record.id);
+    const prior = await this.store.get<StoredOutcome>(this.outcomeKey(record.id));
+    const providerKey = prior?.providerKey ?? stored?.providerKey ?? this.derivedProviderKey(record.id);
+    const methodName = prior?.method ?? stored?.method ?? basis.method ?? undefined;
+    const providerReference = stored?.providerReference ?? prior?.receipt.providerReference ?? record.resultRef;
+    const state = await this.method(methodName ?? undefined).status({ idempotencyKey: providerKey, providerReference });
+    if (state.state === 'unknown') return undefined;
+    const receipt: PaymentReceipt = {
+      operationId: record.id,
+      principalId: record.principalId,
+      status: state.state,
+      payee: stored?.merchant ?? basis.payee,
+      total: state.amount ?? stored?.total ?? basis.total,
+      at: new Date(this.now()).toISOString(),
+      nextAction: 'Reconciled from provider evidence.',
+      supportReference: record.id,
+      providerReference,
+    };
+    await this.saveOutcome(receipt, providerKey, methodName ?? null);
+    return receipt;
+  }
+
   /**
    * The trusted identity scope of an operation: the authenticated principal
    * plus the gateway's configured merchant (tenant) identity. Never a
@@ -149,7 +223,7 @@ export class PaymentsEngine {
   }
 
   private scopedOperationId(input: PayInput): string {
-    return `pay2:${this.operationScope(input)}:${encodeURIComponent(input.idempotencyKey)}`;
+    return `${SCOPED_PAYMENT_ID_PREFIX}${this.operationScope(input)}:${encodeURIComponent(input.idempotencyKey)}`;
   }
 
   /**
@@ -162,8 +236,8 @@ export class PaymentsEngine {
    * occupy. A 2.0.1 record is adopted only by the SAME owner, keeping its id
    * canonical so its receipt and provider-side dedupe still match; another
    * owner gets their own operation. When both a legacy and a scoped record
-   * exist for one owner (a mixed-version upgrade), the outcome is ambiguous
-   * and is reported for reconciliation rather than guessed.
+   * exist for one owner (e.g. after an upgrade from 2.0.1), the outcome is
+   * ambiguous and is reported for reconciliation rather than guessed.
    */
   private async resolveOperation(input: PayInput): Promise<{ operationId: string; providerKey: string; ambiguous?: boolean }> {
     const scoped = this.scopedOperationId(input);
@@ -279,6 +353,12 @@ export class PaymentsEngine {
       }
     }
 
+    // 1.7. Downgrade fence: 2.0.1 keys this payment `pay:<key>` and cannot
+    //      see a scoped operation, so a rolled-back 2.0.1 would capture it a
+    //      second time. Reserve that id durably before anything can dispatch;
+    //      2.0.1 then refuses the key instead of paying again.
+    if (operationId !== `pay:${input.idempotencyKey}`) await this.journal.fenceLegacyId(`pay:${input.idempotencyKey}`);
+
     const args = { action: input.action, merchant: input.merchant, total: moneyToJSON(total), fingerprint };
     let record: OperationRecord;
     try {
@@ -293,9 +373,32 @@ export class PaymentsEngine {
 
     // 3. Terminal states return the recorded outcome, never a second charge.
     if (record.status === 'succeeded' || record.status === 'reconciled') {
-      const receipt = await this.host.receipts?.get(operationId);
-      if (receipt) return { result: 'already-paid', receipt };
-      return { result: 'already-paid', receipt: this.fallbackReceipt(operationId, input, 'captured') };
+      // A reconciliation is only a paid outcome when it concluded success.
+      // A confirmed failure is final (no paid receipt, no new payment), and
+      // an inconclusive record stays unresolved instead of being reported
+      // as captured - the provider's answer must not be overwritten by a
+      // synthetic receipt.
+      if (record.status === 'reconciled' && record.reconciledAs === 'failed') {
+        return { result: 'failed', note: `This payment failed definitively at the provider (reconciled)${record.error ? `: ${record.error}` : ''}. Start a new operation with a new idempotency key.`, definitive: true };
+      }
+      if (record.status === 'reconciled' && record.reconciledAs !== 'succeeded') {
+        return { result: 'needs-reconcile', operationId, note: 'This payment was reconciled without a definite outcome; check the provider before paying again' };
+      }
+      // The recorded provider outcome, exactly: the host's receipt, else the
+      // engine's own record, else the provider's current answer. When none of
+      // them can say, the outcome is unresolved - a capture is never invented
+      // (the provider may only have authorized, or may have refunded since).
+      let receipt = await this.receipt(operationId);
+      if (!receipt) {
+        receipt = await this.recoverOutcome(record, { payee: input.merchant, total, method: input.method }).catch(() => undefined);
+      }
+      if (!receipt || receipt.status === 'unknown') {
+        return { result: 'needs-reconcile', operationId, note: 'This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again' };
+      }
+      if (receipt.status === 'failed') {
+        return { result: 'failed', note: 'The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key.', definitive: true };
+      }
+      return { result: 'already-paid', receipt };
     }
     if (record.status === 'unknown') {
       return { result: 'needs-reconcile', operationId, note: 'A previous attempt has an unknown outcome; reconcile against the provider before paying again' };
@@ -411,6 +514,9 @@ export class PaymentsEngine {
       supportReference: operationId,
       providerReference: dispatched.providerReference,
     };
+    // The outcome is durable before the journal says 'succeeded', so a
+    // settled record always has the exact status the provider reported.
+    await this.saveOutcome(receipt, providerKey, input.method);
     await this.journal.succeed(operationId, dispatched.providerReference);
     if (reservation) await this.budget?.settle(reservation.id).catch(() => {});
     await this.host.receipts?.save(receipt);
@@ -421,10 +527,17 @@ export class PaymentsEngine {
    * Reconcile an unknown outcome against authoritative provider evidence.
    * Settles or releases the budget exactly once and closes the journal.
    * Never dispatches a second payment.
+   *
+   * On an operation that already settled it refreshes the recorded outcome
+   * from the provider (an authorization since captured, a capture since
+   * refunded) without touching the journal.
    */
   async reconcile(operationId: string): Promise<{ result: 'succeeded' | 'failed' | 'still-unknown'; note: string; receipt?: PaymentReceipt }> {
     const record = await this.journal.get(operationId);
     if (!record) return { result: 'still-unknown', note: 'No operation with that id' };
+    if (record.status === 'succeeded' || (record.status === 'reconciled' && record.reconciledAs === 'succeeded')) {
+      return this.refreshOutcome(record);
+    }
     if (record.status !== 'unknown') return { result: 'still-unknown', note: `Operation is ${record.status}, nothing to reconcile` };
     const stored = await this.terms(operationId);
     if (!stored) return { result: 'still-unknown', note: `Terms were not recorded; support must check the provider by idempotency key '${operationId}'` };
@@ -444,7 +557,7 @@ export class PaymentsEngine {
     const receipt: PaymentReceipt = {
       operationId,
       principalId: record.principalId,
-      status: state.state === 'refunded' ? 'refunded' : state.state === 'authorized' ? 'authorized' : 'captured',
+      status: state.state,
       payee: stored.merchant,
       total: state.amount ?? stored.total,
       at: new Date(this.now()).toISOString(),
@@ -452,22 +565,33 @@ export class PaymentsEngine {
       supportReference: operationId,
       providerReference: stored.providerReference,
     };
+    await this.saveOutcome(receipt, idempotencyKey, stored.method);
     await this.journal.reconcile(operationId, { status: 'succeeded', resultRef: stored.providerReference });
     await this.budget?.reconcile(`${operationId}:${record.attempt}`, 'settled').catch(() => {});
     await this.host.receipts?.save(receipt);
     return { result: 'succeeded', note: `Provider reports ${state.state}`, receipt };
   }
 
-  private fallbackReceipt(operationId: string, input: PayInput, status: PaymentReceipt['status']): PaymentReceipt {
-    return {
-      operationId,
-      principalId: input.principal.id,
-      status,
-      payee: input.merchant,
-      total: input.total,
-      at: new Date(this.now()).toISOString(),
-      nextAction: 'Already completed; nothing further is needed.',
-      supportReference: operationId,
-    };
+  /** Re-read the provider's state for a settled operation and record it. */
+  private async refreshOutcome(record: OperationRecord): Promise<{ result: 'succeeded' | 'failed' | 'still-unknown'; note: string; receipt?: PaymentReceipt }> {
+    const known = await this.receipt(record.id);
+    const stored = await this.terms(record.id);
+    const payee = stored?.merchant ?? known?.payee;
+    const total = stored?.total ?? known?.total;
+    if (payee === undefined || total === undefined) {
+      return { result: 'still-unknown', note: 'Neither the terms nor a receipt are recorded for this operation; repeat the payment call with the same idempotency key and terms to recover its outcome from the provider' };
+    }
+    let receipt: PaymentReceipt | undefined;
+    try {
+      receipt = await this.recoverOutcome(record, { payee, total });
+    } catch (error) {
+      return { result: 'still-unknown', note: `The provider could not be asked: ${(error as Error).message}` };
+    }
+    if (!receipt) return { result: 'still-unknown', note: 'The provider does not know yet; try again later' };
+    await this.host.receipts?.save(receipt);
+    if (receipt.status === 'failed') {
+      return { result: 'failed', note: 'The journal recorded success but the provider now reports failure; the recorded outcome was updated and needs review', receipt };
+    }
+    return { result: 'succeeded', note: `Provider reports ${receipt.status}`, receipt };
   }
 }

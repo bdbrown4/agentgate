@@ -141,7 +141,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     // the receipt's own owner when the journal is unavailable or expired.
     // Without one of them the receipt is not served.
     const record = await surface.engine['journal'].get(operationId).catch(() => undefined);
-    const receipt = await surface.engine.host.receipts?.get(operationId);
+    const receipt = await surface.engine.receipt(operationId);
     const owner = record?.principalId ?? receipt?.principalId;
     if (!owner || owner !== auth.principal.id) return forbidden('This receipt belongs to another user');
     if (!receipt) return json({ error: 'No receipt for that operation' }, 404);

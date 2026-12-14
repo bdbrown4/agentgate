@@ -97,6 +97,21 @@ layout; 2.0.0 adds methods (`compareAndSet`, `takeIsAtomic`, Redis/Postgres
 1.0.0 -> 2.0.0, then downgraded back to 1.0.0, and the same journey passed on
 both versions after each step (logs in the fixture directory).
 
+The operations journal is the exception from 2.0.1 onward: it moved to a
+separate key namespace, so mixed-version operation is unsupported and an
+upgrade is an exclusive cutover: stop every instance, back up the store, run
+`npx agentgate operations-migrate --to op` (dry run, then `--apply`), start
+the new version only - see "Storage layout and upgrading from 2.0.1" in
+[operations.md](operations.md).
+
+Rolling that journal back to 2.0.1 is refused (exit code 3, nothing written)
+once the new version has created a payment: its owner-scoped payment keys,
+receipt operation ids, unresolved outcomes and owners sharing one client key
+have no 2.0.1 representation, and 2.0.1 would capture those purchases again.
+The supported fallback is to stay on the new version, or to restore the
+backup taken before the upgrade while every instance was stopped. The new
+records are never deleted, so upgrading again later is safe.
+
 ## Additions
 
 - `ToolPolicy` and `policyPresets` - ordered allow/ask/deny rules with

@@ -93,6 +93,18 @@ export class OperationOwnershipError extends Error {
   }
 }
 
+/**
+ * The marker a newer journal leaves in the 2.0.1 key of an id that 2.0.1
+ * must not create again (see `fenceLegacyId`). Its tool, principal and
+ * argument hash match no real request, so 2.0.1's begin() answers a conflict.
+ */
+export const DOWNGRADE_FENCE = 'agentgate:downgrade-fence';
+
+/** True for the value `fenceLegacyId` writes; never a real operation record. */
+export function isDowngradeFence(value: unknown): boolean {
+  return Boolean(value) && typeof value === 'object' && (value as { tool?: unknown }).tool === DOWNGRADE_FENCE;
+}
+
 export interface OperationJournalOptions {
   store: StateStore;
   prefix?: string;
@@ -138,9 +150,11 @@ export class OperationJournal {
   }
 
   /**
-   * Read a record, migrating a 2.0.1 record forward on first sight. The old
-   * key is copied, never deleted: a mixed-version fleet must keep working
-   * during a rollout, and the copy is idempotent.
+   * Read a record, copying a 2.0.1 record forward on first sight. The old
+   * key is copied, never deleted, and the copy is idempotent. It is a
+   * first-read convenience, not a migration: later transitions never reach
+   * the old key, so mixed-version operation is unsupported (see
+   * operations-migrate.ts).
    */
   private async read(id: string): Promise<OperationRecord | undefined> {
     const current = await this.store.get<OperationRecord>(this.key(id));
@@ -151,6 +165,37 @@ export class OperationJournal {
     if (!legacy || typeof legacy !== 'object' || legacy.id !== id || typeof legacy.status !== 'string') return undefined;
     await this.store.set(this.key(id), legacy);
     return legacy;
+  }
+
+  /**
+   * Reserve the 2.0.1 key of `legacyId` so a rolled-back 2.0.1 process can
+   * never create that operation again. 2.0.1 reads `operations:<id>` and
+   * knows nothing of the `op:` namespace, so without this a downgrade sees
+   * no record for work this version already did and would do it twice. The
+   * fence makes 2.0.1's begin() throw OperationConflictError instead.
+   *
+   * A value already in the slot is left alone: a real 2.0.1 record of
+   * another owner refuses this caller on 2.0.1 just the same. This version
+   * never adopts a fence as a record (its id is not the operation id) and
+   * the migration tool never copies one.
+   */
+  async fenceLegacyId(legacyId: string): Promise<void> {
+    const key = this.legacyKey(legacyId);
+    const existing = await this.store.get<unknown>(key);
+    if (existing && typeof existing === 'object') return;
+    const at = this.stamp();
+    await this.store.set(key, {
+      id: DOWNGRADE_FENCE,
+      tool: DOWNGRADE_FENCE,
+      principalId: DOWNGRADE_FENCE,
+      argsHash: DOWNGRADE_FENCE,
+      status: 'failed',
+      attempt: 0,
+      upstreamIdempotent: false,
+      createdAt: at,
+      updatedAt: at,
+      error: 'Reserved by a newer AgentGate: this operation exists in a form 2.0.1 cannot read. Do not run it again on 2.0.1.',
+    });
   }
 
   private mayAct(record: OperationRecord, caller: Principal): boolean {

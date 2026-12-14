@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createAgentGateway } from '../src/gateway.ts';
 import { MemoryStore, type StateStore } from '../src/state.ts';
 import { createSqliteStore } from '../src/state/sqlite.ts';
@@ -233,9 +236,13 @@ test('A2A task ownership survives restart with a state-backed task store', async
 // ── atomic operations on a shared store ─────────────────────────────
 
 test('sqlite: compareAndSet is atomic - exactly one writer wins', async () => {
-  const path = `${process.env.TMPDIR ?? '.'}/agentgate-cas-${Date.now()}.db`.replaceAll('\\', '/');
-  const a = createSqliteStore(new DatabaseSync(path));
-  const b = createSqliteStore(new DatabaseSync(path));
+  // The OS temp dir, never the working directory (TMPDIR is unset on Windows).
+  const dir = mkdtempSync(join(tmpdir(), 'agentgate-cas-'));
+  const path = join(dir, 'cas.db');
+  const dbA = new DatabaseSync(path);
+  const dbB = new DatabaseSync(path);
+  const a = createSqliteStore(dbA);
+  const b = createSqliteStore(dbB);
   await a.set('k', { v: 1 });
   const [first, second] = await Promise.all([
     a.compareAndSet!('k', { v: 1 }, { v: 2 }),
@@ -243,4 +250,7 @@ test('sqlite: compareAndSet is atomic - exactly one writer wins', async () => {
   ]);
   assert.deepEqual([first, second].filter(Boolean).length, 1);
   assert.deepEqual(await a.get('k'), first ? { v: 2 } : { v: 3 });
+  dbA.close();
+  dbB.close();
+  rmSync(dir, { recursive: true, force: true });
 });

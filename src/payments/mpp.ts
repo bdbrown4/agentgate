@@ -216,11 +216,34 @@ interface StoredOutcome {
 
 export class Mpp {
   readonly options: MppOptions;
+  /**
+   * The atomic primitives MPP requires. Acceptance is add-if-absent and
+   * claims/completions are compare-and-set; a get-then-set fallback can
+   * interleave across workers and double-deliver, so a store without both is
+   * refused at construction rather than degraded silently.
+   */
+  private readonly atomic: {
+    add: NonNullable<StateStore['add']>;
+    compareAndSet: NonNullable<StateStore['compareAndSet']>;
+  };
   constructor(options: MppOptions) {
     this.options = options;
     if (!options.methods.some((m) => m.capabilities().name === options.defaultMethod)) {
       throw new Error(`defaultMethod '${options.defaultMethod}' is not among the configured methods`);
     }
+    if (!options.store.add || !options.store.compareAndSet) {
+      throw new Error(
+        'MPP payments require a StateStore with atomic add() and compareAndSet(); ' +
+          'this store is missing ' +
+          [options.store.add ? '' : 'add()', options.store.compareAndSet ? '' : 'compareAndSet()']
+            .filter(Boolean)
+            .join(' and '),
+      );
+    }
+    this.atomic = {
+      add: options.store.add.bind(options.store),
+      compareAndSet: options.store.compareAndSet.bind(options.store),
+    };
   }
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
@@ -238,28 +261,14 @@ export class Mpp {
    * one observes the existing outcome instead of overwriting it.
    */
   private async acceptOutcome(key: string, record: StoredOutcome): Promise<boolean> {
-    const ttl = this.ttl() + 60;
-    if (this.options.store.add) return this.options.store.add(key, record, ttl);
-    const existing = await this.options.store.get<StoredOutcome>(key);
-    if (existing !== undefined) return false;
-    await this.options.store.set(key, record, ttl);
-    return true;
+    return this.atomic.add(key, record, this.ttl() + 60);
   }
 
   /** Atomically take the fulfillment claim on an existing outcome; undefined when another worker holds it. */
   private async takeClaim(key: string, prior: StoredOutcome): Promise<string | undefined> {
     const token = randomUUID();
     const next: StoredOutcome = { ...prior, status: 'pending', error: undefined, at: undefined, claim: { token, at: this.now() } };
-    const ttl = this.ttl() + 60;
-    if (this.options.store.compareAndSet) {
-      return (await this.options.store.compareAndSet(key, prior, next, ttl)) ? token : undefined;
-    }
-    // Without compare-and-set the check and the write can interleave across
-    // processes; a single-process store is still serialized by its own queue.
-    const current = await this.options.store.get<StoredOutcome>(key);
-    if (JSON.stringify(current) !== JSON.stringify(prior)) return undefined;
-    await this.options.store.set(key, next, ttl);
-    return token;
+    return (await this.atomic.compareAndSet(key, prior, next, this.ttl() + 60)) ? token : undefined;
   }
 
   /**
@@ -273,12 +282,7 @@ export class Mpp {
     const prior = await this.options.store.get<StoredOutcome>(key);
     if (!prior || prior.claim?.token !== verification.claim) return false;
     const updated = next(prior);
-    const ttl = this.ttl() + 60;
-    if (this.options.store.compareAndSet) return this.options.store.compareAndSet(key, prior, updated, ttl);
-    const current = await this.options.store.get<StoredOutcome>(key);
-    if (JSON.stringify(current) !== JSON.stringify(prior)) return false;
-    await this.options.store.set(key, updated, ttl);
-    return true;
+    return this.atomic.compareAndSet(key, prior, updated, this.ttl() + 60);
   }
 
   /**

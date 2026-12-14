@@ -18,6 +18,9 @@ Usage:
                          Start the config on a scratch port and run a scripted
                          agent conversation against it (MCP + A2A)
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
+  agentgate operations-migrate --store sqlite|redis|postgres --to op|legacy
+                         Move the operations journal across the 2.0.1 cutover
+                         (dry run unless --apply; see docs/operations.md)
   agentgate --help       Show this help
 
 Then mount the gateway in your app:
@@ -423,6 +426,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     process.stdout.write(`${report}\n\nserving at ${url}\n  llms.txt   ${base}/llms.txt\n  MCP        ${base}/mcp\n  A2A card   ${base}/.well-known/agent-card.json\n\nCtrl+C to stop.\n`);
     await new Promise<void>((done) => server.once('close', done));
     return 0;
+  }
+  if (command === 'operations-migrate') {
+    const { runOperationsMigrate } = await import('./operations-migrate.ts');
+    return runOperationsMigrate(rest);
   }
   process.stderr.write(`agentgate: unknown command "${command}"\n\n${HELP}`);
   return 1;

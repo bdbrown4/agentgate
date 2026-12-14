@@ -22,6 +22,7 @@
   "include": [
     "src/**/*.ts",
     "test/**/*.ts",
-    "demo/**/*.ts"
+    "demo/**/*.ts",
+    "scripts/**/*.ts"
   ]
 }

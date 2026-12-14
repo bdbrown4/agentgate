@@ -11,3 +11,9 @@ demo/showcase/sidecar/bin/
 demo/contextmax/reconcile/runs/state*.json
 
 examples/artifacts/
+
+# Test artifacts (multi-instance.test.ts and ad-hoc checks create SQLite files)
+agentgate-cas-*.db
+*.db-journal
+*.db-wal
+*.db-shm

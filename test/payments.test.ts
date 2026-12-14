@@ -677,3 +677,219 @@ test('PAY-9: an ACP session/revision key keeps its identity through scoping', as
   assert.ok(sandbox.dispatches[0]!.idempotencyKey.includes('session-1'), 'the provider key preserves the session');
   assert.ok(sandbox.dispatches[0]!.idempotencyKey.includes('r2'), 'the provider key preserves the revision');
 });
+
+// ── REVIEW.md issue 1: a reconciled outcome is honored on every later call ─
+// A provider that committed, dropped the response, and later answered
+// definitively must never be reported as captured just because the journal
+// has no receipt. Both outcomes, with and without a receipt store, on a
+// journal that stays open and on one that is reopened from disk.
+test('a reconciled payment keeps its reconciled outcome on the next same-key call', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createSqliteStore } = await import('../src/state/sqlite.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  for (const reconciledAs of ['failed', 'succeeded'] as const) {
+    for (const withReceipts of [true, false]) {
+      for (const reopen of [false, true]) {
+        const label = `${reconciledAs}/receipts=${withReceipts}/reopen=${reopen}`;
+        const dir = mkdtempSync(join(tmpdir(), 'agentgate-recon-'));
+        const dbPath = join(dir, 'journal.db');
+        const key = `recon-${reconciledAs}-${withReceipts}-${reopen}`;
+        const sandbox = new SandboxMethod({ behaviors: ['commit-then-drop'] });
+        const receipts = new Map<string, PaymentReceipt>();
+        const open = () => {
+          const db = new DatabaseSync(dbPath);
+          const store = createSqliteStore(db);
+          const journal = new OperationJournal({ store });
+          const engine = new PaymentsEngine({
+            store,
+            journal,
+            host: {
+              methods: [sandbox],
+              ...(withReceipts ? {
+                receipts: {
+                  save: async (receipt) => { receipts.set(receipt.operationId, receipt); },
+                  get: async (id) => receipts.get(id),
+                },
+              } : {}),
+            },
+          });
+          return { db, store, journal, engine };
+        };
+        let ctx = open();
+        const first = await pay(ctx.engine, { idempotencyKey: key });
+        assert.equal(first.result, 'needs-reconcile', label);
+        const operationId = (first as { operationId: string }).operationId;
+
+        // The provider's authoritative answer arrives after the fact.
+        const entry = [...sandbox.ledger.values()][0]!;
+        entry.state = reconciledAs === 'failed' ? 'failed' : 'captured';
+        const reconciled = await ctx.engine.reconcile(operationId);
+        assert.equal(reconciled.result, reconciledAs === 'failed' ? 'failed' : 'succeeded', label);
+
+        if (reopen) {
+          ctx.db.close();
+          ctx = open();
+        }
+
+        const dispatchesBefore = sandbox.dispatches.length;
+        const again = await pay(ctx.engine, { idempotencyKey: key });
+        if (reconciledAs === 'failed') {
+          assert.equal(again.result, 'failed', label);
+          assert.equal(again.definitive, true, label);
+          assert.equal((again as { receipt?: PaymentReceipt }).receipt, undefined, `${label}: no paid receipt`);
+        } else {
+          assert.equal(again.result, 'already-paid', label);
+          assert.ok((again as { receipt?: PaymentReceipt }).receipt, `${label}: a paid receipt`);
+        }
+        assert.equal(sandbox.dispatches.length, dispatchesBefore, `${label}: nothing re-dispatched`);
+        ctx.db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+// ── Re-check 2.0.2 finding 2: a replay never invents a capture ───────
+// Every authoritative provider outcome (authorized, captured, refunded,
+// failed), reached directly (the dispatch answered) or by reconciliation
+// (a dropped response, or a settled payment refreshed later), with the host
+// receipt store present, missing or expired, on a journal that stays open or
+// is reopened from disk. The replay returns exactly the provider's outcome:
+// never 'captured' by default, never a receipt for a failure, and never a
+// second dispatch.
+class ScriptedProvider extends SandboxMethod {
+  state: 'authorized' | 'captured' | 'refunded' | 'failed' | 'unknown' = 'captured';
+  private readonly mode: 'direct' | 'drop';
+  private readonly answer: 'authorized' | 'captured';
+  constructor(mode: 'direct' | 'drop', answer: 'authorized' | 'captured') {
+    super();
+    this.mode = mode;
+    this.answer = answer;
+  }
+  override async dispatch(input: { operationId: string; idempotencyKey: string; amount: ReturnType<typeof money>; payee: string; handlerId: string }) {
+    this.dispatches.push({ idempotencyKey: input.idempotencyKey, amount: input.amount });
+    this.state = this.answer;
+    if (this.mode === 'drop') throw new Error('scripted: response dropped after commit');
+    return { ok: true as const, providerReference: 'ref_1', status: this.answer };
+  }
+  override async status() {
+    return this.state === 'unknown' ? { state: 'unknown' as const } : { state: this.state, amount: money(1299, USD) };
+  }
+}
+
+test('a replay returns the exact provider outcome - never an invented capture - across receipt loss and reopen', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createSqliteStore } = await import('../src/state/sqlite.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  type Path = 'direct' | 'direct-then-reconcile' | 'dropped-then-reconcile';
+  const outcomes = ['authorized', 'captured', 'refunded', 'failed'] as const;
+  const rows: { path: Path; outcome: (typeof outcomes)[number] }[] = [
+    { path: 'direct', outcome: 'authorized' },
+    { path: 'direct', outcome: 'captured' },
+    ...outcomes.map((outcome) => ({ path: 'direct-then-reconcile' as const, outcome })),
+    ...outcomes.map((outcome) => ({ path: 'dropped-then-reconcile' as const, outcome })),
+  ];
+  let covered = 0;
+  for (const { path, outcome } of rows) {
+    for (const receiptsMode of ['present', 'missing', 'expired'] as const) {
+      for (const reopen of [false, true]) {
+        const label = `${path}/${outcome}/receipts=${receiptsMode}/reopen=${reopen}`;
+        const dir = mkdtempSync(join(tmpdir(), 'agentgate-replay-'));
+        const dbPath = join(dir, 'journal.db');
+        const answer = path === 'direct' ? (outcome as 'authorized' | 'captured') : 'authorized';
+        const provider = new ScriptedProvider(path === 'dropped-then-reconcile' ? 'drop' : 'direct', answer);
+        const receipts = new Map<string, PaymentReceipt>();
+        const open = () => {
+          const db = new DatabaseSync(dbPath);
+          const store = createSqliteStore(db);
+          const journal = new OperationJournal({ store });
+          const engine = new PaymentsEngine({
+            store,
+            journal,
+            host: {
+              methods: [provider],
+              ...(receiptsMode !== 'missing' ? {
+                receipts: {
+                  save: async (receipt) => { receipts.set(receipt.operationId, receipt); },
+                  get: async (id) => receipts.get(id),
+                },
+              } : {}),
+            },
+          });
+          return { db, engine };
+        };
+        let ctx = open();
+        const key = `replay-${path}-${outcome}-${receiptsMode}-${reopen}`;
+        const paid = await pay(ctx.engine, { idempotencyKey: key });
+        let operationId: string;
+        if (path === 'dropped-then-reconcile') {
+          assert.equal(paid.result, 'needs-reconcile', label);
+          operationId = (paid as { operationId: string }).operationId;
+        } else {
+          assert.equal(paid.result, 'paid', label);
+          const receipt = (paid as { receipt: PaymentReceipt }).receipt;
+          assert.equal(receipt.status, answer, `${label}: the dispatch answer is recorded as given`);
+          operationId = receipt.operationId;
+        }
+
+        if (path !== 'direct') {
+          provider.state = outcome; // the provider's later, authoritative answer
+          const reconciled = await ctx.engine.reconcile(operationId);
+          assert.equal(reconciled.result, outcome === 'failed' ? 'failed' : 'succeeded', label);
+        }
+        if (receiptsMode === 'expired') receipts.clear(); // the host store's TTL ran out
+        if (reopen) {
+          ctx.db.close();
+          ctx = open();
+        }
+
+        provider.state = 'unknown'; // the replay must not depend on asking the provider again
+        const again = await pay(ctx.engine, { idempotencyKey: key });
+        if (outcome === 'failed') {
+          assert.equal(again.result, 'failed', label);
+          assert.equal(again.definitive, true, label);
+          assert.equal((again as { receipt?: PaymentReceipt }).receipt, undefined, `${label}: no receipt for a failure`);
+        } else {
+          assert.equal(again.result, 'already-paid', label);
+          assert.equal((again as { receipt: PaymentReceipt }).receipt.status, outcome, `${label}: exactly the provider outcome`);
+        }
+        assert.equal(provider.dispatches.length, 1, `${label}: one dispatch in total`);
+        ctx.db.close();
+        rmSync(dir, { recursive: true, force: true });
+        covered += 1;
+      }
+    }
+  }
+  assert.equal(covered, rows.length * 3 * 2);
+});
+
+test('a settled payment with no recorded outcome and a silent provider is unresolved, not captured', async () => {
+  // Engine outcome and host receipt both gone (a journal carried over from
+  // 2.0.1, or a partial restore) and a provider that cannot answer: the
+  // replay reports needs-reconcile and dispatches nothing. Once the provider
+  // answers, its exact answer is recovered - here a refund.
+  const provider = new ScriptedProvider('direct', 'captured');
+  const { engine, store, receipts } = makeEngine({ sandbox: provider });
+  const paid = await pay(engine, { idempotencyKey: 'lost-outcome' });
+  assert.equal(paid.result, 'paid');
+  const operationId = (paid as { receipt: PaymentReceipt }).receipt.operationId;
+  receipts.clear();
+  await store.delete(`payments:engine:outcome:${operationId}`);
+
+  provider.state = 'unknown';
+  const unresolved = await pay(engine, { idempotencyKey: 'lost-outcome' });
+  assert.equal(unresolved.result, 'needs-reconcile');
+  assert.equal((unresolved as { receipt?: PaymentReceipt }).receipt, undefined, 'no synthesized receipt');
+
+  provider.state = 'refunded';
+  const recovered = await pay(engine, { idempotencyKey: 'lost-outcome' });
+  assert.equal(recovered.result, 'already-paid');
+  assert.equal((recovered as { receipt: PaymentReceipt }).receipt.status, 'refunded', 'the provider answer, not captured');
+  assert.equal(provider.dispatches.length, 1, 'never dispatched again');
+});

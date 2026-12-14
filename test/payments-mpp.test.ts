@@ -2,10 +2,15 @@
 // HTTP 402 challenge -> credential -> resource + Payment-Receipt.
 // Replays recover the first outcome; they never pay twice.
 
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
-import { MemoryStore } from '../src/state.ts';
+import { MemoryStore, type StateStore } from '../src/state.ts';
+import { createSqliteStore } from '../src/state/sqlite.ts';
+import { createRedisStore, type RedisLike } from '../src/state/redis.ts';
+import { createPostgresStore, type PostgresLike } from '../src/state/postgres.ts';
 import { money, moneyFormat } from '../src/payments/money.ts';
 import {
   Mpp, SandboxMppMethod, mountMpp, parseChallenge, decodeCredential,
@@ -13,6 +18,43 @@ import {
 } from '../src/payments/mpp.ts';
 
 const USD = moneyFormat('USD', 2);
+
+const require = createRequire(import.meta.url);
+const load = (name: string): any => {
+  try { return require(name); } catch { return undefined; }
+};
+// The backend matrix: this whole file - the MPP recovery group included - runs
+// against a shared store when one is configured. Redis and Postgres come from
+// C:/dev/agentgate-services/SERVICES.md; SQLite uses a fresh in-process database.
+const backend = process.env.AGENTGATE_TEST_REDIS_URL && load('redis') ? 'redis'
+  : process.env.AGENTGATE_TEST_POSTGRES_URL && load('pg') ? 'postgres'
+  : process.env.AGENTGATE_TEST_SQLITE ? 'sqlite'
+  : 'memory';
+const namespace = `agentgate_test_mpp_${process.pid}_${Date.now()}`;
+let redisClient: any;
+let pgPool: any;
+const testStore = (): StateStore => {
+  switch (backend) {
+    case 'sqlite': return createSqliteStore(new DatabaseSync(':memory:'));
+    case 'redis': {
+      redisClient ??= (() => {
+        const client = load('redis').createClient({ url: process.env.AGENTGATE_TEST_REDIS_URL });
+        client.connect().catch(() => undefined);
+        return client;
+      })();
+      return createRedisStore(redisClient as RedisLike, { prefix: `${namespace}:` });
+    }
+    case 'postgres': {
+      pgPool ??= new (load('pg').Pool)({ connectionString: process.env.AGENTGATE_TEST_POSTGRES_URL });
+      return createPostgresStore(pgPool as PostgresLike, { table: `${namespace}_kv` });
+    }
+    default: return new MemoryStore();
+  }
+};
+after(async () => {
+  if (redisClient?.isOpen) await redisClient.quit();
+  if (pgPool) await pgPool.end();
+});
 
 const setup = (options: {
   clock?: { now: number };
@@ -23,7 +65,7 @@ const setup = (options: {
   onDeliveryFailure?: (error: unknown) => 'failed' | 'refund-review';
   leaseSeconds?: number;
 } = {}) => {
-  const store = new MemoryStore();
+  const store = testStore();
   const sandbox = new SandboxMppMethod('test-secret');
   // A method registered under the same name that throws a caller-supplied
   // error: lets a test prove the gateway never republishes method text.
@@ -251,13 +293,31 @@ test('a simulated method is labelled and a local receipt is not settlement', () 
   assert.throws(() => new Mpp({ store: new MemoryStore(), realm: 'x', challengeKey: 'k', methods: [sandbox], defaultMethod: 'nope' }), /not among the configured methods/);
 });
 
+test('MPP refuses a store without atomic add and compare-and-set', () => {
+  const sandbox = new SandboxMppMethod();
+  const options = { realm: 'x', challengeKey: 'k', methods: [sandbox], defaultMethod: 'sandbox' };
+  const base = new MemoryStore();
+  const without = (hidden: string): StateStore =>
+    new Proxy(base, { get: (target, prop) => (prop === hidden ? undefined : Reflect.get(target, prop, target)) }) as StateStore;
+  assert.throws(() => new Mpp({ ...options, store: without('compareAndSet') }), /require a StateStore with atomic add\(\) and compareAndSet\(\).*compareAndSet\(\)/);
+  assert.throws(() => new Mpp({ ...options, store: without('add') }), /require a StateStore with atomic add\(\) and compareAndSet\(\).*add\(\)/);
+  // The supported stores pass the same check.
+  for (const store of [base, createSqliteStore(new DatabaseSync(':memory:'))]) new Mpp({ ...options, store });
+});
+
 test('concurrent verifications of one credential produce one delivery', async () => {
   const { get, credentialFor, deliveries } = setup();
   const challenge = (await get()).headers.get('www-authenticate')!;
   const credential = credentialFor(challenge);
   const [a, b] = await Promise.all([get({ authorization: credential }), get({ authorization: credential })]);
   assert.equal(deliveries(), 1);
-  assert.deepEqual([a.status, b.status].sort(), [200, 402]);
+  // One request delivers; the other either loses the race (402, in progress) or
+  // arrives after the delivery was recorded and replays it (200). A slow store
+  // (Postgres) makes the replay ordering common, so assert the invariant, not
+  // the ordering: exactly one delivery and, when both succeed, one shared receipt.
+  const statuses = [a.status, b.status].sort();
+  assert.ok(statuses[0] === 200 && (statuses[1] === 200 || statuses[1] === 402), `unexpected statuses ${statuses.join(',')}`);
+  if (statuses[1] === 200) assert.equal(a.headers.get('payment-receipt'), b.headers.get('payment-receipt'));
 });
 
 test('a 402 problem body uses the official problem codes', async () => {
@@ -353,7 +413,7 @@ test('a refund-review delivery is recorded durably and is not retried', async ()
 });
 
 test('a priced write is bound to its body: a credential for one payload cannot pay for another', async () => {
-  const store = new MemoryStore();
+  const store = testStore();
   const sandbox = new SandboxMppMethod('test-secret');
   const mpp = new Mpp({ store, realm: 'pay.example', challengeKey: 'k', methods: [sandbox], defaultMethod: 'sandbox' });
   const gateway = createAgentGateway({ site: { name: 'Pay Co', url: 'https://pay.example' }, state: store });
@@ -469,7 +529,7 @@ test('PAY-7: MCP recovery after a crashed worker is claimed once and replayed st
 });
 
 test('PAY-7: a restart recovers under a new claim and a late worker cannot overwrite it', async () => {
-  const store = new MemoryStore();
+  const store = testStore();
   const clock = { now: 1_000_000 };
   const sandbox = new SandboxMppMethod('test-secret');
   const options = {
@@ -501,7 +561,7 @@ test('PAY-7: a restart recovers under a new claim and a late worker cannot overw
 });
 
 test('PAY-7: concurrent first presentations run the payment method once', async () => {
-  const store = new MemoryStore();
+  const store = testStore();
   const sandbox = new SandboxMppMethod('test-secret');
   let verifications = 0;
   const counting = {

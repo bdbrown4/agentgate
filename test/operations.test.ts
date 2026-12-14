@@ -2,7 +2,12 @@
 // uncertain outcomes, reconciliation, cancellation and retry rules.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OperationJournal, OperationConflictError, OperationTransitionError } from '../src/operations.ts';
+import { OperationJournal, OperationConflictError, OperationTransitionError, DOWNGRADE_FENCE, isDowngradeFence, type OperationRecord } from '../src/operations.ts';
+import { migrateOperations, runOperationsMigrate, MIGRATE_REFUSED } from '../src/operations-migrate.ts';
+import { PaymentsEngine } from '../src/payments/engine.ts';
+import { SandboxMethod } from '../src/payments/sandbox.ts';
+import { money, moneyFormat } from '../src/payments/money.ts';
+import { createSqliteStore } from '../src/state/sqlite.ts';
 import { MemoryStore } from '../src/state.ts';
 import type { Principal } from '../src/types.ts';
 
@@ -138,27 +143,33 @@ test('JOURNAL: records and creation locks live in disjoint namespaces', async ()
   assert.deepEqual(await store.list('operations:lock:'), [], 'no creation lock outlives begin()');
 });
 
-test('JOURNAL: a 2.0.1 record at the bare prefix is read, migrated forward and survives a restart', async () => {
+test('JOURNAL: the 2.0.1 key is a one-way copy - later transitions never reach it, so mixed versions are unsupported', async () => {
   const store = new MemoryStore();
-  const legacy = {
-    id: 'op-old',
+  const legacy = (id: string) => ({
+    id,
     tool: 'charge',
     principalId: alice.id,
     argsHash: 'hash:1',
-    status: 'succeeded' as const,
+    status: 'unknown' as const,
     attempt: 1,
     upstreamIdempotent: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
-    resultRef: 'receipt:9',
-  };
-  await store.set('operations:op-old', legacy); // exactly where 2.0.1 wrote it
-  const first = new OperationJournal({ store });
-  assert.equal((await first.get('op-old'))?.status, 'succeeded');
-  assert.deepEqual(await store.get('operations:op:op-old'), legacy, 'copied forward to the op: namespace');
-  assert.ok(await store.get('operations:op-old'), 'the 2.0.1 key is kept so a mixed-version fleet keeps working');
-  const restarted = new OperationJournal({ store }); // a restart is just a new instance over the same store
-  assert.equal((await restarted.get('op-old'))?.resultRef, 'receipt:9');
+  });
+  for (const [id, outcome] of [['op-ok', 'succeeded'], ['op-bad', 'failed']] as const) {
+    await store.set(`operations:${id}`, legacy(id)); // exactly where 2.0.1 wrote it
+    const first = new OperationJournal({ store });
+    assert.equal((await first.get(id))?.status, 'unknown');
+    assert.deepEqual(await store.get(`operations:op:${id}`), legacy(id), 'copied forward to the op: namespace');
+    // The candidate reconciles; the 2.0.1 key keeps the pre-reconciliation record.
+    await first.reconcile(id, { status: outcome, resultRef: outcome === 'succeeded' ? 'receipt:9' : undefined });
+    assert.equal((await first.get(id))?.status, 'reconciled');
+    assert.equal((await store.get(`operations:${id}`) as any)?.status, 'unknown', 'a 2.0.1 reader still sees unknown - the copy does not synchronize');
+  }
+  // And a 2.0.1 reader never sees an operation created by this version at all.
+  const j = new OperationJournal({ store });
+  await j.begin({ id: 'op-new', tool: 'charge', args: {}, principal: alice });
+  assert.equal(await store.get('operations:op-new'), undefined, 'nothing is written to the 2.0.1 namespace');
 });
 
 test('JOURNAL: a legacy creation lock is never adopted as a record', async () => {
@@ -209,6 +220,121 @@ test('JOURNAL: a forced retry of a cancelled operation keeps the restart audit t
   assert.equal(forced.allowed, true);
   assert.equal(forced.record.restartedFrom, 'cancelled');
   assert.match(forced.reason, /may already have taken effect/);
+});
+
+// ── Re-check 2.0.2 finding 1: rollback to 2.0.1 must never re-capture ─
+// Candidate-only regression tests for the downgrade fence and the refusing
+// migration tool. The released-package round trip against the published
+// 2.0.1 build lives in the evidence folder (it needs the old build).
+
+const snapshot = async (store: MemoryStore) => {
+  const out: Record<string, unknown> = {};
+  for (const key of (await store.list('')).sort()) out[key] = await store.get(key);
+  return JSON.stringify(out);
+};
+
+const payInput = (principal: Principal, idempotencyKey: string) => ({
+  principal: { ...principal, scopes: ['payments:pay'] },
+  action: 'tool:widget',
+  merchant: 'Test',
+  tool: 'widget',
+  idempotencyKey,
+  total: money(299, moneyFormat('USD', 2)),
+  items: [{ id: 'widget', quantity: 1, unit: money(299, moneyFormat('USD', 2)) }],
+});
+
+test('ROLLBACK: forward migration copies 2.0.1 records only, keeps the source and is idempotent', async () => {
+  const store = new MemoryStore();
+  const legacy = { id: 'pay:before', tool: 'pay', principalId: alice.id, argsHash: 'h', status: 'succeeded', attempt: 1, upstreamIdempotent: true, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+  await store.set('operations:pay:before', legacy);
+  await store.set('operations:lock:pay:x', 1); // a 2.0.1 creation lock
+  const first = await migrateOperations(store, { to: 'op', apply: true });
+  assert.equal(first.copied, 1);
+  assert.deepEqual(await store.get('operations:op:pay:before'), legacy);
+  assert.deepEqual(await store.get('operations:pay:before'), legacy, 'the source is never deleted');
+  assert.equal(await store.get('operations:op:lock:pay:x'), undefined, 'locks are never migrated');
+  const again = await migrateOperations(store, { to: 'op', apply: true });
+  assert.equal(again.copied, 0, 'idempotent');
+});
+
+test('ROLLBACK: refused with nothing written once this version created a payment - settled, failed, unresolved and in flight', async () => {
+  const store = new MemoryStore();
+  const journal = new OperationJournal({ store });
+  const sandbox = new SandboxMethod({ behaviors: ['capture', 'fail-before', 'fail-ambiguous'] });
+  const engine = new PaymentsEngine({ store, journal, host: { methods: [sandbox] } });
+  assert.equal((await engine.pay(payInput(alice, 'settled'))).result, 'paid');
+  assert.equal((await engine.pay(payInput(alice, 'failed'))).result, 'failed');
+  assert.equal((await engine.pay(payInput(alice, 'unresolved'))).result, 'needs-reconcile');
+  // Two owners, one client key: 2.0.1 could only represent one of them.
+  assert.equal((await engine.pay(payInput(bob, 'settled'))).result, 'paid');
+  // An operation still in flight when the instance stopped.
+  await journal.begin({ id: 'pay2:scope:pending', tool: 'pay', args: {}, principal: alice });
+
+  const before = await snapshot(store);
+  const lines: string[] = [];
+  const result = await migrateOperations(store, { to: 'legacy', apply: true, log: (line) => lines.push(line) });
+  assert.equal(result.applied, false);
+  assert.equal(result.copied, 0);
+  assert.deepEqual(result.blocked.map((entry) => entry.state).sort(), ['failed', 'in-flight', 'settled', 'settled', 'unresolved']);
+  assert.ok(result.blocked.every((entry) => entry.id.startsWith('pay2:')));
+  assert.match(lines[0]!, /^REFUSED/);
+  assert.equal(await snapshot(store), before, 'nothing was written');
+});
+
+test('ROLLBACK: the CLI exits 3 with the reason on stderr and leaves the SQLite journal untouched', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'agentgate-rollback-'));
+  const file = join(dir, 'operations.db');
+  const db = new DatabaseSync(file);
+  const store = createSqliteStore(db);
+  const engine = new PaymentsEngine({ store, journal: new OperationJournal({ store }), host: { methods: [new SandboxMethod()] } });
+  assert.equal((await engine.pay(payInput(alice, 'after'))).result, 'paid');
+  db.close();
+  const bytes = readFileSync(file);
+
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runOperationsMigrate(['--store', 'sqlite', '--file', file, '--to', 'legacy', '--apply'], { out: (l) => out.push(l), err: (l) => err.push(l) });
+  assert.equal(code, MIGRATE_REFUSED);
+  assert.equal(code, 3);
+  assert.match(err.join('\n'), /REFUSED[\s\S]*Nothing was written/);
+  assert.deepEqual(readFileSync(file), bytes, 'the journal file is byte-for-byte unchanged');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('ROLLBACK: a journal without scoped payments still rolls back, a reconciled failure as plain failed', async () => {
+  const store = new MemoryStore();
+  const j = new OperationJournal({ store });
+  await j.begin({ id: 'op-tool', tool: 'charge', args: {}, principal: alice });
+  await store.set('operations:op:pay:old', { id: 'pay:old', tool: 'pay', principalId: alice.id, argsHash: 'h', status: 'reconciled', reconciledAs: 'failed', attempt: 1, upstreamIdempotent: true, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' });
+  const result = await migrateOperations(store, { to: 'legacy', apply: true });
+  assert.deepEqual(result.blocked, []);
+  assert.equal(result.copied, 2);
+  assert.equal((await store.get<OperationRecord>('operations:op-tool'))?.status, 'pending');
+  assert.equal((await store.get<OperationRecord>('operations:pay:old'))?.status, 'failed', '2.0.1 would report any reconciled payment as already paid');
+});
+
+test('FENCE: a scoped payment reserves its 2.0.1 key before dispatch; the fence is never adopted, copied or overwritten', async () => {
+  const store = new MemoryStore();
+  const journal = new OperationJournal({ store });
+  const sandbox = new SandboxMethod();
+  const engine = new PaymentsEngine({ store, journal, host: { methods: [sandbox] } });
+  assert.equal((await engine.pay(payInput(alice, 'order-1'))).result, 'paid');
+  const fence = await store.get('operations:pay:order-1');
+  assert.ok(isDowngradeFence(fence), 'the 2.0.1 key holds a fence');
+  // 2.0.1 begin() compares tool, principal and argument hash: none match a real request.
+  assert.equal((fence as OperationRecord).tool, DOWNGRADE_FENCE);
+  assert.notEqual((fence as OperationRecord).principalId, alice.id);
+  assert.equal(await journal.get('pay:order-1'), undefined, 'this version never reads a fence as a record');
+  assert.equal((await migrateOperations(store, { to: 'op', apply: true })).copied, 0, 'the fence is never copied forward');
+  // A value already in the slot (a real 2.0.1 record) is left alone.
+  const legacy = { id: 'pay:order-2', tool: 'pay', principalId: 'someone-else', argsHash: 'h', status: 'succeeded', attempt: 1, upstreamIdempotent: true, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+  await store.set('operations:pay:order-2', legacy);
+  await journal.fenceLegacyId('pay:order-2');
+  assert.deepEqual(await store.get('operations:pay:order-2'), legacy);
 });
 
 test('JOURNAL: concurrent forced retries after cancellation restart once', async () => {
