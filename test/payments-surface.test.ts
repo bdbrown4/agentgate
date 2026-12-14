@@ -234,3 +234,28 @@ test('reconciling an operation the journal does not know is a 404, not a free pa
   }));
   assert.equal(res.status, 404);
 });
+
+test('over MCP the requester cannot authorize their own payment - an identified approver can', async () => {
+  const { gateway, auth, sandbox } = setup({ requireApproval: true });
+  const { createHash } = await import('node:crypto');
+  const benId = `key:${createHash('sha256').update('ben-key').digest('hex').slice(0, 8)}`;
+  const attempt = async () => {
+    const body = await (await callMcpTool(gateway, auth('ben-key'), { item: 'widget', idempotencyKey: 'm1' })).json();
+    return body.result.content[0].text as string;
+  };
+  const first = await attempt();
+  assert.match(first, /Approval required/);
+  assert.equal(sandbox.dispatches.length, 0);
+  // The requester decides their own request: it authorizes nothing.
+  const selfId = /\/approvals\/([A-Za-z0-9_-]+)/.exec(first)![1];
+  assert.ok(await gateway.approvals!.decide(selfId, 'approve', { id: benId, name: 'ben' }));
+  const afterSelf = await attempt();
+  assert.match(afterSelf, /Approval required/);
+  assert.equal(sandbox.dispatches.length, 0);
+  // An identified human who is not the requester: the payment goes through.
+  const secondId = /\/approvals\/([A-Za-z0-9_-]+)/.exec(afterSelf)![1];
+  assert.ok(await gateway.approvals!.decide(secondId, 'approve', { id: 'katie-1', name: 'katie' }));
+  const paid = await attempt();
+  assert.match(paid, /^Paid/);
+  assert.equal(sandbox.captures, 1);
+});

@@ -41,6 +41,10 @@ export type { ToolProvider } from './registry.ts';
 
 export type { Authenticator } from './types.ts';
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';
+export { jwtAuthenticator } from './auth/jwt.ts';
+export type { JwtAuthenticatorOptions } from './auth/jwt.ts';
+export { introspectionAuthenticator } from './auth/introspection.ts';
+export type { IntrospectionAuthenticatorOptions } from './auth/introspection.ts';
 export { MemoryStore } from './state.ts';
 export type { StateStore } from './state.ts';
 export { ApprovalGate, hashArguments, stableStringify } from './approval.ts';
