@@ -102,6 +102,9 @@ export interface GuidedAnswers {
   a2aSkill: boolean;
 }
 
+/** A single-quoted TS string literal: quotes, backslashes and newlines survive. */
+const quote = (value: string) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r\n|\r|\n/g, '\\n')}'`;
+
 /** Render an agentgate.config.ts tailored to the guided-setup answers. */
 export function renderGuidedConfig(a: GuidedAnswers): string {
   const tools = a.starterTool === 'catalog'
@@ -135,7 +138,7 @@ export function renderGuidedConfig(a: GuidedAnswers): string {
   const a2a = a.a2aSkill
     ? `
   a2a: {
-    skills: [{ id: 'main', name: '${a.name.replace(/'/g, "\\'")}', description: '${a.description.replace(/'/g, "\\'") || 'Answer questions about the site.'}' }],
+    skills: [{ id: 'main', name: ${quote(a.name)}, description: ${quote(a.description || 'Answer questions about the site.')} }],
     onMessage: async (message) => ({
       kind: 'message',
       messageId: crypto.randomUUID(),
@@ -154,9 +157,9 @@ const catalog = [
 ` : ''}
 export const gateway = createAgentGateway({
   site: {
-    name: '${a.name.replace(/'/g, "\\'")}',
-    url: '${a.url}',
-    ${a.description ? `description: '${a.description.replace(/'/g, "\\'")}',` : '// description: what you do, in one line'}
+    name: ${quote(a.name)},
+    url: ${quote(a.url)},
+    ${a.description ? `description: ${quote(a.description)},` : '// description: what you do, in one line'}
   },
 
   // API keys for agents. Keep real keys in the environment, never in git.

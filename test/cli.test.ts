@@ -214,3 +214,24 @@ test('two guided runs racing on one directory: one config, no silent overwrite',
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('guided setup keeps quotes and backslashes in an answer', async () => {
+  const { Readable } = await import('node:stream');
+  const { guidedInit } = await import('../src/cli.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'agentgate-guided-'));
+  try {
+    const name = `Ben's ${String.fromCharCode(92)} backslash`;
+    const answers = Readable.from([`${name}\n`, 'https://kitchen.example\n', 'Tea for O\'Neill\n', 'n\n', 'echo\n', 'n\n']);
+    const out = { text: '', write(chunk: string) { this.text += chunk; return true; } };
+    assert.equal(await guidedInit(dir, answers, out as unknown as NodeJS.WritableStream), 0);
+    const file = join(dir, 'agentgate.config.ts');
+    const config = (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex()}'`);
+    await writeFile(file, config, 'utf8');
+    // It must load, and the answer must come back exactly as given.
+    const loaded = await import(pathToFileURL(file).href);
+    assert.equal(loaded.gateway.options.site.name, name);
+    assert.equal(loaded.gateway.options.site.description, "Tea for O'Neill");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
