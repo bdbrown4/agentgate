@@ -120,3 +120,37 @@ test('chat is origin-locked and per-visitor budgeted, and conversations are not 
     await app.close();
   }
 });
+
+test('a bounded load check: the budget cap holds under a burst and the receipt book stays bounded', async () => {
+  process.env.SHOWCASE_RECEIPT_LIMIT = '2';
+  const app = await serve();
+  try {
+    const pay = async () => {
+      const preview = await (await fetch(`${app.url}/api/checkout/preview?product=kettle&quantity=1`)).json() as { revision: string; expiresAt: string };
+      const res = await fetch(`${app.url}/api/checkout/pay`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ product: 'kettle', quantity: 1, expectedRevision: preview.revision, expiresAt: preview.expiresAt, idempotencyKey: crypto.randomUUID() }),
+      });
+      return await res.json() as { result: string };
+    };
+    const history = async () => ((await (await fetch(`${app.url}/api/checkout/history`)).json()) as { receipts: { principalId?: string }[] }).receipts;
+    assert.equal((await history()).length, 0);
+    // $50 window / $12.99 an item: the third payment fits, the fourth cannot.
+    const sequential = [await pay(), await pay(), await pay()];
+    assert.deepEqual(sequential.map((o) => o.result), ['paid', 'paid', 'paid']);
+    const saved = await history();
+    assert.equal(saved.length, 2, 'the book keeps only the newest 2 receipts');
+    assert.ok(saved.every((r) => r.principalId === 'storefront-visitor'));
+    // A concurrent burst against the spent window: at most one may slip in on a
+    // released hold, but the cap is never exceeded and no extra receipt appears.
+    const burst = await Promise.all(Array.from({ length: 6 }, () => pay()));
+    assert.ok(burst.filter((o) => o.result === 'paid').length <= 1);
+    const after = await history();
+    assert.ok(after.length <= 2);
+    assert.ok(after.every((r) => r.principalId === 'storefront-visitor'));
+  } finally {
+    delete process.env.SHOWCASE_RECEIPT_LIMIT;
+    await app.close();
+  }
+});

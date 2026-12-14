@@ -49,10 +49,14 @@ const checkoutStore = new MemoryStore();
 // The receipt book is one store per person, keyed by who paid: a receipt
 // lookup can only ever see the receipts of the caller's own book.
 const checkoutReceipts = new Map<string, PaymentReceipt>();
+// The receipt book is a bounded convenience view over the durable operation
+// journal: past the limit the oldest entry is forgotten first.
+const receiptBookLimit = () => Math.max(1, Number(process.env.SHOWCASE_RECEIPT_LIMIT ?? '') || 500);
 const receiptsFor = (owner: string) => ({
   save: async (receipt: PaymentReceipt & { principalId?: string }) => {
     const stored = { ...receipt, principalId: receipt.principalId ?? owner };
     checkoutReceipts.set(receipt.operationId, stored);
+    while (checkoutReceipts.size > receiptBookLimit()) checkoutReceipts.delete(checkoutReceipts.keys().next().value as string);
   },
   // Only a receipt this person owns is returned; anyone else's is "missing".
   get: async (id: string) => {
