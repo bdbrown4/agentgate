@@ -91,6 +91,35 @@ MPP `402` bodies are RFC 9457 problem details with the official codes
 `https://paymentauth.org/problems/`, plus the fresh `challenge`. Retryable
 failures always come back as `402` with a new challenge - never a bare error.
 
+### MPP fulfillment guarantees
+
+What the gateway itself guarantees, per accepted payment:
+
+- One payment acceptance per challenge: the used-key claim is taken before the
+  payment method runs, and acceptance is stored once (first writer wins).
+- One fulfillment at a time: a compare-and-set claim, renewed by a heartbeat
+  that lives exactly as long as the request - through the handler, the
+  response body and the durable outcome write - and is stopped on every exit
+  path, including a throwing `onDeliveryFailure`.
+- A completion is refused, not written, when the claim was legitimately taken
+  over; a late worker serves the owner's recorded outcome instead of its own
+  content. A completed outcome never returns to pending.
+- A bounded completion: a persistently failing store is retried only until a
+  deadline, then the outcome stays pending and the caller gets
+  `in_progress` with the original receipt - never a request to pay again.
+- Durable recovery: an interrupted outcome write is rebuilt from the stored
+  receipt, and a retry with the same credential resumes under the same
+  challenge.
+- A payment whose delivery failed and whose failure state cannot be
+  determined is parked as `refund-review` (a human decides), with the receipt
+  preserved and no internal exception text published.
+
+What still depends on the merchant: AgentGate cannot promise exactly-once
+external side effects across a process crash between the effect and its
+record. `ctx.fulfillmentId` (stable across retries, recoveries and restarts)
+is the idempotency key downstream fulfillment must use. That guarantee is
+merchant-side, not unconditional.
+
 ## Privacy and retention
 
 Receipts and journal entries hold operation references, payee, totals and a

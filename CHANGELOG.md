@@ -20,6 +20,23 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the record's compare-and-set retries while the same worker still owns
   the claim (a concurrent renewal of the same claim is not an ownership
   loss), so the first delivery's outcome is the one that is served.
+- MPP completion can no longer starve behind its own heartbeat: renewals
+  move a separate claim marker (`mpp:claim:<id>`) and never rewrite the
+  outcome record, so a completion write cannot lose a compare-and-set to the
+  owner's renewals. The claim's timestamp is frozen at takeover, and a
+  completion is refused only when the record really changed.
+- MPP heartbeat cleanup now spans the whole ownership lifetime: a failure
+  callback that throws, a refusing store, or a serialization error can no
+  longer leave a renewal running after the response. A throwing
+  `onDeliveryFailure` parks the accepted payment for refund review (never
+  promising a retry that may double-charge), the original receipt is kept,
+  and every exit path returns a stable public outcome with no internal
+  exception text.
+- A payment that was accepted but whose outcome write was interrupted is
+  rebuilt from the durable receipt (`mpp:accepted:<id>`) instead of being
+  stranded as `in_progress` or charged again, and a used-key that still
+  exists beside an existing outcome recovers that outcome instead of
+  re-running the payment method.
 - A MemoryStore expires entries with bounded cleanup backed by a deadline
   index, and sweeps on an unref'd idle timer, so expired records are released
   without a scan of every stored key and without pinning the process open.
