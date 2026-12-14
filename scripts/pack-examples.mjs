@@ -7,7 +7,9 @@
 // The tarball lands in examples/artifacts/ (git-ignored); the examples'
 // package.json files are updated to file:../artifacts/<name>.tgz.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,15 +24,80 @@ const check = process.argv.includes('--check');
 
 const readExample = (name) => JSON.parse(readFileSync(join(root, 'examples', name, 'package.json'), 'utf8'));
 
+const sha512 = (data) => `sha512-${createHash('sha512').update(data).digest('base64')}`;
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+// Every regular file under dir, keyed by its path relative to dir.
+function treeHashes(dir) {
+  const out = new Map();
+  const walk = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) out.set(relative(dir, full).split('\\').join('/'), sha256(readFileSync(full)));
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return out;
+}
+
 if (check) {
-  let failed = 0;
-  for (const name of examples) {
-    const dependency = readExample(name).dependencies?.[pkg.name];
-    const ok = dependency === `file:../artifacts/${expectedTgz}`;
-    if (!ok) failed += 1;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} examples/${name}: ${pkg.name} -> ${dependency ?? '(missing)'}`);
+  const scratch = mkdtempSync(join(tmpdir(), 'agentgate-pack-check-'));
+  const failures = [];
+  try {
+    // One fresh pack of the current tree: the single artifact every example must consume.
+    npm(['pack', '--pack-destination', scratch], { cwd: root });
+    const tarball = join(scratch, expectedTgz);
+    if (!existsSync(tarball)) throw new Error(`npm pack did not produce ${expectedTgz}`);
+    const integrity = sha512(readFileSync(tarball));
+    console.log(`pack ${expectedTgz} ${integrity}`);
+
+    // Extract it once: the installed copies are compared against these exact bytes.
+    execFileSync('tar', ['-xzf', expectedTgz], { cwd: scratch });
+    const packed = treeHashes(join(scratch, 'package'));
+
+    const cachedArtifact = join(artifacts, expectedTgz);
+    if (existsSync(cachedArtifact)) {
+      const cached = sha512(readFileSync(cachedArtifact));
+      if (cached !== integrity) failures.push(`examples/artifacts/${expectedTgz} is stale (${cached}) - rerun node scripts/pack-examples.mjs`);
+    }
+
+    for (const name of examples) {
+      const dir = join(root, 'examples', name);
+      const manifest = readExample(name);
+      const dependency = manifest.dependencies?.[pkg.name];
+      const expectedDependency = `file:../artifacts/${expectedTgz}`;
+      if (dependency !== expectedDependency) failures.push(`examples/${name}: ${pkg.name} -> ${dependency ?? '(missing)'} (expected ${expectedDependency})`);
+      for (const [key, value] of Object.entries(manifest.dependencies ?? {})) {
+        if (key !== pkg.name && typeof value === 'string' && value.startsWith('file:') && !value.startsWith('file:../artifacts/')) {
+          failures.push(`examples/${name}: legacy local dependency ${key} -> ${value}`);
+        }
+      }
+      const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'));
+      const locked = lock.packages?.[`node_modules/${pkg.name}`];
+      if (!locked) failures.push(`examples/${name}: lockfile has no ${pkg.name} entry`);
+      else {
+        if (locked.integrity !== integrity) failures.push(`examples/${name}: lockfile pins ${locked.integrity}, the pack is ${integrity}`);
+        if (locked.resolved !== expectedDependency) failures.push(`examples/${name}: lockfile resolves ${locked.resolved}`);
+      }
+      const installedDir = join(dir, 'node_modules', ...pkg.name.split('/'));
+      if (!existsSync(join(installedDir, 'package.json'))) failures.push(`examples/${name}: ${pkg.name} is not installed`);
+      else {
+        const installed = treeHashes(installedDir);
+        for (const [file, hash] of packed) if (installed.get(file) !== hash) failures.push(`examples/${name}: installed ${file} differs from the pack`);
+        for (const file of installed.keys()) if (!packed.has(file)) failures.push(`examples/${name}: installed ${file} is not in the pack`);
+        const probe = execFileSync(process.execPath, ['--input-type=module', '-e',
+          `import { createAgentGateway, jwtAuthenticator, introspectionAuthenticator } from ${JSON.stringify(pkg.name)}; console.log([createAgentGateway, jwtAuthenticator, introspectionAuthenticator].map((f) => typeof f).join(','));`],
+          { cwd: dir, encoding: 'utf8' }).trim();
+        if (probe !== 'function,function,function') failures.push(`examples/${name}: entry probe returned ${probe}`);
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  process.exit(failed ? 1 : 0);
+  for (const failure of failures) console.log(`FAIL ${failure}`);
+  if (!failures.length) console.log(`ok   ${examples.length}/${examples.length} examples consume ${pkg.name}@${pkg.version} with matching integrity and contents`);
+  process.exit(failures.length ? 1 : 0);
 }
 
 mkdirSync(artifacts, { recursive: true });

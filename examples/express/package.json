@@ -7,7 +7,6 @@
     "start": "node --experimental-strip-types server.ts"
   },
   "dependencies": {
-    "agentgate": "file:../../agentgate-0.1.0.tgz",
     "express": "^5.1.0",
     "@bdbrown4/agentgate": "file:../artifacts/bdbrown4-agentgate-2.0.0.tgz"
   }
