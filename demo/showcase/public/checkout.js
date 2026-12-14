@@ -4,6 +4,15 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+
+  // The static demo (GitHub Pages) has no backend of its own; it talks to
+  // the public deployment of this same showcase when one is configured.
+  const API_BASE = (() => {
+    const host = location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.ts.net')) return '';
+    return 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
+  })();
+
   const product = $('product');
   const quantity = $('quantity');
   const consent = $('consent');
@@ -54,7 +63,7 @@
     state.quote = null;
     updatePayState();
     const ttl = scenario() === 'expired' ? 1 : 60;
-    const res = await fetch(`/api/checkout/preview?product=${encodeURIComponent(product.value)}&quantity=${quantity.value}&ttl=${ttl}`);
+    const res = await fetch(`${API_BASE}/api/checkout/preview?product=${encodeURIComponent(product.value)}&quantity=${quantity.value}&ttl=${ttl}`);
     if (!res.ok) {
       quoteTotal.textContent = '-';
       quoteRevision.textContent = '-';
@@ -120,7 +129,7 @@
 
   // ── History ─────────────────────────────────────────────────
   async function loadHistory() {
-    const res = await fetch('/api/checkout/history');
+    const res = await fetch(API_BASE + '/api/checkout/history');
     const { receipts } = await res.json();
     historyBody.replaceChildren();
     historyEmpty.hidden = receipts.length > 0;
@@ -157,7 +166,7 @@
     clearStatus();
     showStatus({ title: 'Processing payment', sub: 'please wait', text: `Charging ${money(state.quote.total)} to the sandbox. Do not close this page.` });
     try {
-      const res = await fetch('/api/checkout/pay', {
+      const res = await fetch(API_BASE + '/api/checkout/pay', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -247,7 +256,7 @@
 
   async function reconcile() {
     if (!state.operationId) return;
-    const res = await fetch(`/api/checkout/reconcile/${encodeURIComponent(state.operationId)}`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/api/checkout/reconcile/${encodeURIComponent(state.operationId)}`, { method: 'POST' });
     const body = await res.json();
     if (body.result === 'succeeded' && body.receipt) {
       showStatus({ title: 'Reconciled - the payment went through once', sub: 'receipt below', text: body.note, tone: 'good' });

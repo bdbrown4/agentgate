@@ -1,6 +1,14 @@
 // Agent Console for the agentgate showcase.
 // Every panel talks to the real gateway endpoints - no mocks.
 
+// The static demo (GitHub Pages) has no backend of its own; it talks to
+// the public deployment of this same showcase when one is configured.
+const API_BASE = (() => {
+  const host = location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.ts.net')) return '';
+  return 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
+})();
+
 const KEYS = { none: null, public: 'shop-public-key', operator: 'shop-operator-key' };
 const $ = (id) => document.getElementById(id);
 const key = () => KEYS[$('keySelect').value];
@@ -58,7 +66,7 @@ async function mcpCall(method, params = {}, { stream = false } = {}) {
   const headers = agentHeaders({ accept: stream ? 'text/event-stream' : 'application/json' });
   const body = { jsonrpc: '2.0', id: crypto.randomUUID(), method, params };
   if (stream) body.params = { ...params, _meta: { progressToken: `console-${Date.now()}` } };
-  const res = await fetch('/mcp', { method: 'POST', headers, body: JSON.stringify(body) });
+  const res = await fetch(API_BASE + '/mcp', { method: 'POST', headers, body: JSON.stringify(body) });
   if (stream) {
     const events = [];
     await readSse(res, (data) => events.push(JSON.parse(data)));
@@ -70,7 +78,7 @@ async function mcpCall(method, params = {}, { stream = false } = {}) {
 
 async function a2aCall(method, params = {}, { stream = false } = {}) {
   const headers = agentHeaders({ accept: stream ? 'text/event-stream' : 'application/json' });
-  const res = await fetch('/a2a', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }) });
+  const res = await fetch(API_BASE + '/a2a', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }) });
   if (stream) {
     const events = [];
     await readSse(res, (data) => events.push(JSON.parse(data)));
@@ -85,7 +93,7 @@ async function a2aCall(method, params = {}, { stream = false } = {}) {
 let status = null;
 
 async function loadStatus() {
-  status = await (await fetch('/api/status')).json();
+  status = await (await fetch(API_BASE + '/api/status')).json();
   const stats = $('stats');
   stats.replaceChildren();
   const tiles = [
@@ -151,7 +159,7 @@ async function loadStatus() {
 }
 
 async function viewDoc(path) {
-  const res = await fetch(path);
+  const res = await fetch(API_BASE + path);
   const type = res.headers.get('content-type') ?? '';
   const text = await res.text();
   let value = text;
@@ -266,7 +274,7 @@ $('a2aCancel').addEventListener('click', async () => {
 $('oauthRun').addEventListener('click', async () => {
   const steps = $('oauthSteps');
   steps.replaceChildren(el('div', { class: 'note' }, 'Running...'));
-  const res = await fetch('/api/oauth-demo', { method: 'POST' });
+  const res = await fetch(API_BASE + '/api/oauth-demo', { method: 'POST' });
   const body = await res.json();
   steps.replaceChildren();
   for (const step of body.steps ?? []) {
@@ -288,7 +296,7 @@ $('hammer').addEventListener('click', async () => {
   for (let i = 0; i < 50; i++) {
     // Alternate surfaces: one fixed-window bucket covers MCP and A2A alike.
     const onA2A = i % 2 === 1;
-    const res = await fetch(onA2A ? '/a2a' : '/mcp', {
+    const res = await fetch(API_BASE + (onA2A ? '/a2a' : '/mcp'), {
       method: 'POST',
       headers: agentHeaders(),
       body: onA2A

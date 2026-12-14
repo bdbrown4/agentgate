@@ -195,7 +195,7 @@ function chatLine(kind, text) {
 }
 
 async function a2a(method, params) {
-  const res = await fetch('/a2a', {
+  const res = await fetch(api('/a2a'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }),
