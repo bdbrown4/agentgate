@@ -207,6 +207,27 @@ export class PaymentsEngine {
 
     // 2. One operation per idempotency key, bound to the exact terms.
     const operationId = `pay:${input.idempotencyKey}`;
+
+    // 1.6. Single-use consent: a verified AP2 mandate chain is redeemed once,
+    //      durably, and bound to the operation that redeemed it. A replay
+    //      under a new client key (another worker, a restart, a fresh key)
+    //      never captures again; the original operation keeps recovering
+    //      under its own key. No TTL: the consent lives as long as the record
+    //      it protects.
+    if (ap2Evidence) {
+      const consentKey = `payments:ap2:consent:${ap2Evidence.checkoutHash}`;
+      if (!this.store.add) {
+        return { result: 'declined', note: 'AP2: the configured state store cannot enforce single-use consent (it has no atomic add)' };
+      }
+      const claimed = await this.store.add(consentKey, { operationId, at: this.now() });
+      if (!claimed) {
+        const owner = await this.store.get<{ operationId?: string }>(consentKey);
+        if (owner?.operationId !== operationId) {
+          return { result: 'declined', note: 'AP2: this signed consent was already redeemed by another payment operation; present fresh mandates' };
+        }
+      }
+    }
+
     const args = { action: input.action, merchant: input.merchant, total: moneyToJSON(total), fingerprint };
     let record: OperationRecord;
     try {
