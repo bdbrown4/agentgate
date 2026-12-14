@@ -8,7 +8,7 @@ CORS and an audit hook.
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
 
-- Current release: **v2.0.2**
+- Release documented here: **v2.0.3**
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 

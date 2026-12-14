@@ -108,6 +108,12 @@ What the gateway itself guarantees, per accepted payment:
   so a delayed read can only delay a takeover, never authorize one. A retry
   that loses the transition serves `in_progress` and starts no second
   delivery.
+- A failed delivery keeps the claim token of the attempt that failed: a retry
+  may recover promptly only while the marker still holds that token (or is
+  gone). A marker held by a newer owner counts as a live lease until it
+  expires, so a stale retry that read the failure can never displace a
+  successor - not even transiently - and legacy failures without an owner
+  token take the conservative path.
 - A completion is refused, not written, when the claim was legitimately taken
   over; a late worker serves the owner's recorded outcome instead of its own
   content. A completed outcome never returns to pending.

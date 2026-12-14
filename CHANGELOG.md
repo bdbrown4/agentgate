@@ -34,6 +34,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   closed and leaves a recoverable state. A non-pending outcome (a failed
   delivery) is retried without waiting for its old lease to expire, while a
   pending one still requires a genuinely expired lease.
+- MPP concurrent recovery from a failed delivery can no longer supersede a
+  successor: the failed record keeps the claim token of the attempt that
+  failed, and a retry may recover promptly only while the marker still holds
+  that token (or is gone). A marker held by a newer owner counts as a live
+  lease until it expires, so a stale retry that read the failure can never
+  displace the successor's marker - not even transiently - and the
+  successor keeps renewing throughout. Legacy failures without an owner
+  token take the conservative path. Covered by deterministic HTTP and MCP
+  tests that suspend the losing retry across a heartbeat and require one
+  accepted payment, exactly two callbacks including the initial failure,
+  continued renewal by the winner, `in_progress` for the later retry and a
+  stable replay of the same result.
 - MPP heartbeat cleanup now spans the whole ownership lifetime: a failure
   callback that throws, a refusing store, or a serialization error can no
   longer leave a renewal running after the response. A throwing

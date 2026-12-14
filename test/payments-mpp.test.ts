@@ -3,6 +3,7 @@
 // Replays recover the first outcome; they never pay twice.
 
 import test, { after } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
@@ -1923,4 +1924,142 @@ test('MPP-3 H: an accepted receipt whose outcome write was interrupted is rebuil
   assert.equal(retry.status, 200);
   assert.equal(retry.headers.get('payment-receipt'), receipt);
   assert.equal(deliveries(), 2);
+});
+
+// ── MPP-3 R: a stale failed snapshot never displaces a successor ───────────
+// After a failed delivery a retry may read the failure and then be delayed for
+// an unbounded time. It must never take a marker a successor acquired - not
+// even temporarily - and the successor must keep renewing throughout.
+
+/** Tags concurrent retries and parks the losing retry's read of the failure. */
+const stalledRetryStore = (inner: StateStore) => {
+  const context = new AsyncLocalStorage<string>();
+  const reads = parkedOps();
+  const stats = { renewals: 0, foreignMarkerWrites: 0 };
+  const store = new Proxy(inner, {
+    get(target, prop) {
+      if (prop === 'get') {
+        return async (key: string) => {
+          const value = await target.get(key);
+          if (context.getStore() === 'loser' && String(key).startsWith('mpp:outcome:') && (value as any)?.status === 'failed') {
+            await reads.hold();
+            reads.arm(false);
+          }
+          return value;
+        };
+      }
+      if (prop === 'compareAndSet') {
+        return async (key: string, prior: any, next: any, ttl?: number) => {
+          const ok = await (target as any).compareAndSet(key, prior, next, ttl);
+          if (ok && String(key).startsWith('mpp:claim:')) {
+            if (prior?.token === next?.token) stats.renewals += 1;
+            else if (context.getStore() === 'loser') stats.foreignMarkerWrites += 1;
+          }
+          return ok;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { store: store as StateStore, context, reads, stats };
+};
+
+test('MPP-3 R: a stale failed snapshot cannot displace a successor lease (HTTP)', async () => {
+  const clock = { now: 1_000_000 };
+  const { store, context, reads, stats } = stalledRetryStore(testStore());
+  const winnerStarted = deferred();
+  const winnerRelease = deferred();
+  let attempts = 0;
+  const { get, credentialFor, deliveries } = setup({
+    clock, leaseSeconds: 0.3, store,
+    deliver: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('first delivery failed');
+      winnerStarted.resolve();
+      await winnerRelease.promise;
+      return new Response(JSON.stringify({ sample: 'sample 2' }), { status: 200 });
+    },
+  });
+  const headers = { authorization: credentialFor((await get()).headers.get('www-authenticate')!) };
+  assert.equal((await get(headers)).status, 502);
+  // A retry reads the failure and is parked before it can act on it.
+  reads.arm();
+  const loser = context.run('loser', () => get(headers));
+  await waitFor(() => reads.waiting >= 1, 'the parked failed read');
+  // A second retry acquires the claim and starts the only active recovery.
+  const winner = context.run('winner', () => get(headers));
+  await winnerStarted.promise;
+  // The successor renews while the stale retry is still suspended.
+  await waitFor(() => stats.renewals >= 2, 'two renewals by the winner');
+  // Resume the stale retry across the heartbeat.
+  reads.drain();
+  const loserResponse = await loser;
+  assert.equal(loserResponse.status, 402);
+  assert.equal((await loserResponse.json()).error, 'in_progress');
+  // It never wrote the successor's marker, and the winner kept renewing.
+  assert.equal(stats.foreignMarkerWrites, 0);
+  const renewalsAtLoserEnd = stats.renewals;
+  await waitFor(() => stats.renewals > renewalsAtLoserEnd, 'a renewal after the loser finished');
+  // A later retry is told the payment is in progress, not delivered.
+  assert.equal((await get(headers)).status, 402);
+  winnerRelease.resolve();
+  const winnerResponse = await winner;
+  assert.equal(winnerResponse.status, 200);
+  assert.equal(await winnerResponse.text(), JSON.stringify({ sample: 'sample 2' }));
+  // One accepted payment, one effect: the replay is stable.
+  const replay = await get(headers);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), JSON.stringify({ sample: 'sample 2' }));
+  assert.equal(deliveries(), 2);
+});
+
+test('MPP-3 R: a stale failed snapshot cannot displace a successor lease (MCP)', async () => {
+  const clock = { now: 1_000_000 };
+  const { store, context, reads, stats } = stalledRetryStore(testStore());
+  const winnerStarted = deferred();
+  const winnerRelease = deferred();
+  let calls = 0;
+  const { callTool, credentialFor } = setup({
+    clock, leaseSeconds: 0.3, store,
+    mcpDeliver: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('tool crashed');
+      winnerStarted.resolve();
+      await winnerRelease.promise;
+      return { sample: 'sample 2' };
+    },
+  });
+  // The challenge id is derived from the call, so unique arguments keep this
+  // test off a shared store's keys used by earlier MCP tests.
+  const args = { city: `Mentor ${setupCount} ${process.pid}` };
+  const challengeHeader = (await (await callTool(args)).json()).error.data.challenge as string;
+  const meta = { 'org.paymentauth/credential': credentialFor(challengeHeader) };
+  await callTool(args, meta);
+  // A retry reads the failure and is parked before it can act on it.
+  reads.arm();
+  const loser = context.run('loser', () => callTool(args, meta));
+  await waitFor(() => reads.waiting >= 1, 'the parked failed read');
+  // A second retry acquires the claim and starts the only active recovery.
+  const winner = context.run('winner', () => callTool(args, meta));
+  await winnerStarted.promise;
+  // The successor renews while the stale retry is still suspended.
+  await waitFor(() => stats.renewals >= 2, 'two renewals by the winner');
+  // Resume the stale retry across the heartbeat.
+  reads.drain();
+  const loserBody = await (await loser).json();
+  assert.equal(loserBody.error?.code, -32043);
+  // It never wrote the successor's marker, and the winner kept renewing.
+  assert.equal(stats.foreignMarkerWrites, 0);
+  const renewalsAtLoserEnd = stats.renewals;
+  await waitFor(() => stats.renewals > renewalsAtLoserEnd, 'a renewal after the loser finished');
+  // A later retry is told the payment is in progress, not delivered.
+  assert.equal((await (await callTool(args, meta)).json()).error?.code, -32043);
+  winnerRelease.resolve();
+  const winnerBody = await (await winner).json();
+  assert.equal(winnerBody.result?.sample, 'sample 2');
+  // One accepted payment, one effect: the replay is stable.
+  const replay = await (await callTool(args, meta)).json();
+  assert.equal(replay.result?.sample, 'sample 2');
+  assert.equal(calls, 2);
 });

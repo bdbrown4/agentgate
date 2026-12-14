@@ -333,7 +333,8 @@ export class Mpp {
   }
 
   /**
-   * Atomically take the fulfillment claim on an existing pending outcome.
+   * Atomically take the fulfillment claim on an existing pending or failed
+   * outcome.
    *
    * The claim marker is the authoritative lease, so the ownership transition
    * is a compare-and-set on the exact marker value observed here: a renewal
@@ -342,6 +343,14 @@ export class Mpp {
    * never from a read taken earlier. The outcome write then commits the new
    * ownership; if it loses - the previous owner completed meanwhile - the
    * marker is given back and the outcome is served instead of delivered.
+   *
+   * A failed outcome carries the claim token of the attempt that failed, and
+   * a retry acting on it may proceed promptly only while the marker still
+   * holds that token (or is gone). A marker held by any other token belongs
+   * to a successor - or to an interrupted handoff - and counts as a live
+   * lease until it expires: a stale retry must never displace it, not even
+   * temporarily. Legacy failures without an owner token take the same
+   * conservative path.
    */
   private async takeClaim(key: string, prior: StoredOutcome): Promise<string | undefined> {
     const id = key.slice('mpp:outcome:'.length);
@@ -351,10 +360,12 @@ export class Mpp {
     // frozen claim time is honored too (a record whose marker write failed,
     // or an older record) - the conservative maximum. The transition below
     // still requires the exact marker observed here, so a renewal always
-    // invalidates this decision. A non-pending outcome has no running owner
-    // (a failed delivery ended), so only a pending one needs an expired lease.
+    // invalidates this decision.
     const leaseAt = Math.max(observed?.at ?? 0, prior.claim?.at ?? prior.at ?? 0);
-    if (prior.status === 'pending' && this.now() - leaseAt < this.lease()) return undefined;
+    const expired = this.now() - leaseAt >= this.lease();
+    const owner = prior.claim?.token;
+    const retryable = observed === undefined || (owner !== undefined && observed.token === owner);
+    if (!expired && (prior.status === 'pending' || !retryable)) return undefined;
     const token = randomUUID();
     const mine: ClaimMarker = { token, at: this.now() };
     try {
@@ -562,12 +573,17 @@ export class Mpp {
    * Persist a failed delivery: the payment stands, the service did not run.
    * Only the worker holding the fulfillment claim can fail it.
    *
+   * The failed record keeps that worker's claim token as the identity of the
+   * attempt that failed: a retry may recover promptly only while no successor
+   * owns the marker (see takeClaim), so an old failure can never displace a
+   * newer owner's lease.
+   *
    * Only a stable public code is persisted - never the exception text, which
    * is private and may carry provider, account or internal details. Hosts
    * that need those diagnostics take them from `onDeliveryFailure`.
    */
   async fail(verification: MppVerification, _error: unknown, state: 'failed' | 'refund-review' = 'failed'): Promise<boolean> {
-    return this.finish(verification, (prior) => ({ receipt: prior.receipt, delivered: {}, status: state, error: 'delivery_failed' }));
+    return this.finish(verification, (prior) => ({ receipt: prior.receipt, delivered: {}, status: state, error: 'delivery_failed', claim: prior.claim }));
   }
 
   /** The stored outcome of an already-consumed challenge, when it exists. */
