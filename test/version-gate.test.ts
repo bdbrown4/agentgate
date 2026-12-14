@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,8 +26,11 @@ function fixture(pkgVersion: string, sourceVersion: string) {
 test('the version gate passes when every source agrees', () => {
   const dir = fixture('9.9.9', '9.9.9');
   try {
-    const out = execFileSync(process.execPath, [script, dir], { encoding: 'utf8' });
-    assert.match(out, /all version sources agree on 9\.9\.9/);
+    const result = spawnSync(process.execPath, [script, dir], { encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.match(result.stderr, /all version sources agree on 9\.9\.9/);
+    // Keep npm pack --json output parseable: the success line must not be stdout.
+    assert.equal(result.stdout, '');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
