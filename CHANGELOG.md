@@ -4,6 +4,59 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+2.1.0 - backward compatible: no existing route, option, adapter or default
+changes behavior. See docs/compatibility.md for adoption and rollback.
+
+### Added
+
+- `agentgate doctor <site-url>` (and the `probeSite(url, options)` API): probe a
+  deployed site's discovery end to end - homepage links and where they were
+  found (body link, head metadata, HTTP header, conventional fallback), guide,
+  catalog and card responses, catalog media types, the MCP handshake
+  (`server/discover` or legacy `initialize`) and `tools/list`. It reports
+  stable check ids with status/expected/observed/remediation, honors
+  `--json`, bounds every request (timeout, redirects, response size), stays on
+  the site origin unless allowed, never calls a business tool, and exits
+  0/1/2 (docs/doctor.md).
+- Public agent guides, opt-in via `guides`: `/agents` (HTML), `/agents.md`
+  (Markdown) and a rich `/llms.txt`, all built from the anonymous view
+  (`buildPublicDescription` + `renderAgentsPage`/`renderAgentsMarkdown`/
+  `renderLlmsTxtGuide`). Hosts keep their existing routes and layouts.
+- Host-page discovery helpers: `discoveryLinks`, `agentDiscoveryHeaders`
+  (merges `Link`/`Vary` without duplicating), `agentHeadTags`, `agentNotice`
+  and `prefersMarkdown`. They never load `/webmcp.js` - browser registration
+  stays the host's decision.
+- Tool `title` and MCP `annotations` on `McpTool` (`McpToolAnnotations`),
+  advertised in `tools/list` and the tool card, explicit `false` values kept.
+  They are descriptive only: authorization, approval and scope decisions never
+  read them.
+- The standard MCP connection card (SEP-2127) at `/mcp/server-card`: public,
+  cacheable, caller-independent - distinct from the caller-specific tool card.
+  `mcp.serverCardUrl` lets a host advertise its own card URL in the catalog.
+
+### Changed
+
+- The AI Catalog's MCP entry points at the standard connection card instead of
+  the caller-specific tool card.
+- Card protocol metadata is derived from the SDK's supported revisions:
+  `protocolVersion` is `MCP_MODERN_VERSION` and cards list
+  `supportedProtocolVersions` (was a hard-coded `2025-06-18`).
+- The catalog's llms.txt entry is `text/markdown`, matching what `/llms.txt`
+  serves (was `text/plain`); the A2A agent card is served as
+  `application/a2a-agent-card+json`, matching the catalog.
+- `/agents` negotiates Markdown by weighted `Accept` (RFC 9110), always sends
+  `Vary: Accept`, answers HEAD, and falls through to HTML for ties and
+  wildcards. JSON APIs, cards and fixed documents are untouched.
+
+### Fixed
+
+- The package `exports` entries also declare a `default` condition, so CommonJS
+  tooling that resolves the ESM entry without the `import` condition (for
+  example a Next.js config loader) can resolve `@bdbrown4/agentgate` instead of
+  failing with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+
 ## [2.0.3] - 2026-12-14
 
 ### Fixed

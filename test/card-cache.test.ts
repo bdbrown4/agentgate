@@ -81,3 +81,18 @@ test('the generic catalog stays cacheable and identical for every caller', async
     assert.doesNotMatch((res.headers.get('vary') ?? '').toLowerCase(), /authorization|x-api-key/);
   }
 });
+
+test('the standard connection card is public and identical for every caller', async () => {
+  const fetchCard = (headers: Record<string, string> = {}) =>
+    gateway().handle(new Request('http://localhost/mcp/server-card', { headers }));
+  const anon = await fetchCard();
+  const keyed = await fetchCard({ authorization: `Bearer ${ADMIN_KEY}` });
+  const rejected = await fetchCard({ 'x-api-key': 'wrong-key' });
+  assert.equal(anon.status, 200);
+  assert.equal(keyed.status, 200);
+  assert.equal(rejected.status, 200, 'a connection card has no caller-specific view to reject');
+  assert.equal(await anon.text(), await keyed.text(), 'the connection card is not personalized');
+  assert.equal(anon.headers.get('cache-control'), 'public, max-age=300', 'a shared cache may store it');
+  assert.doesNotMatch((anon.headers.get('vary') ?? '').toLowerCase(), /authorization|x-api-key/, 'nothing identity-dependent varies');
+  assert.doesNotMatch(await (await fetchCard({ authorization: `Bearer ${ADMIN_KEY}` })).text(), /admin_tool/);
+});

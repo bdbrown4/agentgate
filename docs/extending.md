@@ -148,9 +148,32 @@ The package follows semver. To upgrade:
 ```bash
 npm install @bdbrown4/agentgate@latest
 npx agentgate check        # loads your config and reports problems
+npx agentgate doctor <site-url>   # checks the deployed site end to end
 npm test                   # your own suite, against the new version
 ```
 
 Behavior changes that need a migration are collected in `docs/migration.md`
 (for example, per-caller `tools/list` visibility is the one deliberate change
-since 0.1). Protocol support per release is in `docs/compatibility.md`.
+since 0.1). Protocol support per release is in `docs/compatibility.md`, and the
+2.1 adoption and rollback steps are in its "2.1 metadata corrections" section.
+
+## Tool metadata
+
+A tool can carry a human `title` and MCP `annotations`:
+
+```ts
+gateway.registry.tools.register({
+  name: 'list_orders',
+  title: 'List orders',
+  description: 'List recent orders.',
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  inputSchema: { type: 'object' },
+  handler: async () => ({ content: [{ type: 'text', text: '...' }] }),
+});
+```
+
+They are advertised verbatim in `tools/list` and the caller-specific tool card
+(explicit `false` values included). Hints are **descriptive**: the gateway's
+authorization, approval and scope decisions never read them, so a client that
+trusts `readOnlyHint` is trusting the tool author, not a security control.
+

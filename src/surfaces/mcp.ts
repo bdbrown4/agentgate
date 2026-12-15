@@ -9,10 +9,32 @@ import { VERSION } from '../version.ts';
 import type { JsonSchema } from '../validate.ts';
 import type { StandardSchemaV1 } from '../types.ts';
 
+/**
+ * MCP tool annotation hints (https://modelcontextprotocol.io). They describe
+ * a tool to a model - what it touches, whether it is safe to repeat - and are
+ * never consulted by authorization, approval or scope decisions.
+ */
+export interface McpToolAnnotations {
+  /** Human-readable display name for the tool. */
+  title?: string;
+  /** The tool does not modify its environment. */
+  readOnlyHint?: boolean;
+  /** The tool may perform destructive updates. */
+  destructiveHint?: boolean;
+  /** Calling twice with the same arguments has no additional effect. */
+  idempotentHint?: boolean;
+  /** The tool interacts with an open world of external entities. */
+  openWorldHint?: boolean;
+}
+
 export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }> {
   name: string;
+  /** Human-readable display name, advertised as `title` in tools/list. */
+  title?: string;
   description?: string;
   inputSchema: S;
+  /** MCP annotation hints. Descriptive only: they never change access policy. */
+  annotations?: McpToolAnnotations;
   /** Scopes the caller's API key must carry, e.g. ['orders:read']. */
   scopes?: string[];
   /**
@@ -82,6 +104,13 @@ interface Session {
 
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
+  /**
+   * Where the host publishes the standard MCP connection card (SEP-2127).
+   * The AI catalog advertises this URL; the gateway serves its own card at
+   * /mcp/server-card regardless. Absolute, or relative to the gateway root
+   * (a leading / resolves from the origin, so include any base path).
+   */
+  serverCardUrl?: string;
   /**
    * Extra protocol revisions to serve, newest first, ahead of the built-in
    * MCP_PROTOCOL_VERSIONS. Lets a host adopt a new revision without forking

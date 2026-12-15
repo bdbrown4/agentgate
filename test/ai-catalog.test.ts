@@ -29,11 +29,40 @@ test('GET /.well-known/ai-catalog.json is a conformant AI Catalog', async () => 
   }
 });
 
-test('the catalog lists the MCP server card and the A2A agent card', async () => {
+test('the catalog lists the standard MCP connection card and the A2A agent card', async () => {
   const catalog = await (await gateway().handle(new Request('http://localhost/.well-known/ai-catalog.json'))).json();
   const byType = new Map(catalog.entries.map((e: any) => [e.type, e]));
-  assert.equal((byType.get('application/mcp-server-card+json') as any).url, 'https://kitchen.example/.well-known/mcp-server-card.json');
+  assert.equal((byType.get('application/mcp-server-card+json') as any).url, 'https://kitchen.example/mcp/server-card');
   assert.equal((byType.get('application/a2a-agent-card+json') as any).url, 'https://kitchen.example/.well-known/agent-card.json');
+  assert.equal((byType.get('text/markdown') as any).url, 'https://kitchen.example/llms.txt', 'llms.txt is listed as the Markdown it actually serves');
+});
+
+test('a configured serverCardUrl is the card URL the catalog advertises', async () => {
+  const gw = createAgentGateway({ site: { name: 'Kitchen', url: 'https://kitchen.example' }, mcp: { serverCardUrl: 'https://cards.example/kitchen-mcp.json', tools: [] } });
+  const catalog = await (await gw.handle(new Request('http://localhost/.well-known/ai-catalog.json'))).json();
+  const entry = catalog.entries.find((e: any) => e.type === 'application/mcp-server-card+json');
+  assert.equal(entry.url, 'https://cards.example/kitchen-mcp.json');
+  const relative = createAgentGateway({ site: { name: 'Kitchen', url: 'https://kitchen.example' }, mcp: { serverCardUrl: 'cards/mcp.json', tools: [] } });
+  const relativeCatalog = await (await relative.handle(new Request('http://localhost/.well-known/ai-catalog.json'))).json();
+  assert.equal(relativeCatalog.entries.find((e: any) => e.type === 'application/mcp-server-card+json').url, 'https://kitchen.example/cards/mcp.json');
+});
+
+test('GET /mcp/server-card is the standard connection card: public facts only', async () => {
+  const res = await gateway().handle(new Request('http://localhost/mcp/server-card'));
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /application\/mcp-server-card\+json/);
+  const card = await res.json();
+  // The schema wants a namespaced name: the site's reverse-DNS host plus the server.
+  assert.equal(card.name, 'example.kitchen/mentor-kitchen');
+  assert.equal(card.$schema, 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json');
+  assert.equal(card.remotes[0].type, 'streamable-http');
+  assert.equal(card.remotes[0].url, 'https://kitchen.example/mcp');
+  assert.equal(card.protocolVersion, '2026-07-28', 'protocolVersion comes from the SDK constants');
+  assert.ok(card.supportedProtocolVersions.includes('2025-06-18'), 'every supported revision is listed');
+  assert.equal(card.transport.type, 'streamable-http');
+  assert.equal(card.transport.url, 'https://kitchen.example/mcp');
+  assert.ok(card.capabilities.tools, 'the server supports tools');
+  assert.equal(card.tools, undefined, 'no tool names in the public card');
 });
 
 test('GET /.well-known/mcp-server-card.json describes the MCP endpoint', async () => {
@@ -43,6 +72,7 @@ test('GET /.well-known/mcp-server-card.json describes the MCP endpoint', async (
   assert.equal(card.transport.type, 'streamable-http');
   assert.equal(card.transport.url, 'https://kitchen.example/mcp');
   assert.equal(card.tools[0].name, 'lookup_product');
+  assert.equal(card.protocolVersion, '2026-07-28');
 });
 
 test('every response advertises the catalog with a Link rel=ai-catalog header', async () => {

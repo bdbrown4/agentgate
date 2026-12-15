@@ -6,6 +6,7 @@ import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
 import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
 import { mountAiCatalog } from './surfaces/ai-catalog.ts';
+import { mountGuides } from './surfaces/guides.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
 import { OAuthServer, mountOAuth, mountResourceMetadata } from './oauth.ts';
 import { ApprovalGate, mountApprovals } from './approval.ts';
@@ -466,5 +467,6 @@ export function createAgentGateway(options: GatewayOptions): AgentGateway {
       taskOwner: a2a.taskOwner,
     });
   }
+  mountGuides(gateway);
   return gateway;
 }

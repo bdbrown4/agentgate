@@ -8,7 +8,7 @@ CORS and an audit hook.
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
 
-- Release documented here: **v2.0.3**
+- Release documented here: **v2.1.0**
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 
@@ -22,17 +22,22 @@ Supply showcase (storefront, checkout, agent console) running on GitHub Pages.
 | Surface | Path | What it does |
 |---|---|---|
 | llms.txt | `/llms.txt` | Markdown map of the site and its agent interfaces (llmstxt.org) |
+| Agent guides | `/agents`, `/agents.md` (opt-in) | Generated HTML and Markdown guide to your public agent surface |
 | AI Catalog | `/.well-known/ai-catalog.json` | Typed index of everything you expose (ai-catalog.io, v0.9) |
-| MCP server card | `/.well-known/mcp-server-card.json` | The tools/resources/prompts an agent can call |
+| MCP connection card | `/mcp/server-card` | Public, cacheable description of how to connect (SEP-2127) |
+| MCP tool card | `/.well-known/mcp-server-card.json` | The tools/resources/prompts THIS caller can use |
 | A2A agent card | `/.well-known/agent-card.json` (+ legacy `agent.json`) | Who your agent is and what skills it has |
 | MCP | `POST /mcp` | JSON-RPC over Streamable HTTP: initialize, tools, resources, prompts |
 | A2A | `POST /a2a` | JSON-RPC: `message/send`, `tasks/get`, `tasks/cancel` |
 | WebMCP | `/webmcp.js` | Registers your tools with in-browser agents via `document.modelContext` (falling back to `navigator.modelContext`) |
 | Health | `/health` | Liveness for your load balancer |
 
-All paths are relative to `basePath` (default `/`). Every response also carries
-`Link: <.../ai-catalog.json>; rel="ai-catalog"`, so an agent that hits any
-endpoint can find the catalog.
+All paths are relative to `basePath` (default `/`). Every gateway response also
+carries `Link: <.../ai-catalog.json>; rel="ai-catalog"` (plus `rel="mcp"`,
+`rel="a2a"` and `rel="llms-txt"` for the surfaces you serve), so an agent that
+hits any endpoint can find the rest. That header covers gateway responses only:
+your own pages opt in with `agentDiscoveryHeaders` / `agentHeadTags` /
+`agentNotice` (see [docs/guides.md](docs/guides.md)).
 
 Being listed in a catalog is not the same as being chosen: an assistant that
 discovers you may still pick another business for a task. Clear tool names,
@@ -61,6 +66,13 @@ npx agentgate check
 # interfaces  mcp, a2a, llms.txt, ai-catalog
 # ...
 # No problems found.
+```
+
+Once it is deployed, check it from the outside:
+
+```bash
+npx agentgate doctor https://kitchen.example        # discovery, cards, MCP handshake
+npx agentgate doctor https://kitchen.example --json # machine-readable report
 ```
 
 ## Library use
@@ -148,7 +160,8 @@ createAgentGateway({
   cors?: { origins?: string[] },          // default: none
   onEvent?: (event) => void,              // audit hook
   aiCatalog?: { specVersion?, entries? },
-  mcp?: { serverInfo?, tools?, resources?, prompts? },
+  guides?: { agents?, agentsMarkdown?, llmsTxt?, facts? }, // generated public guides, off by default
+  mcp?: { serverInfo?, serverCardUrl?, protocolVersions?, tools?, resources?, prompts? },
   a2a?: { skills?, onMessage?, onGetTask?, onCancelTask? },
 });
 ```
@@ -160,6 +173,7 @@ createAgentGateway({
 - **Anonymous access**: no keys configured means open access (`'*'`); keys configured but none presented means no scopes. Mark a tool `public: true` when it is intentionally open.
 - **Rate limits** are per API key when one is presented, per client IP otherwise; `429` responses carry `Retry-After` and `X-RateLimit-*` headers.
 - **Audit events** carry method, path, status, duration, tool and principal name - never the key itself.
+- **Tool annotations are descriptive only**: `readOnlyHint`, `destructiveHint` and friends are advertised to clients but never consulted by authorization, approval or scope decisions.
 - **CORS** grants nothing by default; pass `cors: { origins: ['*'] }` to opt in.
 - Discovery endpoints stay public so agents can find you; protocol endpoints (`/mcp`, `/a2a`) are what `auth.required` protects.
 - **Downgrades are fenced**: `agentgate operations-migrate` refuses to migrate the operation journal back to the 2.0.1 keys (exit 3) while settled or unresolved operations are recorded, so a rollback cannot re-capture an already-paid order. Resolve or reconcile first - the command prints what blocks it.
@@ -292,6 +306,8 @@ records is simulated except the scenario itself, which is clearly fictional.
 ## Documentation
 
 - [Configuration reference](docs/config-reference.md) - every option
+- [Agent guides and host-page discovery](docs/guides.md) - generated guides, Markdown negotiation, homepage helpers
+- [AgentGate Doctor](docs/doctor.md) - probe a deployed site: checks, exit codes, bounds
 - [Permissions](docs/permissions.md) - scopes, public tools, anonymous callers
 - [Approver integration](docs/approver-integration.md) - human-in-the-loop
 - [OpenAPI import](docs/openapi.md) - turn an OpenAPI document into tools

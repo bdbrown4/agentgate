@@ -1,6 +1,6 @@
 // A tiny todo app that is also a full agent gateway, in one file.
 import express from 'express';
-import { createAgentGateway, expressMiddleware } from '@bdbrown4/agentgate';
+import { createAgentGateway, expressMiddleware, agentDiscoveryHeaders, agentHeadTags, agentNotice } from '@bdbrown4/agentgate';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -44,9 +44,45 @@ const gateway = createAgentGateway({
       parts: [{ kind: 'text', text: `I heard: ${message.parts.map((part: { text?: string }) => part.text).join(' ')}` }],
     }),
   },
+
+  // Opt in to generated guides: /agents, /agents.md and a rich /llms.txt.
+  guides: { agents: true, agentsMarkdown: true, llmsTxt: true, facts: [{ title: 'Data', body: 'Todos are in memory and reset on restart.' }] },
 });
 
 const app = express();
+
+// The host's own homepage. Discovery helpers advertise only what exists,
+// merge any Link/Vary values the page already sets, and never load
+// /webmcp.js (the host decides that separately, exactly once).
+type HostResponse = {
+  getHeader(name: string): number | string | string[] | undefined;
+  setHeader(name: string, value: string): void;
+  type(value: string): { send(body: string): void };
+};
+app.get('/', (_req: unknown, res: HostResponse) => {
+  const headers = agentDiscoveryHeaders(gateway, {
+    link: res.getHeader('link') as string | undefined,
+    vary: res.getHeader('vary') as string | undefined,
+  });
+  if (headers.link) res.setHeader('link', headers.link);
+  if (headers.vary) res.setHeader('vary', headers.vary);
+  res
+    .type('html')
+    .send(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Todo Express</title>
+${agentHeadTags(gateway)}
+</head>
+<body>
+<h1>Todo Express</h1>
+<p>This app is also an agent gateway.</p>
+${agentNotice(gateway)}
+</body>
+</html>`);
+});
+
 app.use(expressMiddleware(gateway));
 const port = Number(process.env.PORT ?? 8788);
 app.listen(port, () => console.log(`express example on http://localhost:${port}`));

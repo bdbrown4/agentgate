@@ -37,6 +37,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `approvals` | `ApprovalOptions` | none | Human approval gates (see approver-integration.md) |
 | `access` | `{ requireExplicitPolicy?: boolean }` | `false` | Startup access-policy enforcement |
 | `mcp` | `McpHandlers` | none | Tools, resources, prompts (below) |
+| `guides` | `{ agents?, agentsMarkdown?, llmsTxt?, facts? }` | off | Generated public guides at `/agents`, `/agents.md`, rich `/llms.txt` (see [guides.md](guides.md)) |
 | `a2a` | `A2AOptions` | none | Skills and JSON-RPC handlers |
 | `aiCatalog` | `{ specVersion?, entries? }` | `0.9` | Extra entries and a spec version override |
 
@@ -72,14 +73,30 @@ Credentials are read from `Authorization: Bearer <token>` or `X-Api-Key`.
 
 ## mcp
 
-`mcp: { serverInfo?, tools?, resources?, prompts? }`
+`mcp: { serverInfo?, serverCardUrl?, protocolVersions?, tools?, resources?, prompts?, jsonSchema? }`
+
+- `serverInfo` - `{ name, version }` advertised in the handshake and cards.
+- `serverCardUrl` - where you publish the standard MCP connection card; the AI
+  Catalog advertises it. Absolute, or relative to the gateway root. Default:
+  the gateway's own card at `/mcp/server-card`.
+- `protocolVersions` - extra revisions to serve, newest first, ahead of
+  `MCP_PROTOCOL_VERSIONS`.
+- `jsonSchema` - convert a Standard Schema input to JSON Schema for
+  `tools/list` advertisement.
 
 A tool:
 
 ```ts
 {
   name: 'search_products',            // unique, [a-zA-Z0-9_-], max 128
+  title: 'Catalog search',           // optional: human label for UIs
   description: 'Search the catalog.',
+  annotations: {                     // optional: MCP behavior hints
+    readOnlyHint: true,              //   descriptive ONLY - never consulted by
+    destructiveHint: false,         //   authorization, approval or scope logic
+    idempotentHint: true,
+    openWorldHint: false,
+  },
   inputSchema: { type: 'object' },     // JSON Schema, or a Standard Schema (Zod, Valibot, ...)
   scopes: ['products:read'],           // optional: who may call it
   public: true,                       // optional: explicitly open, the counterpart of scopes
@@ -91,6 +108,9 @@ A tool:
   }),
 }
 ```
+
+`title` and `annotations` are advertised in `tools/list` and the tool card.
+Explicit `false` values are kept (they are meaningful hints).
 
 A resource: `{ uri, name?, description?, mimeType?, scopes?, handler }` where
 the handler returns `{ contents: [{ uri, mimeType, text | blob }] }`.

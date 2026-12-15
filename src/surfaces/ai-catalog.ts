@@ -2,6 +2,10 @@ import type { AgentGateway } from '../gateway.ts';
 import { anonymousPrincipal } from '../middleware.ts';
 import { json, type Principal } from '../types.ts';
 import { VERSION } from '../version.ts';
+import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS } from './mcp.ts';
+import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './media-types.ts';
+
+export { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE };
 
 // ── AI Catalog (https://ai-catalog.io/spec/) ─────────────────────────
 
@@ -23,9 +27,6 @@ export interface CatalogDocument {
   [key: string]: unknown;
 }
 
-export const AI_CATALOG_TYPE = 'application/ai-catalog+json';
-export const MCP_SERVER_CARD_TYPE = 'application/mcp-server-card+json';
-export const A2A_AGENT_CARD_TYPE = 'application/a2a-agent-card+json';
 export const DEFAULT_AI_CATALOG_SPEC_VERSION = '0.9';
 
 /** What an unauthenticated caller is: no identity, no scopes. Never a shared 'anon': see anonymousPrincipal(). */
@@ -35,6 +36,8 @@ export const ANONYMOUS: Principal = anonymousPrincipal();
  * The MCP Server Card: our own card schema for the MCP endpoint at /mcp.
  * Like tools/list, it shows exactly what THIS caller may call: a keyed request
  * sees its scoped tools, an anonymous one only the public tools.
+ * This is AgentGate's caller-specific TOOL card. The standard, public
+ * connection card lives at buildMcpConnectionCard() instead - see there.
  */
 export function buildMcpServerCard(gateway: AgentGateway, principal: Principal = ANONYMOUS): Record<string, unknown> {
   const mcp = gateway.options.mcp ?? {};
@@ -45,7 +48,10 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
     name: mcp.serverInfo?.name ?? gateway.options.site.name,
     description: gateway.options.site.description ?? `MCP server for ${gateway.options.site.name}.`,
     version: mcp.serverInfo?.version ?? VERSION,
-    protocolVersion: '2025-06-18',
+    // Derived from the protocol revisions this SDK negotiates, never a literal:
+    // the newest supported revision is what a fresh client should speak.
+    protocolVersion: MCP_MODERN_VERSION,
+    supportedProtocolVersions: supportedProtocolVersions(gateway),
     transport: { type: 'streamable-http', url: gateway.absolutePath('/mcp') },
     capabilities: {
       ...(tools.length ? { tools: { listChanged: false } } : {}),
@@ -56,6 +62,92 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
     resources: resources.map(({ read, ...resource }) => resource),
     prompts: prompts.map(({ get, ...prompt }) => prompt),
   };
+}
+
+/** Every protocol revision this server negotiates: host extras first, then the SDK's. */
+function supportedProtocolVersions(gateway: AgentGateway): string[] {
+  return [...(gateway.options.mcp?.protocolVersions ?? []), ...MCP_PROTOCOL_VERSIONS];
+}
+
+/** The Server Card schema the public connection card conforms to. */
+export const SERVER_CARD_SCHEMA_URL = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
+
+const SERVER_CARD_NAME = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
+
+/** The server segment of a namespaced name: lowercase, schema-safe, never empty. */
+function cardNameSlug(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 60);
+  return slug || 'mcp';
+}
+
+/**
+ * The card name in the schema's reverse-DNS form. An explicit serverInfo name
+ * that already is namespaced is kept; otherwise the namespace comes from the
+ * site hostname (example.com -> com.example) and the server from the identity
+ * or site name.
+ */
+function connectionCardName(gateway: AgentGateway): string {
+  const explicit = gateway.options.mcp?.serverInfo?.name;
+  if (explicit && explicit.length <= 200 && SERVER_CARD_NAME.test(explicit)) return explicit;
+  const host = new URL(gateway.options.site.url).hostname.split('.').reverse().join('.') || 'localhost';
+  return `${host}/${cardNameSlug(explicit ?? gateway.options.site.name)}`;
+}
+
+/** A description the Server Card schema accepts: 1-100 characters. */
+function connectionCardDescription(gateway: AgentGateway): string {
+  const site = gateway.options.site;
+  const text = (site.description ?? `MCP server for ${site.name}.`).trim().slice(0, 100).trim();
+  return text || 'MCP server.';
+}
+
+/**
+ * The STANDARD MCP server card (SEP-2127): a public, cacheable document that
+ * describes how to connect to the MCP endpoint - identity, transport,
+ * protocol revisions and capabilities. It carries no caller identity, no
+ * tool names and no counts, so every caller gets identical bytes and a shared
+ * cache may store it. AgentGate's caller-specific tool card is a separate
+ * document (buildMcpServerCard) and keeps private, no-store caching.
+ *
+ * The document validates against the official Server Card schema: `$schema`,
+ * a namespaced `name`, a bounded `description`, `version` and `remotes[]` are
+ * the schema's shape. `transport`, `protocolVersion`, `supportedProtocolVersions`
+ * and `capabilities` stay for readers that predate `remotes[]`.
+ */
+export function buildMcpConnectionCard(gateway: AgentGateway): Record<string, unknown> {
+  const mcp = gateway.options.mcp ?? {};
+  const endpoint = gateway.absolutePath('/mcp');
+  const versions = supportedProtocolVersions(gateway);
+  const capabilities = {
+    ...(gateway.registry.tools.list().length ? { tools: { listChanged: false } } : {}),
+    ...(gateway.registry.resources.list().length ? { resources: { listChanged: false, subscribe: false } } : {}),
+    ...(gateway.registry.prompts.list().length ? { prompts: { listChanged: false } } : {}),
+  };
+  return {
+    $schema: SERVER_CARD_SCHEMA_URL,
+    name: connectionCardName(gateway),
+    description: connectionCardDescription(gateway),
+    version: mcp.serverInfo?.version ?? VERSION,
+    remotes: [{ type: 'streamable-http', url: endpoint, supportedProtocolVersions: versions }],
+    protocolVersion: MCP_MODERN_VERSION,
+    supportedProtocolVersions: versions,
+    transport: { type: 'streamable-http', url: endpoint },
+    capabilities,
+  };
+}
+
+/**
+ * Where the standard connection card is published: the host's configured
+ * mcp.serverCardUrl when set (absolute, or resolved against the gateway root
+ * so a base path is kept), else the SEP-2127 default <mcp-endpoint>/server-card.
+ */
+export function mcpServerCardUrl(gateway: AgentGateway): string {
+  const configured = gateway.options.mcp?.serverCardUrl;
+  if (!configured) return gateway.absolutePath('/mcp/server-card');
+  return /^[a-z][a-z0-9+.-]*:/i.test(configured) ? configured : new URL(configured, gateway.absolutePath('/')).toString();
 }
 
 /** Build the AI Catalog document from everything the gateway exposes. */
@@ -71,7 +163,9 @@ export function buildAiCatalog(gateway: AgentGateway): CatalogDocument {
       displayName: `${site.name} MCP server`,
       description: 'Model Context Protocol server (Streamable HTTP) exposing this site\'s tools.',
       type: MCP_SERVER_CARD_TYPE,
-      url: gateway.absolutePath('/.well-known/mcp-server-card.json'),
+      // The standard connection card, not the caller-specific tool card:
+      // the catalog is public and must never point at a personalized document.
+      url: mcpServerCardUrl(gateway),
     });
   }
   if (gateway.options.surfaces.a2a) {
@@ -88,7 +182,9 @@ export function buildAiCatalog(gateway: AgentGateway): CatalogDocument {
       identifier: `urn:air:${hostname}:gateway:llms-txt`,
       displayName: 'llms.txt',
       description: 'Markdown map of this site for language models.',
-      type: 'text/plain',
+      // llms.txt is served as Markdown (text/markdown; charset=utf-8), so the
+      // catalog must not claim text/plain.
+      type: 'text/markdown',
       url: gateway.absolutePath('/llms.txt'),
     });
   }
@@ -137,6 +233,15 @@ export function mountAiCatalog(gateway: AgentGateway): void {
   );
 
   if (gateway.options.surfaces.mcp) {
+    // Standard connection card (SEP-2127): public, identical for every caller,
+    // so unlike the tool card below it is cacheable.
+    gateway.route('GET', gateway.path('/mcp/server-card'), () =>
+      json(buildMcpConnectionCard(gateway), 200, {
+        'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8`,
+        'cache-control': 'public, max-age=300',
+      }),
+    );
+
     gateway.route('GET', gateway.path('/.well-known/mcp-server-card.json'), async (req) => {
       // Discovery must work without credentials: no key means the anonymous
       // view. A key that was SENT but is invalid gets the real 401 instead of

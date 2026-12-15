@@ -72,3 +72,59 @@ credentials are unaffected.
 - A real target assistant (an actual MCP/A2A client outside this repository,
   such as a shipping agent product) has not been driven against the gateway in
   this environment; that remains the pass condition for the I1 gate.
+
+## 2.1 metadata corrections
+
+2.1 is backward-compatible: every existing route, option, adapter and default
+still works. What changed is what some documents *say*, and one new surface:
+
+- The AI Catalog's MCP entry now points at the standard connection card
+  (`/mcp/server-card`, or the host's `mcp.serverCardUrl`), not at the
+  caller-specific tool card. A catalog is public and must not send agents to a
+  personalized document.
+- The MCP tool card (`/.well-known/mcp-server-card.json`) still exists and is
+  still per caller with `private, no-store` caching. Its `protocolVersion` is
+  now derived from the SDK's supported revisions (`MCP_MODERN_VERSION`, with a
+  `supportedProtocolVersions` list) instead of a hard-coded date.
+- The standard connection card is public, cacheable (`public, max-age=300`)
+  and carries no tool names or counts; it describes the connection only.
+- The catalog's llms.txt entry is `text/markdown` (what `/llms.txt` serves),
+  and the A2A agent card is served as `application/a2a-agent-card+json` (what
+  the catalog declares).
+
+### Adopting 2.1
+
+```bash
+npm install @bdbrown4/agentgate@2.1.0
+npx agentgate check              # your config still loads
+npx agentgate doctor <site-url>   # after deploy: discovery, cards, MCP
+npm test                         # your own suite
+```
+
+Opt in only if you want the new surfaces:
+
+- `guides: { agents: true, agentsMarkdown: true, llmsTxt: true }` publishes the
+  generated guides (see [guides.md](guides.md)).
+- Host pages: call `agentDiscoveryHeaders`, `agentHeadTags` or `agentNotice` in
+  your homepage renderer (see [guides.md](guides.md)).
+- `mcp.serverCardUrl` points the catalog at a card you publish yourself.
+
+### Rollback
+
+2.1 adds no state and no migrations: rolling back is reinstalling the previous
+version.
+
+```bash
+npm install @bdbrown4/agentgate@2.0.3
+npx agentgate check
+npm test
+```
+
+- Guides disappear if you had just enabled them (their routes are opt-in; your
+  own `/agents` and `/llms.txt` pages are untouched either way).
+- The catalog's MCP entry goes back to the tool-card URL and its llms.txt type
+  back to `text/plain`; nothing reads those fields for you automatically.
+- The `serverCardUrl` option is ignored by 2.0.x - remove it if you downgrade
+  and your types complain.
+- Doctor is a new CLI command: older versions simply do not have it.
+

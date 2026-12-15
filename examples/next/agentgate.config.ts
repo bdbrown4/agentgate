@@ -43,4 +43,8 @@ export const gateway = createAgentGateway({
       parts: [{ kind: 'text', text: `I heard: ${message.parts.map((part: { text?: string }) => part.text).join(' ')}` }],
     }),
   },
+
+  // Opt in to generated guides under the base path: /agent/agents,
+  // /agent/agents.md and a rich /agent/llms.txt.
+  guides: { agents: true, agentsMarkdown: true, llmsTxt: true },
 });

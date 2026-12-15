@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { nodeHandler } from './adapters/node.ts';
 import { VERSION } from './version.ts';
+import { DoctorUsageError, formatDoctorReport, probeSite } from './doctor.ts';
+import type { DoctorOptions, DoctorSurface } from './doctor.ts';
 import type { AgentGateway } from './gateway.ts';
 
 const HELP = `agentgate - the agent-consumer surface for your web app
@@ -18,6 +20,12 @@ Usage:
                          Start the config on a scratch port and run a scripted
                          agent conversation against it (MCP + A2A)
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
+  agentgate doctor <url>
+                         Check a deployed site's agent discovery end to end
+                         (--json, --timeout <ms>, --header "name: value",
+                          --allow-cross-origin, --expect-tools a,b,
+                          --disable mcp,a2a,llmsTxt,aiCatalog,guides)
+                         Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
   agentgate operations-migrate --store sqlite|redis|postgres --to op|legacy
                          Move the operations journal across the 2.0.1 cutover
                          (dry run unless --apply; see docs/operations.md)
@@ -343,6 +351,48 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
   }
 }
 
+async function doctor(args: string[]): Promise<number> {
+  const flag = (name: string): string | undefined => {
+    const index = args.indexOf(`--${name}`);
+    return index >= 0 ? args[index + 1] : undefined;
+  };
+  const headers: Record<string, string> = {};
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== '--header') continue;
+    const raw = args[index + 1] ?? '';
+    const separator = raw.indexOf(':');
+    if (separator <= 0) {
+      process.stderr.write('agentgate doctor: --header needs "name: value"\n');
+      return 2;
+    }
+    headers[raw.slice(0, separator).trim().toLowerCase()] = raw.slice(separator + 1).trim();
+  }
+  const url = args.find((arg, index) => !arg.startsWith('--') && args[index - 1] !== '--timeout' && args[index - 1] !== '--header' && args[index - 1] !== '--expect-tools' && args[index - 1] !== '--disable');
+  const timeout = flag('timeout');
+  const options: DoctorOptions = {
+    ...(Object.keys(headers).length ? { headers } : {}),
+    ...(timeout !== undefined ? { timeoutMs: Number(timeout) } : {}),
+    ...(args.includes('--allow-cross-origin') ? { allowCrossOrigin: true } : {}),
+    ...(flag('expect-tools') ? { expectedTools: (flag('expect-tools') ?? '').split(',').map((name) => name.trim()).filter(Boolean) } : {}),
+    ...(flag('disable') ? { disabledSurfaces: (flag('disable') ?? '').split(',').map((name) => name.trim()).filter(Boolean) as DoctorSurface[] } : {}),
+  };
+  if (!url) {
+    process.stderr.write('agentgate doctor: usage: agentgate doctor <site-url> [--json] [--timeout <ms>] [--header "name: value"] [--allow-cross-origin] [--expect-tools a,b] [--disable mcp,a2a]\n');
+    return 2;
+  }
+  try {
+    const report = await probeSite(url, options);
+    process.stdout.write(args.includes('--json') ? `${JSON.stringify(report, null, 2)}\n` : `${formatDoctorReport(report)}\n`);
+    return report.incomplete ? 2 : report.ok ? 0 : 1;
+  } catch (error) {
+    if (error instanceof DoctorUsageError) {
+      process.stderr.write(`agentgate doctor: ${error.message}\n`);
+      return 2;
+    }
+    throw error;
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h' || command === 'help') {
@@ -369,6 +419,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (command === 'simulate') {
     const target = resolve(rest.find((arg) => !arg.startsWith('--')) ?? '.');
     return simulate(target);
+  }
+  if (command === 'doctor') {
+    return doctor(rest);
   }
   if (command === 'check') {
     const target = resolve(rest[0] ?? '.');
@@ -438,4 +491,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
   process.stderr.write(`agentgate: unknown command "${command}"\n\n${HELP}`);
   return 1;
+}
+
+// Run the real CLI when this file is executed directly (node src/cli.ts ...);
+// importing it (tests, the bin) only gets main().
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main();
 }

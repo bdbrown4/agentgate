@@ -59,11 +59,18 @@ export type { OpenApiDocument, OpenApiImportOptions, OpenApiOperation, OpenApiPa
 export { validateJsonSchema } from './validate.ts';
 export type { JsonSchema } from './validate.ts';
 
-export { buildAiCatalog, buildMcpServerCard, catalogLinkTag, agentRobotsTxt, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE } from './surfaces/ai-catalog.ts';
+export { buildAiCatalog, buildMcpServerCard, buildMcpConnectionCard, mcpServerCardUrl, catalogLinkTag, agentRobotsTxt, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE, SERVER_CARD_SCHEMA_URL } from './surfaces/ai-catalog.ts';
 export { buildAgentCard, MemoryTaskStore, createStateTaskStore } from './surfaces/a2a.ts';
 export type { AgentSkill, AgentCard, A2AHandlers, A2ARequestContext, A2ATask, A2ATaskStore, TaskState } from './surfaces/a2a.ts';
-export type { McpHandlers, McpTool, McpToolResult, McpResource, McpPrompt, McpRuntime } from './surfaces/mcp.ts';
+export type { McpHandlers, McpTool, McpToolAnnotations, McpToolResult, McpResource, McpPrompt, McpRuntime } from './surfaces/mcp.ts';
 export { webMcpScript } from './surfaces/webmcp.ts';
+export { buildPublicDescription, renderAgentsPage, renderAgentsMarkdown, renderLlmsTxtGuide, escapeHtml, prefersMarkdown } from './surfaces/guides.ts';
+export type { PublicDescription, PublicDescriptionOptions, PublicGuideFact, PublicGuideTool } from './surfaces/guides.ts';
+export { renderLlmsTxt } from './surfaces/llms-txt.ts';
+export { discoveryLinks, parseLinkHeader, mergeLinkHeader, mergeVary, agentDiscoveryHeaders, agentHeadTags, agentNotice } from './discovery.ts';
+export { probeSite, formatDoctorReport, DoctorUsageError } from './doctor.ts';
+export type { DoctorOptions, DoctorReport, DoctorCheck, DoctorCheckStatus, DoctorSummary, DoctorHandshake, DoctorSurface, DiscoverySource } from './doctor.ts';
+export type { DiscoveryLinks, DiscoveryLinkOptions, LinkEntry, AgentNoticeOptions } from './discovery.ts';
 
 export { expressMiddleware } from './adapters/express.ts';
 export type { NextFunction } from './adapters/express.ts';

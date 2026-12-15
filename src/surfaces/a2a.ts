@@ -2,6 +2,7 @@ import type { AgentGateway } from '../gateway.ts';
 import { hasScopes } from '../middleware.ts';
 import { json } from '../types.ts';
 import { requestFromV1, sendResultToV1, streamEventToV1, taskToV1 } from './a2a-v1.ts';
+import { A2A_AGENT_CARD_TYPE } from './media-types.ts';
 
 // ── Minimal A2A shapes (https://a2a-protocol.org) ─────────────────────
 
@@ -316,8 +317,11 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
 
   // Built per request: skills registered after startup appear immediately.
   const card = () => buildAgentCard(gateway, gateway.registry.skills.list());
+  // The catalog declares application/a2a-agent-card+json for this document, so
+  // serve it with that type instead of a bare application/json.
+  const cardJson = (body: unknown) => json(body, 200, { 'content-type': `${A2A_AGENT_CARD_TYPE}; charset=utf-8` });
   gateway.route('GET', gateway.path('/.well-known/agent-card.json'), (req) =>
-    wantsA2AV1(req) ? json(buildAgentCardV1(gateway, gateway.registry.skills.list())) : json(card()));
+    cardJson(wantsA2AV1(req) ? buildAgentCardV1(gateway, gateway.registry.skills.list()) : card()));
   gateway.route('GET', gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
 
   gateway.route('POST', gateway.path('/a2a'), async (req: Request) => {

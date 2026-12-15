@@ -1,0 +1,165 @@
+{
+  "checks": [
+    {
+      "id": "home.reachable",
+      "title": "Homepage is reachable",
+      "status": "pass"
+    },
+    {
+      "id": "home.status",
+      "title": "Homepage answers 200",
+      "status": "pass"
+    },
+    {
+      "id": "home.content-type",
+      "title": "Homepage is HTML",
+      "status": "pass"
+    },
+    {
+      "id": "discovery.guides.agents",
+      "title": "Discover Agent guide (/agents)",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "discovery.guides.agents-md",
+      "title": "Discover Agent guide Markdown (/agents.md)",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "discovery.llms-txt",
+      "title": "Discover llms.txt",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "discovery.ai-catalog",
+      "title": "Discover AI Catalog",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "discovery.mcp.endpoint",
+      "title": "Discover MCP endpoint",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "discovery.mcp.tool-card",
+      "title": "Discover MCP tool card",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "discovery.a2a.agent-card",
+      "title": "Discover A2A agent card",
+      "status": "pass",
+      "discoverySource": "body-link"
+    },
+    {
+      "id": "fetch.guides.agents",
+      "title": "Agent guide (/agents) answers",
+      "status": "pass"
+    },
+    {
+      "id": "fetch.guides.agents-md",
+      "title": "Agent guide Markdown (/agents.md) answers",
+      "status": "pass"
+    },
+    {
+      "id": "fetch.llms-txt",
+      "title": "llms.txt answers",
+      "status": "pass"
+    },
+    {
+      "id": "fetch.ai-catalog",
+      "title": "AI Catalog answers",
+      "status": "pass"
+    },
+    {
+      "id": "fetch.mcp.endpoint",
+      "title": "MCP endpoint answers",
+      "status": "pass"
+    },
+    {
+      "id": "fetch.mcp.tool-card",
+      "title": "MCP tool card answers",
+      "status": "pass"
+    },
+    {
+      "id": "fetch.a2a.agent-card",
+      "title": "A2A agent card answers",
+      "status": "pass"
+    },
+    {
+      "id": "catalog.entries",
+      "title": "AI Catalog lists entries",
+      "status": "pass"
+    },
+    {
+      "id": "catalog.entry.application-mcp-server-card+json",
+      "title": "Catalog entry application/mcp-server-card+json matches its URL",
+      "status": "pass"
+    },
+    {
+      "id": "catalog.entry.application-a2a-agent-card+json",
+      "title": "Catalog entry application/a2a-agent-card+json matches its URL",
+      "status": "pass"
+    },
+    {
+      "id": "catalog.entry.text-markdown",
+      "title": "Catalog entry text/markdown matches its URL",
+      "status": "pass"
+    },
+    {
+      "id": "mcp.handshake",
+      "title": "MCP handshake",
+      "status": "pass"
+    },
+    {
+      "id": "mcp.tools-list",
+      "title": "MCP tools/list",
+      "status": "pass"
+    },
+    {
+      "id": "mcp.tool-card-matches",
+      "title": "MCP tool card matches tools/list",
+      "status": "pass"
+    },
+    {
+      "id": "guide.tools-match",
+      "title": "Guide lists only tools that exist",
+      "status": "pass"
+    },
+    {
+      "id": "mcp.connection-card",
+      "title": "MCP connection card is consistent",
+      "status": "pass"
+    },
+    {
+      "id": "doctor.never-calls-tools",
+      "title": "Doctor never calls business tools",
+      "status": "pass"
+    }
+  ],
+  "summary": {
+    "pass": 27,
+    "warn": 0,
+    "fail": 0,
+    "skip": 0
+  },
+  "tools": {
+    "listed": [
+      "list_orders"
+    ],
+    "count": 1
+  },
+  "handshake": {
+    "method": "server/discover",
+    "protocolVersion": "2026-07-28",
+    "session": false
+  },
+  "incomplete": false,
+  "ok": true
+}

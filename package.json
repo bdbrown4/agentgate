@@ -1,6 +1,6 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "The agent-consumer surface for your web app: llms.txt, ai-catalog.json, A2A, MCP/WebMCP, auth and rate limits in one install.",
   "type": "module",
   "license": "MIT",
@@ -25,35 +25,43 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./express": {
       "types": "./dist/adapters/express.d.ts",
-      "import": "./dist/adapters/express.js"
+      "import": "./dist/adapters/express.js",
+      "default": "./dist/adapters/express.js"
     },
     "./next": {
       "types": "./dist/adapters/next.d.ts",
-      "import": "./dist/adapters/next.js"
+      "import": "./dist/adapters/next.js",
+      "default": "./dist/adapters/next.js"
     },
     "./node": {
       "types": "./dist/adapters/node.d.ts",
-      "import": "./dist/adapters/node.js"
+      "import": "./dist/adapters/node.js",
+      "default": "./dist/adapters/node.js"
     },
     "./state/redis": {
       "types": "./dist/state/redis.d.ts",
-      "import": "./dist/state/redis.js"
+      "import": "./dist/state/redis.js",
+      "default": "./dist/state/redis.js"
     },
     "./state/postgres": {
       "types": "./dist/state/postgres.d.ts",
-      "import": "./dist/state/postgres.js"
+      "import": "./dist/state/postgres.js",
+      "default": "./dist/state/postgres.js"
     },
     "./state/sqlite": {
       "types": "./dist/state/sqlite.d.ts",
-      "import": "./dist/state/sqlite.js"
+      "import": "./dist/state/sqlite.js",
+      "default": "./dist/state/sqlite.js"
     },
     "./payments": {
       "types": "./dist/payments/index.d.ts",
-      "import": "./dist/payments/index.js"
+      "import": "./dist/payments/index.js",
+      "default": "./dist/payments/index.js"
     }
   },
   "bin": {
@@ -82,6 +90,7 @@
     "contextmax:reconcile": "node --experimental-strip-types demo/contextmax/reconcile/run.ts",
     "contextmax:replay": "node --experimental-strip-types demo/contextmax/reconcile/replay.ts",
     "pack:examples": "node scripts/pack-examples.mjs",
+    "doctor:comparison": "node --experimental-strip-types scripts/doctor-discovery-comparison.ts",
     "pack:examples:check": "node scripts/pack-examples.mjs --check",
     "contextmax:demo": "node --experimental-strip-types demo/contextmax/reconcile/make-demo-page.mjs"
   },

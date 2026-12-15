@@ -406,6 +406,21 @@ export interface GatewayOptions {
    * Absent: no payment routes, tools, providers or credentials.
    */
   payments?: import('./payments/surface.ts').PaymentsSurfaceOptions;
+  /**
+   * Generated public guides (/agents, /agents.md, rich /llms.txt). Off by
+   * default: hosts that already publish these routes keep their own layout.
+   * The renderers are exported for hosts that want the content elsewhere.
+   */
+  guides?: {
+    /** Serve GET/HEAD /agents as an HTML guide. */
+    agents?: boolean;
+    /** Serve GET/HEAD /agents.md as a Markdown guide. */
+    agentsMarkdown?: boolean;
+    /** Render /llms.txt from the shared description (tools, facts, guide links). */
+    llmsTxt?: boolean;
+    /** Explicit host facts shown verbatim (escaped) in every guide. */
+    facts?: { title: string; body: string }[];
+  };
   /** Turn individual surfaces off. Everything is on by default. */
   surfaces?: Partial<{
     llmsTxt: boolean;
@@ -421,6 +436,12 @@ export interface ResolvedOptions {
   validator?: GatewayOptions['validator'];
   basePath: string;
   surfaces: { llmsTxt: boolean; aiCatalog: boolean; a2a: boolean; mcp: boolean };
+  guides?: {
+    agents: boolean;
+    agentsMarkdown: boolean;
+    llmsTxt: boolean;
+    facts: { title: string; body: string }[];
+  };
   a2a?: GatewayOptions['a2a'];
   mcp?: GatewayOptions['mcp'];
   aiCatalog?: GatewayOptions['aiCatalog'];
@@ -503,6 +524,14 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
       a2a: options.surfaces?.a2a ?? true,
       mcp: options.surfaces?.mcp ?? true,
     },
+    guides: options.guides
+      ? {
+          agents: options.guides.agents === true,
+          agentsMarkdown: options.guides.agentsMarkdown === true,
+          llmsTxt: options.guides.llmsTxt === true,
+          facts: options.guides.facts ?? [],
+        }
+      : undefined,
   };
 }
 
