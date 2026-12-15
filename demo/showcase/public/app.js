@@ -71,8 +71,10 @@ function renderGrid() {
   for (const p of items) {
     const monogram = p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
     const stock = el('span', { class: 'stock' + (p.stock <= 10 ? ' low' : '') }, `${p.stock} in stock`);
+    const tile = el('div', { class: 'product-tile', 'aria-hidden': 'true' },
+      p.image ? el('img', { src: p.image, alt: '', loading: 'lazy' }) : monogram);
     const card = el('article', { class: 'product', 'data-category': p.category },
-      el('div', { class: 'product-tile', 'aria-hidden': 'true' }, monogram),
+      tile,
       el('div', { class: 'product-body' },
         el('span', { class: 'product-cat' }, p.category),
         el('h3', {}, p.name),

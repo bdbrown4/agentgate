@@ -134,7 +134,9 @@ code, pre, .mono { font-family: var(--mono); }
   display: grid; place-items: center;
   font-family: var(--serif); font-size: 40px; color: rgba(31, 39, 35, 0.55);
   border-bottom: 1px solid var(--line);
+  overflow: hidden;
 }
+.product-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .product[data-category="Spices"] .product-tile { background: #efe3d3; }
 .product[data-category="Oils & Vinegars"] .product-tile { background: #e3ecdd; }
 .product[data-category="Baking"] .product-tile { background: #f2e9d8; }

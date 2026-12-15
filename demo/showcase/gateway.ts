@@ -20,21 +20,22 @@ export interface Product {
   unit: string;
   stock: number;
   blurb: string;
+  image: string;
 }
 
 export const products: Product[] = [
-  { id: 'salt', name: 'Kosher Salt', category: 'Spices', price: 4.99, unit: 'box', stock: 24, blurb: 'Coarse flake salt for finishing and brining.' },
-  { id: 'pepper', name: 'Black Peppercorns', category: 'Spices', price: 7.49, unit: 'bag', stock: 12, blurb: 'Tellicherry-grade, whole.' },
-  { id: 'smoked-paprika', name: 'Smoked Paprika', category: 'Spices', price: 6.25, unit: 'tin', stock: 9, blurb: 'Oak-smoked, deep red.' },
-  { id: 'olive-oil', name: 'Extra Virgin Olive Oil', category: 'Oils & Vinegars', price: 12.99, unit: 'bottle', stock: 8, blurb: 'First cold press, single origin.' },
-  { id: 'vinegar', name: 'Distilled Vinegar', category: 'Oils & Vinegars', price: 1.99, unit: 'bottle', stock: 20, blurb: 'The workhorse.' },
-  { id: 'flour', name: 'All-Purpose Flour', category: 'Baking', price: 3.49, unit: 'bag', stock: 30, blurb: 'Milled in Ohio.' },
-  { id: 'sugar', name: 'Granulated Sugar', category: 'Baking', price: 2.99, unit: 'bag', stock: 18, blurb: 'Fine grain.' },
-  { id: 'tomato', name: 'Crushed Tomatoes', category: 'Canned Goods', price: 1.79, unit: 'can', stock: 60, blurb: 'San Marzano style.' },
-  { id: 'beans', name: 'Black Beans', category: 'Canned Goods', price: 1.29, unit: 'can', stock: 48, blurb: 'No salt added.' },
-  { id: 'whisk', name: 'Balloon Whisk', category: 'Tools', price: 9.5, unit: 'each', stock: 15, blurb: 'Stainless, riveted handle.' },
-  { id: 'board', name: 'Maple Cutting Board', category: 'Tools', price: 34, unit: 'each', stock: 6, blurb: 'End-grain, 12 inch.' },
-  { id: 'towels', name: 'Linen Towels (pair)', category: 'Linens', price: 14, unit: 'pair', stock: 22, blurb: 'Half-linen weave, stone.' },
+  { id: 'salt', name: 'Kosher Salt', category: 'Spices', price: 4.99, unit: 'box', stock: 24, blurb: 'Coarse flake salt for finishing and brining.', image: 'img/salt.jpg' },
+  { id: 'pepper', name: 'Black Peppercorns', category: 'Spices', price: 7.49, unit: 'bag', stock: 12, blurb: 'Tellicherry-grade, whole.', image: 'img/pepper.jpg' },
+  { id: 'smoked-paprika', name: 'Smoked Paprika', category: 'Spices', price: 6.25, unit: 'tin', stock: 9, blurb: 'Oak-smoked, deep red.', image: 'img/smoked-paprika.jpg' },
+  { id: 'olive-oil', name: 'Extra Virgin Olive Oil', category: 'Oils & Vinegars', price: 12.99, unit: 'bottle', stock: 8, blurb: 'First cold press, single origin.', image: 'img/olive-oil.jpg' },
+  { id: 'vinegar', name: 'Distilled Vinegar', category: 'Oils & Vinegars', price: 1.99, unit: 'bottle', stock: 20, blurb: 'The workhorse.', image: 'img/vinegar.jpg' },
+  { id: 'flour', name: 'All-Purpose Flour', category: 'Baking', price: 3.49, unit: 'bag', stock: 30, blurb: 'Milled in Ohio.', image: 'img/flour.jpg' },
+  { id: 'sugar', name: 'Granulated Sugar', category: 'Baking', price: 2.99, unit: 'bag', stock: 18, blurb: 'Fine grain.', image: 'img/sugar.jpg' },
+  { id: 'tomato', name: 'Crushed Tomatoes', category: 'Canned Goods', price: 1.79, unit: 'can', stock: 60, blurb: 'San Marzano style.', image: 'img/tomato.jpg' },
+  { id: 'beans', name: 'Black Beans', category: 'Canned Goods', price: 1.29, unit: 'can', stock: 48, blurb: 'No salt added.', image: 'img/beans.jpg' },
+  { id: 'whisk', name: 'Balloon Whisk', category: 'Tools', price: 9.5, unit: 'each', stock: 15, blurb: 'Stainless, riveted handle.', image: 'img/whisk.jpg' },
+  { id: 'board', name: 'Maple Cutting Board', category: 'Tools', price: 34, unit: 'each', stock: 6, blurb: 'End-grain, 12 inch.', image: 'img/board.jpg' },
+  { id: 'towels', name: 'Linen Towels (pair)', category: 'Linens', price: 14, unit: 'pair', stock: 22, blurb: 'Half-linen weave, stone.', image: 'img/towels.jpg' },
 ];
 
 export interface Order {
