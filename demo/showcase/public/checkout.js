@@ -14,6 +14,7 @@
   })();
 
   const product = $('product');
+  const productImg = $('productImg');
   const quantity = $('quantity');
   const consent = $('consent');
   const payBtn = $('payBtn');
@@ -288,7 +289,14 @@
     updatePayState();
     showStatus({ title: 'Payment cancelled', sub: 'nothing was charged', text: 'You withdrew consent before paying. The order is still in your cart.' });
   });
-  product.addEventListener('change', loadQuote);
+  function updateProductImage() {
+    const option = product.selectedOptions[0];
+    if (productImg && option?.dataset.img) productImg.src = option.dataset.img;
+    const name = document.getElementById('productName');
+    if (name && option) name.textContent = option.textContent;
+  }
+
+  product.addEventListener('change', () => { updateProductImage(); loadQuote(); });
   quantity.addEventListener('change', () => {
     const value = Math.max(1, Math.min(5, Number(quantity.value) || 1));
     quantity.value = String(value);
@@ -299,6 +307,7 @@
   }
 
   quoteDl.setAttribute('aria-live', 'polite');
+  updateProductImage();
   loadQuote();
   loadHistory();
 })();

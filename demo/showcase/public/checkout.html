@@ -35,8 +35,8 @@
           <div class="field">
             <label for="product">Product</label>
             <select id="product">
-              <option value="kettle">Copper kettle</option>
-              <option value="mitt">Oven mitt</option>
+              <option value="kettle" data-img="img/kettle.jpg">Copper kettle</option>
+              <option value="mitt" data-img="img/mitt.jpg">Oven mitt</option>
             </select>
           </div>
           <div class="field">
@@ -44,6 +44,13 @@
             <input id="quantity" type="number" inputmode="numeric" min="1" max="5" value="1">
           </div>
         </div>
+        <figure class="product-preview">
+          <img id="productImg" src="img/kettle.jpg" alt="" width="96" height="96">
+          <figcaption>
+            <span id="productName" class="product-name">Copper kettle</span>
+            <span class="note">Mentor Kitchen Supply demo catalog - photos are illustrative.</span>
+          </figcaption>
+        </figure>
         <dl class="kv" id="quoteDl" aria-live="polite">
           <dt>Total</dt><dd id="quoteTotal">-</dd>
           <dt>Quote</dt><dd id="quoteRevision">-</dd>

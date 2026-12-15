@@ -12,6 +12,11 @@ Next.js, or anything that speaks `Request`/`Response`.
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 
+**Live demo:** <https://bdbrown4.github.io/agentgate/> - the Mentor Kitchen
+Supply showcase (storefront, checkout, agent console) running on GitHub Pages.
+
+![The Mentor Kitchen Supply showcase storefront](docs/showcase.png)
+
 ## What you get
 
 | Surface | Path | What it does |
@@ -180,6 +185,28 @@ npm run contextmax # http://localhost:8792 - whole-corpus agent (see below)
 node --experimental-strip-types demo/payments.ts  # payments: checkout, paid tool, invariants (synthetic, no money)
 ```
 
+Try the MCP surface by hand:
+
+```bash
+curl -s http://localhost:8787/llms.txt
+curl -s -X POST http://localhost:8787/mcp -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_products","arguments":{"query":"oil"}}}'
+```
+
+### The showcase (Mentor Kitchen Supply)
+
+The showcase is Mentor Kitchen Supply, a working storefront with an operator
+console that exercises every surface live. On the static site the gateway runs
+entirely in the browser - same code, Fetch in / Fetch out.
+
+Its chat agent can run on a real model: set `SUBQ_API_KEY` for the server
+(`brain.ts` speaks the OpenAI-compatible SubQ API and gives the agent the shop's
+tools), or paste a key into the chat on the static site - there it stays in the
+visitor's browser and never ships in the artifact. Replies stream token by token
+(`POST /api/chat`, SSE), and for the static site a locked-down chat sidecar
+(`demo/showcase/sidecar/`) can hold the key server-side instead: pinned model,
+tool allowlist, capped tokens, per-client and daily budgets, origin allowlist.
+
 ### Whole-corpus agent (built with SubQ Savant)
 
 `demo/contextmax/` is a zero-RAG agent gateway: every question sends the
@@ -220,27 +247,6 @@ comparison against a limited-context retrieval baseline on the same task: same
 model, same output contract, 6,000-token BM25 retrieval vs. the whole corpus.
 See [`demo/contextmax/reconcile/README.md`](demo/contextmax/reconcile/README.md)
 and the demo scenes in `demo/contextmax/reconcile/demo/`.
-
-The showcase is Mentor Kitchen Supply, a working storefront with an operator
-console that exercises every surface live. It is also deployed to GitHub Pages
-at <https://bdbrown4.github.io/agentgate/> - static hosting, so the gateway runs
-entirely in the browser there (same code, Fetch in / Fetch out).
-
-Its chat agent can run on a real model: set `SUBQ_API_KEY` for the server
-(`brain.ts` speaks the OpenAI-compatible SubQ API and gives the agent the shop's
-tools), or paste a key into the chat on the static site - there it stays in the
-visitor's browser and never ships in the artifact. Replies stream token by token
-(`POST /api/chat`, SSE), and for the static site a locked-down chat sidecar
-(`demo/showcase/sidecar/`) can hold the key server-side instead: pinned model,
-tool allowlist, capped tokens, per-client and daily budgets, origin allowlist.
-
-Open it in a browser, then try:
-
-```bash
-curl -s http://localhost:8787/llms.txt
-curl -s -X POST http://localhost:8787/mcp -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_products","arguments":{"query":"oil"}}}'
-```
 
 ## How this project uses SubQ Savant
 

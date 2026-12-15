@@ -441,6 +441,12 @@ fieldset.panel { padding: 0; margin: 0 0 22px; border: 1px solid var(--line); mi
   border-radius: 8px; padding: 9px 11px; font: inherit; color: inherit;
 }
 
+.product-preview { display: flex; align-items: center; gap: 14px; margin: 0; }
+.product-preview img { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); }
+.product-preview figcaption { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+.product-preview .product-name { font-family: var(--serif); font-weight: 600; font-size: 17px; }
+.product-preview .note { margin: 0; }
+
 .status-bad { color: var(--bad); }
 .status-good { color: var(--ok); }
 
