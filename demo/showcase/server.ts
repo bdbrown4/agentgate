@@ -345,6 +345,12 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     }
     res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('access-control-allow-headers', 'content-type, accept');
+    // Chrome (Private Network Access) preflights when a public origin like the
+    // Pages demo talks to a hostname that resolves to a private address (e.g.
+    // the tailnet's 100.x IP): it needs this header back or the fetch fails.
+    if (req.headers['access-control-request-private-network'] === 'true') {
+      res.setHeader('access-control-allow-private-network', 'true');
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();

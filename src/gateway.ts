@@ -415,6 +415,11 @@ export class AgentGateway {
     if (!response.headers.has('access-control-expose-headers')) {
       response.headers.set('access-control-expose-headers', 'link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset');
     }
+    // Private Network Access: a public origin calling a host that resolves to a
+    // private address (e.g. a tailnet 100.x IP) must be told the gateway allows it.
+    if (req?.headers.get('access-control-request-private-network') === 'true') {
+      response.headers.set('access-control-allow-private-network', 'true');
+    }
     return response;
   }
 
