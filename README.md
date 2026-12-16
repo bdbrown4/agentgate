@@ -16,7 +16,7 @@ publishes discovery documents, serves MCP tools and supports WebMCP in
 compatible browsers. Your app decides what’s available, what it costs
 and who can act.
 
-**v2.7.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v2.8.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
@@ -52,18 +52,24 @@ with line breaks adjusted for readability.
 tool(
   'quote_cart', 'Price a basket',
   'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge.',
-  cart,
-  async (args: CartInput) => {
+  quoteInput,
+  async ({ responseMode, ...args }: CartInput & { responseMode?: 'full' | 'compact' }) => {
     await checkExpiredHolds();
-    return { quote: await quoteCart(args) };
+    const quote = await quoteCart(args);
+    return { quote: selectResponse(quote, responseMode, compactQuote) };
   },
 );
 ```
 
-`cart` is Rustbelt’s JSON Schema. AgentGate validates the input. Rustbelt
+`quoteInput` is Rustbelt’s JSON Schema. AgentGate validates the input. Rustbelt
 checks for expired holds, then `quoteCart` reads Firestore to check stock,
 slicing eligibility, prices and pickup rules. The bakery’s A2A pickup
 skill calls the same function.
+
+AgentGate’s `selectResponse` keeps the full quote by default. When a client
+asks for `responseMode: "compact"`, Rustbelt’s `compactQuote` lists each item
+once under its pickup date and leaves out photos. Both modes use the same
+prices, discounts and pickup windows.
 
 Rustbelt registered **nine server tools** with `createAgentGateway` and
 mounted them with `nextHandlers`. React loads
@@ -71,7 +77,7 @@ mounted them with `nextHandlers`. React loads
 pages and adds **five WebMCP actions** for the visible cart, pickup selection
 and checkout review. The shopper approves payment on Stripe.
 
-With 2.7 you can also declare an [output schema](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md#structured-tool-results)
+You can also declare an [output schema](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md#structured-tool-results)
 so a client can check that a quote includes an integer total in cents.
 An A2A handler can read `ctx.acceptedOutputModes` to send that same
 quote as structured data, text or both.
@@ -91,11 +97,27 @@ npx @bdbrown4/agentgate doctor https://shop.example/
 Doctor reads the initial HTML, follows discovery links, compares the advertised
 cards, negotiates an MCP connection and lists tools. **It never invokes a
 business tool.** The report shows which links a client could follow and where
-it had to guess a conventional URL.
+it had to guess a conventional URL. Doctor compares the tool card against
+`tools/list` for duplicate or missing names, schema differences and mismatched
+annotations.
 
 Discovery makes a site eligible for consideration. An assistant can still pick
 another business. Doctor measures reachability and consistency. To measure use,
 track actual tool calls separately.
+
+### Measure a saved response
+
+Use a local JSON fixture to see how much data a client receives. The report
+shows UTF-8 bytes, estimated tokens, repeated objects and image URLs, and
+whether MCP text mirrors the structured result.
+
+```sh
+npx @bdbrown4/agentgate efficiency ./quote.json --max-bytes 4096 --json
+```
+
+The optional budget fails a CI check when the response exceeds it. The
+[efficiency guide](https://github.com/bdbrown4/agentgate/blob/main/docs/efficiency.md)
+shows how to offer a smaller response while preserving the default.
 
 ## 1. Install and try a local gateway
 

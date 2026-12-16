@@ -58,6 +58,8 @@ export { importOpenApiTools } from './importers/openapi.ts';
 export type { OpenApiDocument, OpenApiImportOptions, OpenApiOperation, OpenApiParameter } from './importers/openapi.ts';
 export { validateJsonSchema } from './validate.ts';
 export type { JsonSchema } from './validate.ts';
+export { analyzeToolResult, pickFields, selectResponse } from './efficiency.ts';
+export type { EfficiencyOptions, EfficiencyReport, ResponseMode } from './efficiency.ts';
 
 export { buildAiCatalog, buildMcpServerCard, buildMcpConnectionCard, mcpServerCardUrl, catalogLinkTag, agentRobotsTxt, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE, SERVER_CARD_SCHEMA_URL } from './surfaces/ai-catalog.ts';
 export { buildAgentCard, MemoryTaskStore, createStateTaskStore } from './surfaces/a2a.ts';

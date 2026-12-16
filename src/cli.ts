@@ -20,6 +20,10 @@ Usage:
                          Start the config on a scratch port and run a scripted
                          agent conversation against it (MCP + A2A)
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
+  agentgate efficiency <fixture.json|->
+                         Measure a local JSON response or stdin. No tool calls.
+                         [--json] [--max-bytes N]
+                         Exit 0 within budget, 1 over budget, 2 invalid input
   agentgate doctor <url>
                          Check a deployed site's agent discovery end to end
                          (--json, --timeout <ms>, --header "name: value",
@@ -426,6 +430,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
   if (command === 'doctor') {
     return doctor(rest);
+  }
+  if (command === 'efficiency') {
+    const { runEfficiency } = await import('./efficiency-cli.ts');
+    return runEfficiency(rest);
   }
   if (command === 'check') {
     const target = resolve(rest[0] ?? '.');

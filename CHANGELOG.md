@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-16
+
+### Added
+
+- `agentgate efficiency` and `analyzeToolResult` measure a saved JSON payload,
+  report duplicated records, image URLs and MCP text mirrors, and support an
+  optional byte budget for CI. Reports omit the fixture’s values.
+- `selectResponse` and `pickFields` let tool authors offer compact results on
+  request. The full result remains the default. The helpers and analyzer are
+  also available from `@bdbrown4/agentgate/efficiency`.
+
+### Fixed
+
+- Doctor checks the complete MCP tool listing against the tool card. It
+  flags duplicate, missing or extra names and differences in input schemas,
+  output schemas and annotations. Invalid RPC replies and incomplete listings
+  can no longer produce a passing comparison. No business tools are called.
+
 ## [2.7.0] - 2026-12-16
 
 ### Added

@@ -103,16 +103,17 @@ const tools = [
   tool(
     'quote_cart', 'Price a basket',
     'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge.',
-    cart,
-    async (args: CartInput) => {
+    quoteInput,
+    async ({ responseMode, ...args }: CartInput & { responseMode?: 'full' | 'compact' }) => {
       await checkExpiredHolds();
-      return { quote: await quoteCart(args) };
+      const quote = await quoteCart(args);
+      return { quote: selectResponse(quote, responseMode, compactQuote) };
     },
   ),
 ];
 ```
 
-The `cart` schema requires 1–50 lines, each with a product ID and an integer
+The `quoteInput` schema requires 1–50 lines, each with a product ID and an integer
 quantity from 1 to 99. The optional `sliced` field must be a boolean.
 AgentGate can reject a malformed quantity. Only Rustbelt can tell whether
 the bakery slices that loaf or has two left.
@@ -122,6 +123,14 @@ discounts and pickup calendar from Firestore. It checks the combined
 quantity for each product because sliced and unsliced loaves share stock.
 The store groups items by pickup date and computes the price in cents.
 Its A2A handler also calls `quoteCart` when it receives a structured basket.
+
+With AgentGate 2.8, `quote_cart` can also accept `responseMode: "compact"`.
+The SDK’s [`selectResponse` helper](efficiency.md) applies Rustbelt’s
+`compactQuote` only when requested. Each line appears once in
+`quote.groups[].items[]` with its ID, title, quantity, slicing choice and
+`unitPriceCents`. The pickup windows, discounts and totals stay intact.
+Omit the option for the original full quote. The pricing function runs once
+in either mode.
 
 ### Mount the gateway and publish discovery links
 

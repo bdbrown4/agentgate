@@ -1,0 +1,122 @@
+/** Compare the two caller-specific MCP descriptions without executing a tool. */
+type JsonObject = Record<string, unknown>;
+type ToolIndex = Map<string, JsonObject>;
+
+export function isRecord(value: unknown): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
+const schemaMaps = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
+const subschemas = new Set([
+  'additionalProperties', 'unevaluatedProperties', 'propertyNames', 'items', 'prefixItems',
+  'additionalItems', 'unevaluatedItems', 'contains', 'not', 'if', 'then', 'else', 'contentSchema',
+]);
+
+// Only treat arrays as unordered in the corresponding schema keywords. In
+// particular, a property or a literal object can itself have a key "required".
+type Context = 'schema' | 'schemaMap' | 'dependentRequired' | 'schemaSet' | 'valueSet' | 'data';
+function childContext(context: Context, key: string): Context {
+  if (context === 'schemaMap') return 'schema';
+  if (context === 'dependentRequired') return 'valueSet';
+  if (context !== 'schema') return 'data';
+  if (schemaMaps.has(key)) return 'schemaMap';
+  if (subschemas.has(key)) return 'schema';
+  if (key === 'dependentRequired') return 'dependentRequired';
+  if (key === 'allOf' || key === 'anyOf' || key === 'oneOf') return 'schemaSet';
+  if (key === 'required' || key === 'type' || key === 'enum') return 'valueSet';
+  return 'data';
+}
+
+function canonical(value: unknown, context: Context, depth = 0): string {
+  if (depth > 128) throw new Error('nesting exceeds 128 levels');
+  if (Array.isArray(value)) {
+    const child = context === 'schemaSet' || context === 'schema' ? 'schema' : 'data';
+    const entries = value.map((item) => canonical(item, child, depth + 1));
+    if (context === 'schemaSet' || context === 'valueSet') entries.sort();
+    return '[' + entries.join(',') + ']';
+  }
+  if (!isRecord(value)) return JSON.stringify(value);
+  return '{' + Object.keys(value).sort().map((key) =>
+    JSON.stringify(key) + ':' + canonical(value[key], childContext(context, key), depth + 1),
+  ).join(',') + '}';
+}
+
+function summarize(issues: string[]): string {
+  const first = issues.slice(0, 6).map((issue) => issue.slice(0, 200));
+  if (issues.length > first.length) first.push('+' + (issues.length - first.length) + ' more');
+  return first.join('; ');
+}
+
+function indexTools(value: unknown, issues: string[]): ToolIndex {
+  const tools: ToolIndex = new Map();
+  if (!Array.isArray(value)) {
+    issues.push('missing or invalid tools array');
+    return tools;
+  }
+  for (const [index, tool] of value.entries()) {
+    if (!isRecord(tool) || typeof tool.name !== 'string' || !tool.name || /[\s\x00-\x1f\x7f]/.test(tool.name)) {
+      issues.push('invalid tools[' + index + '].name');
+      continue;
+    }
+    const name = tool.name;
+    if (tools.has(name)) {
+      issues.push('duplicate tool ' + name);
+      continue;
+    }
+    tools.set(name, tool);
+    if (!isRecord(tool.inputSchema)) issues.push(name + ' missing or invalid inputSchema');
+    if (tool.outputSchema !== undefined && !isRecord(tool.outputSchema)) issues.push(name + ' invalid outputSchema');
+    const annotations = tool.annotations;
+    if (annotations !== undefined) {
+      if (!isRecord(annotations)) issues.push(name + ' invalid annotations');
+      else for (const hint of hints) {
+        if (hint in annotations && typeof annotations[hint] !== 'boolean') issues.push(name + ' invalid annotations.' + hint);
+      }
+    }
+  }
+  return tools;
+}
+
+export function readListedTools(value: unknown): ToolIndex {
+  const issues: string[] = [];
+  const tools = indexTools(value, issues);
+  if (issues.length) throw new Error(summarize(issues));
+  return tools;
+}
+
+export function toolCardDifferences(body: string, listed: ToolIndex): string {
+  let document: unknown;
+  try {
+    document = JSON.parse(body);
+  } catch {
+    return 'card is not JSON';
+  }
+  const issues: string[] = [];
+  const card = indexTools(isRecord(document) ? document.tools : undefined, issues);
+  for (const name of listed.keys()) if (!card.has(name)) issues.push('missing tool ' + name);
+  for (const name of card.keys()) if (!listed.has(name)) issues.push('extra tool ' + name);
+  for (const [name, tool] of listed) {
+    const advertised = card.get(name);
+    if (!advertised) continue;
+    for (const field of ['inputSchema', 'outputSchema', 'annotations']) {
+      const left = tool[field], right = advertised[field];
+      const context = field === 'annotations' ? 'data' : 'schema';
+      try {
+        if (canonical(left, context) === canonical(right, context)) continue;
+      } catch {
+        issues.push(name + ' ' + field + ' too deeply nested to compare');
+        continue;
+      }
+      if (field === 'annotations' && isRecord(left) && isRecord(right)) {
+        const changed = [...hints, 'title'].filter((key) => left[key] !== right[key]);
+        if (changed.length) {
+          issues.push(name + ' differs in ' + changed.map((key) => 'annotations.' + key).join(', '));
+          continue;
+        }
+      }
+      issues.push(name + ' differs in ' + field);
+    }
+  }
+  return summarize(issues);
+}

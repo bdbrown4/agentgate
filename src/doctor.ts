@@ -1,5 +1,6 @@
 import { VERSION } from './version.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
+import { isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
 
 /**
@@ -323,6 +324,10 @@ interface RpcOutcome {
   sessionId?: string;
 }
 
+function successfulRpc({ status, data }: RpcOutcome, id: number): boolean {
+  return status === 200 && data?.jsonrpc === '2.0' && data.id === id && !('error' in data) && isRecord(data.result);
+}
+
 function parseRpcBody(text: string): any {
   if (!text) return {};
   if (text.startsWith('event:') || text.startsWith('data:') || text.includes('\ndata:')) {
@@ -347,6 +352,32 @@ async function rpc(state: DoctorState, endpoint: string, body: unknown, extraHea
     body: JSON.stringify(body),
   });
   return { status: res.status, data: parseRpcBody(res.body), sessionId: res.headers.get('mcp-session-id') ?? undefined };
+}
+
+// Never compare a card to an empty fallback or a partial first page.
+async function listTools(state: DoctorState, endpoint: string, params: object, headers: Record<string, string>) {
+  const tools: unknown[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const id = 3 + page;
+    const list = await rpc(state, endpoint, {
+      jsonrpc: '2.0', id, method: 'tools/list', params: { ...params, cursor },
+    }, headers);
+    if (list.status !== 200) throw new Error('tools/list returned HTTP ' + list.status);
+    if (!successfulRpc(list, id)) {
+      const code = list.data?.error?.code;
+      throw new Error(typeof code === 'number' ? 'tools/list RPC error ' + code : 'invalid tools/list JSON-RPC response');
+    }
+    const { tools: entries, nextCursor } = list.data.result;
+    if (!Array.isArray(entries)) throw new Error('missing or invalid tools array');
+    for (const entry of entries) tools.push(entry);
+    if (nextCursor === undefined) return readListedTools(tools);
+    if (typeof nextCursor !== 'string' || cursors.has(nextCursor)) throw new Error('invalid or repeated tools/list nextCursor');
+    cursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  throw new Error('tools/list exceeds 20 pages');
 }
 
 // ── The probe ───────────────────────────────────────────────────────
@@ -1003,11 +1034,11 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
           { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta } },
           { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'server/discover' },
         );
-        if (discover.status === 200 && !discover.data?.error) {
+        if (successfulRpc(discover, 1) && isRecord(discover.data.result.capabilities)) {
           outcome = discover;
           method = 'server/discover';
           protocolVersion = discover.data?.result?.protocolVersion ?? MCP_MODERN_VERSION;
-          serverName = discover.data?.result?.serverInfo?.name;
+          serverName = discover.data.result.serverInfo?.name ?? discover.data.result._meta?.['io.modelcontextprotocol/serverInfo']?.name;
         } else {
           const init = await rpc(state, mcpEndpoint, {
             jsonrpc: '2.0',
@@ -1015,7 +1046,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
             method: 'initialize',
             params: { protocolVersion: MCP_LEGACY_VERSION, capabilities: {}, clientInfo: { name: 'agentgate-doctor', version: VERSION } },
           });
-          if (init.status === 200 && !init.data?.error) {
+          if (successfulRpc(init, 2) && isRecord(init.data.result.capabilities) && typeof init.data.result.protocolVersion === 'string') {
             outcome = init;
             method = 'initialize';
             protocolVersion = init.data?.result?.protocolVersion;
@@ -1043,66 +1074,48 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         });
       }
 
-    // A blocked remote is a finding of its own: the card was read, but what it
-    // advertises cannot be validated while origin restrictions exclude it.
-    if (!mcpDisabled && remoteBlocked) {
-      add(state, {
-        id: 'mcp.connection-card',
-        title: 'MCP connection card is consistent',
-        status: 'warn',
-        observed: `card advertises ${offOriginRemotes.map((remote) => remote.url).join(', ')} outside ${state.origin}; not validated without --allow-cross-origin`,
-        remediation: 'Advertise a same-origin MCP URL, or pass --allow-cross-origin to probe the advertised server.',
-      });
-    }
-
+      let listed: ReturnType<typeof readListedTools> | undefined;
       if (outcome && method) {
         state.handshake = { method, protocolVersion, serverName, session: Boolean(outcome.sessionId) };
         const modern = method === 'server/discover';
         try {
-          const list = await rpc(
-            state,
-            mcpEndpoint,
-            { jsonrpc: '2.0', id: 3, method: 'tools/list', params: modern ? { _meta: modernMeta } : {} },
-            {
-              ...(outcome.sessionId ? { 'mcp-session-id': outcome.sessionId } : {}),
-              ...(modern ? { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'tools/list' } : {}),
-            },
-          );
-          const tools: any[] = Array.isArray(list.data?.result?.tools) ? list.data.result.tools : [];
-          state.tools = tools.map((tool) => String(tool.name));
+          listed = await listTools(state, mcpEndpoint, modern ? { _meta: modernMeta } : {}, {
+            ...(outcome.sessionId ? { 'mcp-session-id': outcome.sessionId } : {}),
+            ...(modern ? { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'tools/list' } : {}),
+          });
+          state.tools = [...listed.keys()];
           add(state, {
             id: 'mcp.tools-list',
             title: 'MCP tools/list',
-            status: list.data?.error ? 'fail' : 'pass',
+            status: 'pass',
             expected: 'a tools list',
-            observed: list.data?.error ? `error: ${list.data.error.message}` : `${tools.length} tool(s): ${state.tools.join(', ') || 'none'}`,
+            observed: `${listed.size} tool(s): ${state.tools.join(', ') || 'none'}`,
           });
         } catch (error) {
-          add(state, { id: 'mcp.tools-list', title: 'MCP tools/list', status: 'fail', observed: describeError(error) });
+          add(state, {
+            id: 'mcp.tools-list', title: 'MCP tools/list', status: 'fail', observed: describeError(error),
+            remediation: 'Serve a successful tools/list response with a tools array and unique tool names.',
+          });
         }
+      }
 
-        // 7. The advertised documents must agree with tools/list.
+      // 7. The advertised documents must agree with a successful tools/list.
+      if (listed) {
         const card = fetched.get('mcp.tool-card');
-        if (card && card.status === 200 && state.tools.length >= 0) {
-          try {
-            const document = JSON.parse(card.body);
-            const cardTools: string[] = Array.isArray(document?.tools) ? document.tools.map((tool: any) => String(tool.name)) : [];
-            const same = cardTools.length === state.tools.length && cardTools.every((name) => state.tools.includes(name));
-            add(state, {
-              id: 'mcp.tool-card-matches',
-              title: 'MCP tool card matches tools/list',
-              status: same ? 'pass' : 'fail',
-              expected: state.tools.join(', ') || '(none)',
-              observed: cardTools.join(', ') || '(none)',
-              ...(same ? {} : { remediation: 'The card and tools/list must describe the same tools for the same caller.' }),
-            });
-          } catch {
-            add(state, { id: 'mcp.tool-card-matches', title: 'MCP tool card matches tools/list', status: 'fail', observed: 'card is not JSON' });
-          }
+        if (card?.status === 200) {
+          const differences = toolCardDifferences(card.body, listed);
+          add(state, {
+            id: 'mcp.tool-card-matches',
+            title: 'MCP tool card matches tools/list',
+            status: differences ? 'fail' : 'pass',
+            expected: 'same unique tool names, inputSchema, outputSchema and annotations for this caller',
+            observed: differences || `${listed.size} tool(s) match`,
+            ...(differences ? { remediation: 'Generate the card and tools/list from the same tool definitions and caller permissions.' } : {}),
+          });
         }
 
         if (options.expectedTools?.length) {
-          const missing = options.expectedTools.filter((name) => !state.tools.includes(name));
+          const missing = options.expectedTools.filter((name) => !listed.has(name));
           add(state, {
             id: 'mcp.expected-tools',
             title: 'Expected tools are listed',
@@ -1116,7 +1129,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         const guide = fetched.get('guides.agents-md') ?? fetched.get('guides.agents');
         if (guide && guide.status === 200) {
           const names = guideToolNames(guide.body, mediaType(guide.contentType));
-          const unknown = names.filter((name) => !state.tools.includes(name));
+          const unknown = names.filter((name) => !listed.has(name));
           add(state, {
             id: 'guide.tools-match',
             title: 'Guide lists only tools that exist',

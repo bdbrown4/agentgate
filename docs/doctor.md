@@ -45,13 +45,30 @@ else on stdout; problems with the invocation go to stderr.
 5. **MCP** - handshake via modern `server/discover` or legacy `initialize`
    (whichever the server supports), then `tools/list`. It reports the
    protocol version, the server name and the listed tool names and count.
-6. **Consistency** - the caller-specific tool card and `tools/list` agree; the
-   guide names only tools that exist; the standard connection card's
-   `protocolVersion` is among its `supportedProtocolVersions`.
+6. **Consistency** - the caller-specific tool card agrees with `tools/list`
+   on each tool's name, `inputSchema`, `outputSchema` and `annotations`. The
+   guide names only tools that exist. The connection card advertises the
+   selected endpoint and supports the negotiated protocol.
 
-**Doctor never calls a tool.** It sends handshake and list requests only, and
-the report records `toolCalls: 0` by design; the SDK fixture counts tool
-handler invocations to prove it (`test/doctor.test.ts`).
+**Doctor never calls a tool.** Its only MCP requests are the handshake and
+`tools/list`. The report records `toolCalls: 0` and the HTTP fixture counts
+actual handler invocations.
+
+### Reading tool mismatches
+
+`mcp.tools-list` requires a successful JSON-RPC reply and a tools array.
+Doctor follows pagination for up to 20 pages within the normal time budget.
+Missing arrays, malformed names, duplicate names, repeated cursors and
+incomplete listings fail the check. A failed handshake or listing cannot
+produce a passing card comparison.
+
+`mcp.tool-card-matches` reports missing, extra and duplicate names and
+identifies changed fields, such as `list_orders differs in annotations.readOnlyHint`.
+It omits schema and annotation values. An explicit `false` differs from an
+omitted hint. Doctor ignores tool order, JSON object key order and the order
+of schema sets such as `required` and `enum`. It preserves positional arrays
+such as `prefixItems` and literal arrays inside `const`. This is a structural
+comparison. Doctor does not resolve references or prove schema equivalence.
 
 ## Optional public page and browser checks
 
