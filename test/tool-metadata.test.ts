@@ -84,5 +84,10 @@ test('webmcp.js passes only fields WebMCP supports', async () => {
   const res = await gw.handle(new Request('https://annotations.example/webmcp.js'));
   const script = await res.text();
   assert.match(script, /search/);
-  assert.doesNotMatch(script, /readOnlyHint|annotations|idempotentHint/);
+  assert.doesNotMatch(script, /idempotentHint|destructiveHint|openWorldHint|my_quotes/);
+  const tools: any[] = [];
+  new Function('document', script)({ modelContext: { registerTool: (tool: unknown) => tools.push(tool) } });
+  assert.equal(tools.length, 1);
+  assert.equal(tools[0].title, 'Catalog search');
+  assert.deepEqual(tools[0].annotations, { readOnlyHint: true });
 });

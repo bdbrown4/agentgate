@@ -79,7 +79,7 @@ export function publicDocumentHandler(gateway: AgentGateway, options: PublicDocu
     }
     const headers = contentSignalHeaders(options.signals ?? {}, response.headers);
     decorate(headers);
-    if (key === 'a2a-card') headers.set('Vary', mergeVary(headers.get('Vary'), ['A2A-Version']));
+    if (key === 'a2a-card') headers.set('Vary', mergeVary(headers.get('Vary'), ['Accept', 'A2A-Version']));
     return new Response(method === 'HEAD' ? null : response.body, { status: response.status, statusText: response.statusText, headers });
   };
 }

@@ -28,6 +28,8 @@ async function compareBrowserSchemas(gateway: Gateway) {
   };
   new Function('document', text)({ modelContext });
   const { result } = await rpc(gateway, 'tools/list');
+  const card = await gateway.handle(new Request(site.url + '/.well-known/mcp-server-card.json'));
+  assert.deepEqual((await card.json()).tools, result.tools);
   assert.deepEqual(browserTools, Object.fromEntries(
     result.tools.map((tool: { name: string; inputSchema: unknown }) => [tool.name, tool.inputSchema]),
   ));

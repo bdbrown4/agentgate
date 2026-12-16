@@ -7,9 +7,9 @@ Sourdough Batards, both sliced. On December 16, 2026, the store quoted
 Eastern. The assistant stopped there. The bakery created no order, reserved
 no bread and took no payment.
 
-This walkthrough follows Rustbelt’s Next.js integration with AgentGate
-2.5.1. The price and pickup window are a snapshot. For a current quote,
-use a product and date the bakery offers today.
+Rustbelt returned this quote on AgentGate 2.5.1. The browser section
+covers the 2.6 integration. For a current quote, use a product and date
+the bakery offers today.
 
 ## Follow the quote from the homepage
 
@@ -150,9 +150,12 @@ address near the start for text readers.
 
 ### Keep the browser cart in the browser
 
-Rustbelt’s React component reads `tools/list`, registers the nine remote
-tools with WebMCP and sends their calls back to the same MCP endpoint. It
-adds five actions tied to the shopper’s current tab.
+In the 2.6 integration, Rustbelt uses [`loadWebMcp`](storefront.md#load-browser-tools)
+to load the same `/webmcp.js` file that the AI Catalog advertises. It carries
+the nine public tool descriptions and calls `/mcp` with cookies omitted.
+Rustbelt sets `webMcp: { credentials: 'omit', result: 'structured' }` so
+browser callers receive the same structured data over JSON or a streamed
+reply. React adds five actions tied to the shopper’s current tab.
 
 | Browser action | Effect |
 |---|---|
@@ -162,9 +165,9 @@ adds five actions tied to the shopper’s current tab.
 | `select_pickup` | Select a pickup option for the basket |
 | `review_checkout` | Request a private review link and open it for the shopper |
 
-That makes 14 tools in a compatible browser. Rustbelt owns registration
-because it needs access to the React cart. It leaves the standalone
-`/webmcp.js` script out of the page to avoid registering tools twice.
+With assisted checkout enabled, that makes 14 tools on shopping pages.
+The product form can also expose `add_current_product` while it is visible.
+Leaving the shopping pages cancels outstanding calls and removes the tools.
 
 ## Where the shopper takes over
 

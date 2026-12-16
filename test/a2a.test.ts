@@ -23,6 +23,100 @@ test('GET /.well-known/agent-card.json serves a valid Agent Card', async () => {
   assert.equal(card.protocolVersion, '0.3.0');
   assert.equal(card.url, 'https://kitchen.example/a2a');
   assert.equal(card.skills[0].id, 'catalog-lookup');
+  assert.equal(card.security, undefined);
+  assert.equal(card.provider, undefined);
+});
+
+const site = { name: 'Bakery', url: 'https://bakery.example' };
+const cardPath = '/.well-known/agent-card.json';
+const cardType = 'application/a2a-agent-card+json';
+
+test('A2A cards negotiate media type and protocol independently, preserving anonymous metadata', async () => {
+  const provider = { organization: site.name, url: site.url };
+  const documentationUrl = site.url + '/agents';
+  const gateway = createAgentGateway({ site, a2a: { provider, documentationUrl, public: true } });
+  for (const [accept, expectedType] of [
+    ['*/*', cardType], ['application/*', cardType], ['application/json', 'application/json'],
+    ['application/json, text/plain, */*', 'application/json'],
+    ['APPLICATION/JSON; q=0.95, ' + cardType + ';q=.8', 'application/json'],
+    ['application/json, ' + cardType, cardType],
+    ['application/json;q=0, */*', cardType],
+    ['application/json;q=.2, ' + cardType + ';q=.9', cardType],
+    ['application/other;note="quoted, application/json"', cardType],
+  ]) {
+    for (const version of ['0.3', '1.0']) {
+      const headers = { accept, 'A2A-Version': version };
+      const get = await gateway.handle(new Request(site.url + cardPath, { headers }));
+      const head = await gateway.handle(new Request(site.url + cardPath, { headers, method: 'HEAD' }));
+      assert.equal(get.headers.get('content-type'), expectedType + '; charset=utf-8', accept);
+      assert.equal(get.headers.get('vary'), 'Accept, A2A-Version');
+      assert.deepEqual([...head.headers], [...get.headers]);
+      assert.equal(head.body, null);
+      const card = await get.json();
+      assert.deepEqual(card.provider, provider);
+      assert.equal(card.documentationUrl, documentationUrl);
+      assert.deepEqual(card.securitySchemes, {});
+      assert.deepEqual(card.security, version === '0.3' ? [] : undefined);
+      assert.deepEqual(card.securityRequirements, version === '1.0' ? [] : undefined);
+      assert.equal(card.supportedInterfaces?.[0].protocolVersion ?? card.protocolVersion, version === '1.0' ? '1.0' : '0.3.0');
+    }
+  }
+  const alias = await gateway.handle(new Request(site.url + '/.well-known/agent.json', {
+    headers: { 'A2A-Version': '1.0', accept: cardType },
+  }));
+  assert.equal(alias.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal((await alias.json()).protocolVersion, '0.3.0');
+});
+
+test('public card metadata cannot override mandatory authentication or message scopes', async () => {
+  const keyed = createAgentGateway({
+    site, a2a: { public: true }, auth: { required: true, keys: [{ key: 'fixture' }] },
+  });
+  const scoped = createAgentGateway({ site, a2a: { public: true, scopes: ['invoke'] } });
+  const protectedGateway = createAgentGateway({
+    site, a2a: { public: true }, auth: { required: true, authenticators: [{ authenticate: () => undefined }] },
+  });
+  for (const version of ['0.3', '1.0']) {
+    const request = new Request(site.url + cardPath, { headers: { 'A2A-Version': version } });
+    const card = await (await keyed.handle(request)).json();
+    assert.ok(card.securitySchemes.apiKey);
+    assert.ok((card.securityRequirements ?? card.security).length);
+    for (const gw of [scoped, protectedGateway]) {
+      const protectedCard = await (await gw.handle(request)).json();
+      assert.equal(protectedCard.securitySchemes, undefined);
+      assert.equal(protectedCard.security, undefined);
+      assert.equal(protectedCard.securityRequirements, undefined);
+    }
+  }
+  assert.equal((await keyed.handle(new Request(site.url + '/a2a', { method: 'POST' }))).status, 401);
+});
+
+test('A2A GET, HEAD and OPTIONS point to the mounted card and advertise only supported methods', async () => {
+  const prefix = '/v1';
+  const gateway = createAgentGateway({ site, basePath: prefix, a2a: { onMessage: () => assert.fail('unexpected message') } });
+  const request = (method: string, path = '/a2a') => gateway.handle(new Request(site.url + prefix + path, { method }));
+  const get = await request('GET');
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.get('allow'), 'POST, OPTIONS');
+  assert.equal(get.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.deepEqual(await get.json(), { error: 'method_not_allowed', agentCard: site.url + prefix + cardPath });
+  const head = await request('HEAD');
+  assert.equal(head.status, 405);
+  assert.deepEqual([...head.headers], [...get.headers]);
+  assert.equal(head.body, null);
+  assert.equal(gateway.isDocument(prefix + '/a2a'), false);
+  for (const path of ['/a2a', cardPath, '/.well-known/agent.json']) {
+    const options = await request('OPTIONS', path);
+    const methods = path === '/a2a' ? 'POST, OPTIONS' : 'GET, HEAD, OPTIONS';
+    assert.equal(options.status, 204);
+    assert.equal(options.headers.get('allow'), methods);
+    assert.equal(options.headers.get('access-control-allow-methods'), methods);
+    const accepted = options.headers.get('access-control-allow-headers')?.split(/,\s*/);
+    for (const header of ['content-type', 'authorization', 'x-api-key', 'accept']) assert.ok(accepted?.includes(header));
+    assert.equal(options.headers.get('access-control-allow-headers')?.includes('a2a-version'), !path.endsWith('/agent.json'));
+  }
+  const disabled = createAgentGateway({ site, surfaces: { a2a: false } });
+  assert.equal((await disabled.handle(new Request(site.url + '/a2a'))).status, 404);
 });
 
 test('POST /a2a message/send dispatches to the handler', async () => {

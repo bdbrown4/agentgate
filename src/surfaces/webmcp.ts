@@ -1,55 +1,98 @@
 import type { AgentGateway } from '../gateway.ts';
 import { anonymousPrincipal } from '../middleware.ts';
-import type { Principal } from '../types.ts';
-import { text } from '../types.ts';
+import { text, type GatewayOptions } from '../types.ts';
+import { webMcpManager, type WebMcpBridge, type WebMcpOptions, type WebMcpToolInfo } from '../webmcp.ts';
+import { readWebMcpResponse } from '../webmcp-response.ts';
 import { toolJsonSchema } from './mcp.ts';
 
-/** What an unauthenticated browser is: no scopes, no identity. Never a shared 'anon'. */
-const ANONYMOUS: Principal = anonymousPrincipal();
+// Sent as JavaScript. Pass dependencies explicitly so the script works in
+// classic script tags, without a module loader or a browser global registry.
+async function start(
+  manager: NonNullable<ReturnType<typeof webMcpManager>>,
+  read: typeof readWebMcpResponse,
+  endpoint: string,
+  tools: WebMcpToolInfo[],
+  transport: NonNullable<GatewayOptions['webMcp']>,
+  { signal, allow, extend }: WebMcpOptions,
+): Promise<void> {
+  if (signal.aborted) return;
+  const enabled = tools.filter(tool => !allow || allow.includes(tool.name));
+  const has = (name: string) => enabled.some(tool => tool.name === name);
+  const modern = typeof window !== 'undefined' && manager === (window as Window & { toolManager?: unknown }).toolManager;
+  const active = (other?: AbortSignal) => other && signal !== other ? AbortSignal.any([signal, other]) : signal;
 
-/**
- * WebMCP (https://webmachinelearning.github.io/webmcp/): the browser-side
- * leg of MCP. The page registers its tools with document.modelContext and
- * the in-browser agent calls them directly. We generate a script that
- * registers every gateway tool and forwards execution to the HTTP MCP
- * endpoint, so there is exactly one implementation of each tool.
- */
+  const call: WebMcpBridge['call'] = async (name, args, other) => {
+    if (!has(name)) throw new Error('Unavailable WebMCP tool');
+    const requestSignal = active(other);
+    requestSignal.throwIfAborted();
+    const id = crypto.randomUUID();
+    const res = await fetch(endpoint, {
+      method: 'POST', signal: requestSignal, credentials: transport.credentials ?? 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args ?? {} } }),
+    });
+    const { result, error } = await read(res, id, requestSignal);
+    requestSignal.throwIfAborted();
+    if (error) {
+      if (transport.result === 'structured') throw new Error(error.message ?? 'Tool failed');
+      return { content: [{ type: 'text', text: error.message ?? 'Tool failed' }], isError: true };
+    }
+    if (!res.ok || !result || typeof result !== 'object') throw new Error('Invalid MCP result');
+    if (transport.result !== 'structured') return result;
+    if (result.isError) throw new Error(result.content?.[0]?.text || 'Tool failed');
+    const output = result.structuredContent;
+    if (!output || typeof output !== 'object' || Array.isArray(output)) throw new Error('Expected structured MCP result');
+    return output;
+  };
+
+  const register: WebMcpBridge['register'] = async (info, run) => {
+    if (signal.aborted) return;
+    const { name, title, description, inputSchema, annotations } = info;
+    await manager.registerTool({
+      name, title, description, inputSchema, annotations,
+      naturalLanguageProperties: modern
+        ? { title, description, inputSchema, annotations, outputSchema: { type: 'object' } }
+        : undefined,
+      async execute(args = {}, options) {
+        const execution = active(options?.signal);
+        execution.throwIfAborted();
+        return run(args, execution);
+      },
+    }, { signal });
+    // Older modelContext implementations require explicit unregistration.
+    if (!modern && manager.unregisterTool) {
+      const remove = () => { try { manager.unregisterTool!(name); } catch { /* Already removed. */ } };
+      if (signal.aborted) remove();
+      else signal.addEventListener('abort', remove, { once: true });
+    }
+  };
+  await Promise.allSettled(enabled.map(tool => register(tool, (args, execution) => call(tool.name, args, execution))));
+  if (!signal.aborted) await extend?.({ has, call, register });
+}
+
+/** Only publicly callable tools are embedded, never a request's principal or a page's cart. */
 export function webMcpScript(gateway: AgentGateway): string {
-  const endpoint = gateway.path('/mcp');
-  // The script is public and principal-less, so it only registers what an
-  // anonymous browser could call; /mcp still enforces scopes per request.
-  const tools = gateway.visibleTools(ANONYMOUS).map((tool) => ({
-    name: tool.name,
-    description: tool.description ?? '',
+  const tools = gateway.visibleTools(anonymousPrincipal()).map(tool => ({
+    name: tool.name, title: tool.title, description: tool.description || tool.title || tool.name,
     inputSchema: toolJsonSchema(tool.inputSchema, gateway.options.mcp?.jsonSchema),
+    // Other MCP hints have no direct WebMCP equivalent.
+    ...(tool.annotations?.readOnlyHint !== undefined && { annotations: { readOnlyHint: tool.annotations.readOnlyHint } }),
   }));
+  const transport = gateway.options.webMcp;
+  const config = { credentials: transport?.credentials, result: transport?.result };
   return `/* Generated by agentgate. Registers this site's tools with WebMCP. */
 (() => {
-  const modelContext = document.modelContext || (typeof navigator !== 'undefined' ? navigator.modelContext : null);
-  if (!modelContext || typeof modelContext.registerTool !== 'function') return;
-  const endpoint = ${JSON.stringify(endpoint)};
-  const tools = ${JSON.stringify(tools, null, 2)};
-  for (const tool of tools) {
-    modelContext.registerTool({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      async execute(args, options) {
-        // Honour the caller's AbortSignal, and send cookies so a gateway
-        // behind the same origin can authenticate the user.
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          credentials: 'same-origin',
-          signal: options && options.signal,
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method: 'tools/call', params: { name: tool.name, arguments: args ?? {} } }),
-        });
-        const data = await res.json();
-        if (data.error) return { content: [{ type: 'text', text: data.error.message ?? 'Tool failed' }], isError: true };
-        return data.result;
-      },
-    });
+  const manager = (${webMcpManager.toString()})();
+  if (!manager) return;
+  const mount = (options) => (${start.toString()})(manager, ${readWebMcpResponse.toString()},
+    ${JSON.stringify(gateway.path('/mcp'))}, ${JSON.stringify(tools)}, ${JSON.stringify(config)}, options);
+  const script = document.currentScript;
+  if (script?.dataset?.agentgateManaged === 'true') {
+    script.agentGateStart = mount;
+    return;
   }
+  const ready = mount({ signal: new AbortController().signal });
+  try { manager.waitForToolsUntil?.(ready); } catch {}
 })();
 `;
 }

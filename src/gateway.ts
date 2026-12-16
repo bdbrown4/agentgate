@@ -3,7 +3,7 @@ import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Princip
 import { RateLimiter, rateLimitKey, authenticate, extractApiKey, matchApiKey, hasScopes } from './middleware.ts';
 import { Registry, type ToolProvider } from './registry.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
-import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
+import { a2aPreflight, mountA2A, type AgentSkill } from './surfaces/a2a.ts';
 import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
 import { mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountGuides } from './surfaces/guides.ts';
@@ -381,12 +381,16 @@ export class AgentGateway {
     }
 
     if (req.method === 'OPTIONS') {
+      const { allow, allowHeaders } = a2aPreflight(this, path) ?? {
+        allow: 'GET, POST, DELETE, OPTIONS',
+        allowHeaders: 'content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
+      };
       const preflight = new Response(null, {
         status: 204,
         headers: {
-          allow: 'GET, POST, DELETE, OPTIONS',
-          'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-          'access-control-allow-headers': 'content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
+          allow,
+          'access-control-allow-methods': allow,
+          'access-control-allow-headers': allowHeaders,
           'access-control-max-age': '86400',
           vary: 'Access-Control-Request-Method, Access-Control-Request-Private-Network',
         },

@@ -17,7 +17,7 @@ test('GET /webmcp.js serves a browser script', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') ?? '', /javascript/);
   const script = await res.text();
-  assert.match(script, /document\.modelContext/);
+  assert.match(script, /modelContext/);
   assert.match(script, /registerTool/);
 });
 
@@ -28,7 +28,9 @@ test('the generated script registers tools that call back into /mcp', async () =
   const fakeDocument = { modelContext: { registerTool: (tool: any) => { registered.push(tool); return Promise.resolve(); } } };
   const fakeFetch = async (url: string, init: any) => {
     calls.push({ url, body: JSON.parse(init.body) });
-    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 'x', result: { content: [{ type: 'text', text: 'found: salt' }] } }), { headers: { 'content-type': 'application/json' } });
+    assert.equal(init.credentials, 'same-origin');
+    assert.equal(init.headers.Accept, 'application/json, text/event-stream');
+    return Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { content: [{ type: 'text', text: 'found: salt' }] } });
   };
   new Function('document', 'fetch', script)(fakeDocument, fakeFetch);
 

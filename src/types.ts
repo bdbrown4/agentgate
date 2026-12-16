@@ -377,8 +377,20 @@ export interface GatewayOptions {
   };
   /** MCP surface: server info, tools, resources and prompts exposed over Streamable HTTP at /mcp. */
   mcp?: import('./surfaces/mcp.ts').McpHandlers;
+  /** Browser transport for /webmcp.js. Defaults to same-origin cookies and the full MCP result. */
+  webMcp?: {
+    credentials?: 'omit' | 'same-origin';
+    /** 'structured' requires an object in structuredContent and throws on tool errors. */
+    result?: 'raw' | 'structured';
+  };
   /** A2A surface: skills advertised on the Agent Card and handlers for JSON-RPC methods. */
   a2a?: {
+    /** Service provider and its public website, shown on both Agent Card versions. */
+    provider?: { organization: string; url: string };
+    /** Absolute URL of the public usage guide. */
+    documentationUrl?: string;
+    /** Advertise anonymous access on unscoped, open cards. This never changes authorization. */
+    public?: boolean;
     skills?: import('./surfaces/a2a.ts').AgentSkill[];
     onMessage?: import('./surfaces/a2a.ts').A2AHandlers['onMessage'];
     onGetTask?: import('./surfaces/a2a.ts').A2AHandlers['onGetTask'];
@@ -452,6 +464,7 @@ export interface ResolvedOptions {
   };
   a2a?: GatewayOptions['a2a'];
   mcp?: GatewayOptions['mcp'];
+  webMcp?: GatewayOptions['webMcp'];
   aiCatalog?: GatewayOptions['aiCatalog'];
   auth?: AuthOptions;
   rateLimit?: RateLimitOptions;
@@ -516,6 +529,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     basePath: (options.basePath ?? '').replace(/\/+$/, ''),
     a2a: options.a2a,
     mcp: options.mcp,
+    webMcp: options.webMcp,
     aiCatalog: options.aiCatalog,
     auth: options.auth,
     rateLimit: options.rateLimit === false ? undefined : options.rateLimit,

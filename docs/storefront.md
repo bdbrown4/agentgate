@@ -80,6 +80,52 @@ on the returned offer for existing callers.
 Apply the same policy to the visible page, Markdown and tool responses.
 The option only controls the generated JSON-LD.
 
+## Load browser tools
+
+For a static page, use `<script defer src="/webmcp.js"></script>`.
+The gateway embeds the same anonymous tool schemas as `tools/list`, including
+titles and the shared `readOnlyHint`. The other MCP hints remain on MCP.
+The script prefers `window.toolManager` and falls back to registration on
+`document.modelContext` or `navigator.modelContext`.
+
+For an app with client navigation, use the loader once when entering an
+eligible page. It inserts the script itself. The example adds a local tool
+that reads the current basket, and returns a cleanup function for the page.
+
+```ts
+import { loadWebMcp } from '@bdbrown4/agentgate/webmcp';
+
+function mountShop(readCart: () => object) {
+  const controller = new AbortController();
+  void loadWebMcp({
+    signal: controller.signal,
+    allow: ['search_products', 'quote_cart'],
+    async extend({ register }) {
+      await register({
+        name: 'get_cart', description: 'Read the basket in this tab.',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: { readOnlyHint: true },
+      }, readCart);
+    },
+  }).catch(error => console.warn('Browser tools unavailable', error));
+  return () => controller.abort();
+}
+```
+
+Set `src` for a gateway under a base path. The loader requires a same-origin
+script and skips the request in unsupported browsers. Omit `allow` to include
+all anonymous tools. In `extend`, `has(name)` checks the filtered list and
+`call(name, args, signal)` invokes an allowed remote tool. The gateway still
+checks authorization on every request.
+
+The script accepts JSON and server-sent events, matches the JSON-RPC ID,
+and stops at the reply. It limits each response to 16 MiB including progress
+events. By default each call uses same-origin credentials and returns the
+full MCP result. For public tools that always return a structured object,
+set `webMcp: { credentials: 'omit', result: 'structured' }` in
+`createAgentGateway`. This mode throws on tool failure or missing
+`structuredContent`. Neither mode retries a call.
+
 ## Annotate an existing form
 
 [Declarative WebMCP](https://developer.chrome.com/docs/ai/webmcp) lets a

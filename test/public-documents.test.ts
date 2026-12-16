@@ -42,6 +42,23 @@ test('public documents are selected explicitly and keep the anonymous view', asy
   assert.equal((await read(req('/v1/llms.txt','OPTIONS',{'Access-Control-Request-Method':'POST'})))?.status,403);
 });
 
+test('public A2A cards retain both representation headers through an anonymous renderer', async () => {
+  const path = '/v1/.well-known/agent-card.json';
+  const read = publicDocumentHandler(gateway, {
+    documents: ['a2a-card'], origins: [origin],
+    render: request => {
+      assert.deepEqual([...request.headers], [['a2a-version', '1.0'], ['accept', 'application/json']]);
+      return new Response('{}', { headers: { Vary: 'Origin, accept' } });
+    },
+  });
+  const result = await read(req(path, 'HEAD', { 'A2A-Version': '1.0', accept: 'application/json', cookie: 'ignored' }));
+  assert.equal(result?.body, null);
+  assert.equal(result?.headers.get('vary'), 'Origin, accept, A2A-Version');
+  const options = await read(req(path, 'OPTIONS', { 'Access-Control-Request-Headers': 'A2A-Version, Accept' }));
+  assert.equal(options?.status, 204);
+  assert.equal(options?.headers.get('access-control-allow-headers'), 'accept, a2a-version');
+});
+
 test('only fixed enabled public documents qualify, never caller-specific cards or business requests', async () => {
   const read = publicDocumentHandler(gateway, { documents: ['llms'], origins: ['*'] });
   for (const path of ['/llms.txt','/v1/agents','/v1/agents.md','/v1/mcp','/v1/.well-known/mcp-server-card.json',

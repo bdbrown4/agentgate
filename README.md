@@ -16,7 +16,7 @@ publishes discovery documents, serves MCP tools and supports WebMCP in
 compatible browsers. Your app decides what’s available, what it costs
 and who can act.
 
-**v2.5.2** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v2.6.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
@@ -66,10 +66,10 @@ slicing eligibility, prices and pickup rules. The bakery’s A2A pickup
 skill calls the same function.
 
 Rustbelt registered **nine server tools** with `createAgentGateway` and
-mounted them with `nextHandlers`. In compatible browsers, its React
-component reads `tools/list` and adds **five WebMCP actions** for the
-visible cart, pickup selection and checkout review. The shopper approves
-payment on Stripe.
+mounted them with `nextHandlers`. In the 2.6 integration, React loads
+[`/webmcp.js`](https://rustbeltbakehouse.com/webmcp.js) on supported shopping
+pages and adds **five WebMCP actions** for the visible cart, pickup selection
+and checkout review. The shopper approves payment on Stripe.
 
 [Walk through the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md)
 to see the request, the response and where the bakery’s code takes over.
@@ -241,7 +241,7 @@ and `2` means the run was incomplete or the command was invalid.
 | MCP | `POST /mcp` | Streamable HTTP with tools, resources and prompts |
 | A2A card | `/.well-known/agent-card.json` | Agent identity and skills, also available at the legacy `/.well-known/agent.json` |
 | A2A | `POST /a2a` | Send messages and manage tasks over JSON-RPC |
-| WebMCP | `/webmcp.js` | Load this script to register browser tools via `document.modelContext` with a `navigator.modelContext` fallback |
+| WebMCP | `/webmcp.js` | Load directly or use [`loadWebMcp`](https://github.com/bdbrown4/agentgate/blob/main/docs/storefront.md#load-browser-tools) for page-specific tools and cleanup. Supports `window.toolManager` and older `modelContext` browsers. |
 | Health | `/health` | Liveness check |
 
 Gateway routes respect `basePath`. Gateway responses advertise the catalog and

@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { prefersMediaType } from '../accept.ts';
 import { hasScopes } from '../middleware.ts';
 import { json } from '../types.ts';
 import { requestFromV1, sendResultToV1, streamEventToV1, taskToV1 } from './a2a-v1.ts';
@@ -18,6 +19,8 @@ export interface AgentCard {
   name: string;
   description: string;
   url: string;
+  provider?: { organization: string; url: string };
+  documentationUrl?: string;
   version: string;
   protocolVersion: string;
   capabilities: { streaming: boolean; pushNotifications: boolean };
@@ -126,6 +129,37 @@ export interface A2ARequestContext {
 }
 
 const PROTOCOL_VERSION = '0.3.0';
+const A2A_ALLOW = 'POST, OPTIONS';
+const CARD_PATH = '/.well-known/agent-card.json';
+const LEGACY_CARD_PATH = '/.well-known/agent.json';
+
+/** The RPC endpoint accepts POST. Its two discovery documents are read-only. */
+export function a2aPreflight(gateway: AgentGateway, path: string) {
+  if (!gateway.options.surfaces.a2a) return;
+  const common = 'accept, content-type, authorization, x-api-key';
+  if (path === gateway.path('/a2a')) {
+    return { allow: A2A_ALLOW, allowHeaders: common + ', a2a-version' };
+  }
+  const primary = path === gateway.path(CARD_PATH);
+  if (primary || path === gateway.path(LEGACY_CARD_PATH)) {
+    return { allow: 'GET, HEAD, OPTIONS', allowHeaders: primary ? common + ', a2a-version' : common };
+  }
+}
+
+function cardDetails(gateway: AgentGateway) {
+  const { provider, documentationUrl } = gateway.options.a2a ?? {};
+  return {
+    ...(provider && { provider: { organization: provider.organization, url: provider.url } }),
+    ...(documentationUrl && { documentationUrl }),
+  };
+}
+
+// This marker describes access. A host adding mandatory credentials or scopes
+// later must not accidentally continue advertising an open endpoint.
+function advertisesPublicAccess(gateway: AgentGateway): boolean {
+  const { auth, a2a } = gateway.options;
+  return a2a?.public === true && !auth?.required && !a2a.scopes?.length;
+}
 
 /** A2A 1.0 card: `supportedInterfaces` replaces `url` + `protocolVersion`. */
 export function buildAgentCardV1(gateway: AgentGateway, skills: AgentSkill[] = []): Record<string, unknown> {
@@ -134,6 +168,7 @@ export function buildAgentCardV1(gateway: AgentGateway, skills: AgentSkill[] = [
   const card: Record<string, unknown> = {
     name: site.name,
     description: site.description ?? `${site.name} agent endpoint.`,
+    ...cardDetails(gateway),
     // 1.0 first, the 0.3 line second: both are served at the same URL.
     supportedInterfaces: [
       { url, protocolBinding: 'JSONRPC', protocolVersion: '1.0' },
@@ -160,6 +195,9 @@ export function buildAgentCardV1(gateway: AgentGateway, skills: AgentSkill[] = [
       bearer: { type: 'http', scheme: 'bearer' },
     };
     card.securityRequirements = [{ apiKey: [] }, { bearer: [] }];
+  } else if (advertisesPublicAccess(gateway)) {
+    card.securitySchemes = {};
+    card.securityRequirements = [];
   }
   return card;
 }
@@ -176,6 +214,7 @@ export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = [])
     name: site.name,
     description: site.description ?? `${site.name} agent endpoint.`,
     url: gateway.absolutePath('/a2a'),
+    ...cardDetails(gateway),
     version: '1.0.0',
     protocolVersion: PROTOCOL_VERSION,
     capabilities: { streaming: true, pushNotifications: false },
@@ -191,7 +230,7 @@ export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = [])
           },
           security: [{ apiKey: [] }, { bearer: [] }],
         }
-      : {}),
+      : advertisesPublicAccess(gateway) ? { securitySchemes: {}, security: [] } : {}),
   };
 }
 
@@ -317,12 +356,22 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
 
   // Built per request: skills registered after startup appear immediately.
   const card = () => buildAgentCard(gateway, gateway.registry.skills.list());
-  // The catalog declares application/a2a-agent-card+json for this document, so
-  // serve it with that type instead of a bare application/json.
-  const cardJson = (body: unknown) => json(body, 200, { 'content-type': `${A2A_AGENT_CARD_TYPE}; charset=utf-8` });
-  gateway.document(gateway.path('/.well-known/agent-card.json'), (req) =>
-    cardJson(wantsA2AV1(req) ? buildAgentCardV1(gateway, gateway.registry.skills.list()) : card()));
-  gateway.document(gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
+  // Default to the type in the AI Catalog. Strict JSON clients may request
+  // application/json independently of the wire version they negotiate.
+  gateway.document(gateway.path(CARD_PATH), (req) => {
+    const asJson = prefersMediaType(req.headers.get('accept'), 'application/json', A2A_AGENT_CARD_TYPE, true);
+    const body = wantsA2AV1(req) ? buildAgentCardV1(gateway, gateway.registry.skills.list()) : card();
+    return json(body, 200, {
+      'content-type': `${asJson ? 'application/json' : A2A_AGENT_CARD_TYPE}; charset=utf-8`,
+      vary: 'Accept, A2A-Version',
+    });
+  });
+  gateway.document(gateway.path(LEGACY_CARD_PATH), () => json(card()));
+
+  for (const method of ['GET', 'HEAD']) {
+    gateway.route(method, gateway.path('/a2a'), () =>
+      json({ error: 'method_not_allowed', agentCard: gateway.absolutePath(CARD_PATH) }, 405, { allow: A2A_ALLOW }));
+  }
 
   gateway.authRoute('POST', gateway.path('/a2a'), async (req, resolveAuth) => {
     const auth = await resolveAuth();

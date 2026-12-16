@@ -6,6 +6,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-16
+
+### Added
+
+- [`loadWebMcp`](docs/storefront.md#load-browser-tools) loads the advertised browser script, adds page-local tools and supports cancellation on navigation. The script supports `window.toolManager`, tool titles and the WebMCP read-only hint. The new `webMcp` options control cookies and structured results.
+- A2A cards support `a2a.provider`, `a2a.documentationUrl` and explicit anonymous access metadata via `a2a.public`. The main card accepts a preference for plain JSON. GET and HEAD on the RPC endpoint report allowed methods and GET points to the card.
+
+### Fixed
+
+- WebMCP now accepts both JSON and SSE responses and matches replies to the request ID. Responses over 16 MiB are rejected.
+- The caller-specific MCP tool card converts Standard Schema inputs the same way as `tools/list` and the browser script.
+
 ## [2.5.2] - 2026-12-16
 
 ### Documentation

@@ -2,7 +2,7 @@ import type { AgentGateway } from '../gateway.ts';
 import { anonymousPrincipal } from '../middleware.ts';
 import { json, type Principal } from '../types.ts';
 import { VERSION } from '../version.ts';
-import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS } from './mcp.ts';
+import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, toolJsonSchema } from './mcp.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './media-types.ts';
 
 export { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE };
@@ -58,7 +58,9 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
       ...(resources.length ? { resources: { listChanged: false, subscribe: false } } : {}),
       ...(prompts.length ? { prompts: { listChanged: false } } : {}),
     },
-    tools: tools.map(({ handler, ...tool }) => tool),
+    tools: tools.map(({ handler, ...tool }) => ({
+      ...tool, inputSchema: toolJsonSchema(tool.inputSchema, mcp.jsonSchema),
+    })),
     resources: resources.map(({ read, ...resource }) => resource),
     prompts: prompts.map(({ get, ...prompt }) => prompt),
   };
