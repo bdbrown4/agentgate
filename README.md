@@ -16,6 +16,9 @@ publishes discovery documents, serves MCP tools and supports WebMCP in
 compatible browsers. Your app decides what’s available, what it costs
 and who can act.
 
+[![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
+[Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
+
 **v3.0.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 

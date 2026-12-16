@@ -1,0 +1,35 @@
+name: Mirror npm releases to GitHub Packages
+
+on:
+  workflow_dispatch:
+  # npm staging completes before the maintainer approves the release.
+  schedule:
+    - cron: '23 * * * *'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: agentgate-npm-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'bdbrown4/agentgate' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: '@bdbrown4'
+      - name: Copy approved npm tarballs and verify the mirror
+        run: node --experimental-strip-types scripts/mirror-npm.ts --publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

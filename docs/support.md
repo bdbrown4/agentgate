@@ -23,6 +23,22 @@ Preview and experimental integrations need additional host testing.
 
 ## Release policy
 
+Install [`@bdbrown4/agentgate` from npm](https://www.npmjs.com/package/@bdbrown4/agentgate)
+with `npm install @bdbrown4/agentgate`. Starting with 3.0.0, the
+[GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
+uses the same published archives. GitHub requires
+[registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
+even for public npm packages. Standard npm installs need no registry changes.
+
+The [mirror workflow](https://github.com/bdbrown4/agentgate/actions/workflows/mirror.yml)
+checks the public npm registry hourly. Maintainers can also run it on
+`main` after npm approval. It checks each release against the corresponding
+`v` tag and npm checksum. A staged version stays off the mirror until it
+appears on public npm. Run `node --experimental-strip-types scripts/mirror-npm.ts`
+from a checkout with release tags for a read-only check of the source archives.
+
+## Versioning
+
 - Patch releases fix behavior within the documented contract. Minor
   releases can add options, fields, checks and protocol revisions. Consumers
   should ignore unknown fields and match Doctor checks by ID. Check counts
