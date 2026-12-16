@@ -6,6 +6,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-16
+
+### Added
+
+- [Federation](docs/federation.md) connects existing MCP servers and A2A
+  agents through an optional `@bdbrown4/agentgate/federation` import.
+  `createFederatedGateway` combines selected tools and skills with local
+  handlers, with explicit access policies and per-service namespaces.
+- Delegate A2A messages across 0.3 and 1.0 and continue, poll or cancel
+  tasks using gateway-issued IDs. The gateway keeps native task handling.
+- Read-only discovery, bounded JSON and SSE replies, isolated upstream
+  sessions and service-provided headers. Existing installations make no
+  outbound connections unless configured to federate.
+
 ## [3.0.0] - 2026-12-16
 
 ### Breaking changes

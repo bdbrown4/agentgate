@@ -10,7 +10,7 @@
     "next": "^16.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "@bdbrown4/agentgate": "file:../artifacts/bdbrown4-agentgate-3.0.0.tgz"
+    "@bdbrown4/agentgate": "file:../artifacts/bdbrown4-agentgate-3.1.0.tgz"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

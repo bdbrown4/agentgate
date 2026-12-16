@@ -1,0 +1,213 @@
+import type { GatewayOptions } from '../types.ts';
+import { hasScopes } from '../middleware.ts';
+import {
+  A2ARequestError, A2A_TASK_FALLTHROUGH, RPC,
+  type A2AMessage, type A2ARequestContext, type AgentSkill,
+} from '../surfaces/a2a.ts';
+import { messageFromV1, messageToV1, partFromV1 } from '../surfaces/a2a-v1.ts';
+import { getCard, rpc } from './http.ts';
+import type { FederatedA2A } from './types.ts';
+
+type Context = A2ARequestContext;
+type Route = { selector: string; source: FederatedA2A };
+type Local = GatewayOptions['a2a'];
+type Binding = {
+  selector: string;
+  endpoint: string;
+  owner: string | null;
+  tenant?: string;
+  taskId?: string;
+  contextId?: string;
+  localContext?: string;
+};
+
+const field = 'agentgate.skill';
+const taskPrefix = 'agf-task-';
+const contextPrefix = 'agf-context-';
+const ttl = 24 * 60 * 60;
+const states = new Set(['submitted', 'working', 'completed', 'failed', 'canceled',
+  'input-required', 'rejected', 'auth-required', 'unknown']);
+
+function invalid(): never {
+  throw new A2ARequestError(RPC.invalidParams, 'Invalid federated agent selection or message.');
+}
+function missing(): never {
+  throw new A2ARequestError(RPC.taskNotFound, 'Task or context not found.');
+}
+function failed(): never {
+  throw new A2ARequestError(RPC.internalError, 'The remote agent could not complete this request.');
+}
+
+async function discover(source: FederatedA2A) {
+  const cardUrl = new URL(source.cardUrl ?? '/.well-known/agent-card.json', source.url).href;
+  const card = await getCard(source, cardUrl, { 'a2a-version': source.version ?? '0.3' });
+  if (!Array.isArray(card?.skills)) throw new Error('A2A federation requires an agent card with skills.');
+  return source.skills.map(id => {
+    const matches = card.skills.filter((skill: AgentSkill) => skill?.id === id);
+    const item = matches[0];
+    if (matches.length !== 1 || typeof item.name !== 'string' || typeof item.description !== 'string') {
+      throw new Error('A2A federation requires one matching skill on the agent card: ' + id);
+    }
+    const selector = source.namespace + '__' + id;
+    const skill: AgentSkill = {
+      id: selector,
+      name: item.name,
+      description: 'Set message.metadata["agentgate.skill"] to ' + JSON.stringify(selector) + '. ' + item.description,
+      tags: Array.isArray(item.tags) ? item.tags.filter((tag: unknown) => typeof tag === 'string') : [],
+    };
+    return { skill, route: { selector, source } };
+  });
+}
+
+function key(ctx: Context, id: string) {
+  return 'federation:a2a:' + ctx.gateway.absolutePath('/a2a') + ':' + id;
+}
+
+// Never send a caller-provided task or context ID to a service. Anonymous
+// callers must possess the opaque local ID; keyed callers also need ownership.
+async function resolve(ctx: Context, routes: Map<string, Route>, id: string) {
+  const binding = await ctx.gateway.options.state.get<Binding>(key(ctx, id));
+  const route = binding && routes.get(binding.selector);
+  if (!route || !binding || binding.endpoint !== route.source.url ||
+      binding.owner !== (ctx.principal.anonymous ? null : ctx.principal.id) ||
+      binding.tenant !== ctx.principal.tenant || !hasScopes(ctx.principal, route.source.scopes) ||
+      !hasScopes(ctx.principal, ctx.gateway.options.a2a?.scopes)) missing();
+  return { route, binding };
+}
+
+function messageReply(value: any, taskId?: string, contextId?: string) {
+  if (!value || !Array.isArray(value.parts) || !value.parts.length ||
+      (value.messageId !== undefined && typeof value.messageId !== 'string') ||
+      !value.parts.every((part: any) => typeof part?.kind === 'string') ||
+      (value.role !== 'agent' && value.role !== 'user')) failed();
+  return {
+    kind: 'message', role: value.role, messageId: value.messageId ?? crypto.randomUUID(), parts: value.parts,
+    ...(taskId && { taskId }), ...(contextId && { contextId }),
+  };
+}
+
+// A2A 1.0 wraps SendMessage replies and uses enum names. Return the gateway's
+// native 0.3 shapes so the inbound caller can independently choose a revision.
+async function delegate(route: Route, ctx: Context, message?: A2AMessage, binding?: Binding,
+  localTask?: string, cancel = false) {
+  const { source, selector } = route;
+  const modern = source.version === '1.0';
+  const method = message ? (modern ? 'SendMessage' : 'message/send') :
+    cancel ? (modern ? 'CancelTask' : 'tasks/cancel') : (modern ? 'GetTask' : 'tasks/get');
+  const params = message ? {
+    message: modern ? messageToV1(message) : message,
+    ...(ctx.acceptedOutputModes && { configuration: { acceptedOutputModes: ctx.acceptedOutputModes } }),
+  } : { id: binding!.taskId };
+
+  try {
+    const { result } = await rpc(source, method, params, {
+      signal: ctx.signal, headers: { 'a2a-version': source.version ?? '0.3' },
+    });
+    if (modern && message && result?.message && result?.task) failed();
+    const isMessage = message && (modern ? !!result?.message : result?.kind === 'message');
+    const raw = modern && message ? (isMessage ? result.message : result?.task) : result;
+    if (!raw || (raw.contextId !== undefined && typeof raw.contextId !== 'string') ||
+        (binding?.contextId && raw.contextId && raw.contextId !== binding.contextId)) failed();
+    const remoteContext = raw.contextId || binding?.contextId;
+    const contextId = binding?.localContext ?? (remoteContext ? contextPrefix + crypto.randomUUID() : undefined);
+    const base: Binding = {
+      selector, endpoint: source.url, tenant: ctx.principal.tenant,
+      owner: ctx.principal.anonymous ? null : ctx.principal.id,
+      contextId: remoteContext, localContext: contextId,
+    };
+    const store = ctx.gateway.options.state;
+    const toMessage = (value: unknown, taskId?: string) =>
+      messageReply(modern ? messageFromV1(value) : value, taskId, contextId);
+    if (isMessage) {
+      if (raw.taskId && raw.taskId !== binding?.taskId) failed();
+      const reply = toMessage(raw, localTask);
+      if (reply.role !== 'agent') failed();
+      if (contextId) await store.set(key(ctx, contextId), base, ttl);
+      if (localTask && binding?.taskId) await store.set(key(ctx, localTask), { ...base, taskId: binding.taskId }, ttl);
+      return reply;
+    }
+    if ((!modern && raw.kind !== 'task') || typeof raw.id !== 'string' || !raw.id ||
+        (binding?.taskId && binding.taskId !== raw.id) || typeof raw.status?.state !== 'string') failed();
+    const id = localTask ?? taskPrefix + crypto.randomUUID();
+    const state = modern ? raw.status.state.replace(/^TASK_STATE_/, '').toLowerCase().replaceAll('_', '-') : raw.status.state;
+    if (!states.has(state)) failed();
+    const task = {
+      kind: 'task', id, ...(contextId && { contextId }),
+      status: {
+        state, ...(raw.status.timestamp && { timestamp: raw.status.timestamp }),
+        ...(raw.status.message && { message: toMessage(raw.status.message, id) }),
+      },
+      ...(raw.history && { history: raw.history.map((entry: unknown) => toMessage(entry, id)) }),
+      ...(raw.artifacts && { artifacts: raw.artifacts.map((artifact: any) => ({
+        artifactId: artifact.artifactId, name: artifact.name, description: artifact.description,
+        parts: modern ? artifact.parts.map(partFromV1) : artifact.parts,
+      })) }),
+    };
+    if (contextId) await store.set(key(ctx, contextId), base, ttl);
+    await store.set(key(ctx, id), { ...base, taskId: raw.id }, ttl);
+    return task;
+  } catch {
+    // Do not reflect upstream JSON-RPC errors, URLs or host transport details.
+    failed();
+  }
+}
+
+export async function federateA2A(local: Local, sources: FederatedA2A[]): Promise<NonNullable<Local>> {
+  if (!sources.length) return local ?? {};
+  const routes = new Map<string, Route>();
+  const skills = [...(local?.skills ?? [])];
+  const sets = await Promise.all(sources.map(source => discover({ ...source, scopes: source.scopes?.slice() })));
+  for (const { route, skill } of sets.flat()) {
+    if (routes.has(skill.id) || skills.some(entry => entry.id === skill.id)) {
+      throw new Error('Duplicate federated A2A skill: ' + skill.id);
+    }
+    routes.set(skill.id, route);
+    if (route.source.public === true && !route.source.scopes?.length) skills.push(skill);
+  }
+
+  async function task(id: string, ctx: Context, cancel: boolean) {
+    if (!id.startsWith(taskPrefix)) {
+      const fallback = cancel ? local?.onCancelTask : local?.onGetTask;
+      return fallback ? fallback(id, ctx) : A2A_TASK_FALLTHROUGH;
+    }
+    const { route, binding } = await resolve(ctx, routes, id);
+    if (!binding.taskId) missing();
+    return delegate(route, ctx, undefined, binding, id, cancel);
+  }
+
+  return {
+    ...local, skills,
+    onGetTask: (id, ctx) => task(id, ctx, false),
+    onCancelTask: (id, ctx) => task(id, ctx, true),
+    async onMessage(message, ctx) {
+      const selected = message.metadata != null && Object.hasOwn(message.metadata, field);
+      const selector = message.metadata?.[field];
+      const task = typeof message.taskId === 'string' && message.taskId.startsWith(taskPrefix);
+      const context = typeof message.contextId === 'string' && message.contextId.startsWith(contextPrefix);
+      if (!selected && !task && !context) {
+        if (!local?.onMessage) throw new A2ARequestError(RPC.unsupportedOperation, 'Select a federated agent skill.');
+        return local.onMessage(message, ctx);
+      }
+      const prior = task || context ? await resolve(ctx, routes, (task ? message.taskId : message.contextId)!) : undefined;
+      const route = selected && typeof selector === 'string' ? routes.get(selector) : prior?.route;
+      if (!route || (selected && selector !== route.selector) || (prior && prior.route !== route) ||
+          (message.taskId !== undefined && !task) ||
+          (message.contextId !== undefined && message.contextId !== prior?.binding.localContext) ||
+          (message.messageId !== undefined && typeof message.messageId !== 'string') ||
+          !message.parts.length || message.role !== 'user') invalid();
+      if (!hasScopes(ctx.principal, route.source.scopes)) {
+        throw new A2ARequestError(RPC.invalidRequest, 'Insufficient scope for this skill.');
+      }
+      const metadata = { ...message.metadata };
+      delete metadata[field];
+      delete metadata.owner;
+      const outbound = {
+        kind: 'message', role: 'user', messageId: message.messageId ?? crypto.randomUUID(), parts: message.parts,
+        ...(Object.keys(metadata).length && { metadata }),
+        ...(prior?.binding.taskId && { taskId: prior.binding.taskId }),
+        ...(prior?.binding.contextId && { contextId: prior.binding.contextId }),
+      };
+      return delegate(route, ctx, outbound, prior?.binding, message.taskId);
+    },
+  };
+}

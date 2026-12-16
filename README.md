@@ -19,12 +19,17 @@ and who can act.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.0.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.1.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
 [Check your site](#check-a-site-before-installing) ·
 [Install AgentGate](#1-install-and-try-a-local-gateway)
+
+**Already running MCP servers or A2A agents?** [Federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md)
+lets you expose selected tools and skills through the same gateway as your
+local handlers. Keep inventory with one service, delegate pickup planning
+to another and keep checkout in your application.
 
 **Upgrading from 2.x?** Every MCP tool now needs `public: true` or a
 nonempty `scopes` list. Review the [migration steps](https://github.com/bdbrown4/agentgate/blob/main/docs/migration.md)
@@ -322,6 +327,7 @@ pages and data are public.
 | [State stores](https://github.com/bdbrown4/agentgate/blob/main/docs/multi-instance.md) | Start with in-memory state. Select `/state/redis`, `/state/postgres` or `/state/sqlite` when you need an adapter. |
 | [Payments (experimental)](https://github.com/bdbrown4/agentgate/blob/main/docs/payments.md) | Import `@bdbrown4/agentgate/payments` only when you need payment orchestration. Your provider handles settlement. The guide lists supported roles and limits for AP2, ACP and MPP. |
 | [OpenAPI import](https://github.com/bdbrown4/agentgate/blob/main/docs/openapi.md) | Map selected operations in an existing API to tools. |
+| [MCP and A2A federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md) | Import selected tools, delegate messages and track remote tasks through `@bdbrown4/agentgate/federation`. |
 
 ## Compatibility and operations
 

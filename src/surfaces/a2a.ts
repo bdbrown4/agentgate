@@ -273,6 +273,18 @@ export const RPC = {
   unsupportedOperation: -32004,
 } as const;
 
+/** @internal A composite task handler can defer to the native store. */
+export const A2A_TASK_FALLTHROUGH = Symbol('use built-in A2A task handling');
+
+/** @internal Only fixed, client-safe RPC messages belong here. */
+export class A2ARequestError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): void {
   const store = handlers.store ?? new MemoryTaskStore();
   /** In-flight handlers a tasks/cancel can reach. Key: task id. */
@@ -446,11 +458,13 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
           if (handlers.onGetTask) {
             const found = await handlers.onGetTask(params.id, ctx);
-            // Custom stores get the same ownership gate as the built-in one.
-            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
-              return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+            if (found !== A2A_TASK_FALLTHROUGH) {
+              // Custom stores get the same ownership gate as the built-in one.
+              if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
+                return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+              }
+              return reply(found);
             }
-            return reply(found);
           }
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
@@ -464,11 +478,13 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
           if (handlers.onCancelTask) {
             const found = await handlers.onCancelTask(params.id, ctx);
-            if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
-              return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+            if (found !== A2A_TASK_FALLTHROUGH) {
+              if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
+                return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
+              }
+              inflight.get(params.id)?.abort('cancelled');
+              return reply(found);
             }
-            inflight.get(params.id)?.abort('cancelled');
-            return reply(found);
           }
           const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
@@ -484,6 +500,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           return rpcError(id, RPC.methodNotFound, `Method not found: ${body.method}`);
       }
     } catch (err) {
+      if (err instanceof A2ARequestError) return rpcError(id, err.code, err.message);
       console.error('[agentgate] a2a threw:', err);
       const message = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error';
       return rpcError(id, RPC.internalError, message);

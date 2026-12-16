@@ -7,6 +7,15 @@ tested at.
 See the [support policy](support.md) for API stability, deprecation and
 upgrade commitments. The matrix below records interoperability evidence.
 
+## AgentGate 3.1 federation
+
+The [federation tests](../test/federation-interop.test.ts) use independent
+HTTP servers for inventory and pickup. They exercise MCP `2025-11-25` and
+`2026-07-28`, A2A 0.3 and 1.0, and local and delegated tasks sharing a
+gateway. The outbound adapters support named MCP tools and A2A JSON-RPC
+messages, task polling and cancellation. See the [federation guide](federation.md)
+for streaming limits, access rules and deployment requirements.
+
 ## AgentGate 3.0 compact results
 
 The [official client tests](../test/compact-client.test.ts) exercise the
