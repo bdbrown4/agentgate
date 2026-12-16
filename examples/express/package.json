@@ -8,6 +8,6 @@
   },
   "dependencies": {
     "express": "^5.1.0",
-    "@bdbrown4/agentgate": "file:../artifacts/bdbrown4-agentgate-2.5.1.tgz"
+    "@bdbrown4/agentgate": "file:../artifacts/bdbrown4-agentgate-2.5.2.tgz"
   }
 }

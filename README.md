@@ -1,12 +1,78 @@
 # AgentGate
 
-Expose your web app's existing functions to AI assistants. Register a tool once
-and AgentGate can advertise it through discovery documents, serve it over MCP
-and register it in compatible browsers with WebMCP. Your app still owns the
-business rules and the data each handler returns.
+**$20 for two loaves of sourdough, both sliced.** On December 16, 2026,
+an assistant started at the [Rustbelt Bakehouse homepage](https://rustbeltbakehouse.com/),
+found the bakery’s tools and got this quote without signing in.
 
-**v2.5.1** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+> **Original Sourdough Batard**, sliced · 2 × $10.00 · **$20.00 total**
+>
+> Pickup in Mentor, Ohio · Friday, January 8, 2027 · 3:30–6:30 p.m. ET
+
+The quote reserved no inventory and charged nothing.
+
+**AgentGate is a TypeScript SDK that exposes your app’s functions to AI
+assistants.** You pick the functions and define their inputs. AgentGate
+publishes discovery documents, serves MCP tools and supports WebMCP in
+compatible browsers. Your app decides what’s available, what it costs
+and who can act.
+
+**v2.5.2** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
+
+[See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
+[Check your site](#check-a-site-before-installing) ·
+[Install AgentGate](#1-install-and-try-a-local-gateway)
+
+## Rustbelt Bakehouse in production
+
+After connecting to the bakery’s MCP server, the assistant made three
+read-only tool calls.
+
+| Tool | What the assistant asked | What Rustbelt returned |
+|---|---|---|
+| `search_products` | Find the Original Sourdough Batard | A product ID, the $10 price and the option to slice it |
+| `get_pickup_options` | When can I pick it up? | Available dates and local pickup windows |
+| `quote_cart` | Price two loaves with `sliced: true` for January 8 | `totalCents: 2000`, `currency: "USD"` and a pickup window |
+
+**Try a fresh quote.** Connect a Streamable HTTP MCP client to
+`https://rustbeltbakehouse.com/mcp` and try this prompt.
+
+> Can I get two Original Sourdough Batards, both sliced? Tell me the next
+> available pickup time and the total. Stop at the quote.
+
+Prices and dates can change. [Browse the bakery’s tools and ordering guide](https://rustbeltbakehouse.com/agents).
+
+### What the bakery wired up
+
+Rustbelt wrote a small `tool()` helper to turn a handler and an input schema
+into a public MCP tool. Here’s the quote registration from its Next.js app,
+with line breaks adjusted for readability.
+
+```ts
+tool(
+  'quote_cart', 'Price a basket',
+  'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge.',
+  cart,
+  async (args: CartInput) => {
+    await checkExpiredHolds();
+    return { quote: await quoteCart(args) };
+  },
+);
+```
+
+`cart` is Rustbelt’s JSON Schema. AgentGate validates the input. Rustbelt
+checks for expired holds, then `quoteCart` reads Firestore to check stock,
+slicing eligibility, prices and pickup rules. The bakery’s A2A pickup
+skill calls the same function.
+
+Rustbelt registered **nine server tools** with `createAgentGateway` and
+mounted them with `nextHandlers`. In compatible browsers, its React
+component reads `tools/list` and adds **five WebMCP actions** for the
+visible cart, pickup selection and checkout review. The shopper approves
+payment on Stripe.
+
+[Walk through the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md)
+to see the request, the response and where the bakery’s code takes over.
 
 ## Check a site before installing
 
@@ -214,7 +280,8 @@ pages and data are public.
 
 ## Examples and development
 
-Try the [live Mentor Kitchen Supply storefront](https://bdbrown4.github.io/agentgate/)
+Start with the [Rustbelt Bakehouse production case study](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
+For a sandbox, try the [Mentor Kitchen Supply storefront](https://bdbrown4.github.io/agentgate/)
 or read the [showcase instructions](https://github.com/bdbrown4/agentgate/blob/main/demo/showcase/README.md).
 The static demo runs its gateway in the browser. The
 [SubQ Savant demo](https://github.com/bdbrown4/agentgate/blob/main/demo/contextmax/README.md) includes the whole-corpus

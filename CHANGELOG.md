@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-16
+
+### Documentation
+
+- The README opens with a $20 sourdough quote from Rustbelt Bakehouse.
+  The [case study](docs/rustbelt-bakehouse.md) traces the three tool calls
+  and the bakery’s Next.js, Firestore and WebMCP integration.
+- SDK behavior is unchanged from 2.5.1.
+
 ## [2.5.1] - 2026-12-16
 
 ### Fixed
