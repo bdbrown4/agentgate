@@ -110,6 +110,7 @@ export function hasScopes(principal: Principal, scopes: string[] | undefined): b
 /** Fixed-window counter per client. Cheap, predictable, no dependencies. */
 export class RateLimiter {
   private buckets = new Map<string, { count: number; resetAt: number }>();
+  private verifying = new Map<string, number>();
   private readonly options: RateLimitOptions;
 
   constructor(options: RateLimitOptions) {
@@ -123,6 +124,40 @@ export class RateLimiter {
   /** True when quotas are enforced through a shared store. */
   get shared(): boolean {
     return Boolean(this.options.store);
+  }
+
+  /**
+   * Check remaining address capacity before invoking a verifier. Hold a
+   * process-local slot until the final charge completes, so overlapping
+   * requests cannot all observe the same unused slot. Successful principals
+   * pay only their own quota. The final shared increment remains atomic.
+   */
+  async checkCredential(address: string, identify: () => Promise<string>): Promise<ReturnType<RateLimiter['check']>> {
+    const now = Date.now();
+    const windowMs = this.options.windowMs ?? 60_000;
+    const start = Math.floor(now / windowMs) * windowMs;
+    const pending = this.verifying.get(address) ?? 0;
+    const blocked = (resetAt: number) => ({ ok: false, limit: this.max, remaining: 0, resetAt });
+    const bucket = this.buckets.get(address);
+    if (bucket && bucket.resetAt > now && bucket.count + pending >= this.max) return blocked(bucket.resetAt);
+    if (pending >= this.max) return blocked(now + Math.min(1000, windowMs));
+    this.verifying.set(address, pending + 1);
+    try {
+      if (this.options.store) {
+        try {
+          const used = await this.options.store.get<number>(`rate:${address}:${start}`) ?? 0;
+          if (used + pending >= this.max) return blocked(start + windowMs);
+        } catch {
+          // The local fallback was checked above. checkShared still attempts
+          // the atomic increment if only the store's read failed.
+        }
+      }
+      return await this.checkShared(await identify());
+    } finally {
+      const left = (this.verifying.get(address) ?? 1) - 1;
+      if (left) this.verifying.set(address, left);
+      else this.verifying.delete(address);
+    }
   }
 
   /**

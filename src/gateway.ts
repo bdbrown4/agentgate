@@ -409,20 +409,23 @@ export class AgentGateway {
     if (this.limiter) {
       const token = extractApiKey(req);
       const staticKey = !!token && !!matchApiKey(token, this.options.auth?.keys);
-      let principal: Principal | undefined;
-      if (token && route?.principalQuota && !staticKey) {
-        // Failures still consume the address quota. The handler receives the
-        // same rejection and the normal authentication error response.
-        const result = await resolveAuth().catch(() => undefined);
-        if (result && 'principal' in result) principal = result.principal;
-      }
-      const key = rateLimitKey(req, {
+      const bucket = (principal?: Principal) => rateLimitKey(req, {
         trustProxy: this.options.rateLimit?.trustProxy,
         remoteAddress: context.remoteAddress,
         isKnownToken: () => staticKey,
         principal,
       });
-      limit = this.limiter.shared ? await this.limiter.checkShared(key) : this.limiter.check(key);
+      const key = bucket();
+      if (token && route?.principalQuota && !staticKey) {
+        limit = await this.limiter.checkCredential(key, async () => {
+          // Failed verification consumes the address quota. The handler reuses
+          // this same decision, including any provider error.
+          const result = await resolveAuth().catch(() => undefined);
+          return result && 'principal' in result ? bucket(result.principal) : key;
+        });
+      } else {
+        limit = this.limiter.shared ? await this.limiter.checkShared(key) : this.limiter.check(key);
+      }
       if (!limit.ok) {
         const retryAfterMs = Math.max(0, limit.resetAt - Date.now());
         const response = json(

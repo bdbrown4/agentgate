@@ -54,6 +54,17 @@ test('patterns use Unicode, unanchored matching and retain nested error paths', 
   assert.match(validateJsonSchema({ pattern: '.*' }, 'a'.repeat(4097))!, /length limit/);
 });
 
+test('quantified groups require a custom validator even in ordinary slug and alternative patterns', () => {
+  for (const [pattern, value] of [
+    ['^(?:[a-z0-9]+-)*[a-z0-9]+$', 'fresh-bread'],
+    ['^(foo|bar)+$', 'foobar'],
+    ['^(foo|bar){2}$', 'barfoo'],
+  ]) {
+    assert.match(validateJsonSchema({ pattern }, value)!, /unsupported pattern.*quantified group.*custom validator/);
+  }
+  assert.equal(validateJsonSchema({ pattern: '^(foo|bar)$' }, 'foo'), null);
+});
+
 test('common string formats accept useful values and reject malformed ones', () => {
   const cases = [
     ['email', 'sam+beta@shop.example', 'sam..k@shop.example'],
@@ -69,11 +80,39 @@ test('common string formats accept useful values and reject malformed ones', () 
     ['ipv6', '2001:db8::1', '2001::db8::1'],
   ];
   for (const [format, valid, invalid] of cases) {
-    assert.equal(validateJsonSchema({ format }, valid), null, format);
-    assert.match(validateJsonSchema({ format }, invalid)!, /format/, format);
+    for (const strictFormats of [false, true]) {
+      assert.equal(validateJsonSchema({ format }, valid, '$', { strictFormats }), null, format);
+      assert.match(validateJsonSchema({ format }, invalid, '$', { strictFormats })!, /invalid .* format/, format);
+    }
   }
-  assert.match(validateJsonSchema({ format: 'custom' }, 'value')!, /custom validator/);
   assert.equal(validateJsonSchema({ type: ['string', 'null'], format: 'email' }, null), null);
+});
+
+test('unknown formats annotate strings by default without disabling other constraints', () => {
+  const field = { type: 'string', format: 'store-id', minLength: 3, pattern: '^AG-' };
+  assert.equal(validateJsonSchema(field, 'AG-1'), null);
+  assert.equal(validateJsonSchema(field, 'AG-1', '$', { strictFormats: false }), null);
+  assert.match(validateJsonSchema(field, 'A', 'store')!, /^store: must be at least/);
+  assert.match(validateJsonSchema(field, 'other')!, /pattern/);
+  assert.match(validateJsonSchema(field, 1)!, /expected string/);
+  assert.match(validateJsonSchema({ format: null as unknown as string }, 'abc')!, /format must be a string/);
+  // An annotation does not distinguish branches that otherwise accept the same input.
+  const alternatives = { oneOf: [{ type: 'string' }, { format: 'store-id' }] };
+  assert.match(validateJsonSchema(alternatives, 'ok')!, /exactly one/);
+});
+
+test('strictFormats applies to nested strings and never treats a schema error as a branch mismatch', () => {
+  const options = { strictFormats: true };
+  const ref = { $defs: { id: { format: 'store-id' } }, items: { $ref: '#/$defs/id' } };
+  assert.match(validateJsonSchema(ref, ['abc'], 'stores', options)!, /^stores: unsupported string format "store-id"/);
+  assert.equal(validateJsonSchema(ref, ['abc']), null);
+  for (const keyword of ['anyOf', 'oneOf']) {
+    const shape = { [keyword]: [{ type: 'string' }, { format: 'store-id' }] };
+    assert.match(validateJsonSchema(shape, 'abc', '$', options)!, /unsupported string format/);
+  }
+  assert.equal(validateJsonSchema({ type: 'integer', format: 'int32' }, 32, '$', options), null);
+  assert.equal(validateJsonSchema({ format: 'password' }, 'abc', '$', options), null);
+  assert.match(validateJsonSchema({ format: 'byte' }, 'bad', '$', options)!, /invalid byte/);
 });
 
 test('allOf, anyOf, and oneOf respect overlapping branches and siblings', () => {
@@ -152,7 +191,7 @@ test('configuration errors inside alternatives cannot count as ordinary mismatch
   for (const bad of [
     { $ref: '#/definitions/missing' }, { $ref: 'https://example.invalid/external' },
     { $ref: '#/%' }, { $ref: '#/toString' }, { $ref: '#' }, { pattern: '[' },
-    { patternProperties: {} }, { oneOf: [] }, { format: 'store-id' },
+    { patternProperties: {} }, { oneOf: [] },
   ]) {
     assert.match(validateJsonSchema({ oneOf: [{ type: 'string' }, bad] }, 'ok')!, /custom validator/);
   }

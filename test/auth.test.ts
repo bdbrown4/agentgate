@@ -241,7 +241,8 @@ describe('jwt authenticator', () => {
 
   it('keeps the last usable JWKS on a failed refresh and never refreshes inline keys', async () => {
     const pair = await ecPair();
-    const keys = [{ ...await subtle.exportKey('jwk', pair.publicKey), kid: 'first' }];
+    const jwk = await subtle.exportKey('jwk', pair.publicKey);
+    const keys = [{ ...jwk, kid: 'first' }, jwk];
     const first = await signEs256(pair, { alg: 'ES256', kid: 'first' }, baseClaims());
     const later = await signEs256(pair, { alg: 'ES256', kid: 'later' }, baseClaims());
     let calls = 0;
@@ -249,12 +250,71 @@ describe('jwt authenticator', () => {
       fetch: async () => ++calls === 1 ? Response.json({ keys }) : new Response(null, { status: 503 }) };
     const reader = jwtAuthenticator(config);
     assert.ok(await reader.authenticate(withBearer(first)));
-    await assert.rejects(async () => reader.authenticate(withBearer(later)), /JWKS fetch failed/);
+    const misses = await Promise.all(Array.from({ length: 4 }, () => reader.authenticate(withBearer(later))));
+    assert.deepEqual(misses, [undefined, undefined, undefined, undefined]);
     assert.ok(await reader.authenticate(withBearer(first)));
     assert.equal(await reader.authenticate(withBearer(later)), undefined);
     const inline = jwtAuthenticator({ ...config, jwks: { keys } });
     assert.equal(await inline.authenticate(withBearer(later)), undefined);
     assert.equal(calls, 2);
+  });
+
+  it('returns 401 for unknown key IDs during a JWKS outage with gateway quotas enabled', async () => {
+    const pair = await ecPair();
+    const keys = [{ ...await subtle.exportKey('jwk', pair.publicKey), kid: 'active' }];
+    const valid = await signEs256(pair, { alg: 'ES256', kid: 'active' }, baseClaims());
+    const other = await signEs256(pair, { alg: 'ES256', kid: 'next' }, baseClaims());
+    let calls = 0;
+    const jwt = jwtAuthenticator({
+      issuer: ISSUER, audience: AUDIENCE, jwksUri: ISSUER + '/jwks',
+      fetch: async () => ++calls === 1 ? Response.json({ keys }) : new Response(null, { status: 503 }),
+    });
+    const gateway = createAgentGateway({
+      site: { name: 'Store', url: AUDIENCE },
+      auth: { required: true, authenticators: [jwt] },
+      rateLimit: { max: 3 },
+    });
+    const list = async (token: string) => {
+      const response = await gateway.handle(new Request(AUDIENCE + '/mcp', {
+        method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }), { remoteAddress: '192.0.2.1' });
+      return response.status;
+    };
+    assert.equal(await list(valid), 200);
+    assert.deepEqual(await Promise.all([list(other), list(other), list(valid)]), [401, 401, 200]);
+    assert.equal(await list(valid), 200);
+    assert.equal(await list(other), 401);
+    // Three unresolved credentials have exhausted this address for the window.
+    assert.equal(await list(other), 429);
+    assert.equal(calls, 2);
+  });
+
+  it('never falls back to a JWKS that expires during the shared refresh', async (t) => {
+    let now = NOW * 1000;
+    t.mock.method(Date, 'now', () => now);
+    const pair = await ecPair();
+    const keys = [{ ...await subtle.exportKey('jwk', pair.publicKey), kid: 'active' }];
+    const valid = await signEs256(pair, { alg: 'ES256', kid: 'active' }, baseClaims());
+    const other = await signEs256(pair, { alg: 'ES256', kid: 'next' }, baseClaims());
+    let calls = 0;
+    const reader = jwtAuthenticator({
+      issuer: ISSUER, audience: AUDIENCE, jwksUri: ISSUER + '/jwks', jwksCacheMs: 1000,
+      fetch: async () => {
+        if (++calls === 1) return Response.json({ keys });
+        if (calls === 2) now += 100;
+        return new Response(null, { status: 503 });
+      },
+    });
+    assert.ok(await reader.authenticate(withBearer(valid)));
+    now += 900;
+    const rejected = (token: string) => assert.rejects(
+      async () => reader.authenticate(withBearer(token)), /JWKS fetch failed: 503/,
+    );
+    await Promise.all([rejected(other), rejected(valid)]);
+    assert.equal(calls, 2);
+    await rejected(valid);
+    assert.equal(calls, 3);
   });
 
   it('does not forward credentials to an external verifier for public guides', async () => {

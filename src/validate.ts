@@ -36,6 +36,7 @@ class SchemaError extends Error {}
 interface Context {
   root: Schema;
   patterns: Map<string, RegExp>;
+  strictFormats: boolean;
   remaining: number;
 }
 
@@ -80,7 +81,8 @@ function pattern(ctx: Context, source: string): RegExp {
   if (cached) return cached;
   // Patterns are developer-supplied. Require a custom validator for advanced
   // regex constructs and repeated groups, which can backtrack on large inputs.
-  if (/\\(?:[1-9]|k<)|\(\?[=!<]|\)[*+{]/.test(source)) throw new SchemaError('unsupported pattern construct');
+  if (/\)[*+{]/.test(source)) throw new SchemaError('unsupported pattern construct (quantified group)');
+  if (/\\(?:[1-9]|k<)|\(\?[=!<]/.test(source)) throw new SchemaError('unsupported pattern construct');
   try {
     const re = new RegExp(source, 'u');
     ctx.patterns.set(source, re);
@@ -134,11 +136,22 @@ function matchesType(value: unknown, type: string): boolean {
   }
 }
 
-/** Returns the first problem found, or null when the value is valid. */
-export function validateJsonSchema(schema: Schema | undefined, value: unknown, path = '$'): string | null {
+/**
+ * Returns the first problem found, or null when the value is valid.
+ * Unknown string formats are annotations unless strictFormats is true.
+ * Known string formats are checked in both modes.
+ */
+export function validateJsonSchema(
+  schema: Schema | undefined,
+  value: unknown,
+  path = '$',
+  options: { strictFormats?: boolean } = {},
+): string | null {
   if (schema === undefined) return null;
   try {
-    return validate(schema, value, path, { root: schema, patterns: new Map(), remaining: 50_000 }, 0);
+    return validate(schema, value, path, {
+      root: schema, patterns: new Map(), strictFormats: options.strictFormats === true, remaining: 50_000,
+    }, 0);
   } catch (error) {
     if (error instanceof SchemaError) return `${path}: ${error.message}. Check the tool schema or configure a custom validator.`;
     throw error;
@@ -198,9 +211,12 @@ function validate(schema: Schema, value: unknown, path: string, ctx: Context, de
       if (!pattern(ctx, schema.pattern).test(value)) return `${path}: does not match pattern`;
     }
     if (schema.format !== undefined) {
+      if (typeof schema.format !== 'string') throw new SchemaError('format must be a string');
       const matched = matchesFormat(schema.format, value);
-      if (matched === undefined) throw new SchemaError('unsupported string format');
-      if (!matched) return `${path}: invalid ${schema.format} format`;
+      if (matched === undefined && ctx.strictFormats) {
+        throw new SchemaError('unsupported string format ' + JSON.stringify(schema.format));
+      }
+      if (matched === false) return `${path}: invalid ${schema.format} format`;
     }
   }
 

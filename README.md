@@ -5,7 +5,7 @@ and AgentGate can advertise it through discovery documents, serve it over MCP
 and register it in compatible browsers with WebMCP. Your app still owns the
 business rules and the data each handler returns.
 
-**v2.5.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v2.5.1** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 ## Check a site before installing

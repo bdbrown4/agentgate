@@ -68,7 +68,10 @@ The gateway handles this automatically.
 `jwtAuthenticator` caches remote keys for ten minutes (`jwksCacheMs`).
 An unknown key ID triggers an early refresh. Concurrent requests share the
 fetch and `jwksRefreshCooldownMs` spaces early attempts by 30 seconds by
-default. Inline key sets never trigger a fetch.
+default. Inline key sets never trigger a fetch. If an early refresh fails,
+requests can use keys until their original expiry. Tokens that specify a
+key ID must match a key with that ID. Unresolved IDs are unauthorized.
+An unavailable provider with no fresh cache still causes a provider error.
 
 ## rateLimit
 
@@ -85,6 +88,18 @@ Routes that authenticate callers share a quota across tokens for the same
 verified identity, including a built-in OAuth client or JWT issuer and
 subject. API keys keep their own buckets. Unverified callers use the address
 bucket. Public documentation requests do not invoke external authenticators.
+
+Before checking a non-static credential the gateway checks the remaining
+address quota. It reserves a local slot during verification and releases
+it after charging the final quota. Successful verifications charge only
+the verified identity. Unverified requests charge the address. A full
+address bucket returns 429 before verification, even for a new valid
+token from the same address. Allow enough headroom for shared networks
+and set up trusted forwarding or pass the socket address in the adapter.
+
+Shared stores keep completed counts across instances. The in-flight limit
+is per process. Simultaneous verifications on separate workers can start
+before a shared increment lands. The final increment is atomic.
 
 ## cors
 

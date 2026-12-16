@@ -31,15 +31,18 @@ for (const [network, prefix] of [
 }
 // IPv6: unspecified/loopback-compatible, ULA, link-local, multicast, 6to4 and
 // NAT64 (both can carry a private IPv4 destination inside), documentation.
-// Node handles both dotted and hexadecimal IPv4-mapped IPv6 forms.
-// The IPv4-compatible range (including :: and ::1) is separate.
+// Node handles both forms of IPv4-mapped ::ffff:0:0/96 using the IPv4 rules.
+// IPv4-compatible addresses (including :: and ::1) and the historical
+// IPv4-translated prefix from RFC 2765 are distinct ranges.
 BLOCKED.addSubnet('::', 96, 'ipv6');
+BLOCKED.addSubnet('::ffff:0:0:0', 96, 'ipv6');
 BLOCKED.addSubnet('fc00::', 7, 'ipv6');
 BLOCKED.addSubnet('fe80::', 10, 'ipv6');
 BLOCKED.addSubnet('ff00::', 8, 'ipv6');
 BLOCKED.addSubnet('2001:db8::', 32, 'ipv6');
 BLOCKED.addSubnet('2002::', 16, 'ipv6');
 BLOCKED.addSubnet('64:ff9b::', 96, 'ipv6');
+BLOCKED.addSubnet('64:ff9b:1::', 48, 'ipv6'); // Local-use translation (RFC 8215).
 BLOCKED.addSubnet('100::', 64, 'ipv6');
 
 /** True only for a globally routable unicast address. */

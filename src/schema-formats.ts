@@ -41,7 +41,7 @@ function base64(value: string): boolean {
   return true;
 }
 
-/** Undefined means the format requires a different validator. */
+/** Undefined marks an unknown annotation. The caller decides whether to reject it. */
 export function matchesFormat(name: string, value: string): boolean | undefined {
   switch (name) {
     case 'password': return true; // OpenAPI display hint only.

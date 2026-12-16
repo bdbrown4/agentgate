@@ -94,15 +94,21 @@ export function jwtAuthenticator(options: JwtAuthenticatorOptions): Authenticato
   async function jwks(kid?: string): Promise<JsonWebKey[]> {
     if (options.jwks) return options.jwks.keys;
     const now = Date.now();
-    if (cached && now - cached.at < cacheMs) {
-      if (!kid || cached.keys.some(key => (key as { kid?: string }).kid === kid)) return cached.keys;
+    const fresh = cached && now - cached.at < cacheMs ? cached : undefined;
+    if (fresh) {
+      if (!kid || fresh.keys.some(key => (key as { kid?: string }).kid === kid)) return fresh.keys;
       // One early refresh per issuer cache, shared across all callers and IDs.
       // A cold or expired cache already does a full fetch below.
       if (pending) return pending;
-      if (now < nextRefresh) return cached.keys;
+      if (now < nextRefresh) return fresh.keys;
       nextRefresh = now + cooldown;
     }
-    pending ??= fetchKeys().finally(() => { pending = undefined; });
+    // All waiters share the fallback. An early refresh can outlast the
+    // remaining TTL, so check again at failure without extending the cache.
+    pending ??= fetchKeys().catch(error => {
+      if (fresh && Date.now() - fresh.at < cacheMs) return fresh.keys;
+      throw error;
+    }).finally(() => { pending = undefined; });
     return pending;
   }
 
@@ -133,7 +139,7 @@ export function jwtAuthenticator(options: JwtAuthenticatorOptions): Authenticato
       const keys = await jwks(header.kid);
       const candidates = keys.filter((key) => {
         const kid = (key as { kid?: string }).kid;
-        if (header.kid && kid && kid !== header.kid) return false;
+        if (header.kid && kid !== header.kid) return false;
         const kty = (key as { kty?: string }).kty;
         if (alg.startsWith('RS') || alg.startsWith('PS')) return kty === 'RSA';
         if (alg.startsWith('ES')) return kty === 'EC';

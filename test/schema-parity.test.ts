@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
+import { importOpenApiTools } from '../src/importers/openapi.ts';
 import type { StandardSchemaV1 } from '../src/types.ts';
+import { validateJsonSchema } from '../src/validate.ts';
 
 const site = { name: 'Schema Lab', url: 'https://schema.example' };
 type Gateway = ReturnType<typeof createAgentGateway>;
@@ -113,6 +115,45 @@ test('MCP defaults omitted or null arguments to an empty object and preserves ne
     await rpc(gateway, 'tools/call', { name: 'lookup', ...params });
   }
   assert.deepEqual(calls, [{}, {}, { cursor: null }]);
+});
+
+test('imported OpenAPI tools retain format annotations and allow an opt-in strict validator', async () => {
+  const calls: string[] = [];
+  const store = { type: 'string', format: 'store-id', minLength: 3 };
+  const date = { type: 'string', format: 'date' };
+  const tools = importOpenApiTools({
+    document: {
+      openapi: '3.0.3',
+      paths: { '/menu': { get: {
+        operationId: 'menu',
+        parameters: [
+          { name: 'store', in: 'query', required: true, schema: store },
+          { name: 'date', in: 'query', schema: date },
+        ],
+      } } },
+    },
+    baseUrl: 'https://api.example.invalid',
+    fetch: async url => { calls.push(String(url)); return new Response('bread'); },
+  });
+  const gateway = createAgentGateway({ site, mcp: { tools } });
+  assert.deepEqual(await compareBrowserSchemas(gateway), {
+    menu: { type: 'object', required: ['store'], properties: { store, date } },
+  });
+  const params = { name: 'menu', arguments: { store: 'west', date: '2028-02-29' } };
+  const allowed = await rpc(gateway, 'tools/call', params);
+  assert.equal(allowed.result.content[0].text, 'bread');
+  for (const args of [{ store: 'a' }, { store: 'west', date: '2027-02-29' }]) {
+    const invalid = await rpc(gateway, 'tools/call', { name: 'menu', arguments: args });
+    assert.equal(invalid.error.code, -32602);
+  }
+  const strict = createAgentGateway({
+    site, mcp: { tools },
+    validator: (schema, value) => validateJsonSchema(schema, value, '$', { strictFormats: true }),
+  });
+  const rejected = await rpc(strict, 'tools/call', params);
+  assert.equal(rejected.error.code, -32602);
+  assert.match(rejected.error.message, /unsupported string format "store-id"/);
+  assert.deepEqual(calls, ['https://api.example.invalid/menu?store=west&date=2028-02-29']);
 });
 
 test('host validators retain control of custom keywords and formats', async () => {

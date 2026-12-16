@@ -6,6 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-16
+
+### Fixed
+
+- Failed early JWKS refreshes retain cached keys only until the original
+  expiry. Unresolved key IDs return 401 while the cache is fresh. A token
+  with a key ID requires an exact match.
+- Rate-limited routes check address capacity before OAuth, JWT or custom
+  verification. Concurrent checks reserve local capacity. Successful
+  identities keep separate quotas. An exhausted address can receive 429
+  before its next credential is evaluated.
+- The metadata transport excludes local-use NAT64 and the historical
+  IPv4-translated range. Mapped IPv4 addresses still follow IPv4 policy.
+
+### Compatibility
+
+- Unknown string formats are annotations by default. Supported formats
+  remain enforced. For the 2.5.0 behavior, supply `{ strictFormats: true }`
+  as the fourth argument to `validateJsonSchema`. The [validation guide](docs/validation.md)
+  covers OpenAPI formats and examples of quantified groups that still
+  require a custom validator.
+
 ## [2.5.0] - 2026-12-16
 
 ### Added

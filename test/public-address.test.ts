@@ -26,6 +26,14 @@ test('mapped IPv4 representations agree with the native IPv4 decision', () => {
   }
 });
 
+test('translation ranges are distinct from mapped IPv4 and include the full local-use prefix', () => {
+  for (const address of [
+    '::ffff:0:0:0', '::ffff:0:8.8.8.8', '0:0:0:0:ffff:0:ffff:ffff',
+    '64:ff9b:1::', '64:ff9b:1:abcd::1', '64:ff9b:1:ffff:ffff:ffff:ffff:ffff',
+  ]) assert.equal(isPublicAddress(address), false, address);
+  assert.equal(isPublicAddress('::ffff:8.8.8.8'), true);
+});
+
 test('the resolver refuses a host that resolves to loopback', async () => {
   const error = await new Promise<Error | null>((resolve) => {
     publicLookup('localhost', {}, (err) => resolve(err as Error | null));

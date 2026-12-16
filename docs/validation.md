@@ -46,7 +46,7 @@ const problem = validateJsonSchema(order, {
 | `enum`, `const` | Structural JSON equality. Array order matters. Object key order does not. |
 | `minLength`, `maxLength` | String length in Unicode code points. |
 | `pattern` | JavaScript regular expressions in Unicode mode. Use `^` and `$` to match the entire string. |
-| `format` | String assertions listed below. Non-string values need a separate type constraint. |
+| `format` | Known string formats use the checks below. Unknown names are annotations by default. Use `type` to require a string. |
 | `allOf`, `anyOf`, `oneOf` | All, at least one, or exactly one branch must match. Other constraints on the same node still apply. |
 | `$ref` | `#` or a JSON Pointer into the current tool schema, including `$defs` and `definitions`. The reference and sibling constraints both apply. |
 
@@ -72,6 +72,42 @@ validation, including inside `anyOf` and `oneOf`.
   [`password`](https://spec.openapis.org/registry/format/password) is a display
   hint. Apply separate constraints such as `minLength` for content requirements.
 
+### OpenAPI and custom formats
+
+`importOpenApiTools` preserves format names in the schemas advertised by MCP
+and WebMCP. For example, an OpenAPI query parameter can use
+`{ type: 'string', format: 'store-id', minLength: 3 }`. The built-in validator
+requires a string at least three characters long. It treats `store-id` as
+metadata. A second parameter with `format: 'date'` still rejects invalid
+dates. Numeric formats such as `int32` do not impose bounds. Specify `minimum`
+and `maximum` to enforce a range.
+
+Version 2.5.0 rejected unknown string formats. To retain that behavior, pass
+`{ strictFormats: true }` as the fourth argument to `validateJsonSchema`.
+The third argument is the diagnostic path and defaults to `'$'`. To apply
+the option to every plain JSON tool schema, set the gateway's `validator`.
+
+```ts
+import {
+  createAgentGateway, importOpenApiTools, validateJsonSchema, type OpenApiDocument,
+} from '@bdbrown4/agentgate';
+
+export function createMenuGateway(document: OpenApiDocument) {
+  return createAgentGateway({
+    site: { name: 'Menu', url: 'https://menu.example' },
+    mcp: { tools: importOpenApiTools({ document }) },
+    validator: (schema, value) => validateJsonSchema(schema, value, '$', { strictFormats: true }),
+  });
+}
+```
+
+Strict mode reports a schema error when validation reaches a string with an
+unknown format, including inside a reference or an alternative. It cannot
+define the semantics of a custom format. Supply your own validator if
+`store-id` needs a domain-specific check. In default mode, branches that
+differ only by unknown format names can both match, so use a distinguishing
+constraint such as `const` when selecting a single `oneOf` branch.
+
 ### Limits and migration
 
 Use only trusted, reviewed patterns. The built-in validator limits pattern
@@ -80,18 +116,17 @@ rejects backreferences, lookarounds, named groups and groups followed by `*`,
 `+` or a braced quantifier. The native regular expression engine has no time
 limit. Keep input sizes small and use a dedicated validator for complex patterns.
 
+For example, the slug pattern `^(?:[a-z0-9]+-)*[a-z0-9]+$` and repeated
+alternatives `^(foo|bar)+$` both produce an `unsupported pattern construct
+(quantified group)` error. These restrictions apply in both format modes.
+An unquantified group such as `^(foo|bar)$` works for a single choice.
+
 Earlier releases skipped several constraints. Check your existing tool schemas
-before upgrading. An unknown string format or a recognized unsupported assertion
+before upgrading. A recognized unsupported assertion
 such as `not`, `if`, `multipleOf`, `patternProperties` or
 `unevaluatedProperties` now returns a validation error when evaluated.
 Metadata and arbitrary extension fields do not enforce constraints. The
 validator does not perform a full schema or dialect check at registration.
-
-These checks also apply to tools created by `importOpenApiTools`. Test parameter
-and request body schemas before upgrading. For example, a string with a custom
-`format` or a numeric parameter with `multipleOf` can cause a tool call to
-fail before the upstream request. Numeric formats such as `int32` do not
-impose numeric bounds. Specify `minimum` and `maximum` to enforce a range.
 
 For full draft support, custom formats, schema anchors or external references,
 set the gateway's top-level `validator(schema, value)` option to a synchronous
