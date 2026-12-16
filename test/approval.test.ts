@@ -9,6 +9,7 @@ import type { Principal } from '../src/types.ts';
 let runs = 0;
 const chargeTool: McpTool = {
   name: 'charge_card',
+  public: true,
   inputSchema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] },
   handler: (args: { amount: number }) => {
     runs += 1;
@@ -148,6 +149,7 @@ test('the approval page escapes the arguments it shows', async () => {
     mcp: {
       tools: [{
         name: 'echo_tool',
+        public: true,
         inputSchema: { type: 'object' },
         handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
       }],

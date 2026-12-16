@@ -34,6 +34,7 @@ export const gateway = createAgentGateway({
     tools: [
       {
         name: 'search_products',
+        public: true,
         description: 'Search the product catalog by name or category.',
         inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Name or category fragment.' } }, required: ['query'] },
         handler: async ({ query }: { query: string }) => {
@@ -52,6 +53,7 @@ export const gateway = createAgentGateway({
       },
       {
         name: 'get_product',
+        public: true,
         description: 'Get one product by id.',
         inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
         handler: async ({ id }: { id: string }) => {
@@ -89,6 +91,7 @@ export const gateway = createAgentGateway({
       },
       {
         name: 'order_status',
+        public: true,
         description: 'Check the status of an existing order.',
         inputSchema: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'] },
         handler: async ({ orderId }: { orderId: string }) => {

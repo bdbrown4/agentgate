@@ -12,6 +12,7 @@ const site = { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' };
 const echoTool = (name = 'echo') => ({
   name,
   description: 'Echo the input.',
+  public: true,
   inputSchema: { type: 'object' as const, properties: { text: { type: 'string' } } },
   handler: async (args: { text?: string }) => ({ content: [{ type: 'text', text: args.text ?? '' }] }),
 });

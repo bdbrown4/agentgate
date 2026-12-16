@@ -34,7 +34,10 @@ export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }
   title?: string;
   description?: string;
   inputSchema: S;
-  /** Optional JSON Schema for successful structuredContent, checked after tool hooks. */
+  /**
+   * Checked after tool hooks. Mark output properties with 'x-agentgate-compact': 'omit'
+   * to offer an automatic, opt-in compact result. Full responses stay the default.
+   */
   outputSchema?: JsonSchema & { type: 'object' };
   /** MCP annotation hints. Descriptive only: they never change access policy. */
   annotations?: McpToolAnnotations;
@@ -234,7 +237,15 @@ function error(id: string | number | null, code: number, message: string, data?:
 
 export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
   const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: VERSION };
-  const instructions = handlers.instructions?.trim() || `Agent endpoint for ${gateway.options.site.name}.`;
+  const baseInstructions = handlers.instructions?.trim() || `Agent endpoint for ${gateway.options.site.name}.`;
+  function instructions(): string {
+    // server/discover is publicly cacheable. Protected tools describe their
+    // options only in the caller-specific listing. Re-read after late plugins.
+    const hints = gateway.registry.tools.list()
+      .filter(tool => tool.public === true && !tool.scopes?.length && gateway.compactFormat(tool))
+      .map(tool => `For ${tool.name}, use responseMode: "compact" for a smaller result or omit it for full details.`);
+    return [baseInstructions, ...hints].join('\n');
+  }
   // Tools, resources and prompts live in the gateway registry (the config is
   // registered at startup) and every surface reads it per request, so
   // registrations made after startup are served immediately.
@@ -404,7 +415,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           protocolVersion: negotiated,
           capabilities: capabilities(),
           serverInfo,
-          instructions,
+          instructions: instructions(),
         }, { 'mcp-session-id': sessionId });
       }
       case 'server/discover': {
@@ -412,7 +423,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return respond({
           supportedVersions: [...(gateway.options.mcp?.protocolVersions ?? []), ...MCP_PROTOCOL_VERSIONS],
           capabilities: capabilities(),
-          instructions,
+          instructions: instructions(),
         });
       }
       case 'ping':
@@ -438,7 +449,17 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             ...rest, _meta: { ...(_meta as Record<string, unknown>), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
           });
         };
-        const args = body.params?.arguments ?? {};
+        let args = body.params?.arguments ?? {};
+        const format = gateway.compactFormat(tool);
+        let compact = false;
+        if (format && typeof args === 'object' && !Array.isArray(args) && Object.hasOwn(args, 'responseMode')) {
+          const { responseMode, ...businessArgs } = args;
+          if (responseMode !== 'full' && responseMode !== 'compact') {
+            return error(id, -32602, 'responseMode must be "full" or "compact".');
+          }
+          compact = responseMode === 'compact';
+          args = businessArgs;
+        }
         const checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
         if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
         // The registered object is live: approval and scope policy can be
@@ -597,10 +618,20 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             const wire: McpToolResult = JSON.parse(JSON.stringify(final));
             const data = wire.structuredContent;
             const validate = gateway.options.validator ?? validateJsonSchema;
-            if (!data || typeof data !== 'object' || Array.isArray(data) || validate(tool.outputSchema, data) !== null) {
-              // Neither the unchecked data nor its text copy should reach the client.
+            const invalidOutput = () => {
               gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
               return respond({ isError: true, content: [{ type: 'text', text: 'Tool result did not match its output schema.' }] });
+            };
+            // Validate the full result even when the caller will see fewer fields.
+            if (!data || typeof data !== 'object' || Array.isArray(data) || validate(format?.full ?? tool.outputSchema, data) !== null) {
+              return invalidOutput();
+            }
+            if (format && compact) {
+              const projected = format.project(data as Record<string, unknown>);
+              if (validate(format.schema, projected) !== null) return invalidOutput();
+              wire.structuredContent = projected;
+              // A stale text copy or image attachment defeats the requested compact result.
+              wire.content = [{ type: 'text', text: JSON.stringify(projected) }];
             }
             final = wire;
           }

@@ -4,25 +4,29 @@ Find your symptom, apply the fix.
 
 ## `agentgate check` reports problems
 
-It prints each problem with the fix in the same line, and exits 1:
+The check exits 1 when the config cannot load or a required setting is missing.
 
 - `site.url is missing or the placeholder https://example.com` - set your real
   public URL. Agents resolve every link in your documents against it.
 - `site.name is still the placeholder` - name the business.
-- `auth.required is true but no API keys are configured` - add `auth.keys`
-  (or OAuth / a verifier), or drop `required`.
-- `no MCP tools are registered` - register at least one tool in `mcp.tools`;
-  an empty surface gives agents nothing to call.
-- `tool "x" has neither scopes nor public: true` - with
-  `requireExplicitPolicy` every tool must choose.
+- `Set AGENT_API_KEY` means guided setup generated a protected starter.
+  Set the environment variable before loading the config.
+- `no MCP tools are registered` means the config needs a tool in `mcp.tools`.
+
+Warnings about v2 compatibility alone exit 0. Review every tool named in a
+warning, declare its policy and remove `access.requireExplicitPolicy: false`.
+Run the check again with the 3.0 default.
 
 ## The gateway refuses to start (`ConfigurationError`)
 
-`access.requireExplicitPolicy: true` is strict on purpose. The message names
-the tool: give it `scopes` or `public: true`. If it says no identity source is
-configured, add `auth.keys`, `auth.oauth`, `auth.verify` or
-`auth.authenticators` - or set `auth.required: false` if the tool really is
-public.
+In 3.0 the gateway rejects a tool with no [access policy](permissions.md#tool-policy)
+by default. For the named tool, declare the scopes a caller needs, such as
+`scopes: ['orders:read']`. Choose `public: true` for a tool everyone can use.
+Check imported tools and plugin registrations too.
+
+If the message says no identity source is configured, add `auth.keys`,
+`auth.oauth`, `auth.verify` or `auth.authenticators`. A scoped tool still
+requires an identity source when `auth.required` is false.
 
 ## An agent gets 401
 

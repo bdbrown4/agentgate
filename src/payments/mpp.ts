@@ -917,7 +917,8 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
         api.tool({
           name: tool.name,
           description: tool.description ?? options.description ?? 'A one-time paid tool (MPP).',
-          scopes: [],
+          // The challenge is public. The handler still verifies the payment before fulfillment.
+          public: true,
           inputSchema: tool.inputSchema,
           async handler(args, ctx) {
             const meta = (ctx?.meta ?? {}) as Record<string, unknown>;

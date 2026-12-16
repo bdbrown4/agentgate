@@ -10,6 +10,7 @@ const makeGateway = () => createAgentGateway({
     tools: [{
       name: 'echo',
       description: 'Echo.',
+      public: true,
       inputSchema: { type: 'object', properties: {} },
       handler: () => ({ content: [{ type: 'text', text: 'hi' }] }),
     }],

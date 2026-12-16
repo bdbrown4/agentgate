@@ -46,7 +46,80 @@ When a result has `structuredContent`, the analyzer counts repeated records
 and images there. A matching text block still contributes to total bytes.
 Some clients depend on the text copy. Keep both forms consistent.
 
+## Automatic compact responses
+
+Starting in 3.0, set `"x-agentgate-compact": "omit"` on a named property
+in a tool’s output schema. The handler keeps one job, returning the full
+result. Each client chooses whether to receive the smaller form.
+
+```ts
+import type { McpTool } from '@bdbrown4/agentgate';
+
+const product: McpTool = {
+  name: 'get_product',
+  public: true,
+  description: 'Read the featured product and its price.',
+  inputSchema: { type: 'object', additionalProperties: false },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      priceCents: { type: 'integer' },
+      image: { type: 'string', 'x-agentgate-compact': 'omit' },
+    },
+    required: ['title', 'priceCents', 'image'],
+    additionalProperties: false,
+  },
+  handler() {
+    const item = { title: 'Sourdough', priceCents: 1000, image: '/loaf.jpg' };
+    return { structuredContent: item, content: [{ type: 'text', text: JSON.stringify(item) }] };
+  },
+};
+```
+
+| Arguments | Successful structured result |
+| --- | --- |
+| `{}` or `{"responseMode":"full"}` | `{"title":"Sourdough","priceCents":1000,"image":"/loaf.jpg"}` |
+| `{"responseMode":"compact"}` | `{"title":"Sourdough","priceCents":1000}` |
+
+AgentGate advertises the optional input and a combined `anyOf` output
+schema. A compact shape can match both branches when only optional
+properties are marked. The SDK adds guidance to tool descriptions and
+the public handshake for explicitly public tools. Scoped tools receive
+their guidance in the caller-specific listing. The generated script and
+configured detailed guides share those descriptions.
+
+The SDK consumes the mode before validating business input. Handlers,
+approval checks and hooks see the original business arguments. After the
+hooks, the SDK validates the full structured result, projects it once and
+checks the compact shape. A compact success replaces all `content` blocks
+with one JSON text copy of the projection. Other result metadata stays
+intact. Full responses, errors and approval notices keep their existing
+behavior. Use a manual formatter when attachments or separate human
+instructions must survive.
+
+### What to mark
+
+- Only explicitly marked properties are omitted. Optional fields stay
+  unless marked. A marked required property remains required in the full
+  result. Nested objects and arrays of records are supported.
+- Use an object input with no existing `responseMode` field. Standard
+  Schema tools need an object schema from `mcp.jsonSchema`. Complex root
+  constraints that could conflict with the generated option are rejected.
+- Use manual formatting for schemas with references, identifiers or
+  anchors, and for changes through conditional, tuple or union branches.
+  Unsupported combinations fail registration with an explanation.
+- Any caller who can request compact data can also request the full
+  result. Apply access controls before formatting. Keep totals, units,
+  fulfillment details and other decision-critical fields in both modes.
+
+See the [public catalog example](../examples/public-catalog/gateway.ts)
+for a projection inside an array.
+
 ## Offer a compact result
+
+Use a manual formatter for renaming, regrouping and computing new values.
+Leave automatic annotations off for that tool.
 
 Import the helpers from the SDK root or the browser-compatible subpath.
 Give callers a choice by adding an optional `responseMode` string with enum

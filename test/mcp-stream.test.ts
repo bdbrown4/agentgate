@@ -9,6 +9,7 @@ function makeGateway(onCall?: () => void) {
       tools: [{
         name: 'slow',
         description: 'Reports progress while working.',
+        public: true,
         inputSchema: { type: 'object', properties: {} },
         handler: async (_args: unknown, ctx: { progress?: (progress: number, total?: number, message?: string) => void }) => {
           onCall?.();

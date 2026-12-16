@@ -7,6 +7,7 @@ import type { AgentSkill } from '../src/surfaces/a2a.ts';
 
 const textTool = (name: string, text = 'ok'): McpTool => ({
   name,
+  public: true,
   inputSchema: { type: 'object' },
   handler: () => ({ content: [{ type: 'text', text }] }),
 });

@@ -408,12 +408,10 @@ export interface GatewayOptions {
   /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
   basePath?: string;
   /**
-   * Access-policy enforcement. Default: lenient - tools without scopes stay
-   * callable and nothing is rejected at startup. With
-   * requireExplicitPolicy: true every tool must declare public: true or at
-   * least one scope, and a protected tool (or auth.required) requires a
-   * configured identity source; violations throw ConfigurationError before
-   * the gateway serves a request.
+   * Every tool must declare public: true or at least one scope by default.
+   * Set requireExplicitPolicy to false temporarily while migrating a v2
+   * gateway. Scoped tools and auth.required always need an identity source.
+   * Invalid configurations throw ConfigurationError at registration.
    */
   access?: {
     requireExplicitPolicy?: boolean;
@@ -536,7 +534,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     cors: options.cors,
     state: options.state ?? new MemoryStore(),
     approvals: options.approvals,
-    access: options.access,
+    access: { requireExplicitPolicy: options.access?.requireExplicitPolicy !== false },
     payments: options.payments,
     exposeErrors: options.exposeErrors === true,
     onEvent: options.onEvent,

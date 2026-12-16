@@ -7,8 +7,8 @@
 import { createAgentGateway } from '../../src/index.ts';
 
 const products = [
-  { id: 'salt', name: 'Kosher Salt', price: 4.99 },
-  { id: 'pepper', name: 'Black Peppercorns', price: 7.49 },
+  { id: 'salt', name: 'Kosher Salt', price: 4.99, image: '/catalog/salt.jpg' },
+  { id: 'pepper', name: 'Black Peppercorns', price: 7.49, image: '/catalog/pepper.jpg' },
 ];
 
 export const gateway = createAgentGateway({
@@ -20,10 +20,25 @@ export const gateway = createAgentGateway({
         description: 'Search the catalog by name.',
         inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
         public: true,
+        outputSchema: {
+          type: 'object', required: ['products'], additionalProperties: false,
+          properties: {
+            products: { type: 'array', items: {
+              type: 'object', required: ['id', 'name', 'price', 'image'], additionalProperties: false,
+              properties: {
+                id: { type: 'string' }, name: { type: 'string' }, price: { type: 'number' },
+                image: { type: 'string', 'x-agentgate-compact': 'omit' },
+              },
+            } },
+          },
+        },
         handler: async ({ query }: { query: string }) => {
           const q = String(query ?? '').toLowerCase();
           const hits = products.filter((p) => p.name.toLowerCase().includes(q));
-          return { content: [{ type: 'text' as const, text: hits.length ? hits.map((p) => `${p.name} $${p.price}`).join('\n') : 'No matches.' }] };
+          return {
+            content: [{ type: 'text' as const, text: hits.length ? hits.map((p) => `${p.name} $${p.price}`).join('\n') : 'No matches.' }],
+            structuredContent: { products: hits },
+          };
         },
       },
     ],

@@ -119,7 +119,7 @@ test('Doctor omits compact guidance for unrelated schemas and failed listings', 
   assert.deepEqual(await probe([
     tool('lookup', 'List options.', { enum: ['text', 'json'] }),
     tool('single', 'No format choice.', { enum: ['compact'] }),
-    { name: 'search_cars', inputSchema: { type: 'object', properties: { size: mode } } },
+    { name: 'search_cars', public: true, inputSchema: { type: 'object', properties: { size: mode } } },
   ]), []);
   assert.deepEqual(await probe([tool('quote_cart')], undefined, 'invalid-list'), []);
 });

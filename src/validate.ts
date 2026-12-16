@@ -2,6 +2,8 @@ import { matchesFormat } from './schema-formats.ts';
 
 // The built-in validator implements the subset documented in docs/validation.md.
 export interface JsonSchema {
+  /** Opt a named output property out of automatically generated compact results. */
+  'x-agentgate-compact'?: 'omit';
   type?: string | readonly string[];
   properties?: Record<string, Schema>;
   required?: readonly string[];

@@ -1,3 +1,64 @@
+# Migrating from 2.x to 3.0
+
+**Declare access for every MCP tool.** AgentGate 3 rejects an undeclared
+tool when the gateway starts or when a plugin registers it later. Existing
+2.x applications that set `access.requireExplicitPolicy: true` are already
+using this registration rule.
+
+## Before upgrading
+
+1. List tools from the config, plugins, OpenAPI operations and late
+   registrations. Give each intentionally open tool `public: true` or
+   specify the scopes required for a protected action. Empty scopes and
+   `public: false` alone do not declare access.
+2. For scoped tools, configure an identity source and verify that intended
+   callers receive the required scopes. A scoped tool still needs an identity
+   source during migration. For [OpenAPI imports](openapi.md), select the
+   operations you want, then return scopes or explicitly mark each open
+   operation using the new `public` callback. Scopes take precedence.
+3. Try `access: { requireExplicitPolicy: true }` on your 2.x gateway first.
+   Run your tests, including anonymous and authenticated listings. Check
+   any late plugins and make sure every tool is accounted for.
+
+## Install and verify
+
+```sh
+npm install @bdbrown4/agentgate@3.0.0
+npx agentgate check
+npm test
+```
+
+`agentgate check` loads your local configuration. On a gateway that cannot
+start, correct the reported error and run the command again. To inventory
+unclassified tools in a local 2.x configuration, temporarily set
+`access: { requireExplicitPolicy: false }`. Run `agentgate check` to see the
+names. Warnings are advisory. This option restores the old behavior for
+undeclared tools, which may allow anonymous calls on open endpoints.
+Remove it before deploying the migrated configuration. It does not relax
+checks on malformed scopes or missing identity sources.
+
+Both `init` paths create explicit policies and preserve existing files.
+The protected guided starter expects `AGENT_API_KEY` and grants
+`starter:read`. Replace the sample policy with the scopes your application
+uses.
+
+## Response compatibility and rollback
+
+No tool gains a new argument just because you installed 3.0. If you opt in
+with [compact annotations](efficiency.md#automatic-compact-responses),
+AgentGate owns `responseMode` and expects a full structured result. Keep
+manual formatting for existing tools with a custom `responseMode` or a
+different output shape. Check the generated contract with both modes.
+
+Run [Doctor](doctor.md) on the staged URL before switching traffic. The
+upgrade needs no data conversion. To roll back, restore the previous
+application and lockfile together. Retain explicit access declarations and
+the 2.x strict setting. Revert features that depend on generated compact
+schemas or the OpenAPI public callback when restoring 2.x.
+
+The [support policy](support.md) lists protocol maturity and compatibility
+commitments. Earlier migration notes follow for historical reference.
+
 # Migrating to 2.0.1
 
 2.0.1 is a security patch: no exported API was removed or renamed. Several

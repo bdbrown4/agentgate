@@ -6,6 +6,7 @@ import type { McpTool } from '../src/surfaces/mcp.ts';
 
 const echoTool: McpTool = {
   name: 'echo_tool',
+  public: true,
   inputSchema: { type: 'object', properties: { note: { type: 'string' } } },
   handler: (args: { note?: string }) => ({ content: [{ type: 'text', text: `echo: ${args.note}` }] }),
 };
@@ -47,6 +48,7 @@ test('without a custom validator the built-in JSON Schema check still runs', asy
     mcp: {
       tools: [{
         name: 'needs_amount',
+        public: true,
         inputSchema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] },
         handler: () => ({ content: [{ type: 'text', text: 'ran' }] }),
       }],
@@ -61,7 +63,7 @@ test('without a custom validator the built-in JSON Schema check still runs', asy
 const forecastPlugin = {
   name: 'weather',
   setup: (api: { tool: (tool: McpTool) => void }) => {
-    api.tool({ name: 'forecast', inputSchema: { type: 'object' }, handler: () => ({ content: [{ type: 'text', text: 'sunny' }] }) });
+    api.tool({ name: 'forecast', public: true, inputSchema: { type: 'object' }, handler: () => ({ content: [{ type: 'text', text: 'sunny' }] }) });
   },
 };
 

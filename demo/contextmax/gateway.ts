@@ -34,6 +34,7 @@ export function createContextmaxGateway({ corpus, savant, origin = 'http://local
       tools: [
         {
           name: 'ask_corpus',
+          public: true,
           description:
             'Ask a question about this site or repository. The COMPLETE corpus is sent to the model in one request - nothing is retrieved or filtered first, so answers can span every document.',
           inputSchema: {
@@ -53,6 +54,7 @@ export function createContextmaxGateway({ corpus, savant, origin = 'http://local
         },
         {
           name: 'corpus_stats',
+          public: true,
           description: 'What the model sees on every question: the document count and size of the whole corpus.',
           inputSchema: { type: 'object', properties: {} },
           handler: async () => ({

@@ -35,7 +35,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `validator` | `(schema, value) => string \| null` | built-in subset | [Validate JSON Schema arguments and declared structured outputs](validation.md) |
 | `state` | `StateStore` | `new MemoryStore()` | Gateway state including approvals. Configure OAuth, quota counters and A2A task stores separately. MCP sessions remain local. |
 | `approvals` | `ApprovalOptions` | none | Human approval gates (see approver-integration.md) |
-| `access` | `{ requireExplicitPolicy?: boolean }` | `false` | Startup access-policy enforcement |
+| `access` | `{ requireExplicitPolicy?: boolean }` | `{ requireExplicitPolicy: true }` | Enforce tool access policies at registration |
 | `mcp` | `McpHandlers` | none | Tools, resources, prompts (below) |
 | `guides` | `{ agents?, agentsMarkdown?, llmsTxt?, facts? }` | off | Generated public guides at `/agents`, `/agents.md`, rich `/llms.txt` (see [guides.md](guides.md)) |
 | `a2a` | `A2AOptions` | none | Skills and JSON-RPC handlers |
@@ -157,6 +157,8 @@ A tool:
 Explicit `false` values are kept (they are meaningful hints).
 Set [`outputSchema`](validation.md#structured-tool-results) to an object-root
 JSON Schema to publish and validate successful `structuredContent` too.
+Mark named output properties with `"x-agentgate-compact": "omit"` to
+[generate a compact response option](efficiency.md#automatic-compact-responses).
 
 A resource: `{ uri, name?, description?, mimeType?, scopes?, handler }` where
 the handler returns `{ contents: [{ uri, mimeType, text | blob }] }`.
@@ -185,11 +187,20 @@ to message content independently of HTTP response framing.
 
 ## access
 
-`access: { requireExplicitPolicy: true }` makes startup strict: every tool
-must declare `public: true` or at least one scope, and a protected tool (or
-`auth.required`) requires a configured identity source. Violations throw
-`ConfigurationError` before the gateway serves a request. Off by default for
-backward compatibility.
+`access.requireExplicitPolicy` defaults to `true` in 3.0. Each configured
+or late-registered tool must declare `public: true` or at least one nonblank
+scope. An undeclared tool raises `ConfigurationError` during registration.
+Scoped tools and `auth.required: true` always require an identity source.
+
+For a [2.x migration](permissions.md#migrating-from-2x), setting
+`access: { requireExplicitPolicy: false }` temporarily permits undeclared
+tools. `agentgate check` names these tools in warnings. Warnings alone
+exit 0. A configuration error exits 1.
+
+`agentgate init` writes a public sample catalog with explicit access enabled.
+`agentgate init --guided` also enables explicit access. Choosing API key
+protection in guided setup requires `AGENT_API_KEY` at startup and restricts
+the starter tool to the `starter:read` scope.
 
 ## Adapters
 

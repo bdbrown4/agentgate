@@ -36,11 +36,13 @@ const gatewayWith = (mcp: Record<string, unknown> = {}) => createAgentGateway({
     tools: [
       {
         name: 'greet',
+        public: true,
         inputSchema: nameSchema,
         handler: async (args: { name: string }) => ({ content: [{ type: 'text', text: `hi ${args.name}` }] }),
       },
       {
         name: 'double',
+        public: true,
         inputSchema: asyncNumberSchema,
         handler: async (n: number) => ({ content: [{ type: 'text', text: String(n * 2) }] }),
       },
@@ -67,6 +69,7 @@ test('tools/list advertises a JSON Schema tool unchanged', async () => {
     mcp: {
       tools: [{
         name: 'plain',
+        public: true,
         inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } as JsonSchema & { type: 'object' },
         handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
       }],

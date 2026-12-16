@@ -5,7 +5,10 @@ Turn an existing OpenAPI (or Swagger) document into MCP tools with
 it is YAML, your own parser).
 
 ```ts
-import { importOpenApiTools } from '@bdbrown4/agentgate';
+import { createAgentGateway, importOpenApiTools } from '@bdbrown4/agentgate';
+
+const key = process.env.ORDERS_AGENT_KEY;
+if (!key) throw new Error('Set ORDERS_AGENT_KEY');
 
 const tools = importOpenApiTools({
   document: await fetch('https://api.example.com/openapi.json').then((r) => r.json()),
@@ -15,7 +18,11 @@ const tools = importOpenApiTools({
   upstreamAuth: { value: () => process.env.ORDERS_API_TOKEN! },
 });
 
-createAgentGateway({ site, mcp: { tools } });
+createAgentGateway({
+  site: { name: 'Shop', url: 'https://shop.example' },
+  auth: { keys: [{ key, scopes: ['orders:read', 'orders:write'] }] },
+  mcp: { tools },
+});
 ```
 
 ## JSON or YAML
@@ -28,6 +35,8 @@ import { parse } from 'yaml'; // your dependency, not ours
 const tools = importOpenApiTools({
   document: readFileSync('openapi.yaml', 'utf8'),
   parseDocument: (raw) => parse(raw),
+  filter: op => op.method === 'get' && op.path === '/catalog',
+  public: op => op.method === 'get' && op.path === '/catalog',
 });
 ```
 
@@ -46,6 +55,7 @@ const tools = importOpenApiTools({
 | `upstreamAuth` | none | `{ header?, value }` - credential for every upstream call |
 | `requireApproval` | none | `(op) => boolean` - mark tools `requiresApproval` |
 | `scopes` | none | `(op) => string[]` - scopes per imported tool |
+| `public` | none | `(op) => boolean` to explicitly open selected operations when no scopes apply |
 
 ## What it does
 
@@ -66,6 +76,23 @@ yours to import by accident.
 
 ## Pair with an explicit policy
 
-Imported tools are as open as any other tool without scopes. Pair the import
-with `scopes` (per operation) and `access: { requireExplicitPolicy: true }` so
-nothing from your API ends up silently public.
+The 3.0 gateway checks imported tools when you register them. Use `filter`
+to choose operations. Each selected operation needs a nonempty `scopes`
+list or a `public` callback that returns `true`. The callbacks receive the
+lowercase HTTP method, path and optional operation ID. Scopes take precedence.
+
+For example, a shop can offer public catalog browsing alongside scoped
+access to order details.
+
+```ts
+const tools = importOpenApiTools({
+  document,
+  filter: op => op.method === 'get' && ['/catalog', '/orders'].includes(op.path),
+  public: op => op.method === 'get' && op.path === '/catalog',
+  scopes: op => op.path === '/orders' ? ['orders:read'] : [],
+});
+```
+
+Configure an identity source for scoped tools. Upstream credentials authorize
+the gateway's own requests to the API. [Tool policies](permissions.md#tool-policy)
+govern which agents can invoke each operation.

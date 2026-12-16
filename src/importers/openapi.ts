@@ -81,6 +81,8 @@ export interface OpenApiImportOptions {
    * access policy so nothing imported is silently public.
    */
   scopes?: (operation: { method: string; path: string; operationId?: string }) => string[];
+  /** Explicitly allow anonymous calls for selected operations. Scopes take precedence. */
+  public?: (operation: { method: string; path: string; operationId?: string }) => boolean;
 }
 
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
@@ -186,14 +188,14 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
 
       const inputSchema: JsonSchema & { type: 'object' } = { type: 'object', properties, ...(required.length ? { required } : {}) };
 
+      const source = { method, path, operationId: operation.operationId };
+      const scopes = options.scopes?.(source);
       tools.push({
         name,
         description,
         inputSchema,
         ...(options.requireApproval?.({ method, path, operationId: operation.operationId }) ? { requiresApproval: true } : {}),
-        ...(options.scopes?.({ method, path, operationId: operation.operationId })?.length
-          ? { scopes: options.scopes({ method, path, operationId: operation.operationId }) }
-          : {}),
+        ...(scopes?.length ? { scopes } : options.public?.(source) === true ? { public: true } : {}),
         handler: async (args: Record<string, unknown>, context) => {
           let resolvedPath = path;
           const query = new URLSearchParams();

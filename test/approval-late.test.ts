@@ -12,6 +12,7 @@ let runs = 0;
 
 const wireTool = (extra: Partial<McpTool> = {}): McpTool => ({
   name: 'wire_money',
+  scopes: ['pay:write'],
   inputSchema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] },
   handler: (args: { amount: number }) => {
     runs += 1;
@@ -28,7 +29,7 @@ interface MakeOptions {
 const makeGateway = (tools: McpTool[], options: MakeOptions = {}) =>
   createAgentGateway({
     site: { name: 'Late Approvals Inc', url: 'https://late.example' },
-    auth: { keys: [{ key: 'ben-key', name: 'ben' }] },
+    auth: { keys: [{ key: 'ben-key', name: 'ben', scopes: ['pay:write'] }] },
     mcp: { tools },
     exposeErrors: options.exposeErrors ?? false,
     ...(options.approvals === false

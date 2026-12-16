@@ -21,7 +21,7 @@ export const myPlugin: GatewayPlugin = {
   name: 'inventory',        // required: shows up in conflict messages
   namespace: 'inv',         // optional: prefixes tool/prompt/skill names
   setup(api: PluginApi) {
-    api.tool({ name: 'lookup', description: '…', inputSchema: {…}, handler: (args, ctx) => ({…}) });
+    api.tool({ name: 'lookup', public: true, description: '…', inputSchema: {…}, handler: (args, ctx) => ({…}) });
     api.resource({ uri: 'inv://skus', name: 'skus', mimeType: 'text/plain', read: () => ({ contents: [{ uri: 'inv://skus', text: '…' }] }) });
     api.skill({ id: 'inventory', name: 'Inventory', description: '…' });
   },
@@ -164,6 +164,7 @@ A tool can carry a human `title` and MCP `annotations`:
 ```ts
 gateway.registry.tools.register({
   name: 'list_orders',
+  scopes: ['orders:read'],
   title: 'List orders',
   description: 'List recent orders.',
   annotations: { readOnlyHint: true, openWorldHint: false },

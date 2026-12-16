@@ -21,6 +21,7 @@ const SESSIONS: Record<string, Approver> = {
 let writes = 0;
 const createQuote = {
   name: 'create_quote',
+  scopes: ['quotes:write'],
   inputSchema: { type: 'object', properties: { sku: { type: 'string' }, quantity: { type: 'number' } }, required: ['sku', 'quantity'] },
   handler: (args: { sku: string; quantity: number }) => {
     writes += 1;
@@ -201,7 +202,7 @@ test('two concurrent decisions: exactly one wins', async () => {
 test('without an authenticated approver, a decision is refused - the requester knows the link', async () => {
   const gateway = createAgentGateway({
     site: { name: 'Quotes Inc', url: 'https://quotes.example' },
-    auth: { keys: [{ key: 'agent-key', name: 'agent' }] },
+    auth: { keys: [{ key: 'agent-key', name: 'agent', scopes: ['quotes:write'] }] },
     mcp: { tools: [createQuote] },
     approvals: { require: ['create_quote'] },
   });

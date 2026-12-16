@@ -20,6 +20,7 @@ const rpc = async (
 
 const chargeTool = (handler: McpTool['handler']): McpTool => ({
   name: 'charge',
+  public: true,
   inputSchema: { type: 'object', properties: { amount: { type: 'number' } } },
   handler,
 });
@@ -90,7 +91,7 @@ test('gateway.tools is a live read-only provider, not a snapshot', () => {
 
   gateway.use({
     name: 'more',
-    setup: (api) => api.tool({ name: 'refund', inputSchema: { type: 'object' }, handler: () => ({ content: [] }) }),
+    setup: (api) => api.tool({ name: 'refund', public: true, inputSchema: { type: 'object' }, handler: () => ({ content: [] }) }),
   });
 
   assert.ok(gateway.tools.has('refund'));

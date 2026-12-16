@@ -13,7 +13,7 @@ const outputSchema = {
 } as const;
 const quote = (total: unknown) => ({ content: [{ type: 'text', text: String(total) }], structuredContent: { total } });
 const tool: McpTool = {
-  name: 'quote', inputSchema: { type: 'object' }, outputSchema,
+  name: 'quote', public: true, inputSchema: { type: 'object' }, outputSchema,
   handler: () => quote(2000),
 };
 function fixture(result?: McpToolResult, options: Partial<GatewayOptions> = {}) {

@@ -67,11 +67,12 @@ test('requireApproval marks only the matching operations', () => {
 test('a tool marked requiresApproval enters the approval flow without a gateway matcher', async () => {
   const gateway = createAgentGateway({
     site: { name: 'Approvals Inc', url: 'https://test.example' },
-    auth: { keys: [{ key: 'secret-key', name: 'ben' }] },
+    auth: { keys: [{ key: 'secret-key', name: 'ben', scopes: ['pay:write'] }] },
     approvals: {},
     mcp: {
       tools: [{
         name: 'charge_card',
+        scopes: ['pay:write'],
         inputSchema: { type: 'object', properties: { amount: { type: 'number' } } },
         requiresApproval: true,
         handler: () => ({ content: [{ type: 'text', text: 'charged' }] }),

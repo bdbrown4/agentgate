@@ -50,6 +50,7 @@ const listTools = async (gateway: ReturnType<typeof createAgentGateway>, headers
 
 const echoTool = (name: string, extra: Partial<McpTool> = {}): McpTool => ({
   name,
+  public: !extra.scopes?.length,
   inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
   handler: (args) => ({ content: [{ type: 'text', text: `echo ${(args as { text?: string }).text ?? ''}` }] }),
   ...extra,
@@ -132,7 +133,7 @@ test('a Standard Schema input is converted for tools/list and validated for tool
   const gateway = createAgentGateway({
     site,
     mcp: {
-      tools: [{ name: 'greet', inputSchema: nameSchema, handler: (args: { name: string }) => ({ content: [{ type: 'text', text: `hi ${args.name}` }] }) }],
+      tools: [{ name: 'greet', public: true, inputSchema: nameSchema, handler: (args: { name: string }) => ({ content: [{ type: 'text', text: `hi ${args.name}` }] }) }],
       jsonSchema: (schema: StandardSchemaV1) => ({ type: 'object', description: `via ${schema['~standard'].vendor}` }),
     },
   });

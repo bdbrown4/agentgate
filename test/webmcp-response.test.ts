@@ -14,7 +14,7 @@ test('WebMCP consumes real AgentGate JSON and progress SSE without calling a too
   const gw = createAgentGateway({
     site: { name: 'Bakery', url: 'https://bakery.example' },
     mcp: { tools: [{
-      name: 'menu', description: 'List breads.', inputSchema: { type: 'object' },
+      name: 'menu', description: 'List breads.', public: true, inputSchema: { type: 'object' },
       handler: async (_, ctx) => {
         calls += 1;
         ctx.progress?.(1, 2, 'reading menu');

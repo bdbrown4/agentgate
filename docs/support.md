@@ -1,0 +1,52 @@
+# Support and compatibility
+
+Use this page to decide which parts of AgentGate to adopt and what to test
+when upgrading. The [protocol matrix](compatibility.md) names the revisions
+and clients tested. The [changelog](../CHANGELOG.md) records release changes.
+
+## Maturity in 3.x
+
+| Area | Status | What an application can rely on |
+| --- | --- | --- |
+| Fetch gateway, adapters and tool registration | Stable | Public entry points, handler contracts and explicit access declarations |
+| MCP, discovery helpers and public guides | Stable | SDK APIs and advertised contracts for the [tested revisions](compatibility.md). Draft document formats may gain fields. |
+| Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
+| Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
+| A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). Test the versions your clients use. |
+| WebMCP | Preview | Browser support and the proposal can change. Keep an ordinary browser path and test discovery in your target browsers. |
+| ACP, AP2 and MPP | Experimental | Optional [payment adapters](payments.md) implement the listed roles and snapshots. Verify provider behavior separately before accepting real transactions. |
+
+Stable describes the SDK contract. It cannot guarantee a third party's
+protocol, service availability, browser behavior or a security audit.
+Supported means there is interoperability coverage for the named revisions.
+Preview and experimental integrations need additional host testing.
+
+## Release policy
+
+- Patch releases fix behavior within the documented contract. Minor
+  releases can add options, fields, checks and protocol revisions. Consumers
+  should ignore unknown fields and match Doctor checks by ID. Check counts
+  and diagnostic prose can change.
+- Breaking changes to documented public APIs, including a stricter default
+  that prevents existing tools from registering, require a major release.
+  Maturity labels do not waive this rule. Internal modules, sample data
+  and generated script formatting are implementation details.
+- For planned removals, document the replacement and migration in the
+  changelog before removing the API in a later major. Keep previous protocol
+  versions selectable when adding a new revision where practical. Record
+  any withdrawals, external incompatibilities and required upgrades.
+- Payments use `@bdbrown4/agentgate/payments` and share the SDK version.
+  Adding a new payment revision does not require existing applications to
+  adopt it. Treat a change to an external provider or settlement policy as
+  a separate rollout decision.
+
+## Upgrade checks
+
+Run `agentgate check` on the trusted local configuration, test public and
+scoped tools using your own fixtures, and run [Doctor](doctor.md) on the
+deployed site. Doctor checks discovery and contracts without executing
+business tools. For stateful integrations, test restarts and multiple
+workers against the selected adapter. For payments, verify consent,
+provider responses and reconciliation in a sandbox.
+
+See [migrating from 2.x](migration.md) before installing 3.0.

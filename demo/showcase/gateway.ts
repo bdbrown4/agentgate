@@ -277,6 +277,7 @@ export const gateway = createAgentGateway(
       tools: [
         {
           name: 'search_products',
+          public: true,
           description: 'Search the catalog by name, category or keyword.',
           inputSchema: {
             type: 'object',
@@ -295,6 +296,7 @@ export const gateway = createAgentGateway(
         },
         {
           name: 'get_product',
+          public: true,
           description: 'Get one product by id.',
           inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
           handler: async ({ id }: { id: string }) => {
@@ -305,6 +307,7 @@ export const gateway = createAgentGateway(
         },
         {
           name: 'list_categories',
+          public: true,
           description: 'List the catalog categories with product counts.',
           inputSchema: { type: 'object', properties: {} },
           handler: async () => {
@@ -314,6 +317,7 @@ export const gateway = createAgentGateway(
         },
         {
           name: 'restock_forecast',
+          public: true,
           description: 'Slow tool: walks the catalog and reports what needs restocking. Streams progress when the client asks for it.',
           inputSchema: {
             type: 'object',

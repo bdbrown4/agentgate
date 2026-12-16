@@ -17,6 +17,7 @@ const gateway = () => createAgentGateway({
     tools: [
       {
         name: 'public_tool',
+        public: true,
         inputSchema: { type: 'object' },
         handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
       },

@@ -6,6 +6,31 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-16
+
+### Breaking changes
+
+- An MCP tool must explicitly declare `public: true` or a nonempty list of
+  scopes, including tools registered by plugins and OpenAPI imports.
+  Registration rejects malformed scopes and scoped tools without an identity
+  source. See [the migration guide](docs/migration.md) for the temporary
+  2.x compatibility option.
+- Newly generated configurations declare access policies. The guided
+  protected starter requires `AGENT_API_KEY` and uses `starter:read`.
+  Existing configuration files are preserved.
+
+### Added
+
+- Mark output properties with `"x-agentgate-compact": "omit"` to generate
+  an optional response mode, schemas and guidance. Full results stay the
+  default. Existing manual formatters keep control of their input and output.
+- `agentgate check` reports missing policies during migration. OpenAPI
+  imports accept an explicit per-operation `public` callback.
+- The [support policy](docs/support.md) distinguishes stable APIs, supported
+  protocol revisions, preview browser support and experimental payments.
+- Both official MCP client lines now exercise compact responses against the
+  advertised contract in the interoperability suite.
+
 ## [2.9.0] - 2026-12-16
 
 ### Added

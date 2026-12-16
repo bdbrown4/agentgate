@@ -57,14 +57,14 @@ test('WebMCP and MCP advertise converted Standard Schemas for startup tools and 
         return converted;
       },
       tools: [
-        { name: 'plain', inputSchema: { type: 'object', required: ['value'] }, handler },
-        { name: 'lookup', inputSchema: standard, handler },
+        { name: 'plain', public: true, inputSchema: { type: 'object', required: ['value'] }, handler },
+        { name: 'lookup', public: true, inputSchema: standard, handler },
         { name: 'private', inputSchema: standard, handler, scopes: ['private'] },
       ],
     },
   });
   gateway.use({ name: 'stock', namespace: 'stock', setup(api) {
-    api.tool({ name: 'price', inputSchema: standard, handler });
+    api.tool({ name: 'price', public: true, inputSchema: standard, handler });
   } });
   assert.deepEqual(await compareBrowserSchemas(gateway), {
     plain: { type: 'object', required: ['value'] }, lookup: converted, stock__price: converted,
@@ -74,7 +74,7 @@ test('WebMCP and MCP advertise converted Standard Schemas for startup tools and 
 });
 
 test('WebMCP uses the same object fallback as tools/list when there is no converter', async () => {
-  const gateway = createAgentGateway({ site, mcp: { tools: [{ name: 'lookup', inputSchema: standard, handler }] } });
+  const gateway = createAgentGateway({ site, mcp: { tools: [{ name: 'lookup', public: true, inputSchema: standard, handler }] } });
   assert.deepEqual(await compareBrowserSchemas(gateway), { lookup: { type: 'object' } });
 });
 
@@ -84,6 +84,7 @@ test('MCP checks referenced and composed constraints before dispatch', async () 
     site,
     mcp: { tools: [{
       name: 'lookup',
+      public: true,
       inputSchema: {
         type: 'object',
         $defs: { sku: { type: 'string', pattern: '^SKU-[0-9]+$' } },
@@ -109,6 +110,7 @@ test('MCP defaults omitted or null arguments to an empty object and preserves ne
     site,
     mcp: { tools: [{
       name: 'lookup',
+      public: true,
       inputSchema: { type: 'object', properties: { cursor: { type: ['string', 'null'] } } },
       handler: args => { calls.push(args); return { content: [] }; },
     }] },
@@ -135,6 +137,7 @@ test('imported OpenAPI tools retain format annotations and allow an opt-in stric
       } } },
     },
     baseUrl: 'https://api.example.invalid',
+    public: () => true,
     fetch: async url => { calls.push(String(url)); return new Response('bread'); },
   });
   const gateway = createAgentGateway({ site, mcp: { tools } });
@@ -163,7 +166,7 @@ test('host validators retain control of custom keywords and formats', async () =
   const gateway = createAgentGateway({
     site,
     validator: (schema, value) => schema === inputSchema && (value as { store: string }).store === 'kitchen' ? null : 'unknown store',
-    mcp: { tools: [{ name: 'lookup', inputSchema, handler }] },
+    mcp: { tools: [{ name: 'lookup', public: true, inputSchema, handler }] },
   });
   const response = await rpc(gateway, 'tools/call', { name: 'lookup', arguments: { store: 'kitchen' } });
   assert.deepEqual(response.result.content, []);

@@ -5,6 +5,7 @@ import type { McpTool } from '../src/surfaces/mcp.ts';
 
 const chargeTool: McpTool = {
   name: 'charge_card',
+  scopes: ['pay:write'],
   inputSchema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] },
   handler: (args: { amount: number }) => ({ content: [{ type: 'text', text: `charged ${args.amount}` }] }),
 };
@@ -12,7 +13,7 @@ const chargeTool: McpTool = {
 const makeGateway = (approvals: Record<string, unknown> = {}) =>
   createAgentGateway({
     site: { name: 'Approvals Inc', url: 'https://approve.example' },
-    auth: { keys: [{ key: 'ben-key', name: 'ben' }] },
+    auth: { keys: [{ key: 'ben-key', name: 'ben', scopes: ['pay:write'] }] },
     mcp: { tools: [chargeTool] },
     approvals: { require: ['charge_card'], allowAnonymousDecisions: true, ...approvals },
   });

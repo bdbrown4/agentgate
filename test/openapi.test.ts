@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createAgentGateway } from '../src/gateway.ts';
 import { importOpenApiTools, type OpenApiDocument } from '../src/importers/openapi.ts';
 import type { ToolContext } from '../src/types.ts';
 
@@ -176,6 +177,47 @@ test('the importer can assign scopes per operation, so imported tools fit an exp
   });
   assert.equal(tools.length, 1);
   assert.deepEqual(tools[0].scopes, ['pets:read']);
+});
+
+test('OpenAPI imports require an explicit decision for each operation at gateway registration', () => {
+  const site = { name: 'Pet Shop', url: 'https://pets.example' };
+  const unclassified = importOpenApiTools({ document: doc });
+  assert.throws(
+    () => createAgentGateway({ site, mcp: { tools: unclassified } }),
+    { name: 'ConfigurationError', message: /getPet.*no access policy/ },
+  );
+  const onlyReads = importOpenApiTools({ document: doc, public: op => op.method === 'get' });
+  assert.equal(onlyReads[0].public, true);
+  assert.equal(onlyReads[1].public, undefined);
+  assert.throws(
+    () => createAgentGateway({ site, mcp: { tools: onlyReads } }),
+    { name: 'ConfigurationError', message: /createPet.*no access policy/ },
+  );
+});
+
+test('OpenAPI scopes take precedence over public access and are evaluated once per operation', () => {
+  const seen: string[] = [];
+  const tools = importOpenApiTools({
+    document: doc,
+    public: () => true,
+    scopes: op => {
+      seen.push(`${op.method} ${op.path} ${op.operationId}`);
+      return op.method === 'post' ? ['pets:write'] : [];
+    },
+  });
+  assert.equal(tools[0].public, true);
+  assert.equal(tools[1].public, undefined);
+  assert.deepEqual(tools[1].scopes, ['pets:write']);
+  const gateway = createAgentGateway({
+    site: { name: 'Pet Shop', url: 'https://pets.example' },
+    auth: { keys: [{ key: 'fixture', scopes: ['pets:write'] }] },
+    mcp: { tools },
+  });
+  const guest = { id: 'guest', name: 'Guest', scopes: [], anonymous: true };
+  const keeper = { id: 'keeper', name: 'Keeper', scopes: ['pets:write'], anonymous: false };
+  assert.deepEqual(gateway.visibleTools(guest).map(t => t.name), ['getPet']);
+  assert.deepEqual(gateway.visibleTools(keeper).map(t => t.name), ['getPet', 'createPet']);
+  assert.deepEqual(seen, ['get /pets/{petId} getPet', 'post /pets createPet']);
 });
 
 test('host-configured headers win over document-declared header parameters', async () => {

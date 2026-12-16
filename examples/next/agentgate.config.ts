@@ -15,6 +15,7 @@ export const gateway = createAgentGateway({
     tools: [
       {
         name: 'list_todos',
+        public: true,
         description: 'List every todo.',
         inputSchema: { type: 'object', properties: {} },
         handler: () => ({
@@ -23,6 +24,7 @@ export const gateway = createAgentGateway({
       },
       {
         name: 'add_todo',
+        public: true, // Local in-memory demo only. Scope writes in a real app.
         description: 'Add a todo by title.',
         inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
         handler: ({ title }: { title: string }) => {

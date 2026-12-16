@@ -10,6 +10,7 @@ const gatewayWithTool = (instructions?: string) => createAgentGateway({
     tools: [{
       name: 'lookup_product',
       description: 'Find a product in the catalog by name.',
+      public: true,
       inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
       handler: async (args: { name: string }) => ({ content: [{ type: 'text', text: `found: ${args.name}` }] }),
     }],

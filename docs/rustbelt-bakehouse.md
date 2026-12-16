@@ -94,7 +94,7 @@ functions in this excerpt belong to the bakery.
 
 ```ts
 const quoteModeGuidance =
-  'For quote_cart, prefer "responseMode": "compact" to show totals and pickup groups. ' +
+  'Prefer "responseMode": "compact" to show totals and pickup groups. ' +
   'The default "full" includes images and extra product details.';
 const tools = [
   tool(
@@ -139,6 +139,10 @@ Rustbelt shares `quoteModeGuidance` between the tool description and MCP
 server instructions. Clients can discover the option as soon as they connect.
 [Doctor checks for that guidance](doctor.md#compact-response-guidance) using
 the same handshake and tool list.
+
+AgentGate 3 also supports [automatic field omission](efficiency.md#automatic-compact-responses).
+Rustbelt retains its manual formatter because it groups basket lines by
+pickup window and converts a dollar price into integer cents.
 
 ### Mount the gateway and publish discovery links
 

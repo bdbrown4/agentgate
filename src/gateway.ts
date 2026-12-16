@@ -2,6 +2,7 @@ import type { GatewayOptions, InputSchema } from './types.ts';
 import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions, type ToolCallDecision } from './types.ts';
 import { RateLimiter, rateLimitKey, authenticate, extractApiKey, matchApiKey, hasScopes } from './middleware.ts';
 import { Registry, type ToolProvider } from './registry.ts';
+import { compactTool } from './compact-tool.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { a2aPreflight, mountA2A, type AgentSkill } from './surfaces/a2a.ts';
 import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
@@ -107,6 +108,7 @@ export class AgentGateway {
     skills: Registry<AgentSkill>;
   };
   private routes: Route[] = [];
+  private readonly formats = new WeakMap<McpTool<any>, NonNullable<ReturnType<typeof compactTool>>>();
   private limiter?: RateLimiter;
   private readonly mcpHttp?: { path: string; accepts: ReturnType<typeof mcpRequestPolicy> };
   /** The approval/scope policy each tool was validated with at registration. */
@@ -133,9 +135,19 @@ export class AgentGateway {
       };
     }
     this.registry = {
-      tools: new Registry((tool) => tool.name, (tool) => this.validateTool(tool), {
+      tools: new Registry((tool) => tool.name, (tool) => {
+        this.validateTool(tool);
+        try {
+          const format = compactTool(tool, this.options.mcp?.jsonSchema);
+          if (format) this.formats.set(tool, format);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : 'Invalid compact response schema.';
+          throw new ConfigurationError(`Tool "${tool.name}": ${reason}`);
+        }
+      }, {
         onRegistered: (tool) => this.recordToolPolicy(tool),
-        onUnregistered: (name) => {
+        onUnregistered: (name, tool) => {
+          this.formats.delete(tool);
           this.toolPolicy.delete(name);
         },
       }),
@@ -168,7 +180,7 @@ export class AgentGateway {
     for (const resource of this.options.mcp?.resources ?? []) this.registry.resources.register(resource, 'config');
     for (const prompt of this.options.mcp?.prompts ?? []) this.registry.prompts.register(prompt, 'config');
     for (const skill of this.options.a2a?.skills ?? []) this.registry.skills.register(skill, 'config');
-    this.validateIdentitySource();
+    if (this.options.auth?.required) this.validateIdentitySource();
   }
 
   /**
@@ -186,14 +198,23 @@ export class AgentGateway {
 
   /** Tools this principal could call - the per-principal view behind tools/list and discovery. */
   visibleTools(principal: Principal): McpTool<any>[] {
-    return this.registry.tools.list().filter((tool) => this.decideToolCall(principal, tool).allowed);
+    return this.registry.tools.list().filter((tool) => this.decideToolCall(principal, tool).allowed).map(tool => {
+      const format = this.formats.get(tool);
+      return format ? { ...tool, ...format.descriptor } : tool;
+    });
+  }
+
+  /** @internal Format associated with the original registered tool, before wire metadata was added. */
+  compactFormat(tool: McpTool<any>) {
+    return this.formats.get(tool);
   }
 
   /**
    * Per-tool configuration rules, applied at startup AND to everything a
    * plugin registers later:
    * - a tool that requires approval needs an approval service;
-   * - with access.requireExplicitPolicy, every tool needs public: true or scopes.
+   * - every tool needs public: true or scopes unless v2 compatibility is enabled;
+   * - scoped tools always need an identity source.
    */
   private validateTool(tool: McpTool<any>): void {
     if (tool.outputSchema !== undefined && tool.outputSchema?.type !== 'object') {
@@ -205,14 +226,17 @@ export class AgentGateway {
           `Add approvals: { ... } to the gateway options, or remove requiresApproval from the tool.`,
       );
     }
-    if (this.options.access?.requireExplicitPolicy) {
-      const declared = tool.public === true || (tool.scopes?.length ?? 0) > 0;
-      if (!declared) {
-        throw new ConfigurationError(
-          `Tool "${tool.name}" has no access policy. With access.requireExplicitPolicy every tool must ` +
-            `declare public: true or at least one scope.`,
-        );
-      }
+    if (tool.scopes !== undefined && (!Array.isArray(tool.scopes) ||
+      tool.scopes.findIndex(scope => typeof scope !== 'string' || !scope.trim()) !== -1)) {
+      throw new ConfigurationError(`Tool "${tool.name}" must declare scopes as an array of non-empty strings.`);
+    }
+    if (tool.scopes?.length) {
+      this.validateIdentitySource(tool.name);
+    } else if (tool.public !== true && this.options.access?.requireExplicitPolicy !== false) {
+      throw new ConfigurationError(
+        `Tool "${tool.name}" has no access policy. Declare public: true for an open tool or set scopes for a protected tool. ` +
+          'For v2 migration only, access.requireExplicitPolicy: false permits undeclared tools.',
+      );
     }
   }
 
@@ -263,14 +287,11 @@ export class AgentGateway {
    * Authentication that can never succeed is a configuration error: scoped
    * tools (or auth.required) need at least one identity source.
    */
-  private validateIdentitySource(): void {
+  private validateIdentitySource(toolName?: string): void {
     const auth = this.options.auth;
-    const protectedTools = this.registry.tools.list().filter((tool) => (tool.scopes?.length ?? 0) > 0).map((tool) => tool.name);
-    const needsAuth = auth?.required === true || protectedTools.length > 0;
-    if (!needsAuth) return;
     const hasSource = (auth?.keys?.length ?? 0) > 0 || Boolean(auth?.verify) || (auth?.authenticators?.length ?? 0) > 0 || Boolean(auth?.oauth);
     if (!hasSource) {
-      const why = auth?.required ? 'auth.required is true' : `tool(s) ${protectedTools.join(', ')} declare scopes`;
+      const why = toolName === undefined ? 'auth.required is true' : `tool "${toolName}" declares scopes`;
       throw new ConfigurationError(
         `Authentication is required (${why}) but no identity source is configured. ` +
           `Provide auth.keys, auth.verify, auth.authenticators or auth.oauth.`,

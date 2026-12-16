@@ -5,11 +5,11 @@ Who may call which tool, and what an agent sees when they may not.
 ## The model in one paragraph
 
 Every request resolves to a `Principal` (`id`, `name`, `scopes`,
-`anonymous`, optional `tenant`). Every tool may declare `scopes` and/or
-`public: true`. One shared decision - `gateway.decideToolCall(principal, tool)` -
-decides every call, and `gateway.visibleTools(principal)` decides what appears
-in `tools/list`, on the MCP card, in A2A and in WebMCP. There is no second,
-surface-specific permission path.
+`anonymous`, optional `tenant`). Starting in 3.0, every tool must declare
+`public: true` or at least one scope by default. `gateway.decideToolCall(principal, tool)`
+checks the caller's scopes, and `gateway.visibleTools(principal)` determines
+which tools appear in discovery. Custom handlers can use the same decision
+before invoking an operation.
 
 ## Principals
 
@@ -69,11 +69,13 @@ transport checks do not authenticate a user.
 
 ## Tool policy
 
-- `scopes: ['orders:read']` - the caller needs every listed scope (or `'*'`).
-- `public: true` - explicitly open to everyone, including anonymous callers.
-- Neither - callable by anyone in the default lenient mode. With
-  `access.requireExplicitPolicy: true` the gateway refuses to start until the
-  tool declares one of the two.
+- Use `scopes: ['orders:read']` to require every listed scope or `'*'`.
+  Scopes take precedence if a tool also sets `public: true`.
+- Use `public: true` if the tool needs no scopes. Anonymous callers can use
+  it when the protocol endpoint accepts anonymous requests.
+- Leaving both out raises `ConfigurationError` by default. Neither an empty
+  scope list nor `public: false` supplies a policy. Scope names must be
+  nonblank strings.
 
 `auth.required: true` only closes the protocol endpoints (`/mcp`, `/a2a`) to
 callers with no credential at all. Per-tool scopes are the fine-grained control
@@ -144,12 +146,10 @@ gets no tools, not a broken server.
 
 ## Startup validation
 
-With `requireExplicitPolicy`:
-
-- every tool must have `public: true` or non-empty `scopes`;
-- if any tool is protected (or `auth.required` is set), at least one identity
-  source must be configured (`keys`, `oauth`, `verify` or `authenticators`);
-- the same rules apply to tools registered later through plugins.
+The gateway checks configured tools at startup and checks new tools during
+plugin or registry registration. Scoped tools and `auth.required: true`
+always require at least one identity source in `auth.keys`, `auth.oauth`,
+`auth.verify` or `auth.authenticators`.
 
 Approval and scope policy are also snapshotted when a tool is registered. A
 registered tool object is live, so anything holding it could flip
@@ -165,9 +165,25 @@ createAgentGateway({
   site,
   access: { requireExplicitPolicy: true },
   auth: { keys: [{ key: process.env.AGENT_KEY!, scopes: ['orders:read'] }] },
-  mcp: { tools: [{ name: 'list_orders', scopes: ['orders:read'], ... }] },
+  mcp: { tools: [
+    { ...searchProducts, public: true },
+    { ...listOrders, scopes: ['orders:read'] },
+  ] },
 });
 ```
+
+### Migrating from 2.x
+
+1. Declare an access policy on each tool, including [OpenAPI imports](openapi.md)
+   and tools added by plugins.
+2. To list outstanding declarations in a local migration environment, temporarily
+   set `access: { requireExplicitPolicy: false }` and run `npx agentgate check`.
+   In this compatibility mode, unscoped tools are callable by anyone who can
+   use the protocol endpoint. The check warns about them by name. It exits
+   successfully for warnings alone.
+3. Remove the compatibility setting and run the check again. A missing policy
+   now prevents startup. Exercise plugins that register tools after startup
+   in your integration tests as well.
 
 ## Multi-tenant
 
@@ -177,7 +193,6 @@ never decide an approval (see [approver-integration.md](approver-integration.md)
 
 ## Testing your policy
 
-`test/access-matrix.test.ts` in the repo is the executable version of this
-document; `test/fixtures/quote-shop.ts` builds a small catalog to experiment
-with. `npx agentgate check` reports tools that are protected but unreachable
-(no identity source) before you deploy.
+`test/access-matrix.test.ts` exercises caller permissions and
+`test/config-policy.test.ts` covers registration. Use
+`test/fixtures/quote-shop.ts` for a small catalog to experiment with.

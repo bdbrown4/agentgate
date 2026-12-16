@@ -16,12 +16,17 @@ publishes discovery documents, serves MCP tools and supports WebMCP in
 compatible browsers. Your app decides what’s available, what it costs
 and who can act.
 
-**v2.9.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.0.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
 [Check your site](#check-a-site-before-installing) ·
 [Install AgentGate](#1-install-and-try-a-local-gateway)
+
+**Upgrading from 2.x?** Every MCP tool now needs `public: true` or a
+nonempty `scopes` list. Review the [migration steps](https://github.com/bdbrown4/agentgate/blob/main/docs/migration.md)
+before upgrading. The [support policy](https://github.com/bdbrown4/agentgate/blob/main/docs/support.md)
+lists stable APIs, supported protocol revisions and experimental integrations.
 
 ## Rustbelt Bakehouse in production
 
@@ -50,7 +55,7 @@ with line breaks adjusted for readability.
 
 ```ts
 const quoteModeGuidance =
-  'For quote_cart, prefer "responseMode": "compact" to show totals and pickup groups. ' +
+  'Prefer "responseMode": "compact" to show totals and pickup groups. ' +
   'The default "full" includes images and extra product details.';
 
 tool(
@@ -74,6 +79,25 @@ AgentGate’s `selectResponse` keeps the full quote by default. When a client
 asks for `responseMode: "compact"`, Rustbelt’s `compactQuote` lists each item
 once under its pickup date and leaves out photos. Both modes use the same
 prices, discounts and pickup windows.
+
+For simpler results, mark fields in `outputSchema` and AgentGate generates
+the input option, both result schemas and guidance for agents.
+
+```ts
+const outputSchema = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    priceCents: { type: 'integer' },
+    image: { type: 'string', 'x-agentgate-compact': 'omit' },
+  },
+  required: ['title', 'priceCents', 'image'],
+} as const;
+```
+
+With this schema, a client requesting `responseMode: "compact"` receives
+the title and price. The handler always returns the full product.
+[See the working example](https://github.com/bdbrown4/agentgate/blob/main/examples/public-catalog/gateway.ts).
 
 Rustbelt registered **nine server tools** with `createAgentGateway` and
 mounted them with `nextHandlers`. React loads
@@ -223,10 +247,9 @@ See the [Express example](https://github.com/bdbrown4/agentgate/blob/main/exampl
 ## 3. Secure your tools
 
 - **Anonymous callers receive no scopes**, even when no keys are configured.
-  Mark intentionally open tools `public: true`. Under the default lenient
-  policy, a tool with neither `public` nor `scopes` can also be called
-  anonymously if the protocol endpoint is open. Set
-  `access.requireExplicitPolicy: true` to reject undeclared tool policies at startup.
+  Mark intentionally open tools `public: true`. AgentGate 3 rejects tools
+  without an explicit policy at startup and during plugin registration.
+  Use `access.requireExplicitPolicy: false` only for a temporary 2.x migration.
 - **Restrict sensitive tools.** Give each tool the scopes it needs, such as
   `scopes: ['orders:read']`. Configure an identity source that grants those
   scopes. For API keys, keep the key on the server and send it as
@@ -294,7 +317,7 @@ pages and data are public.
 | [OAuth and custom identity](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) | Connect your identity system. Use [shared OAuth storage](https://github.com/bdbrown4/agentgate/blob/main/docs/oauth-state.md) to register and redeem grants across instances. |
 | [Tool validation](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md) | Check tool inputs and structured outputs, review the built-in JSON Schema subset or supply a validator. |
 | [State stores](https://github.com/bdbrown4/agentgate/blob/main/docs/multi-instance.md) | Start with in-memory state. Select `/state/redis`, `/state/postgres` or `/state/sqlite` when you need an adapter. |
-| [Payments](https://github.com/bdbrown4/agentgate/blob/main/docs/payments.md) | Import `@bdbrown4/agentgate/payments` only when you need payment orchestration. Your provider handles settlement. The guide lists supported roles and limits for AP2, ACP and MPP. |
+| [Payments (experimental)](https://github.com/bdbrown4/agentgate/blob/main/docs/payments.md) | Import `@bdbrown4/agentgate/payments` only when you need payment orchestration. Your provider handles settlement. The guide lists supported roles and limits for AP2, ACP and MPP. |
 | [OpenAPI import](https://github.com/bdbrown4/agentgate/blob/main/docs/openapi.md) | Map selected operations in an existing API to tools. |
 
 ## Compatibility and operations

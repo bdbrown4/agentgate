@@ -15,6 +15,7 @@ import type { McpTool } from '../src/surfaces/mcp.ts';
 let runs = 0;
 const chargeTool: McpTool = {
   name: 'charge_card',
+  scopes: ['pay:write'],
   inputSchema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] },
   requiresApproval: true,
   handler: (args: { amount: number }) => {
@@ -24,6 +25,7 @@ const chargeTool: McpTool = {
 };
 const echoTool: McpTool = {
   name: 'echo',
+  public: true,
   inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
   handler: (args: { text?: string }) => ({ content: [{ type: 'text', text: String(args.text) }] }),
 };
@@ -32,7 +34,7 @@ const makeGateway = () => {
   runs = 0;
   return createAgentGateway({
     site: { name: 'MRTR Co', url: 'https://mrtr.example' },
-    auth: { keys: [{ key: 'ben-key', name: 'ben' }] },
+    auth: { keys: [{ key: 'ben-key', name: 'ben', scopes: ['pay:write'] }] },
     mcp: { tools: [chargeTool, echoTool], serverInfo: { name: 'agentgate', version: '2.0.0' } },
     approvals: { require: ['charge_card'], allowAnonymousDecisions: true },
   });

@@ -25,6 +25,7 @@ const SESSIONS: Record<string, Approver> = {
 let writes = 0;
 const createQuote = {
   name: 'create_quote',
+  scopes: ['quotes:write'],
   inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] },
   handler: (args: { sku: string }) => {
     writes += 1;

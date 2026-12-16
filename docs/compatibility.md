@@ -4,6 +4,18 @@ What this gateway serves, what has been verified with independent clients, and
 what is still open. Versions move; every claim here names the revision it was
 tested at.
 
+See the [support policy](support.md) for API stability, deprecation and
+upgrade commitments. The matrix below records interoperability evidence.
+
+## AgentGate 3.0 compact results
+
+The [official client tests](../test/compact-client.test.ts) exercise the
+v1 and v2 MCP clients over loopback Streamable HTTP with protocol versions
+`2025-11-25` and `2026-07-28`. Both clients read the generated schemas and
+instructions, request full and compact replies and check the JSON using
+Ajv 2020. The tests also cover invalid modes, invalid full results and
+the text copy of each compact result.
+
 ## Matrix
 
 | Protocol | Version | Served | Verified with | Status |

@@ -60,12 +60,12 @@ export const gateway = createAgentGateway({
     description: 'What we do, in one line.',
   },
 
-  // API keys for agents. Keep real keys in the environment, never in git.
-  // No fallback key on purpose: an unset AGENT_API_KEY must fail loudly, not
-  // ship a well-known key with full access.
+  access: { requireExplicitPolicy: true },
+  // This sample catalog is public. Set AGENT_API_KEY to require an API key
+  // on the protocol endpoints, or use init --guided for a scoped starter.
   auth: {
     required: Boolean(process.env.AGENT_API_KEY),
-    keys: process.env.AGENT_API_KEY ? [{ key: process.env.AGENT_API_KEY, name: 'default', scopes: ['*'] }] : [],
+    keys: process.env.AGENT_API_KEY ? [{ key: process.env.AGENT_API_KEY, name: 'default', scopes: [] }] : [],
   },
 
   // Tools agents can call over MCP (and WebMCP in the browser).
@@ -73,6 +73,7 @@ export const gateway = createAgentGateway({
     tools: [
       {
         name: 'search_products',
+        public: true,
         description: 'Search the product catalog (read-only).',
         inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
         handler: async ({ query }: { query: string }) => {
@@ -124,12 +125,14 @@ const quote = (value: string) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, 
 
 /** Render an agentgate.config.ts tailored to the guided-setup answers. */
 export function renderGuidedConfig(a: GuidedAnswers): string {
+  const policy = a.requireKey ? "scopes: ['starter:read']" : 'public: true';
   const tools = a.starterTool === 'catalog'
     ? `
   mcp: {
     tools: [
       {
         name: 'search_products',
+        ${policy},
         description: 'Search the product catalog (read-only).',
         inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
         handler: async ({ query }: { query: string }) => {
@@ -145,6 +148,7 @@ export function renderGuidedConfig(a: GuidedAnswers): string {
     tools: [
       {
         name: 'echo',
+        ${policy},
         description: 'Return the text it was given.',
         inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
         handler: ({ text }: { text: string }) => ({ content: [{ type: 'text', text: String(text ?? '') }] }),
@@ -164,8 +168,12 @@ export function renderGuidedConfig(a: GuidedAnswers): string {
     }),
   },`
     : '';
+  const keySetup = a.requireKey ? `
+const apiKey = process.env.AGENT_API_KEY;
+if (!apiKey?.trim()) throw new Error('Set AGENT_API_KEY to run this protected gateway.');
+` : '';
   return `import { createAgentGateway } from '@bdbrown4/agentgate';
-${a.starterTool === 'catalog' ? `
+${keySetup}${a.starterTool === 'catalog' ? `
 // A tiny catalog the starter tool reads. Replace it with your own data.
 const catalog = [
   { id: 'kettle-01', name: 'Stainless kettle', price: 34 },
@@ -179,11 +187,11 @@ export const gateway = createAgentGateway({
     ${a.description ? `description: ${quote(a.description)},` : '// description: what you do, in one line'}
   },
 
-  // API keys for agents. Keep real keys in the environment, never in git.
+  access: { requireExplicitPolicy: true },
   auth: {
     ${a.requireKey
-    ? `required: Boolean(process.env.AGENT_API_KEY),
-    keys: process.env.AGENT_API_KEY ? [{ key: process.env.AGENT_API_KEY, name: 'default', scopes: ['*'] }] : [],`
+    ? `required: true,
+    keys: [{ key: apiKey, name: 'default', scopes: ['starter:read'] }],`
     : `required: false,
     keys: [],`}
   },${tools}${a2a}
@@ -209,7 +217,7 @@ export async function guidedInit(target: string, input: NodeJS.ReadableStream = 
     const name = await ask('What is your site or product called?', 'My Company');
     const url = await ask('What is its public URL?', 'https://example.com');
     const description = await ask('One line describing what agents can do here (optional)', '');
-    const requireKey = /^y/i.test(await ask('Should agents need an API key for protected tools? (y/n)', 'y'));
+    const requireKey = /^y/i.test(await ask('Require an API key for MCP and A2A? (y/n)', 'y'));
     const tool = (await ask('Starter tool: catalog search, echo, or none? (catalog/echo/none)', 'catalog')).toLowerCase();
     const starterTool = tool.startsWith('e') ? 'echo' : tool.startsWith('n') ? 'none' : 'catalog';
     const a2aSkill = /^y/i.test(await ask('Also expose an A2A skill? (y/n)', 'n'));
@@ -227,7 +235,7 @@ export async function guidedInit(target: string, input: NodeJS.ReadableStream = 
       }
       throw error;
     }
-    output.write(`\nCreated ${configPath}\n  site        ${name} (${url})\n  starter     ${starterTool}${a2aSkill ? ' + A2A skill' : ''}\n  auth        ${requireKey ? 'API key from AGENT_API_KEY' : 'public tools only'}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
+    output.write(`\nCreated ${configPath}\n  site        ${name} (${url})\n  starter     ${starterTool}${a2aSkill ? ' + A2A skill' : ''}\n  auth        ${requireKey ? 'Set AGENT_API_KEY in your environment before running check.' : 'public tools only'}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
     return 0;
   } finally {
     rl.close();
@@ -235,14 +243,21 @@ export async function guidedInit(target: string, input: NodeJS.ReadableStream = 
 }
 
 /**
- * Inspect a loaded gateway for `agentgate check`. Prints what is configured
- * (never secrets: key values are not readable from options anyway) and
- * returns the problems a developer should fix before shipping.
+ * Inspect a loaded gateway without printing credentials. Migration warnings
+ * are advisory. Only configuration problems fail `agentgate check`.
  */
-export function checkGateway(gateway: { options: any; registry: { tools: { list: () => any[] } } }): { report: string; problems: string[] } {
-  const { site, surfaces, auth, approvals } = gateway.options;
-  const keys: { name?: string; scopes?: string[] }[] = auth?.keys ?? [];
+export function checkGateway(gateway: Pick<AgentGateway, 'options' | 'registry'>) {
+  const { site, surfaces, auth, approvals, access } = gateway.options;
+  const keys = auth?.keys ?? [];
   const tools = gateway.registry.tools.list();
+  const compatibility = access?.requireExplicitPolicy === false;
+  const undeclared = tools.filter(tool => tool.public !== true && !tool.scopes?.length);
+  const sources = [
+    keys.length && `${keys.length} API key(s): ${keys.map(key => key.name ?? 'unnamed').join(', ')}`,
+    auth?.oauth && 'OAuth',
+    auth?.verify && 'custom verifier',
+    auth?.authenticators?.length && `${auth.authenticators.length} authenticator(s)`,
+  ].filter(Boolean);
   const interfaces = [
     surfaces.mcp ? 'mcp' : null,
     surfaces.a2a ? 'a2a' : null,
@@ -255,17 +270,27 @@ export function checkGateway(gateway: { options: any; registry: { tools: { list:
   const lines = [
     `site        ${site.name ?? '(unnamed)'} (${site.url ?? '(no url)'})`,
     `interfaces  ${interfaces.join(', ') || 'none'}`,
-    `auth        ${keys.length ? `${keys.length} API key(s): ${keys.map((k) => k.name ?? 'unnamed').join(', ')}` : 'no API keys (public tools only)'}, OAuth ${auth?.oauth ? 'on' : 'off'}`,
-    `tools       ${tools.length ? tools.map((t: any) => `${t.name} (${t.public ? 'public' : t.scopes?.length ? `scopes: ${t.scopes.join(', ')}` : 'no scopes'})`).join(', ') : 'none'}`,
+    `auth        ${sources.join(', ') || 'no identity source'}`,
+    `access      ${compatibility ? 'v2 compatibility (requireExplicitPolicy: false)' : 'explicit tool policies'}`,
+    `tools       ${tools.length ? tools.map(t => `${t.name} (${t.scopes?.length ? `scopes: ${t.scopes.join(', ')}` : t.public === true ? 'public' : 'undeclared'})`).join(', ') : 'none'}`,
   ];
 
   const problems: string[] = [];
   if (!site.url || /^https?:\/\/(www\.)?example\.com\/?$/.test(site.url)) problems.push('site.url is missing or the placeholder https://example.com - set your real public URL');
   if (!site.name || site.name === 'My Company') problems.push('site.name is still the placeholder - name your business');
-  if (auth?.required && !keys.length) problems.push('auth.required is true but no API keys are configured - agents cannot call protected tools');
+  if (auth?.required && !sources.length) problems.push('auth.required needs an identity source');
   if (!tools.length) problems.push('no MCP tools are registered - agents have nothing to call');
 
-  return { report: lines.join('\n'), problems };
+  const warnings: string[] = [];
+  if (undeclared.length) {
+    const names = undeclared.map(tool => tool.name).join(', ');
+    const advice = `Missing access policy for ${names}. Declare public: true for open tools or set scopes for protected tools.`;
+    if (compatibility) warnings.push(advice);
+    else problems.push(advice);
+  }
+  if (compatibility) warnings.push('Remove access.requireExplicitPolicy: false after declaring every tool policy.');
+  for (const message of warnings) lines.push(`warning     ${message}`);
+  return { report: lines.join('\n'), problems, warnings };
 }
 
 /** Start an HTTP server for a gateway. Returns the listening server and its base URL. */
@@ -454,14 +479,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway (export const gateway = ...).\n');
       return 1;
     }
-    const { report, problems } = checkGateway(gateway);
+    const { report, problems, warnings } = checkGateway(gateway);
     process.stdout.write(`${report}\n`);
     if (problems.length) {
       process.stdout.write(`\nproblems\n${problems.map((p) => `  - ${p}`).join('\n')}\n`);
       process.stdout.write('\nnext: edit agentgate.config.ts, then run "agentgate check" again.\n');
       return 1;
     }
-    process.stdout.write('\nNo problems found. Mount the gateway in your app (agentgate --help) and call a tool.\n');
+    if (!warnings.length) process.stdout.write('\nNo problems found. Mount the gateway in your app (agentgate --help) and call a tool.\n');
     return 0;
   }
   if (command === 'serve') {

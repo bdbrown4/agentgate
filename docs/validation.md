@@ -12,6 +12,9 @@ accepts arrays and primitives at the root.
 
 ## Structured tool results
 
+AgentGate 3 can [generate compact responses](efficiency.md#automatic-compact-responses)
+from explicit field annotations. Required and optional fields are preserved unless marked.
+
 An optional `outputSchema` describes the JSON object a successful tool
 returns in `structuredContent`. For example, a client can use this tool's
 schema to read a total without parsing prose or guessing the currency.
@@ -140,7 +143,11 @@ import {
 export function createMenuGateway(document: OpenApiDocument) {
   return createAgentGateway({
     site: { name: 'Menu', url: 'https://menu.example' },
-    mcp: { tools: importOpenApiTools({ document }) },
+    mcp: { tools: importOpenApiTools({
+      document,
+      filter: op => op.method === 'get' && op.path === '/menu',
+      public: () => true,
+    }) },
     validator: (schema, value) => validateJsonSchema(schema, value, '$', { strictFormats: true }),
   });
 }

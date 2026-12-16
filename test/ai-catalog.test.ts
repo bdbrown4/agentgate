@@ -7,7 +7,7 @@ const gateway = () => createAgentGateway({
   mcp: {
     serverInfo: { name: 'mentor-kitchen', version: '1.0.0' },
     tools: [{
-      name: 'lookup_product', description: 'Find a product.', inputSchema: { type: 'object' },
+      name: 'lookup_product', description: 'Find a product.', public: true, inputSchema: { type: 'object' },
       handler: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
     }],
   },
