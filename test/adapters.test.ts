@@ -30,6 +30,24 @@ test('the Express-style middleware serves the gateway over real HTTP', async () 
   }
 });
 
+test('a trusted Node proxy supplies the public MCP destination and scheme', async () => {
+  const app = await serve(nodeHandler(gateway(), { trustProxy: true }));
+  try {
+    const res = await fetch(app.url + '/mcp', {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://kitchen.example',
+        'x-forwarded-host': 'kitchen.example',
+        'x-forwarded-proto': 'https',
+        'access-control-request-method': 'POST',
+      },
+    });
+    assert.equal(res.status, 204);
+  } finally {
+    await app.close();
+  }
+});
+
 test('the node handler round-trips a JSON-RPC body', async () => {
   const handler = nodeHandler(gateway());
   const app = await serve(handler);

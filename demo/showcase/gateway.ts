@@ -257,7 +257,7 @@ export const gateway = createAgentGateway(
   defineConfig({
     site: {
       name: 'Mentor Kitchen Supply',
-      url: 'http://localhost:8789',
+      url: typeof location === 'undefined' ? 'http://localhost:8789' : location.origin,
       description: 'Commercial kitchen supplies for restaurants in Northeast Ohio, with an agent-ready storefront.',
     },
     auth: {

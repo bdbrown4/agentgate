@@ -28,7 +28,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `surfaces` | `{ llmsTxt?, aiCatalog?, a2a?, mcp? }` | all `true` | Turn individual surfaces off |
 | `auth` | `AuthOptions` | none | API keys, OAuth, custom verifiers (below) |
 | `rateLimit` | `RateLimitOptions \| false` | off | Per-identity request limit |
-| `cors` | `{ origins?: string[] }` | none | Cross-origin grants for browser agents |
+| `cors` | `{ origins?: string[], allowPrivateNetwork?: boolean }` | none | Browser access and optional private-network preflights |
 | `exposeErrors` | `boolean` | `false` | Return raw error messages to clients |
 | `onEvent` | `(event: AuditEvent) => void` | none | Structured audit hook |
 | `hooks` | `GatewayHooks` | none | `beforeToolCall` / `afterToolCall` around every tool call |
@@ -71,11 +71,26 @@ Credentials are read from `Authorization: Bearer <token>` or `X-Api-Key`.
 
 `429` responses carry `Retry-After` and `X-RateLimit-*` headers.
 
+## cors
+
+List additional browser origins in `cors.origins` as exact HTTP or HTTPS origins
+such as `https://assistant.example`. A wildcard CORS grant still permits reads
+of public documents but never authorizes additional MCP origins. Native clients
+can omit Origin. Legacy private-network preflight approval requires
+`allowPrivateNetwork: true` and an explicitly listed origin.
+See [MCP requests from browsers and proxies](permissions.md#mcp-requests-from-browsers-and-proxies).
+
 ## mcp
 
-`mcp: { serverInfo?, serverCardUrl?, protocolVersions?, tools?, resources?, prompts?, jsonSchema? }`
+`mcp: { serverInfo?, instructions?, allowedHosts?, serverCardUrl?, protocolVersions?, tools?, resources?, prompts?, jsonSchema? }`
 
 - `serverInfo` - `{ name, version }` advertised in the handshake and cards.
+- `instructions` - public guidance for `initialize` and `server/discover`. Blank
+  values fall back to a short message using `site.name`.
+- `allowedHosts` - extra destination hosts, with a port if needed, such as
+  `['api.shop.example', 'preview.shop.example:8443']`. The gateway accepts the
+  host of `site.url` and loopback hosts by default. Configure browser origins
+  separately under `cors`.
 - `serverCardUrl` - where you publish the standard MCP connection card; the AI
   Catalog advertises it. Absolute, or relative to the gateway root. Default:
   the gateway's own card at `/mcp/server-card`.
@@ -98,8 +113,7 @@ A tool:
     openWorldHint: false,
   },
   inputSchema: { type: 'object' },     // JSON Schema, or a Standard Schema (Zod, Valibot, ...)
-  scopes: ['products:read'],           // optional: who may call it
-  public: true,                       // optional: explicitly open, the counterpart of scopes
+  scopes: ['products:read'],           // for open access, replace this with public: true
   timeoutMs: 30_000,                  // optional: abort long calls
   handler: async (args, { principal, request, signal, progress }) => ({
     content: [{ type: 'text', text: '...' }],

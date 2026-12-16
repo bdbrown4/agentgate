@@ -7,7 +7,7 @@ import { execSync } from 'node:child_process';
 import { cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gateway } from '../gateway.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -35,7 +35,11 @@ for (const path of docs) {
   writeFileSync(file, await res.text());
 }
 
-console.log('4/5 rewriting node:crypto imports to the browser shim');
+console.log('4/5 preparing browser modules');
+// This optional OAuth transport depends on Node DNS and sockets. The static
+// demo never retrieves remote client metadata. Keep that operation disabled.
+writeFileSync(join(out, 'src/public-https.js'),
+  "export async function getPublicHttps() { throw new Error('Remote client metadata is unavailable in the static showcase.'); }\n");
 const shim = join(out, 'demo/showcase/browser/crypto-shim.js');
 const walk = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -50,6 +54,18 @@ for (const file of walk(out)) {
   rewritten++;
 }
 console.log(`    rewrote ${rewritten} files`);
+
+// Check the actual emitted imports. Compiling the TypeScript alone cannot
+// detect a missing export after the Node-to-browser substitutions above.
+const compiled = await import(pathToFileURL(join(out, 'demo/showcase/gateway.js')).href);
+const listing = await compiled.gateway.handle(new Request('http://localhost:8789/mcp', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+}));
+if (!listing.ok || !(await listing.json()).result?.tools?.length) {
+  throw new Error('The compiled showcase could not list public MCP tools.');
+}
 
 console.log('5/5 adjusting the pages');
 for (const page of ['index.html', 'console.html', 'checkout.html']) {

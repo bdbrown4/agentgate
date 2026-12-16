@@ -28,6 +28,9 @@ export async function toWebRequest(req: IncomingMessage, options: NodeAdapterOpt
     if (Array.isArray(value)) for (const item of value) headers.append(name, item);
     else if (value !== undefined) headers.set(name, value);
   }
+  // Only a host that explicitly trusts its proxy uses the forwarded authority.
+  // Keep the Fetch URL and Host consistent for downstream request checks.
+  if (options.trustProxy && header('x-forwarded-host')) headers.set('host', host);
 
   const method = (req.method ?? 'GET').toUpperCase();
   const body = method === 'GET' || method === 'HEAD' ? undefined : await readBody(req);

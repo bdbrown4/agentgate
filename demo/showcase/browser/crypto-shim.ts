@@ -1,6 +1,10 @@
-// Browser stand-in for the three node:crypto helpers agentgate uses
-// (createHash('sha256'), timingSafeEqual, randomBytes). The Pages build
-// rewrites `node:crypto` imports to this module.
+// The Pages build redirects node:crypto imports here. Only the in-browser
+// demo uses these exports. Secret-bearing approval signing stays on Node.
+export const webcrypto = globalThis.crypto;
+export const randomUUID = () => webcrypto.randomUUID();
+export function createHmac(): never {
+  throw new Error('Approval signing is unavailable in the static showcase.');
+}
 
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

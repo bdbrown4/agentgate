@@ -28,6 +28,7 @@ test('ANON: two visitors with no credential are different principals, never the 
   const first = await visitor();
   const second = await visitor();
   assert.equal(first.anonymous, true);
+  assert.deepEqual(first.scopes, []);
   assert.notEqual(first.id, 'anon', 'a shared anonymous label is an ownership bug');
   assert.notEqual(first.id, second.id, 'two visitors are two principals');
 });

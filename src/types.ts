@@ -141,8 +141,10 @@ export interface RateLimitOptions {
 }
 
 export interface CorsOptions {
-  /** Allowed origins. Default: none (no cross-origin access; pass ['*'] to opt in). */
+  /** Exact browser origins. '*' grants CORS but does not authorize an additional MCP caller. */
   origins?: string[];
+  /** Allow legacy private-network preflights from explicitly listed origins only. Default false. */
+  allowPrivateNetwork?: boolean;
 }
 
 /** Who is calling, resolved from the API key or token. */

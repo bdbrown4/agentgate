@@ -142,8 +142,10 @@ export async function run(): Promise<void> {
     } finally {
       delete (document as any).modelContext;
     }
-    expect(registered.length === 6, `registered ${registered.length}`);
-    const result: any = await registered[0].execute({ query: 'oil' });
+    const names = registered.map((tool) => tool.name).sort();
+    const publicTools = ['get_product', 'list_categories', 'restock_forecast', 'search_products'];
+    expect(JSON.stringify(names) === JSON.stringify(publicTools), `registered ${names.join(', ')}`);
+    const result: any = await registered.find((tool) => tool.name === 'search_products').execute({ query: 'oil' });
     expect(JSON.stringify(result).includes('Extra Virgin Olive Oil'), 'execute returns catalog data');
   });
 

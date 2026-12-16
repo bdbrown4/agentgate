@@ -1,15 +1,7 @@
 // Storefront logic for the agentgate showcase.
 // The agent chat talks to the same A2A endpoint an outside agent would.
 
-// The static demo (GitHub Pages) has no backend of its own; it talks to
-// the public deployment of this same showcase when that is reachable, and
-// falls back to the browser-held model key when it is not.
-const API_BASE = (() => {
-  const host = location.hostname;
-  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.ts.net')) return '';
-  return 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
-})();
-const api = (path) => `${API_BASE}${path}`;
+// Same-origin requests reach the Node server or the Pages in-browser gateway.
 
 const state = {
   products: [],
@@ -36,7 +28,7 @@ function el(tag, attrs = {}, ...children) {
 // ── Catalog ────────────────────────────────────────────
 
 async function loadProducts() {
-  const res = await fetch(api('/api/products'));
+  const res = await fetch('/api/products');
   state.products = (await res.json()).products;
   renderChips();
   renderGrid();
@@ -147,7 +139,7 @@ $('checkout').addEventListener('click', async () => {
   const email = $('checkoutEmail').value.trim();
   const note = $('checkoutNote');
   note.textContent = '';
-  const res = await fetch(api('/api/orders'), {
+  const res = await fetch('/api/orders', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email, items: Object.entries(state.cart).map(([id, qty]) => ({ id, qty })) }),
@@ -171,7 +163,7 @@ async function lookupOrders() {
   const email = $('orderEmail').value.trim();
   const list = $('ordersList');
   if (!id || !email) { list.replaceChildren(el('div', { class: 'empty' }, 'Enter the order number and the email you ordered with.')); return; }
-  const res = await fetch(api(`/api/orders?id=${encodeURIComponent(id)}&email=${encodeURIComponent(email)}`));
+  const res = await fetch(`/api/orders?id=${encodeURIComponent(id)}&email=${encodeURIComponent(email)}`);
   const body = await res.json();
   list.replaceChildren();
   if (!res.ok) { list.append(el('div', { class: 'empty' }, body.error ?? 'Lookup failed.')); return; }
@@ -197,7 +189,7 @@ function chatLine(kind, text) {
 }
 
 async function a2a(method, params) {
-  const res = await fetch(api('/a2a'), {
+  const res = await fetch('/a2a', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }),
@@ -222,19 +214,12 @@ const chatContextId = (() => {
 async function refreshChatMode() {
   let status;
   try {
-    const res = await fetch(api('/api/chat-status'));
+    const res = await fetch('/api/chat-status');
     status = await res.json();
     if (!res.ok) throw new Error(status?.error ?? res.statusText);
   } catch {
     // No backend reachable: fall back to a browser-held key, keyword replies without one.
     $('chatMode').textContent = 'Keyword replies - backend unreachable';
-    if (API_BASE) {
-      const link = document.createElement('a');
-      link.href = API_BASE + '/';
-      link.textContent = ' - open the live deployment for smart replies';
-      link.style.cssText = 'color:#b45309;text-decoration:underline;';
-      $('chatMode').append(link);
-    }
     return { smart: false, managed: false };
   }
   const budget = status.limit ? ` - ${status.limit.max} requests/min` : '';
@@ -247,7 +232,7 @@ async function refreshChatMode() {
 async function streamChatText(text) {
   let res;
   try {
-    res = await fetch(api('/api/chat'), {
+    res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ contextId: chatContextId, text }),

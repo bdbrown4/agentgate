@@ -15,13 +15,57 @@ surface-specific permission path.
 
 | Caller | `id` | scopes |
 | --- | --- | --- |
-| No credential, gateway open (no keys configured) | `anon:sess:<hash>` (per transport session) or `anon:req:<uuid>` | `['*']` |
-| No credential, keys configured | same isolated anonymous id | `[]` |
+| No credential, anonymous access permitted, with or without configured keys | `anon:sess:<hash>` (per transport session) or `anon:req:<uuid>` | `[]` |
 | Valid API key | `key:<sha256-8>` | the key's `scopes`, or `['*']` when unset |
 | OAuth client | `oauth:<clientId>` | granted scopes |
 | Your `verify` / authenticators | whatever you return | whatever you return |
 
-`name` is for humans in audit logs. Never key a security check on it - use `id`.
+`name` is for humans in audit logs. Use `id` for ownership checks. Anonymous callers
+receive no scopes. An intentionally public tool can still be called anonymously,
+as can an unscoped tool when explicit policy is disabled. A scoped tool requires
+an identity source at startup.
+
+## MCP requests from browsers and proxies
+
+The [Streamable HTTP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+requires validation of a supplied Origin. The gateway checks the mounted MCP
+endpoint before routing any method, including OPTIONS. A rejected request
+returns HTTP 403 without dispatching a tool. Native clients can omit Origin.
+
+- Set `site.url` to your public HTTP or HTTPS URL. Its host and any nondefault
+  port identify the server. A Fetch request can omit Host. When supplied, Host
+  must match the request URL. Add other exact destination authorities through
+  `mcp.allowedHosts`.
+- Local development works on `localhost`, `127.0.0.1` and `[::1]` with changing
+  ports. A local browser must match the listener's scheme, host and port unless
+  you explicitly authorize its origin.
+- Put additional browser origins in `cors.origins` as exact serialized origins
+  with no trailing slash. Adding a host alias alone grants no additional browser
+  origins. A wildcard CORS setting does not admit arbitrary MCP origins.
+- Legacy private-network preflight approval is off by default. Enable
+  `cors.allowPrivateNetwork` only when needed. It requires an OPTIONS request
+  with `Access-Control-Request-Method`, `Access-Control-Request-Private-Network: true`
+  and an explicitly listed exact origin.
+  An origins list containing only `*` never grants it.
+- The Node and Express adapters use the direct connection by default. Enable
+  `trustProxy` only behind a trusted proxy that sets the forwarded host and
+  scheme. For a Fetch integration, supply a request URL matching the effective
+  destination.
+
+For example, a site can serve a second hostname and allow a specific browser
+application to connect.
+
+```ts
+const gateway = createAgentGateway({
+  site: { name: 'Example shop', url: 'https://shop.example' },
+  mcp: { allowedHosts: ['api.shop.example'] },
+  cors: { origins: ['https://assistant.example'] },
+  access: { requireExplicitPolicy: true },
+});
+```
+
+Continue to enforce authentication and tool permissions independently. These
+transport checks do not authenticate a user.
 
 ## Tool policy
 

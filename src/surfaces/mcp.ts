@@ -104,6 +104,8 @@ interface Session {
 
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
+  /** Additional exact destination authorities (host or host:port) for this MCP endpoint. */
+  allowedHosts?: readonly string[];
   /** Public guidance shared by initialize and server/discover. Blank values use the site default. */
   instructions?: string;
   /**

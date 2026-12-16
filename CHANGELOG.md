@@ -6,6 +6,29 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-15
+
+### Security
+
+- MCP checks the destination host and any supplied Origin before request
+  handling. A mismatch returns HTTP 403. Native clients can still omit Origin.
+  If your deployment uses host aliases, add them to `mcp.allowedHosts`. List
+  cross-origin browser clients explicitly in `cors.origins`, even if you use
+  wildcard CORS for public documents.
+- Private-network preflight approval now defaults to off. Enable
+  `cors.allowPrivateNetwork` only for explicitly listed origins that need it.
+
+### Documentation
+
+- Clarify that anonymous callers receive no scopes, lead with Doctor and
+  installation, and move the Savant walkthrough to the ContextMax demo.
+
+### Fixed
+
+- The static demo loads its browser gateway at the page origin. The storefront
+  and console use that gateway and the WebMCP check verifies the public tools.
+  The Pages build now checks the compiled module and its MCP tool list.
+
 ## [2.3.0] - 2026-12-15
 
 ### Added

@@ -95,9 +95,10 @@ static artifact in `pages/out/`; the `pages` workflow deploys it. Open the site
 with `?selftest` to run the in-browser checks (13 checks, results on
 `window.__selftest`).
 
-The browser build swaps `node:crypto` for `browser/crypto-shim.ts` (a sync
-SHA-256 plus `timingSafeEqual` / `randomBytes`), so the gateway's key hashing,
-PKCE and token generation all run on the same code paths as under Node.
+The browser build uses `browser/crypto-shim.ts` for SHA-256, byte comparisons
+and Web Crypto randomness. The static demo disables approval signing and
+remote OAuth client metadata retrieval. Build verification loads the compiled
+gateway and lists public MCP tools without contacting a server.
 
 ## What's in the box
 

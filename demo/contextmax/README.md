@@ -1,72 +1,109 @@
-# Whole-corpus agent (Contextmaxxing demo)
+# Whole-corpus agent with SubQ Savant
 
-An agent gateway that answers from an **entire corpus in one context
-window** - every document in every request, no chunking, no embeddings, no
-retrieval.
+This demo sends a question and all selected documents to [SubQ Savant](https://subq.ai)
+in one request. The answer can cite information across files. A second example
+asks the model to propose a reservation change, then checks the proposal against
+the source records before requesting approval.
 
-```text
-question ──► agentgate MCP / A2A ──► full corpus + question ──► SubQ Savant ──► answer
-                                          (one request)
+Run the commands below from the **AgentGate repository root** after `npm ci`.
+The offline replay uses the synthetic data already in the repository. Live
+requests require `SUBQ_API_KEY` in your environment and may incur provider charges.
+
+## Replay a recorded reservation change offline
+
+```sh
+npm run contextmax:replay
 ```
 
-The contrast with RAG is the point: a retrieval pipeline decides what the
-model may see *before* it sees anything, so cross-document questions ("where
-do these docs contradict each other?") only work if the retriever happened
-to fetch both halves. Here the model holds all of it at once and cites the
-documents it used.
+The [reconciliation example](reconcile/README.md) follows a customer who wants
+to move a kayak reservation. The answer depends on availability tables, a
+superseding maintenance memo, prices, a stale customer quote and a credit
+policy spread over 41 synthetic documents. An inbox digest also contains
+instructions that the workflow must treat as untrusted data.
 
-## Run it
+Replay verifies saved answers and citations from the latest recorded run.
+It requires no API key or network connection. See the
+[recorded runs](reconcile/runs/) and [demo scenes](reconcile/demo/).
 
-```bash
-# ask from the CLI - one Savant request per question
-CORPUS_ROOTS="/path/to/blog/content,/path/to/portfolio/src" \
-SUBQ_API_KEY=... npm run contextmax:ask -- "What have I written about agents?"
+## Reproduce the comparison
 
-# or serve it as a full agent gateway (llms.txt, AI Catalog, /mcp, /a2a, /webmcp.js)
-CORPUS_ROOTS="..." SUBQ_API_KEY=... npm run contextmax
+The live `contextmax:reconcile` run checks the file list and digests against a
+manifest and verifies dates, prices, credit eligibility and citations. It
+simulates both approval and rejection, records receipts and checks that a
+declined attempt leaves the reservation unchanged.
+
+```sh
+npm run contextmax:corpus
+npm run contextmax:reconcile
+npm run contextmax:replay
 ```
 
-`CORPUS_ROOTS` is a comma-separated list of folders or files. Each entry can
-pin extensions with a pipe: `docs|.md;.mdx`. The default corpus is the
-current directory.
+The first command regenerates the fictional outfitter's documents, manifest
+and held-out answer key. The live run makes two model requests using the same
+model and output contract. One receives the entire corpus, the other receives
+a BM25 selection with a 6,000-token retrieval budget. The answer key stays
+local. The final command replays the recorded result.
 
-## Surfaces
+The [recorded comparison](reconcile/README.md#recorded-result-run-2026-12-12t20-29-22-790z)
+shows both approaches verified all eight facts on this task. The limited
+selection included the needed documents in that run. Results depend on the
+scenario and on which documents the retrieval step selects.
 
-- `POST /mcp` - `ask_corpus` (whole-corpus answer), `corpus_stats`
-- `POST /a2a` - the same Q&A as an A2A agent
-- `corpus://manifest` - every document with its size
-- `/llms.txt`, `/.well-known/ai-catalog.json`, agent card, MCP server card, `/webmcp.js`
+The run records include the model, API route, file count, corpus digest,
+request counts, elapsed time, verification summary and outcome. Use
+`usage.prompt_tokens` and `usage.completion_tokens` for provider-reported token
+counts. The character-based corpus estimate measures only the documents.
+Elapsed time is measured locally.
 
-## What it proves
+## Ask questions about your own files
 
-- ~123k characters (35,466 real prompt tokens) of blog posts, site source
-  and docs answered in a single request, with per-document citations.
-- The answer quality depends on *everything* being present: the model
-  reconciles documents that never co-occur in a search result. A real run
-  over 29 documents (35,334 prompt tokens) asked "where do these documents
-  contradict each other?" and found that the blog says WebMCP registers
-  tools on `navigator.modelContext` while the agentgate README says
-  `document.modelContext` - a discrepancy no single-document lookup would
-  surface, because the two halves live in different files.
-- Token accounting is honest - `usage.prompt_tokens` from the API, not an
-  estimate.
+**Choose public or synthetic material.** The demo sends the selected document
+contents, system prompt and question to the configured provider. The default
+endpoint is `https://api.subq.ai/v1/chat/completions`. Set `CORPUS_ROOTS`
+explicitly before running a live query. It defaults to the current directory.
 
-## Contest entry draft
+These examples use a POSIX shell with `SUBQ_API_KEY` already set. Choose one
+command for a single question or a local HTTP server.
 
-**Category:** Best Agent Workflow
+```sh
+CORPUS_ROOTS="docs|.md" npm run contextmax:ask -- "Which pages describe pickup dates?"
+CORPUS_ROOTS="docs|.md" npm run contextmax
+```
 
-**X post:**
+`CORPUS_ROOTS` accepts a comma-separated list of folders or files. A
+pipe selects extensions for one entry, as in `docs|.md;.mdx`. The
+[CLI](cli.ts) reports prompt-token usage for each question.
+[The model client](savant.ts) reads `SUBQ_API_KEY` from the environment.
+Keep the key out of source files and generated artifacts.
 
-> Agents don't need another search box - they need the whole building.
-> Built a zero-RAG agent gateway with @subquadratic Savant: every question
-> carries an ENTIRE site/repo (123k chars, 35k tokens) in one request, and
-> the model cites documents across the corpus. The gateway speaks
-> llms.txt, AI Catalog, MCP, A2A and WebMCP - the front door agents look
-> for - and Savant holds the house behind it.
-> Repo: github.com/bdbrown4/agentgate
-> #BuiltWithSavant #contest
+The [server](server.ts) defaults to port 8792. Its [gateway](gateway.ts)
+exposes the same corpus through several interfaces.
 
-**README note:** Savant powers `demo/contextmax` - the whole-corpus answer
-path (`savant.ts` sends the complete corpus in one `chat/completions`
-request; `gateway.ts` exposes it over MCP and A2A; `cli.ts` prints the
-real prompt-token count per question).
+| Interface | What it provides |
+|---|---|
+| `POST /mcp` | `ask_corpus` and `corpus_stats` |
+| `POST /a2a` | Questions and answers through an A2A agent |
+| `corpus://manifest` | An MCP resource listing documents and sizes |
+| `/llms.txt` and `/.well-known/ai-catalog.json` | Discovery documents |
+| Agent and MCP server cards | Connection details and available skills |
+| `/webmcp.js` | Tool registration for compatible browsers |
+
+For a separate storefront with a chat console, see the
+[Mentor Kitchen Supply showcase](../showcase/README.md). Its instructions
+cover the browser demo, streaming responses, server configuration and the
+optional chat sidecar. The [synthetic payments demo](../payments.ts) runs
+from the repository root with `node --experimental-strip-types demo/payments.ts`.
+
+## Project history and credits
+
+The owner entered AgentGate in SubQ's ContextMax competition. Francis, an agent
+running in Hermes, used `subq-savant-1.4` through the SubQ API for the 2.0.0
+design, implementation, tests, documentation, demo and long-context workflow
+in one continuous job. Savant also assisted with the earlier 1.0.0 work.
+The project owner supplied the 2.0.0 brief and made release decisions.
+
+The project credits the MCP and A2A TypeScript SDKs, Express and Next.js for
+adapters and examples, and Redis and PostgreSQL clients for state adapters and
+tests. The core package has zero runtime dependencies.
+
+[Back to the AgentGate README](../../README.md)

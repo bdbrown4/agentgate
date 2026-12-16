@@ -11,6 +11,7 @@ import { mountWebMcp } from './surfaces/webmcp.ts';
 import { OAuthServer, mountOAuth, mountResourceMetadata } from './oauth.ts';
 import { ApprovalGate, mountApprovals } from './approval.ts';
 import { mountPayments } from './payments/surface.ts';
+import { mcpRequestPolicy, privateNetworkOrigin } from './http-policy.ts';
 
 interface Route {
   method: string;
@@ -104,6 +105,7 @@ export class AgentGateway {
   };
   private routes: Route[] = [];
   private limiter?: RateLimiter;
+  private readonly mcpHttp?: { path: string; accepts: ReturnType<typeof mcpRequestPolicy> };
   /** The approval/scope policy each tool was validated with at registration. */
   private readonly toolPolicy = new Map<string, { requiresApproval: boolean; scopes: readonly string[] }>();
 
@@ -121,6 +123,12 @@ export class AgentGateway {
 
   constructor(options: GatewayOptions) {
     this.options = resolveOptions(options);
+    if (this.options.surfaces.mcp) {
+      this.mcpHttp = {
+        path: this.path('/mcp'),
+        accepts: mcpRequestPolicy(this.options.site.url, this.options.mcp?.allowedHosts),
+      };
+    }
     this.registry = {
       tools: new Registry((tool) => tool.name, (tool) => this.validateTool(tool), {
         onRegistered: (tool) => this.recordToolPolicy(tool),
@@ -356,6 +364,14 @@ export class AgentGateway {
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const started = Date.now();
 
+    // Check the mounted transport before preflight, authentication and dispatch.
+    // A CORS response header alone does not prevent a request from executing.
+    const isMcp = path === this.mcpHttp?.path;
+    if (isMcp && !this.mcpHttp?.accepts(url, req.headers, this.options.cors)) {
+      this.emit({ type: 'request', method: req.method, path, status: 403, durationMs: Date.now() - started });
+      return new Response(null, { status: 403, headers: { 'cache-control': 'no-store', vary: 'Origin' } });
+    }
+
     if (req.method === 'OPTIONS') {
       const preflight = new Response(null, {
         status: 204,
@@ -364,9 +380,16 @@ export class AgentGateway {
           'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
           'access-control-allow-headers': 'content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
           'access-control-max-age': '86400',
+          vary: 'Access-Control-Request-Method, Access-Control-Request-Private-Network',
         },
       });
-      return this.cors(preflight, req);
+      this.cors(preflight, req, isMcp);
+      const origin = privateNetworkOrigin(req, this.options.cors);
+      if (origin) {
+        preflight.headers.set('access-control-allow-origin', origin);
+        preflight.headers.set('access-control-allow-private-network', 'true');
+      }
+      return preflight;
     }
 
     let limit: ReturnType<RateLimiter['check']> | undefined;
@@ -385,7 +408,7 @@ export class AgentGateway {
           { 'retry-after': String(Math.max(1, Math.ceil(retryAfterMs / 1000))), ...this.rateHeaders(limit) },
         );
         this.emit({ type: 'request', method: req.method, path, status: 429, durationMs: Date.now() - started });
-        return this.cors(req.method === 'HEAD' ? new Response(null, response) : response, req);
+        return this.cors(req.method === 'HEAD' ? new Response(null, response) : response, req, isMcp);
       }
     }
 
@@ -410,7 +433,7 @@ export class AgentGateway {
     if (limit) for (const [header, value] of Object.entries(this.rateHeaders(limit))) response.headers.set(header, value);
 
     this.emit({ type: 'request', method: req.method, path, status: response.status, durationMs: Date.now() - started });
-    return this.cors(this.advertise(response), req);
+    return this.cors(this.advertise(response), req, isMcp);
   }
 
   private rateHeaders(limit: { limit: number; remaining: number; resetAt: number }): Record<string, string> {
@@ -421,22 +444,17 @@ export class AgentGateway {
     };
   }
 
-  private cors(response: Response, req?: Request): Response {
+  private cors(response: Response, req: Request, isMcp: boolean): Response {
     const allowed = this.options.cors?.origins ?? [];
     if (!response.headers.has('access-control-allow-origin') && allowed.length) {
-      const requestOrigin = req?.headers.get('origin');
+      const requestOrigin = req.headers.get('origin');
       // '*' if allowed, else echo the caller's origin when it is on the list.
       const origin = allowed.includes('*') ? '*' : requestOrigin && allowed.includes(requestOrigin) ? requestOrigin : undefined;
       if (origin) response.headers.set('access-control-allow-origin', origin);
-      response.headers.append('vary', 'Origin');
     }
+    if (isMcp || allowed.length) response.headers.append('vary', 'Origin');
     if (!response.headers.has('access-control-expose-headers')) {
       response.headers.set('access-control-expose-headers', 'link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset');
-    }
-    // Private Network Access: a public origin calling a host that resolves to a
-    // private address (e.g. a tailnet 100.x IP) must be told the gateway allows it.
-    if (req?.headers.get('access-control-request-private-network') === 'true') {
-      response.headers.set('access-control-allow-private-network', 'true');
     }
     return response;
   }

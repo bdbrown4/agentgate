@@ -58,8 +58,8 @@ export function matchApiKey(provided: string, keys: AuthOptions['keys'] = []): i
 
 /**
  * Resolve the caller. Rules:
- * - no keys configured → anonymous with full access (open gateway)
- * - keys configured, nothing presented → anonymous with no scopes (or 401 if required)
+ * - no credential → anonymous with no scopes, even if no keys are configured
+ *   (or 401 when authentication is required and configured)
  * - a key presented → must be valid; scopes come from that key
  * - a bearer token → the built-in OAuth server first, then `verify`, then
  *   each configured authenticator in order
