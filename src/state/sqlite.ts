@@ -37,6 +37,8 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
   const now = () => Date.now();
   const get = client.prepare(`SELECT value, expires_at FROM ${table} WHERE key = ?`);
   const del = client.prepare(`DELETE FROM ${table} WHERE key = ?`);
+  // Another connection may have renewed this key since the SELECT.
+  const delExpired = client.prepare(`DELETE FROM ${table} WHERE key = ? AND expires_at = ?`);
   const set = client.prepare(
     `INSERT INTO ${table} (key, value, expires_at) VALUES (?, ?, ?)
      ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
@@ -79,7 +81,7 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
       const row = get.get(key);
       if (!row) return undefined;
       if (row.expires_at !== null && Number(row.expires_at) <= now()) {
-        del.run(key);
+        delExpired.run(key, row.expires_at);
         return undefined;
       }
       return JSON.parse(String(row.value)) as T;

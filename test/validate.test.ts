@@ -35,3 +35,126 @@ test('minimum, maximum and integer constraints are checked', () => {
   assert.match(validateJsonSchema(schema, { query: 'x', qty: 1.5 })!, /qty/);
   assert.match(validateJsonSchema(schema, { query: 'x', tags: ['a', 'b', 'c', 'd'] })!, /tags/);
 });
+
+test('const compares nested JSON structurally, including falsy values', () => {
+  for (const value of [null, false, 0, '']) {
+    assert.equal(validateJsonSchema({ const: value }, value), null);
+    assert.match(validateJsonSchema({ const: value }, 'other')!, /const/);
+  }
+  const object = { const: { label: 'box', contents: [4, 5] } };
+  assert.equal(validateJsonSchema(object, { contents: [4, 5], label: 'box' }), null);
+  assert.match(validateJsonSchema(object, { contents: [5, 4], label: 'box' })!, /const/);
+});
+
+test('patterns use Unicode, unanchored matching and retain nested error paths', () => {
+  assert.equal(validateJsonSchema({ pattern: '[A-Z]{2}\\d+' }, 'sku:AB123'), null);
+  assert.equal(validateJsonSchema({ pattern: '^.$', maxLength: 1 }, '🍞'), null);
+  assert.match(validateJsonSchema({ items: { pattern: '^SKU-' } }, ['SKU-1', '1'])!, /\$\[1\].*pattern/);
+  assert.match(validateJsonSchema({ pattern: '[' }, 'abc')!, /invalid pattern/);
+  assert.match(validateJsonSchema({ pattern: '.*' }, 'a'.repeat(4097))!, /length limit/);
+});
+
+test('common string formats accept useful values and reject malformed ones', () => {
+  const cases = [
+    ['email', 'sam+beta@shop.example', 'sam..k@shop.example'],
+    ['hostname', 'shop.example', '-shop.example'],
+    ['uri', 'urn:example:book', 'relative/path'],
+    ['uri-reference', '/catalog?sku=12', 'bad path'],
+    ['url', 'https://shop.example/catalog', 'urn:example:book'],
+    ['uuid', 'e17b3010-550f-4b54-8f6e-a0ced3e49b11', 'missing'],
+    ['date', '2024-02-29', '2025-02-29'],
+    ['time', '12:34:56.789+02:30', '24:15:00Z'],
+    ['date-time', '2025-10-01T12:34:56Z', '2025-02-30T12:34:56Z'],
+    ['ipv4', '192.0.2.1', '192.0.2.256'],
+    ['ipv6', '2001:db8::1', '2001::db8::1'],
+  ];
+  for (const [format, valid, invalid] of cases) {
+    assert.equal(validateJsonSchema({ format }, valid), null, format);
+    assert.match(validateJsonSchema({ format }, invalid)!, /format/, format);
+  }
+  assert.match(validateJsonSchema({ format: 'custom' }, 'value')!, /custom validator/);
+  assert.equal(validateJsonSchema({ type: ['string', 'null'], format: 'email' }, null), null);
+});
+
+test('allOf, anyOf, and oneOf respect overlapping branches and siblings', () => {
+  const alternatives = [{ type: 'integer' }, { type: 'number' }];
+  assert.equal(validateJsonSchema({ anyOf: alternatives }, 2), null);
+  assert.match(validateJsonSchema({ oneOf: alternatives }, 2)!, /oneOf/);
+  assert.equal(validateJsonSchema({ oneOf: alternatives }, 2.5), null);
+  assert.match(validateJsonSchema({ anyOf: alternatives }, 'two')!, /anyOf/);
+  const range = { allOf: [{ minimum: 1 }, { maximum: 5 }], type: 'integer' };
+  assert.equal(validateJsonSchema(range, 4), null);
+  assert.match(validateJsonSchema(range, 6)!, /allOf/);
+  assert.match(validateJsonSchema(range, 2.5)!, /integer/);
+  assert.equal(validateJsonSchema({ oneOf: [true, false] }, 'ok'), null);
+});
+
+test('readonly schemas accept boolean property, item and composition schemas', () => {
+  const frozen = {
+    type: 'object',
+    required: ['tags'],
+    properties: {
+      extra: true, forbidden: false, tags: { type: 'array', items: false },
+      mode: { type: ['string', 'null'], enum: ['fast', null] },
+    },
+    allOf: [true, { oneOf: [false, { anyOf: [true, false] }] }],
+  } as const;
+  assert.equal(validateJsonSchema(frozen, { tags: [], extra: 1, mode: null }), null);
+  assert.match(validateJsonSchema(frozen, { tags: [0] })!, /tags\[0\]/);
+  assert.match(validateJsonSchema(frozen, { tags: [], forbidden: null })!, /forbidden/);
+  assert.equal(validateJsonSchema({ items: true }, [1, false, null]), null);
+});
+
+test('uniqueItems compares JSON structurally and false allows duplicates', () => {
+  const pair = [{ a: 'a', b: [1, 2] }, { b: [1, 2], a: 'a' }];
+  assert.equal(validateJsonSchema({ uniqueItems: false }, pair), null);
+  assert.match(validateJsonSchema({ uniqueItems: true }, pair)!, /\[1\].*uniqueItems/);
+  assert.match(validateJsonSchema({ uniqueItems: true }, [0, -0])!, /uniqueItems/);
+  assert.equal(validateJsonSchema({ uniqueItems: true }, [1, '1', null, false, [1, 2], [2, 1]]), null);
+  assert.equal(validateJsonSchema({ uniqueItems: true }, Array.from({ length: 1000 }, (_, i) => ({ i }))), null);
+});
+
+test('OpenAPI password is a hint and byte accepts canonical standard base64', () => {
+  const secret = { type: 'string', format: 'password', minLength: 3 };
+  assert.equal(validateJsonSchema(secret, 'abc'), null);
+  assert.match(validateJsonSchema(secret, 'a')!, /at least/);
+  for (const value of ['', 'Zg==', 'Zm8=', 'Zm9v', '/+8=']) {
+    assert.equal(validateJsonSchema({ format: 'byte' }, value), null);
+  }
+  for (const value of ['Zg', 'Zg=x', 'Zh==', 'Zm9=', '_-8=', 'not base64']) {
+    assert.match(validateJsonSchema({ format: 'byte' }, value)!, /byte/);
+  }
+});
+
+test('a branch with an incompatible type cannot match regardless of other assertions', () => {
+  const branches = [{ type: 'string' }, { type: 'object', patternProperties: {} }];
+  assert.equal(validateJsonSchema({ oneOf: branches }, 'abc'), null);
+  assert.equal(validateJsonSchema({ anyOf: branches }, 'abc'), null);
+  assert.match(validateJsonSchema({ oneOf: branches }, {})!, /patternProperties/);
+  assert.match(validateJsonSchema({ anyOf: [true, branches[1]] }, {})!, /patternProperties/);
+  assert.match(validateJsonSchema({ type: ['string', 'unknown'] }, 'abc')!, /unsupported type/);
+});
+
+test('local references support escaped JSON Pointers, reuse, sibling constraints and recursion', () => {
+  const packet = {
+    $defs: { 'tag/~ item': { type: 'string', minLength: 2 } },
+    items: { $ref: '#/$defs/tag~1~0%20item', maxLength: 4 },
+  };
+  assert.equal(validateJsonSchema(packet, ['ok', 'fine']), null);
+  assert.match(validateJsonSchema(packet, ['ok', 'a'])!, /\$\[1\]/);
+  assert.match(validateJsonSchema(packet, ['longer'])!, /at most/);
+  const node = { type: 'object', required: ['id'], properties: { child: { $ref: '#' } } };
+  assert.equal(validateJsonSchema(node, { id: 1, child: { id: 2 } }), null);
+  assert.match(validateJsonSchema(node, { id: 1, child: {} })!, /child.id/);
+});
+
+test('configuration errors inside alternatives cannot count as ordinary mismatches', () => {
+  for (const bad of [
+    { $ref: '#/definitions/missing' }, { $ref: 'https://example.invalid/external' },
+    { $ref: '#/%' }, { $ref: '#/toString' }, { $ref: '#' }, { pattern: '[' },
+    { patternProperties: {} }, { oneOf: [] }, { format: 'store-id' },
+  ]) {
+    assert.match(validateJsonSchema({ oneOf: [{ type: 'string' }, bad] }, 'ok')!, /custom validator/);
+  }
+  assert.match(validateJsonSchema({ allOf: Array(50_001).fill(true) }, 'ok')!, /work limit/);
+});

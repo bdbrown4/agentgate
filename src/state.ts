@@ -1,10 +1,10 @@
 /**
  * One small state interface for what the gateway keeps between requests in a
- * SHARED store: approval records, rate-limit counters, A2A tasks, the
- * operations journal and payment outcomes/budgets.
+ * SHARED store: OAuth clients, codes, access and refresh tokens, approval
+ * records, rate-limit counters, A2A tasks, the operations journal and
+ * payment outcomes/budgets.
  *
- * OAuth clients, codes and tokens and MCP sessions are NOT kept here - they
- * are process-local Maps owned by their surfaces, so multi-instance
+ * MCP sessions are NOT kept here. They are process-local, so multi-instance
  * deployments need sticky routing for them (see docs/multi-instance.md).
  *
  * The in-memory default lives in this file; Redis, Postgres and SQLite
@@ -35,9 +35,9 @@ export interface StateStore {
    */
   add?<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<boolean>;
   /**
-   * Whether take() is one atomic operation on this backend. The approval gate
-   * refuses a store that does not guarantee it, because a non-atomic take can
-   * hand the same approval to two concurrent calls. Built-in stores set it;
+   * Whether take() is one atomic operation on this backend. Both the approval
+   * gate and built-in OAuth require this guarantee for single-use records.
+   * Built-in stores set it when supported by their backing client;
    * a custom store should set it true only when take is a single operation.
    */
   readonly takeIsAtomic?: boolean;
@@ -186,8 +186,13 @@ export class MemoryStore implements StateStore {
     return entry;
   }
 
-  async get<T = unknown>(key: string): Promise<T | undefined> {
+  /** Synchronous read for legacy in-memory callers of OAuthServer.verify(). */
+  getSync<T = unknown>(key: string): T | undefined {
     return this.live(key)?.value as T | undefined;
+  }
+
+  async get<T = unknown>(key: string): Promise<T | undefined> {
+    return this.getSync<T>(key);
   }
 
   async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {

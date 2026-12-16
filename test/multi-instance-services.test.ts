@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { createRedisStore, type RedisLike } from '../src/state/redis.ts';
+import { createRedisStore } from '../src/state/redis.ts';
 import { createPostgresStore, type PostgresLike } from '../src/state/postgres.ts';
 import type { StateStore } from '../src/state.ts';
 
@@ -107,12 +107,30 @@ const redisClientTest = (lib: 'redis' | 'ioredis') => {
       clients = [new Redis(redisUrl), new Redis(redisUrl)];
       close = async () => { for (const client of clients) client.disconnect(); };
     }
-    const stores = clients.map((client) => createRedisStore(client as RedisLike, { prefix }));
+    type Client = ReturnType<typeof import('redis').createClient> | import('ioredis').Redis;
+    const stores = clients.map((client: Client) => createRedisStore(client, { prefix }));
     try {
       await conformance(`redis/${lib}`, stores[0], async () => {
         for (const key of await stores[0].list()) await stores[0].delete(key);
       });
       await singleUseRace(`redis/${lib}`, stores[0], stores[1]);
+
+      // More keys than the SCAN count hint, with Redis glob characters in
+      // both the namespace and the caller's logical prefix.
+      const scoped = createRedisStore(clients[0], { prefix: prefix + 'shop*:' });
+      const taskPrefix = 'task[2]?\\:';
+      const tasks = Array.from({ length: 260 }, (_, i) => taskPrefix + i);
+      try {
+        await stores[1].set('shop1:other', true);
+        await scoped.set('task2a:other', true);
+        await Promise.all(tasks.map((key) => scoped.set(key, true)));
+        assert.deepEqual(await scoped.list(taskPrefix), tasks.sort());
+        await scoped.clear();
+        assert.deepEqual(await scoped.list(), []);
+        assert.equal(await stores[1].get('shop1:other'), true);
+      } finally {
+        await stores[1].clear();
+      }
     } finally {
       await close();
     }

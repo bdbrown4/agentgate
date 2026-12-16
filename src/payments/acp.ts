@@ -424,8 +424,8 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     json(record.body, record.status, { ...record.headers, 'Idempotent-Replayed': 'true' });
 
   /** Common auth + version + idempotency for a POST. */
-  const preparePost = async (req: Request, endpoint: string): Promise<AcpContext | Response> => {
-    const auth = await gateway.requireAuth(req);
+  const preparePost = async (req: Request, endpoint: string, resolveAuth: () => ReturnType<AgentGateway['requireAuth']>): Promise<AcpContext | Response> => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const versionError = versionCheck(req);
     if (versionError) return versionError;
@@ -464,8 +464,8 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   });
 
   // ── POST /checkout_sessions ──
-  gateway.route('POST', gateway.path(prefix), async (req) => {
-    const ctx = await preparePost(req, 'create');
+  gateway.authRoute('POST', gateway.path(prefix), async (req, resolveAuth) => {
+    const ctx = await preparePost(req, 'create', resolveAuth);
     if (ctx instanceof Response) return ctx;
     if (ctx.replay) return ctx.replay;
     const createKey = idemKey(ctx.principal.id, 'create', ctx.idem);
@@ -518,8 +518,8 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   });
 
   // ── GET /checkout_sessions/{id} ──
-  gateway.route('GET', gateway.path(`${prefix}/*`), async (req) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('GET', gateway.path(`${prefix}/*`), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const versionError = versionCheck(req);
     if (versionError) return versionError;
@@ -535,7 +535,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   });
 
   // ── POST /checkout_sessions/{id}[ /complete | /cancel ] ──
-  gateway.route('POST', gateway.path(`${prefix}/*`), async (req) => {
+  gateway.authRoute('POST', gateway.path(`${prefix}/*`), async (req, resolveAuth) => {
     const pathname = new URL(req.url).pathname;
     const tail = decodeURIComponent(pathname.slice(pathname.indexOf(prefix) + prefix.length).replace(/^\/+/, ''));
     const [id, action, extra] = tail.split('/');
@@ -543,7 +543,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       return acpError(404, 'invalid_request', 'unknown_endpoint', `Unknown checkout session endpoint '${tail}'`);
     }
     const endpoint = action ?? 'update';
-    const ctx = await preparePost(req, endpoint);
+    const ctx = await preparePost(req, endpoint, resolveAuth);
     if (ctx instanceof Response) return ctx;
     if (ctx.replay) return ctx.replay;
     const idemStoreKey = idemKey(ctx.principal.id, endpoint, ctx.idem);

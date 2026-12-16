@@ -6,6 +6,38 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-16
+
+### Added
+
+- Set `auth.oauth.store` to share built-in OAuth registrations, codes and
+  tokens across workers and restarts. Code exchange and refresh rotation
+  require atomic consumption. The default remains private memory.
+- JWT verification refreshes remote keys on a new key ID, shares concurrent
+  fetches and limits early refresh frequency with `jwksRefreshCooldownMs`.
+- Authenticated routes count requests by verified identity across OAuth
+  and JWT renewals. Static keys keep their own limits.
+
+### Fixed
+
+- Redis list and clear use cursor-based SCAN and bounded deletion batches.
+  PostgreSQL and SQLite expiry cleanup preserves concurrent replacements.
+- Plain JSON Schema validation now enforces patterns, supported formats,
+  constants, local references and all three composition keywords. WebMCP
+  uses the same Standard Schema conversion as MCP.
+- IPv6 and embedded IPv4 address handling now uses Node's native address
+  checks in place of custom expansion.
+
+### Upgrading
+
+- Read [OAuth storage](docs/oauth-state.md) before opting in. Switching
+  stores requires re-registration and authorization. Direct callers using
+  persistent storage should await `verifyAsync`.
+- Check [input validation](docs/validation.md) for imported schemas. Calls
+  that previously passed because constraints were ignored can now fail.
+  Use a custom validator for formats or assertions outside the subset.
+- Custom Redis clients need `scan` for list and clear.
+
 ## [2.4.0] - 2026-12-15
 
 ### Security

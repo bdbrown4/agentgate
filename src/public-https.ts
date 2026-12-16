@@ -31,7 +31,9 @@ for (const [network, prefix] of [
 }
 // IPv6: unspecified/loopback-compatible, ULA, link-local, multicast, 6to4 and
 // NAT64 (both can carry a private IPv4 destination inside), documentation.
-BLOCKED.addAddress('::', 'ipv6');
+// Node handles both dotted and hexadecimal IPv4-mapped IPv6 forms.
+// The IPv4-compatible range (including :: and ::1) is separate.
+BLOCKED.addSubnet('::', 96, 'ipv6');
 BLOCKED.addSubnet('fc00::', 7, 'ipv6');
 BLOCKED.addSubnet('fe80::', 10, 'ipv6');
 BLOCKED.addSubnet('ff00::', 8, 'ipv6');
@@ -40,42 +42,11 @@ BLOCKED.addSubnet('2002::', 16, 'ipv6');
 BLOCKED.addSubnet('64:ff9b::', 96, 'ipv6');
 BLOCKED.addSubnet('100::', 64, 'ipv6');
 
-/** Split an IPv6 address into its eight hextets ('::' expanded, IPv4 tail converted). */
-const hextets = (address: string): string[] => {
-  const clean = address.split('%')[0]!;
-  const [head, tail] = clean.split('::');
-  const h = head ? head.split(':') : [];
-  const t = tail ? tail.split(':') : [];
-  const v4 = (part: string | undefined): string[] => {
-    if (!part || !part.includes('.')) return part === undefined ? [] : [part];
-    const [a, b, c, d] = part.split('.').map(Number);
-    return [(((a ?? 0) << 8) | (b ?? 0)).toString(16), (((c ?? 0) << 8) | (d ?? 0)).toString(16)];
-  };
-  const lastH = h.length ? v4(h.pop()) : [];
-  const lastT = t.length ? v4(t.pop()) : [];
-  const mergedH = [...h, ...lastH];
-  const mergedT = [...lastT, ...t];
-  const missing = tail === undefined ? 0 : 8 - mergedH.length - mergedT.length;
-  return [...mergedH, ...Array<string>(Math.max(missing, 0)).fill('0'), ...mergedT];
-};
-
-const mappedIPv4 = (parts: string[]): string | undefined => {
-  if (!parts.slice(0, 5).every((h) => h === '0') || parts[5] !== 'ffff') return undefined;
-  const hi = parseInt(parts[6]!, 16);
-  const lo = parseInt(parts[7]!, 16);
-  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
-};
-
 /** True only for a globally routable unicast address. */
 export const isPublicAddress = (address: string): boolean => {
   const family = isIP(address);
   if (family === 4) return !BLOCKED.check(address, 'ipv4');
   if (family !== 6) return false;
-  const parts = hextets(address);
-  const v4 = mappedIPv4(parts);
-  if (v4) return isPublicAddress(v4);
-  // ::/96 (IPv4-compatible, including :: and ::1) is not a public destination.
-  if (parts.slice(0, 6).every((h) => h === '0')) return false;
   return !BLOCKED.check(address, 'ipv6');
 };
 

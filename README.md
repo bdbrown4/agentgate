@@ -5,7 +5,7 @@ and AgentGate can advertise it through discovery documents, serve it over MCP
 and register it in compatible browsers with WebMCP. Your app still owns the
 business rules and the data each handler returns.
 
-**v2.4.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v2.5.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 ## Check a site before installing
@@ -192,7 +192,8 @@ pages and data are public.
 
 | Capability | When to use it |
 |---|---|
-| [OAuth and custom identity](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) | Connect a caller to your identity system. Review routing requirements for OAuth grants in a multi-instance deployment. |
+| [OAuth and custom identity](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) | Connect your identity system. Use [shared OAuth storage](https://github.com/bdbrown4/agentgate/blob/main/docs/oauth-state.md) to register and redeem grants across instances. |
+| [Input validation](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md) | Check the built-in JSON Schema subset and upgrade notes, or supply a validator. Describe Standard Schema tools consistently in MCP and WebMCP. |
 | [State stores](https://github.com/bdbrown4/agentgate/blob/main/docs/multi-instance.md) | Start with in-memory state. Select `/state/redis`, `/state/postgres` or `/state/sqlite` when you need an adapter. |
 | [Payments](https://github.com/bdbrown4/agentgate/blob/main/docs/payments.md) | Import `@bdbrown4/agentgate/payments` only when you need payment orchestration. Your provider handles settlement. The guide lists supported roles and limits for AP2, ACP and MPP. |
 | [OpenAPI import](https://github.com/bdbrown4/agentgate/blob/main/docs/openapi.md) | Map selected operations in an existing API to tools. |

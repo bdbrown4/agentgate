@@ -67,7 +67,7 @@ export function matchApiKey(provided: string, keys: AuthOptions['keys'] = []): i
 export async function authenticate(
   req: Request,
   options: AuthOptions | undefined,
-  verifyToken?: (token: string) => Principal | undefined,
+  verifyToken?: (token: string) => Principal | undefined | Promise<Principal | undefined>,
   resourceMetadata?: string,
 ): Promise<{ principal: Principal } | { response: Response }> {
   const keys = options?.keys ?? [];
@@ -89,7 +89,7 @@ export async function authenticate(
     const name = match.name ?? `key-${hash8}`;
     return { principal: { id: `key:${hash8}`, name, scopes: match.scopes ?? ['*'], anonymous: false } };
   }
-  const viaOauth = verifyToken?.(provided);
+  const viaOauth = await verifyToken?.(provided);
   if (viaOauth) return { principal: viaOauth };
   const viaHook = await options?.verify?.(provided, req);
   if (viaHook) return { principal: viaHook };
@@ -176,7 +176,8 @@ export class RateLimiter {
 }
 
 /**
- * Limit per API key when one is presented, otherwise per client IP.
+ * Keep static API key quotas stable. Other verified callers share one quota
+ * across token renewals. Anonymous and unverified callers use the client IP.
  * Forwarded headers are only believed when trustProxy is on, and the
  * socket address (passed by the adapter) wins over 'unknown'.
  * Only a token the auth layer would accept gets its own bucket: otherwise a
@@ -184,10 +185,14 @@ export class RateLimiter {
  */
 export function rateLimitKey(
   req: Request,
-  options: { trustProxy?: boolean; remoteAddress?: string; isKnownToken?: (token: string) => boolean } = {},
+  options: { trustProxy?: boolean; remoteAddress?: string; isKnownToken?: (token: string) => boolean; principal?: Principal } = {},
 ): string {
+  const principal = options.principal;
+  if (principal && !principal.anonymous && principal.id) {
+    return `principal:${createHash('sha256').update(principal.id).digest('hex')}`;
+  }
   const key = extractApiKey(req);
-  if (key && (!options.isKnownToken || options.isKnownToken(key))) {
+  if (key && options.isKnownToken?.(key)) {
     return `key:${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
   }
   // Proxies APPEND the address they saw, so the rightmost entry is the one the

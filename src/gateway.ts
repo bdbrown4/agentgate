@@ -1,6 +1,6 @@
 import type { GatewayOptions, InputSchema } from './types.ts';
 import { json, joinPath, notFound, resolveOptions, type AuditEvent, type Principal, type ResolvedOptions, type ToolCallDecision } from './types.ts';
-import { RateLimiter, rateLimitKey, authenticate, matchApiKey, hasScopes } from './middleware.ts';
+import { RateLimiter, rateLimitKey, authenticate, extractApiKey, matchApiKey, hasScopes } from './middleware.ts';
 import { Registry, type ToolProvider } from './registry.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { mountA2A, type AgentSkill } from './surfaces/a2a.ts';
@@ -13,10 +13,13 @@ import { ApprovalGate, mountApprovals } from './approval.ts';
 import { mountPayments } from './payments/surface.ts';
 import { mcpRequestPolicy, privateNetworkOrigin } from './http-policy.ts';
 
+type RequestAuth = () => ReturnType<typeof authenticate>;
+
 interface Route {
   method: string;
   path: string;
-  handler: (req: Request) => Promise<Response> | Response;
+  handler: (req: Request, auth: RequestAuth) => Promise<Response> | Response;
+  principalQuota?: boolean;
   document?: boolean;
 }
 
@@ -312,7 +315,7 @@ export class AgentGateway {
     return authenticate(
       req,
       this.options.auth,
-      this.oauth ? (token) => this.oauth!.verify(token) : undefined,
+      this.oauth ? (token) => this.oauth!.verifyAsync(token) : undefined,
       hasMetadata ? this.absolutePath('/.well-known/oauth-protected-resource') : undefined,
     );
   }
@@ -328,14 +331,19 @@ export class AgentGateway {
 
   /** Register a route. Internal for now; surfaces call it during setup. */
   route(method: string, path: string, handler: Route['handler']): void {
-    this.routes.push({ method: method.toUpperCase(), path: path.replace(/\/+$/, '') || '/', handler });
+    this.authRoute(method, path, handler, false);
+  }
+
+  /** Only routes that use gateway identity may resolve credentials for quota accounting. */
+  authRoute(method: string, path: string, handler: Route['handler'], principalQuota = true): void {
+    this.routes.push({ method: method.toUpperCase(), path: path.replace(/\/+$/, '') || '/', handler, principalQuota });
   }
 
   /** A discovery document uses the same renderer and authorization for GET and HEAD. */
-  document(path: string, handler: Route['handler']): void {
+  document(path: string, handler: Route['handler'], principalQuota = false): void {
     const fixedPath = path.replace(/\/+$/, '') || '/';
     for (const method of ['GET', 'HEAD']) {
-      this.routes.push({ method, path: fixedPath, handler, document: true });
+      this.routes.push({ method, path: fixedPath, handler, document: true, principalQuota });
     }
   }
 
@@ -392,12 +400,27 @@ export class AgentGateway {
       return preflight;
     }
 
+    const route = this.routes.find(candidate => this.matches(candidate, req.method, path));
+    // Each dispatch owns one authentication result, even if a host reuses a
+    // Request. Never cache a decision across requests or parse unverified claims.
+    let decision: ReturnType<typeof authenticate> | undefined;
+    const resolveAuth = () => decision ??= this.requireAuth(req);
     let limit: ReturnType<RateLimiter['check']> | undefined;
     if (this.limiter) {
+      const token = extractApiKey(req);
+      const staticKey = !!token && !!matchApiKey(token, this.options.auth?.keys);
+      let principal: Principal | undefined;
+      if (token && route?.principalQuota && !staticKey) {
+        // Failures still consume the address quota. The handler receives the
+        // same rejection and the normal authentication error response.
+        const result = await resolveAuth().catch(() => undefined);
+        if (result && 'principal' in result) principal = result.principal;
+      }
       const key = rateLimitKey(req, {
         trustProxy: this.options.rateLimit?.trustProxy,
         remoteAddress: context.remoteAddress,
-        isKnownToken: (token) => Boolean(matchApiKey(token, this.options.auth?.keys ?? [])),
+        isKnownToken: () => staticKey,
+        principal,
       });
       limit = this.limiter.shared ? await this.limiter.checkShared(key) : this.limiter.check(key);
       if (!limit.ok) {
@@ -414,11 +437,7 @@ export class AgentGateway {
 
     let response: Response | undefined;
     try {
-      for (const route of this.routes) {
-        if (!this.matches(route, req.method, path)) continue;
-        response = await route.handler(req);
-        break;
-      }
+      if (route) response = await route.handler(req, resolveAuth);
     } catch (err) {
       // A throwing surface must not escape the gateway (or leak its message).
       console.error(`[agentgate] ${req.method} ${path} threw:`, err);

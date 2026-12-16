@@ -71,8 +71,8 @@ export class PaymentsSurface {
 export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOptions): PaymentsSurface {
   const surface = new PaymentsSurface(options);
 
-  gateway.route('GET', gateway.path('/payments/quote'), async (req) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('GET', gateway.path('/payments/quote'), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const denied = surface['allow'](auth.principal, 'quote');
     if (denied) return denied;
@@ -89,8 +89,8 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     }
   });
 
-  gateway.route('POST', gateway.path('/payments/pay'), async (req) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('POST', gateway.path('/payments/pay'), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const denied = surface['allow'](auth.principal, 'pay');
     if (denied) return denied;
@@ -128,8 +128,8 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     return json(outcome, status);
   });
 
-  gateway.route('GET', gateway.path('/payments/receipts/*'), async (req) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('GET', gateway.path('/payments/receipts/*'), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const denied = surface['allow'](auth.principal, 'read');
     if (denied) return denied;
@@ -149,8 +149,8 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     return json(visible);
   });
 
-  gateway.route('POST', gateway.path('/payments/reconcile'), async (req) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('POST', gateway.path('/payments/reconcile'), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const denied = surface['allow'](auth.principal, 'read');
     if (denied) return denied;

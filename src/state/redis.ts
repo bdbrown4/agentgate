@@ -9,6 +9,9 @@
  */
 import type { StateStore } from '../state.ts';
 
+const SCAN_COUNT = 128;
+type ScanPage = { cursor: string | number; keys: string[] } | [string | number, string[]];
+
 /** The subset of a Redis client the adapter needs. */
 export interface RedisLike {
   get(key: string): Promise<string | null>;
@@ -16,14 +19,19 @@ export interface RedisLike {
    *  ({ PX }), ioredis takes positional arguments ('PX', ms). The adapter
    *  detects the client shape. */
   set(key: string, value: string, ...args: unknown[]): Promise<unknown>;
-  del(keys: string | string[]): Promise<unknown>;
+  del(key: string): Promise<unknown>;
+  del(keys: string[]): Promise<unknown>;
   incr(key: string): Promise<number>;
   expire(key: string, seconds: number): Promise<unknown>;
   /** Optional: millisecond expiry, used when present so sub-second TTLs work. */
   pexpire?(key: string, ms: number): Promise<unknown>;
-  keys(pattern: string): Promise<string[]>;
+  /** Required by list/clear. node-redis types the cursor as a number (v4)
+   *  or a Redis argument (v5+). It returns an object, ioredis a pair. */
+  scan?(cursor: string | number | Uint8Array, ...args: unknown[]): Promise<ScanPage>;
+  /** @deprecated No longer used. Custom adapters should implement scan instead. */
+  keys?(pattern: string): Promise<string[]>;
   /** Optional: atomic get-and-delete. node-redis spells it getDel, ioredis
-   *  getdel (Redis 6.2+). Falls back to get+del (not atomic) without either. */
+   *  getdel (Redis 6.2+). Without either, uses EVAL or a non-atomic get+del. */
   getdel?(key: string): Promise<string | null>;
   getDel?(key: string): Promise<string | null>;
   /** Optional: run a Lua script atomically (EVAL). Enables compareAndSet.
@@ -48,6 +56,23 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
   const isNodeRedis =
     typeof (client as { isOpen?: unknown }).isOpen === 'boolean' ||
     typeof (client as { isReady?: unknown }).isReady === 'boolean';
+
+  async function* scanPages(prefix: string): AsyncGenerator<string[]> {
+    if (!client.scan) throw new TypeError('Redis list() and clear() require a client with SCAN support.');
+    // StateStore prefixes are literal strings. MATCH uses Redis glob syntax.
+    const pattern = prefix.replace(/[\\*?\[\]]/g, '\\$&') + '*';
+    let cursor = '0';
+    do {
+      const page = isNodeRedis
+        ? await client.scan(cursor, { MATCH: pattern, COUNT: SCAN_COUNT })
+        : await client.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT);
+      const [next, keys] = Array.isArray(page) ? page : [page.cursor, page.keys];
+      // The cursor can exceed JS integer precision. An empty page may still
+      // have a successor, so only cursor zero ends the iteration.
+      cursor = String(next);
+      yield keys.filter((key) => key.startsWith(prefix));
+    } while (cursor !== '0');
+  }
 
   const runSet = (key: string, value: string, ttlMs?: number): Promise<unknown> => {
     const set = client.set as unknown as (...args: unknown[]) => Promise<unknown>;
@@ -126,13 +151,20 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
     takeIsAtomic: (client.getDel ?? client.getdel ?? client.eval) !== undefined,
 
     async list(prefix = ''): Promise<string[]> {
-      const keys = await client.keys(`${k(prefix)}*`);
-      return keys.map((key) => key.slice(namespace.length)).sort();
+      const matches = new Set<string>();
+      for await (const page of scanPages(k(prefix))) {
+        for (const key of page) matches.add(key.slice(namespace.length));
+      }
+      return [...matches].sort();
     },
 
     async clear(): Promise<void> {
-      const keys = await client.keys(`${namespace}*`);
-      if (keys.length) await client.del(keys);
+      for await (const page of scanPages(namespace)) {
+        // COUNT is a hint, so bound each DEL separately even on large pages.
+        for (let i = 0; i < page.length; i += SCAN_COUNT) {
+          await client.del(page.slice(i, i + SCAN_COUNT));
+        }
+      }
     },
 
     // Only offered when the client can EVAL: a Lua script is the one way to

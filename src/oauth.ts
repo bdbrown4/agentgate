@@ -3,9 +3,10 @@ import type { AgentGateway } from './gateway.ts';
 import { json, type OAuthOptions, type Principal } from './types.ts';
 import { extractApiKey, matchApiKey, unauthorized } from './middleware.ts';
 import { getPublicHttps } from './public-https.ts';
+import { MemoryStore, type StateStore } from './state.ts';
 
 // A small OAuth 2.1 authorization server (RFC 6749 + PKCE, RFC 8414,
-// RFC 9728, RFC 7591). In-memory state, like the rest of the gateway.
+// RFC 9728, RFC 7591). Use auth.oauth.store to share state across gateways.
 
 /** Deadline for one client-metadata fetch. */
 const CIMD_TIMEOUT_MS = 5_000;
@@ -46,6 +47,8 @@ export interface RegisteredClient {
   response_types: string[];
 }
 
+type StoredClient = RegisteredClient & { registeredAt: number };
+
 interface AuthorizationCode {
   clientId: string;
   redirectUri: string;
@@ -78,20 +81,23 @@ function oauthError(error: string, description?: string): Response {
 }
 
 export class OAuthServer {
-  private clients = new Map<string, RegisteredClient & { registeredAt: number; usedAt?: number }>();
   /** Dynamic client registration is open, so bound what it can consume. */
   private static readonly MAX_CLIENTS = 1000;
   private static readonly CLIENT_TTL_MS = 24 * 3_600_000;
   private static readonly MAX_REDIRECT_URIS = 5;
-  private codes = new Map<string, AuthorizationCode>();
-  private accessTokens = new Map<string, TokenRecord>();
-  private refreshTokens = new Map<string, TokenRecord>();
+  private readonly store: StateStore;
+  private readonly prefix: string;
   private readonly gateway: AgentGateway;
   private readonly options: OAuthOptions;
 
   constructor(gateway: AgentGateway, options: OAuthOptions) {
     this.gateway = gateway;
     this.options = options;
+    this.store = options.store ?? new MemoryStore();
+    if (this.store.takeIsAtomic !== true) {
+      throw new TypeError('OAuth requires a state store with atomic take() (StateStore.takeIsAtomic) for code exchange and refresh rotation.');
+    }
+    this.prefix = `oauth:${sha256(this.issuer)}:`;
   }
 
   get issuer(): string {
@@ -123,20 +129,27 @@ export class OAuthServer {
     return { audience: base ?? allowed };
   }
 
-  /** Resolve an access token to a principal. Expired tokens are dropped. */
-  verify(accessToken: string): Principal | undefined {
-    const record = this.accessTokens.get(accessToken);
-    if (!record) return undefined;
-    if (record.expiresAt <= Date.now()) {
-      this.accessTokens.delete(accessToken);
-      return undefined;
-    }
-    // A token is only good at the resource(s) it was minted for. Within one
-    // process this always holds; the check is what keeps it true if token
-    // records ever live in a shared store.
+  private recordKey(kind: 'code' | 'access' | 'refresh', handle: string): string {
+    return this.prefix + kind + ':' + sha256(handle);
+  }
+
+  private principal(record?: TokenRecord): Principal | undefined {
+    if (!record || record.expiresAt <= Date.now()) return undefined;
     const allowed = this.audience;
     if (!record.audience.some((value) => allowed.includes(value))) return undefined;
-    return { id: `oauth:${record.clientId}`, name: `oauth:${record.clientId}`, scopes: record.scopes, anonymous: false };
+    return { id: `oauth:${record.clientId}`, name: `oauth:${record.clientId}`, scopes: [...record.scopes], anonymous: false };
+  }
+
+  /** Synchronous compatibility API for MemoryStore. Use verifyAsync for any store. */
+  verify(accessToken: string): Principal | undefined {
+    if (!(this.store instanceof MemoryStore)) throw new TypeError('Use await oauth.verifyAsync(token) with a shared store.');
+    return this.principal(this.store.getSync<TokenRecord>(this.recordKey('access', accessToken)));
+  }
+
+  /** Resolve an access token from the configured store, including across instances. */
+  async verifyAsync(accessToken: string): Promise<Principal | undefined> {
+    if (!accessToken.startsWith('agt_')) return undefined;
+    return this.principal(await this.store.get<TokenRecord>(this.recordKey('access', accessToken)));
   }
 
   /** Scopes the server knows about: everything any API key can do. */
@@ -172,6 +185,20 @@ export class OAuthServer {
     };
   }
 
+  // A fixed ring of registrations preserves the cap across replicas without
+  // listing the backing store. A slot is only a locator. Always compare the
+  // full random client ID, since the slot is reused when the ring wraps.
+  private registrationKey(slot: number): string {
+    return this.prefix + 'client:' + slot;
+  }
+
+  private metadataKey(id: string): string {
+    // A bounded, separate cache for opt-in metadata documents. A collision
+    // triggers a new fetch without evicting a dynamically registered client.
+    const digest = createHash('sha256').update(id).digest('hex');
+    return this.prefix + 'metadata:' + (parseInt(digest.slice(0, 8), 16) % OAuthServer.MAX_CLIENTS);
+  }
+
   /** A client_id that could name a metadata document: https, no fragment, no credentials. */
   private looksLikeMetadataUrl(clientId: string): boolean {
     // Off unless the host opted in: fetching a client-named URL is remote
@@ -192,7 +219,7 @@ export class OAuthServer {
    * public destinations only (the default transport checks the address the
    * connection resolves to), and an optional host allowlist.
    */
-  private async resolveClientMetadata(clientId: string): Promise<(RegisteredClient & { registeredAt: number }) | Response> {
+  private async resolveClientMetadata(clientId: string, key: string): Promise<StoredClient | Response> {
     const url = new URL(clientId);
     const host = url.hostname.toLowerCase();
     if (this.options.clientMetadataHosts && !this.options.clientMetadataHosts.map((h) => h.toLowerCase()).includes(host)) {
@@ -205,6 +232,10 @@ export class OAuthServer {
     if (privateHost) {
       return oauthError('invalid_client', 'client metadata must be served from a public https host');
     }
+    // Apply this instance's metadata policy even when another instance
+    // populated the cache.
+    const cached = await this.store.get<StoredClient>(key);
+    if (cached?.client_id === clientId && cached.registeredAt + OAuthServer.CLIENT_TTL_MS > Date.now()) return cached;
     const doFetch = this.options.fetch;
     let doc: any;
     try {
@@ -247,7 +278,7 @@ export class OAuthServer {
         return oauthError('invalid_redirect_uri', `redirect_uri must be https (or http on loopback): ${uri}`);
       }
     }
-    const client: RegisteredClient & { registeredAt: number } = {
+    const client: StoredClient = {
       client_id: clientId,
       client_name: typeof doc.client_name === 'string' ? doc.client_name : undefined,
       redirect_uris: redirectUris,
@@ -256,8 +287,7 @@ export class OAuthServer {
       response_types: ['code'],
       registeredAt: Date.now(),
     };
-    this.clients.set(clientId, client);
-    this.pruneClients();
+    await this.store.set(key, client, OAuthServer.CLIENT_TTL_MS / 1000);
     return client;
   }
 
@@ -290,31 +320,34 @@ export class OAuthServer {
       }
     }
 
+    const slot = (await this.store.incr(this.prefix + 'registrations')) % OAuthServer.MAX_CLIENTS;
     const client: RegisteredClient = {
-      client_id: random('agc_'),
+      client_id: random(`agc_${slot}_`),
       client_name: typeof body.client_name === 'string' ? body.client_name : undefined,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
     };
-    this.clients.set(client.client_id, { ...client, registeredAt: Date.now() });
-    this.pruneClients();
+    await this.store.set(this.registrationKey(slot), { ...client, registeredAt: Date.now() }, OAuthServer.CLIENT_TTL_MS / 1000);
     return json(client, 201);
   }
 
   async authorize(req: Request): Promise<Response> {
     const params = new URL(req.url).searchParams;
     const clientId = params.get('client_id') ?? '';
-    this.sweep();
-    let client = this.clients.get(clientId);
-    if (!client && this.looksLikeMetadataUrl(clientId)) {
-      const resolved = await this.resolveClientMetadata(clientId);
-      if (resolved instanceof Response) return resolved;
-      client = resolved;
-    }
-    if (!client) {
-      return oauthError('invalid_client', `Unknown client_id. Register at ${this.gateway.absolutePath('/oauth/register')}`);
+    const unknownClient = () => oauthError('invalid_client', `Unknown client_id. Register at ${this.gateway.absolutePath('/oauth/register')}`);
+    const match = /^agc_(\d+)_/.exec(clientId);
+    const slot = match ? Number(match[1]) : undefined;
+    const registered = slot !== undefined && slot < OAuthServer.MAX_CLIENTS;
+    if (!registered && !this.looksLikeMetadataUrl(clientId)) return unknownClient();
+    const key = registered ? this.registrationKey(slot) : this.metadataKey(clientId);
+    const client = registered
+      ? await this.store.get<StoredClient>(key)
+      : await this.resolveClientMetadata(clientId, key);
+    if (client instanceof Response) return client;
+    if (!client || client.client_id !== clientId || client.registeredAt + OAuthServer.CLIENT_TTL_MS <= Date.now()) {
+      return unknownClient();
     }
     const redirectUri = params.get('redirect_uri') ?? '';
     if (!client.redirect_uris.includes(redirectUri)) {
@@ -332,8 +365,11 @@ export class OAuthServer {
     // registered client controls. Only redirect errors for a client that has
     // completed a real flow before; a first-time client gets a plain error
     // page, so this endpoint can never bounce anyone to an attacker's site.
-    const errorRedirect = (extra: Record<string, string>): Response => {
-      if (!client.usedAt) {
+    // Mark success separately to avoid writing an old registration back
+    // over a newer occupant of its slot after a slow consent decision.
+    const used = sha256(JSON.stringify([client.client_id, client.registeredAt, client.redirect_uris]));
+    const errorRedirect = async (extra: Record<string, string>): Promise<Response> => {
+      if ((await this.store.get<string>(key + ':used')) !== used) {
         const detail = Object.entries(extra).map(([k, v]) => `${k}: ${v}`).join(' - ');
         return new Response(`<!doctype html><title>Authorization error</title><h1>Authorization error</h1><p>${detail.replace(/[<>&]/g, '')}</p>`, {
           status: 400,
@@ -393,15 +429,17 @@ export class OAuthServer {
     }
 
     const code = random('agcode_');
-    this.codes.set(code, {
+    const ttl = this.options.codeTtlMs ?? 300_000;
+    await this.store.set<AuthorizationCode>(this.recordKey('code', code), {
       clientId,
       redirectUri,
       codeChallenge,
       scopes: granted,
       audience: binding.audience,
-      expiresAt: Date.now() + (this.options.codeTtlMs ?? 300_000),
-    });
-    client.usedAt = Date.now();
+      expiresAt: Date.now() + ttl,
+    }, ttl / 1000);
+    const remaining = client.registeredAt + OAuthServer.CLIENT_TTL_MS - Date.now();
+    if (remaining > 0) await this.store.set(key + ':used', used, remaining / 1000);
     return redirect({ code });
   }
 
@@ -415,9 +453,8 @@ export class OAuthServer {
 
     if (grant === 'authorization_code') {
       const code = params.get('code') ?? '';
-      const record = this.codes.get(code);
+      const record = await this.store.take<AuthorizationCode>(this.recordKey('code', code));
       if (!record || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired code');
-      this.codes.delete(code); // single use, success or not
       if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
       if (params.get('redirect_uri') !== record.redirectUri) return oauthError('invalid_grant', 'redirect_uri mismatch');
       const verifier = params.get('code_verifier') ?? '';
@@ -428,31 +465,32 @@ export class OAuthServer {
       // A resource named here must match the one the code was bound to.
       const binding = this.bindAudience(params, record.audience);
       if ('error' in binding) return oauthError('invalid_target', `Unknown resource: ${binding.error}`);
-      return json(this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
+      return json(await this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
     }
 
     if (grant === 'refresh_token') {
       const value = params.get('refresh_token') ?? '';
-      const record = this.refreshTokens.get(value);
+      const record = await this.store.take<TokenRecord>(this.recordKey('refresh', value));
       if (!record || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired refresh token');
-      this.refreshTokens.delete(value); // rotation
       if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
       const binding = this.bindAudience(params, record.audience);
       if ('error' in binding) return oauthError('invalid_target', `Unknown resource: ${binding.error}`);
-      return json(this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
+      return json(await this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
     }
 
     return oauthError('unsupported_grant_type', `Unsupported grant_type: ${String(grant)}`);
   }
 
-  private issue(clientId: string, scopes: string[], audience: string[]) {
+  private async issue(clientId: string, scopes: string[], audience: string[]) {
     const accessTtl = this.options.accessTokenTtlMs ?? 3_600_000;
     const refreshTtl = this.options.refreshTokenTtlMs ?? 30 * 86_400_000;
     const access = random('agt_');
     const refresh = random('agr_');
-    this.accessTokens.set(access, { clientId, scopes, audience, expiresAt: Date.now() + accessTtl });
-    this.refreshTokens.set(refresh, { clientId, scopes, audience, expiresAt: Date.now() + refreshTtl });
-    this.sweep();
+    const now = Date.now();
+    await Promise.all([
+      this.store.set<TokenRecord>(this.recordKey('access', access), { clientId, scopes, audience, expiresAt: now + accessTtl }, accessTtl / 1000),
+      this.store.set<TokenRecord>(this.recordKey('refresh', refresh), { clientId, scopes, audience, expiresAt: now + refreshTtl }, refreshTtl / 1000),
+    ]);
     return {
       access_token: access,
       token_type: 'Bearer',
@@ -460,25 +498,6 @@ export class OAuthServer {
       refresh_token: refresh,
       scope: scopes.join(' '),
     };
-  }
-
-  private pruneClients(): void {
-    const now = Date.now();
-    for (const [id, client] of this.clients) {
-      if (now - client.registeredAt > OAuthServer.CLIENT_TTL_MS) this.clients.delete(id);
-    }
-    // Oldest first (Map preserves insertion order) until under the cap.
-    for (const id of this.clients.keys()) {
-      if (this.clients.size <= OAuthServer.MAX_CLIENTS) break;
-      this.clients.delete(id);
-    }
-  }
-
-  private sweep(): void {
-    const now = Date.now();
-    for (const [key, record] of this.codes) if (record.expiresAt <= now) this.codes.delete(key);
-    for (const [key, record] of this.accessTokens) if (record.expiresAt <= now) this.accessTokens.delete(key);
-    for (const [key, record] of this.refreshTokens) if (record.expiresAt <= now) this.refreshTokens.delete(key);
   }
 }
 

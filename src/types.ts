@@ -31,6 +31,8 @@ export interface AuthorizeRequest {
 }
 
 export interface OAuthOptions {
+  /** Shared OAuth registrations and grants. Requires atomic take. Defaults to a private MemoryStore. */
+  store?: StateStore;
   /** Issuer identifier. Default: the site URL. */
   issuer?: string;
   /** Access token lifetime in ms. Default 1 hour. */
@@ -123,7 +125,7 @@ export interface Authenticator {
 export interface RateLimitOptions {
   /** Window length in ms. Default 60000. */
   windowMs?: number;
-  /** Requests allowed per window per key/IP. Default 120. */
+  /** Requests per window per verified principal, static key or anonymous IP. Default 120. */
   max?: number;
   /**
    * Shared counter backend. When set, the quota is enforced across every
@@ -387,7 +389,7 @@ export interface GatewayOptions {
     /** Who owns a task: callers can only read or cancel their own. */
     taskOwner?: (task: import('./surfaces/a2a.ts').A2ATask) => string | undefined;
   };
-  /** Where state lives (sessions, approvals, rate counters...). Default: in-memory. */
+  /** Gateway state including approvals. Set auth.oauth.store and rateLimit.store separately. MCP sessions are local. */
   state?: StateStore;
   /** Gate tools behind a human approval before they run. */
   approvals?: ApprovalOptions;

@@ -324,8 +324,8 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
     cardJson(wantsA2AV1(req) ? buildAgentCardV1(gateway, gateway.registry.skills.list()) : card()));
   gateway.document(gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
 
-  gateway.route('POST', gateway.path('/a2a'), async (req: Request) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('POST', gateway.path('/a2a'), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     let body: any;
     try {

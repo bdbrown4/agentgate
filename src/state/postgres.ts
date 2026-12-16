@@ -44,7 +44,8 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
       const row = rows[0];
       if (!row) return undefined;
       if (row.expires_at !== null && Number(row.expires_at) <= now()) {
-        await client.query(`DELETE FROM ${table} WHERE key = $1`, [key]);
+        // Another worker may have renewed this key since the SELECT.
+        await client.query(`DELETE FROM ${table} WHERE key = $1 AND expires_at = $2`, [key, row.expires_at]);
         return undefined;
       }
       return JSON.parse(String(row.value)) as T;

@@ -5,6 +5,8 @@ import type { Authenticator } from '../src/types.ts';
 import { authenticate } from '../src/middleware.ts';
 import { jwtAuthenticator } from '../src/auth/jwt.ts';
 import { introspectionAuthenticator } from '../src/auth/introspection.ts';
+import { createAgentGateway } from '../src/gateway.ts';
+import { MemoryStore } from '../src/state.ts';
 
 // ── helpers ───────────────────────────────────────────────────────────
 
@@ -209,6 +211,93 @@ describe('jwt authenticator', () => {
     assert.ok(await authenticator.authenticate(withBearer(token)));
     assert.ok(await authenticator.authenticate(withBearer(token)));
     assert.equal(fetches, 1);
+  });
+
+  it('refreshes a new signing key once across concurrent requests, then cools down', async () => {
+    const before = await ecPair();
+    const after = await ecPair();
+    const previous = { ...await subtle.exportKey('jwk', before.publicKey), kid: 'previous' };
+    const current = { ...await subtle.exportKey('jwk', after.publicKey), kid: 'current' };
+    let fetches = 0;
+    const reader = jwtAuthenticator({
+      issuer: ISSUER, audience: AUDIENCE, jwksUri: ISSUER + '/jwks',
+      fetch: async () => {
+        fetches++;
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return Response.json({ keys: fetches === 1 ? [previous] : [previous, current] });
+      },
+    });
+    const old = await signEs256(before, { alg: 'ES256', kid: 'previous' }, baseClaims());
+    const fresh = await signEs256(after, { alg: 'ES256', kid: 'current' }, baseClaims());
+    const future = await signEs256(after, { alg: 'ES256', kid: 'future' }, baseClaims());
+    assert.ok(await reader.authenticate(withBearer(old)));
+    assert.equal(fetches, 1);
+    const results = await Promise.all(Array.from({ length: 6 }, () => reader.authenticate(withBearer(fresh))));
+    assert.ok(results.every(p => p?.id === 'jwt:' + ISSUER + '#user-1'));
+    assert.equal(await reader.authenticate(withBearer(future)), undefined);
+    assert.ok(await reader.authenticate(withBearer(old)));
+    assert.equal(fetches, 2);
+  });
+
+  it('keeps the last usable JWKS on a failed refresh and never refreshes inline keys', async () => {
+    const pair = await ecPair();
+    const keys = [{ ...await subtle.exportKey('jwk', pair.publicKey), kid: 'first' }];
+    const first = await signEs256(pair, { alg: 'ES256', kid: 'first' }, baseClaims());
+    const later = await signEs256(pair, { alg: 'ES256', kid: 'later' }, baseClaims());
+    let calls = 0;
+    const config = { issuer: ISSUER, audience: AUDIENCE, jwksUri: ISSUER + '/keys',
+      fetch: async () => ++calls === 1 ? Response.json({ keys }) : new Response(null, { status: 503 }) };
+    const reader = jwtAuthenticator(config);
+    assert.ok(await reader.authenticate(withBearer(first)));
+    await assert.rejects(async () => reader.authenticate(withBearer(later)), /JWKS fetch failed/);
+    assert.ok(await reader.authenticate(withBearer(first)));
+    assert.equal(await reader.authenticate(withBearer(later)), undefined);
+    const inline = jwtAuthenticator({ ...config, jwks: { keys } });
+    assert.equal(await inline.authenticate(withBearer(later)), undefined);
+    assert.equal(calls, 2);
+  });
+
+  it('does not forward credentials to an external verifier for public guides', async () => {
+    let calls = 0;
+    const gateway = createAgentGateway({
+      site: { name: 'Store', url: AUDIENCE },
+      auth: { verify: () => { calls++; return undefined; } },
+      rateLimit: { max: 3 },
+    });
+    const response = await gateway.handle(new Request(AUDIENCE + '/llms.txt', {
+      headers: { authorization: 'Bearer fixture-for-public-guide' },
+    }));
+    assert.equal(response.status, 200);
+    assert.equal(calls, 0);
+  });
+
+  it('uses verified JWT identities for shared quotas across renewals and gateways', async () => {
+    const pair = await ecPair();
+    const keys = [{ ...await subtle.exportKey('jwk', pair.publicKey), kid: 'store' }];
+    const auth = jwtAuthenticator({ issuer: ISSUER, audience: AUDIENCE, jwks: { keys } });
+    const store = new MemoryStore();
+    let calls = 0;
+    const make = () => createAgentGateway({
+      site: { name: 'Store', url: AUDIENCE },
+      auth: { required: true, authenticators: [{ authenticate: req => { calls++; return auth.authenticate(req); } }] },
+      rateLimit: { store, max: 1, windowMs: 86_400_000 },
+    });
+    const a = make(), b = make();
+    const list = async (gw: typeof a, sub: string, jti: string) => {
+      const token = await signEs256(pair, { alg: 'ES256', kid: 'store' }, baseClaims({ sub, jti }));
+      const response = await gw.handle(new Request(AUDIENCE + '/mcp', {
+        method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }), { remoteAddress: '192.0.2.1' });
+      return response.status;
+    };
+    assert.equal(await list(a, 'customer-a', '1'), 200);
+    assert.equal(await list(b, 'customer-b', '2'), 200);
+    assert.equal(await list(b, 'customer-a', '3'), 429);
+    assert.equal(calls, 3, 'each request verifies once');
+    const buckets = await store.list('rate:principal:');
+    assert.equal(buckets.length, 2);
+    for (const key of buckets) assert.match(key, /^rate:principal:[a-f0-9]{64}:\d+$/);
   });
 
   it('ignores requests without a bearer token', async () => {

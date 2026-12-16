@@ -17,6 +17,15 @@ test('only globally routable addresses are public', () => {
   assert.equal(isPublicAddress('not-an-address'), false);
 });
 
+test('mapped IPv4 representations agree with the native IPv4 decision', () => {
+  for (const [address, hex] of [['8.8.8.8', '808:808'], ['192.0.2.1', 'c000:201']]) {
+    for (const suffix of [address, hex]) {
+      assert.equal(isPublicAddress('::ffff:' + suffix), isPublicAddress(address));
+      assert.equal(isPublicAddress('0:0:0:0:0:ffff:' + suffix), isPublicAddress(address));
+    }
+  }
+});
+
 test('the resolver refuses a host that resolves to loopback', async () => {
   const error = await new Promise<Error | null>((resolve) => {
     publicLookup('localhost', {}, (err) => resolve(err as Error | null));

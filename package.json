@@ -1,6 +1,6 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "The agent-consumer surface for your web app: llms.txt, ai-catalog.json, A2A, MCP/WebMCP, auth and rate limits in one install.",
   "type": "module",
   "license": "MIT",
@@ -105,7 +105,7 @@
   ],
   "scripts": {
     "test": "node --experimental-strip-types --test \"test/**/*.test.ts\"",
-    "test:services": "node --experimental-strip-types --test test/multi-instance-services.test.ts",
+    "test:services": "node --experimental-strip-types --test test/multi-instance-services.test.ts test/oauth-state.test.ts test/state-expiration.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
     "prepack": "node scripts/check-version.mjs && npm run build",

@@ -62,10 +62,11 @@ test('documented client-metadata default matches the code (off unless enabled)',
   const boundaries = read('docs/data-boundaries.md');
   assert.match(boundaries, /off by default/, 'the data-boundaries doc says the fetch is off by default');
   const multi = read('docs/multi-instance.md');
-  assert.match(multi, /OAuth clients, codes, access and refresh tokens.*process-local Maps/s, 'OAuth state is documented as process-local');
+  assert.match(multi, /OAuth clients, codes, access and refresh tokens.*auth\.oauth\.store.*Private memory by default/, 'OAuth storage is opt-in');
   assert.match(multi, /MCP sessions.*process-local Maps/s, 'MCP sessions are documented as process-local');
   const state = read('src/state.ts');
-  assert.match(state, /NOT kept here/, 'the state interface does not claim OAuth or session state');
+  assert.match(state, /MCP sessions are NOT kept here/, 'MCP sessions remain local');
+  assert.match(state, /OAuth clients, codes, access and refresh tokens/);
 });
 
 test('every tool option documented in the reference exists in the public types', () => {

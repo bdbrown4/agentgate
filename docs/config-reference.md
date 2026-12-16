@@ -32,8 +32,8 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `exposeErrors` | `boolean` | `false` | Return raw error messages to clients |
 | `onEvent` | `(event: AuditEvent) => void` | none | Structured audit hook |
 | `hooks` | `GatewayHooks` | none | `beforeToolCall` / `afterToolCall` around every tool call |
-| `validator` | `(schema, value) => string \| null` | built-in subset | Validate plain JSON Schema arguments |
-| `state` | `StateStore` | `new MemoryStore()` | Sessions, approvals, rate counters, A2A tasks |
+| `validator` | `(schema, value) => string \| null` | built-in subset | [Validate plain JSON Schema arguments](validation.md) |
+| `state` | `StateStore` | `new MemoryStore()` | Gateway state including approvals. Configure OAuth, quota counters and A2A task stores separately. MCP sessions remain local. |
 | `approvals` | `ApprovalOptions` | none | Human approval gates (see approver-integration.md) |
 | `access` | `{ requireExplicitPolicy?: boolean }` | `false` | Startup access-policy enforcement |
 | `mcp` | `McpHandlers` | none | Tools, resources, prompts (below) |
@@ -60,16 +60,31 @@ client metadata documents are fetched only when a host opts in),
 
 Credentials are read from `Authorization: Bearer <token>` or `X-Api-Key`.
 
+Set `auth.oauth.store` to [share OAuth records](oauth-state.md) across
+instances. The default is private memory. With persistent storage use
+`await gateway.oauth?.verifyAsync(token)` for direct verification.
+The gateway handles this automatically.
+
+`jwtAuthenticator` caches remote keys for ten minutes (`jwksCacheMs`).
+An unknown key ID triggers an early refresh. Concurrent requests share the
+fetch and `jwksRefreshCooldownMs` spaces early attempts by 30 seconds by
+default. Inline key sets never trigger a fetch.
+
 ## rateLimit
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `windowMs` | `number` | `60000` | Fixed window length |
-| `max` | `number` | `120` | Requests per window per key/IP |
+| `max` | `number` | `120` | Requests per window per key, verified identity or IP |
 | `store` | `StateStore` | none | Shared counter: one quota across every instance sharing it |
 | `trustProxy` | `boolean` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` for the client IP |
 
 `429` responses carry `Retry-After` and `X-RateLimit-*` headers.
+
+Routes that authenticate callers share a quota across tokens for the same
+verified identity, including a built-in OAuth client or JWT issuer and
+subject. API keys keep their own buckets. Unverified callers use the address
+bucket. Public documentation requests do not invoke external authenticators.
 
 ## cors
 
@@ -171,3 +186,15 @@ import { createRedisStore } from '@bdbrown4/agentgate/state/redis';
 
 Each opens with your own client/connection (`node:sqlite` `DatabaseSync`, `pg`
 `Pool`, `redis` client), so the core stays dependency-free.
+
+### Redis key enumeration
+
+`createRedisStore(client, { prefix: 'shop:' })` accepts node-redis or ioredis.
+Use a distinct, nonempty namespace for each application. The default is
+`agentgate:`. An empty namespace makes `clear()` apply to the entire database.
+
+`list(prefix)` and `clear()` require `SCAN` support on custom clients. Both
+interpret prefixes literally and scan incrementally. `list` returns sorted,
+unique keys without the namespace. `clear` deletes at most 128 keys per
+command. Neither operation takes a snapshot. Pause writes before clearing
+a namespace if it must be empty when the operation returns.

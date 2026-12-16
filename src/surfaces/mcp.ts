@@ -126,7 +126,7 @@ export interface McpHandlers {
   resources?: McpResource[];
   prompts?: McpPrompt[];
   /**
-   * Convert a Standard Schema to JSON Schema for tools/list advertisement.
+   * Convert a Standard Schema to JSON Schema for tools/list and WebMCP.
    * Optional: without it a Standard Schema is advertised as `{ type: 'object' }`
    * and arguments are still validated against the original schema.
    */
@@ -160,7 +160,7 @@ async function validateToolArguments(
 }
 
 /**
- * The JSON Schema to advertise in tools/list. A Standard Schema is converted
+ * The JSON Schema to advertise in tools/list and WebMCP. A Standard Schema is converted
  * with the mcp.jsonSchema option when provided, else advertised permissively.
  */
 export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardSchemaV1) => JsonSchema): JsonSchema {
@@ -633,8 +633,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
 
   // Streamable HTTP transport: POST carries every client message. The
   // response is JSON, or an SSE stream when the client accepts one.
-  gateway.route('POST', gateway.path('/mcp'), async (req: Request) => {
-    const auth = await gateway.requireAuth(req);
+  gateway.authRoute('POST', gateway.path('/mcp'), async (req, resolveAuth) => {
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     let body: any;
     try {
@@ -766,11 +766,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   });
 
   // Server-initiated messages: one long-lived SSE stream per session.
-  gateway.route('GET', gateway.path('/mcp'), async (req: Request) => {
+  gateway.authRoute('GET', gateway.path('/mcp'), async (req, resolveAuth) => {
     // The GET stream was removed in MCP 2026-07-28; legacy sessions still use it.
     const version = req.headers.get('mcp-protocol-version');
     if (version && isModernMcpVersion(version)) return new Response(null, { status: 405 });
-    const auth = await gateway.requireAuth(req);
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
     if (!sessionId) return badRequest('Mcp-Session-Id header is required for the SSE stream');
@@ -818,11 +818,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   });
 
   // Clients may end their session explicitly.
-  gateway.route('DELETE', gateway.path('/mcp'), async (req: Request) => {
+  gateway.authRoute('DELETE', gateway.path('/mcp'), async (req, resolveAuth) => {
     // Sessions were removed in MCP 2026-07-28.
     const version = req.headers.get('mcp-protocol-version');
     if (version && isModernMcpVersion(version)) return new Response(null, { status: 405 });
-    const auth = await gateway.requireAuth(req);
+    const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
     // Ownership policy for destructive lifecycle actions:

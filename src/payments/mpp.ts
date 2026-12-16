@@ -748,11 +748,11 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
     return json({ error, ...problem(error), challenge: serializeChallenge(challenge), amount: price, method: challenge.method }, 402, headers);
   };
 
-  gateway.route(method, gateway.path(options.path), async (req) => {
+  gateway.authRoute(method, gateway.path(options.path), async (req, resolveAuth) => {
     // Authenticate the application identity first, where required.
     const authConfigured = (gateway.options.auth?.keys?.length ?? 0) > 0;
     if (options.auth !== false) {
-      const auth = await gateway.requireAuth(req);
+      const auth = await resolveAuth();
       if ('response' in auth) return auth.response;
       if (authConfigured && auth.principal.anonymous) {
         return json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'private, no-store' });
@@ -907,7 +907,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       }
       return unauthorizedChallenge(req, fresh, code);
     }
-  });
+  }, options.auth !== false);
 
   const tool = options.mcpTool;
   if (tool) {

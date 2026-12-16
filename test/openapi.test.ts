@@ -78,7 +78,7 @@ test('a POST operation puts the JSON request body under body', async () => {
   const { calls, fetch } = fakeFetch();
   const tools = importOpenApiTools({ document: doc, fetch });
   const tool = tools.find((candidate) => candidate.name === 'createPet')!;
-  const schema = tool.inputSchema as { properties: Record<string, unknown>; required: string[] };
+  const schema = tool.inputSchema as { properties: Record<string, unknown>; required: readonly string[] };
   assert.ok('body' in schema.properties);
   assert.deepEqual(schema.required, ['body']);
 

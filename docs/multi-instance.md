@@ -9,8 +9,8 @@ behind a load balancer, what stays local, and how to migrate.
 ```
                     ┌────────────────────────┐
    clients ────────▶│  load balancer         │
-   (MCP / A2A /     │  sticky for sessions,  │
-    WebMCP / OAuth) │  streams and OAuth     │
+   (MCP / A2A /     │  sticky for MCP        │
+    WebMCP / OAuth) │  sessions and streams  │
                     └───────┬──────┬─────────┘
                             │      │
                      ┌──────▼─┐ ┌──▼──────┐
@@ -40,23 +40,23 @@ below is per-instance by design.
 | MPP payment outcomes `mpp:outcome:<id>`, payloads `mpp:payload:<id>`, used challenges `mpp:used:<id>` | `MppPayments` | Payment TTL | get, set, incr | Payment requests fail; no write |
 | Payment budget `payments:budget:*` | `PaymentBudget` | Rolling window | get, set, add | Payment requests fail; no write |
 | MCP sessions, SSE streams, in-flight cancellations | `mcp` surface | Connection | process-local Maps | Instance-local: requires sticky routing |
-| OAuth clients, codes, access and refresh tokens | `OAuthServer` | Token TTL | process-local Maps | Instance-local: requires sticky routing |
+| OAuth clients, codes, access and refresh tokens | `OAuthServer` via `auth.oauth.store` | Per-record TTL | Atomic incr and take | Shared when configured. Private memory by default |
 
 Deployment limits:
 
 - **SQLite** is a shared store only for several processes on one host
   (the database serializes writers). Do not put it on a network share.
-- **MCP sessions, SSE streams and OAuth grants** live in one process. Route a
-  client to the same instance (sticky sessions keyed by `Mcp-Session-Id` and
-  OAuth cookies), or accept that a reconnect starts a new session.
+- **MCP sessions** live in one process. Use `Mcp-Session-Id` for sticky routing.
+- **OAuth** can use a [shared store](oauth-state.md) across instances. Set
+  `auth.oauth.store` explicitly. With private memory, route all steps of a
+  client's OAuth flow to the issuing process. A restart loses those records.
 - **Streams** are bound to the connection that opened them. The protocol has
   no cross-instance stream handoff, so a reconnect may land elsewhere and
   resumes from scratch; that is why routing must be sticky for streaming
   clients.
-- `take` on Redis is atomic only with a client that exposes `getdel` (Redis
-  6.2+); `compareAndSet` on Redis needs a client that exposes `eval` (Lua).
-  Without them the approval decision falls back to a documented non-atomic
-  read-then-write.
+- Atomic `take` uses `getDel` or `getdel` (Redis 6.2+). If the client exposes
+  neither, the adapter can use `eval`. OAuth requires atomic consumption.
+  `compareAndSet` needs a client that exposes `eval` (Lua).
 
 ## Enabling shared state
 
@@ -77,11 +77,12 @@ const gateway = createAgentGateway({
    every instance. The adapters create their table/keyspace lazily.
 2. **Deploy with the shared store but keep a single instance first.** Pending
    approvals live in memory today: drain or accept expiring them (TTL 300 s).
-3. **Scale out.** Route sessions and OAuth with sticky sessions.
-4. **Rollback** is configuration-only: remove `rateLimit.store`, `state` and the
-   task store and restart. Counters and approvals in the shared store are
-   ignored afterwards; approval records expire on their own TTL. Nothing in the
-   service needs to be dropped, and no data is migrated into the instance.
+3. **Scale out.** Route MCP sessions to their original worker. For OAuth,
+   coordinate the [one-time move to a shared store](oauth-state.md).
+4. **Rollback.** Remove the shared store options and restart. The new
+   process has no prior grants, counters, approvals or tasks. Clients using
+   built-in OAuth must register and authorize again. The old store retains
+   its records until expiration or cleanup.
 
 ## Validation procedure (real services)
 

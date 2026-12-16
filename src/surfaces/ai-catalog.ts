@@ -242,11 +242,11 @@ export function mountAiCatalog(gateway: AgentGateway): void {
       }),
     );
 
-    gateway.document(gateway.path('/.well-known/mcp-server-card.json'), async (req) => {
+    gateway.document(gateway.path('/.well-known/mcp-server-card.json'), async (req, resolveAuth) => {
       // Discovery must work without credentials: no key means the anonymous
       // view. A key that was SENT but is invalid gets the real 401 instead of
       // being silently downgraded.
-      const auth = await gateway.requireAuth(req);
+      const auth = await resolveAuth();
       const sentKey = Boolean(req.headers.get('x-api-key') ?? req.headers.get('authorization'));
       if ('response' in auth) {
         if (sentKey) {
@@ -260,6 +260,6 @@ export function mountAiCatalog(gateway: AgentGateway): void {
         return cardJson(gateway, ANONYMOUS);
       }
       return cardJson(gateway, auth.principal);
-    });
+    }, true);
   }
 }

@@ -110,9 +110,11 @@ const fakeRedis = (): RedisLike => {
       map.delete(key);
       return entry?.value ?? null;
     },
-    async keys(pattern) {
-      const prefix = pattern.endsWith('*') ? pattern.slice(0, -1) : pattern;
-      return [...map.keys()].filter((key) => key.startsWith(prefix) && live(key));
+    async scan(cursor, match, pattern) {
+      assert.equal(cursor, '0');
+      assert.equal(match, 'MATCH');
+      const prefix = String(pattern).slice(0, -1);
+      return ['0', [...map.keys()].filter((key) => key.startsWith(prefix) && live(key))];
     },
   };
 };
@@ -123,7 +125,7 @@ test('redis: keys are namespaced with the configured prefix', async () => {
   const client = fakeRedis();
   const store = createRedisStore(client, { prefix: 'gw:' });
   await store.set('session:1', 'x');
-  assert.deepEqual(await client.keys('*'), ['gw:session:1']);
+  assert.equal(await client.get('gw:session:1'), JSON.stringify('x'));
 });
 
 // ── sqlite: node:sqlite is built in ──────────────────────────────────

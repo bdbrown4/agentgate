@@ -29,6 +29,8 @@ export interface JwtAuthenticatorOptions {
   clockToleranceSeconds?: number;
   /** How long a fetched JWKS is reused. Default 10 minutes. */
   jwksCacheMs?: number;
+  /** Minimum time between early refreshes for unknown key IDs. Default 30 seconds. */
+  jwksRefreshCooldownMs?: number;
   /** Fetch implementation for the JWKS (tests, or your own caching/proxy). */
   fetch?: typeof fetch;
 }
@@ -72,22 +74,35 @@ export function jwtAuthenticator(options: JwtAuthenticatorOptions): Authenticato
   const fetchImpl = options.fetch ?? fetch;
   const cacheMs = options.jwksCacheMs ?? 10 * 60_000;
   const skew = options.clockToleranceSeconds ?? 0;
-  let cached: { keys: JsonWebKey[]; at: number } | undefined = options.jwks ? { keys: options.jwks.keys, at: Infinity } : undefined;
+  const cooldown = options.jwksRefreshCooldownMs ?? 30_000;
+  if (!Number.isFinite(cooldown) || cooldown < 0) throw new TypeError('jwksRefreshCooldownMs must be a nonnegative number');
+  let nextRefresh = 0;
+  let cached: { keys: JsonWebKey[]; at: number } | undefined;
   let pending: Promise<JsonWebKey[]> | undefined;
 
-  async function jwks(): Promise<JsonWebKey[]> {
-    if (cached && Date.now() - cached.at < cacheMs) return cached.keys;
-    pending ??= (async () => {
-      try {
-        const response = await fetchImpl(options.jwksUri!);
-        if (!response.ok) throw new Error(`JWKS fetch failed: ${response.status}`);
-        const body = (await response.json()) as { keys?: JsonWebKey[] };
-        cached = { keys: body.keys ?? [], at: Date.now() };
-        return cached.keys;
-      } finally {
-        pending = undefined;
-      }
-    })();
+  async function fetchKeys(): Promise<JsonWebKey[]> {
+    const response = await fetchImpl(options.jwksUri!);
+    if (!response.ok) throw new Error(`JWKS fetch failed: ${response.status}`);
+    const body = (await response.json()) as { keys?: JsonWebKey[] };
+    if (!Array.isArray(body?.keys) || !body.keys.every(key => key && typeof key.kty === 'string')) {
+      throw new Error('Invalid JWKS response');
+    }
+    cached = { keys: body.keys, at: Date.now() };
+    return cached.keys;
+  }
+
+  async function jwks(kid?: string): Promise<JsonWebKey[]> {
+    if (options.jwks) return options.jwks.keys;
+    const now = Date.now();
+    if (cached && now - cached.at < cacheMs) {
+      if (!kid || cached.keys.some(key => (key as { kid?: string }).kid === kid)) return cached.keys;
+      // One early refresh per issuer cache, shared across all callers and IDs.
+      // A cold or expired cache already does a full fetch below.
+      if (pending) return pending;
+      if (now < nextRefresh) return cached.keys;
+      nextRefresh = now + cooldown;
+    }
+    pending ??= fetchKeys().finally(() => { pending = undefined; });
     return pending;
   }
 
@@ -114,7 +129,8 @@ export function jwtAuthenticator(options: JwtAuthenticatorOptions): Authenticato
       if (typeof claims.nbf === 'number' && claims.nbf - skew > now) return undefined;
       if (typeof claims.sub !== 'string' || !claims.sub) return undefined;
 
-      const keys = await jwks();
+      if (header.kid !== undefined && (typeof header.kid !== 'string' || !header.kid)) return undefined;
+      const keys = await jwks(header.kid);
       const candidates = keys.filter((key) => {
         const kid = (key as { kid?: string }).kid;
         if (header.kid && kid && kid !== header.kid) return false;

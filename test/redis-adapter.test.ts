@@ -28,7 +28,7 @@ function nodeRedisLike(map = backing()): RedisLike {
     async del(keys) { for (const key of ([] as string[]).concat(keys)) map.delete(key); return 1; },
     async incr(key) { const next = Number(map.get(key) ?? '0') + 1; map.set(key, String(next)); return next; },
     async expire() { return 1; },
-    async keys() { return [...map.keys()]; },
+    async scan() { return { cursor: '0', keys: [...map.keys()] }; },
     async eval(_script: string, ...rest: unknown[]) {
       if (typeof rest[0] !== 'object' || rest[0] === null || Array.isArray(rest[0])) {
         throw new TypeError('node-redis EVAL takes { keys, arguments }');
@@ -59,7 +59,7 @@ function ioredisLike(map = backing()): RedisLike {
     async del(keys) { for (const key of ([] as string[]).concat(keys)) map.delete(key); return 1; },
     async incr(key) { const next = Number(map.get(key) ?? '0') + 1; map.set(key, String(next)); return next; },
     async expire() { return 1; },
-    async keys() { return [...map.keys()]; },
+    async scan() { return ['0', [...map.keys()]]; },
     async eval(_script: string, ...rest: unknown[]) {
       const [numKeys, ...tail] = rest;
       if (typeof numKeys !== 'number') throw new Error('ERR value is not an integer or out of range');
@@ -109,4 +109,64 @@ test('take flags itself non-atomic without getDel/getdel/EVAL, and still consume
   await store.set('once', { n: 2 });
   assert.deepEqual(await store.take('once'), { n: 2 });
   assert.equal(await store.take('once'), undefined);
+});
+
+for (const [name, make] of [['node-redis', nodeRedisLike], ['ioredis', ioredisLike]] as const) {
+  test(name + ': list follows empty SCAN pages, deduplicates and sorts literal prefix matches', async () => {
+    const client = make();
+    const namespace = 'team[2]*\\:';
+    const prefix = 'task?:';
+    const pattern = 'team\\[2\\]\\*\\\\:task\\?:*';
+    const largeCursor = '10737418240000000001';
+    const cursors: unknown[] = [];
+    client.keys = async () => assert.fail('unexpected KEYS command');
+    client.scan = async (cursor, ...args) => {
+      cursors.push(cursor);
+      if (name === 'node-redis') assert.deepEqual(args, [{ MATCH: pattern, COUNT: 128 }]);
+      else assert.deepEqual(args, ['MATCH', pattern, 'COUNT', 128]);
+      const a = namespace + prefix + 'a';
+      const b = namespace + prefix + 'b';
+      const next = cursor === '0' ? largeCursor : cursor === largeCursor ? '8' : '0';
+      const keys = cursor === '0' ? [b] : cursor === largeCursor ? [] : [a, b, 'other', namespace + 'task1:a'];
+      return name === 'node-redis' ? { cursor: next === '0' ? 0 : next, keys } : [next, keys];
+    };
+    const store = createRedisStore(client, { prefix: namespace });
+    assert.deepEqual(await store.list(prefix), ['task?:a', 'task?:b']);
+    assert.deepEqual(cursors, ['0', largeCursor, '8']);
+  });
+
+  test(name + ': clear bounds deletion batches and stays within its literal namespace', async () => {
+    const client = make();
+    const prefix = 'shop*:';
+    const keys = Array.from({ length: 300 }, (_, i) => prefix + i);
+    const deleted: string[] = [];
+    client.keys = async () => assert.fail('unexpected KEYS command');
+    client.scan = async (cursor, ...args) => {
+      const pattern = 'shop\\*:*';
+      if (name === 'node-redis') assert.deepEqual(args, [{ MATCH: pattern, COUNT: 128 }]);
+      else assert.deepEqual(args, ['MATCH', pattern, 'COUNT', 128]);
+      if (cursor === '2') assert.deepEqual(deleted, keys, 'delete each page before fetching the next');
+      const page = cursor === '0' ? [...keys, 'shop1:a'] : [prefix + 'last'];
+      const next = cursor === '0' ? '2' : '0';
+      return name === 'node-redis' ? { cursor: next, keys: page } : [next, page];
+    };
+    client.del = async (batch) => {
+      assert.ok(Array.isArray(batch) && batch.length > 0 && batch.length <= 128);
+      deleted.push(...batch);
+      return batch.length;
+    };
+    await createRedisStore(client, { prefix }).clear();
+    assert.deepEqual(deleted, [...keys, prefix + 'last']);
+  });
+}
+
+test('custom clients without SCAN still support individual keys and never fall back to KEYS', async () => {
+  const client = nodeRedisLike();
+  delete client.scan;
+  client.keys = async () => assert.fail('unexpected KEYS command');
+  const store = createRedisStore(client);
+  await store.set('example', 1);
+  await assert.rejects(store.list(), /require a client with SCAN/);
+  await assert.rejects(store.clear(), /require a client with SCAN/);
+  assert.equal(await store.get('example'), 1);
 });
