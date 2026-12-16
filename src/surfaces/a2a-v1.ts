@@ -62,8 +62,10 @@ export function requestFromV1(body: any): any {
   if (!method) return body; // unknown: let the dispatcher answer method-not-found
   const params = { ...(body.params ?? {}) };
   if (params.message) params.message = messageFromV1(params.message);
-  if (params.configuration !== undefined) {
-    params.configuration = params.configuration; // kept for handlers that read it
+  // ProtoJSON treats null fields as absent, including repeated output modes.
+  if (params.configuration === null) delete params.configuration;
+  else if (params.configuration?.acceptedOutputModes === null) {
+    params.configuration = { ...params.configuration, acceptedOutputModes: undefined };
   }
   return { jsonrpc: '2.0', id: body.id, method, params };
 }

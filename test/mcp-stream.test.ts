@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
 
-function makeGateway() {
+function makeGateway(onCall?: () => void) {
   return createAgentGateway({
     site: { name: 'Stream Co', url: 'https://stream.example' },
     mcp: {
@@ -11,6 +11,7 @@ function makeGateway() {
         description: 'Reports progress while working.',
         inputSchema: { type: 'object', properties: {} },
         handler: async (_args: unknown, ctx: { progress?: (progress: number, total?: number, message?: string) => void }) => {
+          onCall?.();
           ctx.progress?.(1, 2, 'halfway');
           ctx.progress?.(2, 2);
           return { content: [{ type: 'text', text: 'done' }] };
@@ -105,7 +106,7 @@ test('a POST that accepts text/event-stream streams progress then the result', a
   assert.match(text, /"text":"done"/);
 });
 
-test('no progress notifications without a progressToken', async () => {
+test('SSE-only clients get one framed result without a progressToken', async () => {
   const gw = makeGateway();
   const session = await init(gw);
   const res = await post(
@@ -113,15 +114,80 @@ test('no progress notifications without a progressToken', async () => {
     { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'slow', arguments: {} } },
     { accept: 'text/event-stream', 'mcp-session-id': session },
   );
-  assert.match(res.headers.get('content-type')!, /application\/json/);
-  const text = await res.text();
-  assert.doesNotMatch(text, /notifications\/progress/);
-  assert.match(text, /"text":"done"/);
+  assert.equal(res.headers.get('content-type'), 'text/event-stream');
+  const message = { jsonrpc: '2.0', id: 10, result: { content: [{ type: 'text', text: 'done' }] } };
+  assert.equal(await res.text(), `event: message\ndata: ${JSON.stringify(message)}\n\n`);
 });
 
-test('initialize that accepts SSE still returns the session header', async () => {
+test('SSE preserves initialize session headers and bodyless acknowledgements', async () => {
   const gw = makeGateway();
-  const res = await post(gw, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, { accept: 'text/event-stream' });
-  assert.match(res.headers.get('mcp-session-id')!, /^[0-9a-f-]{36}$/);
-  assert.match(res.headers.get('content-type')!, /application\/json/);
+  for (const _meta of [{}, { progressToken: 'init' }]) {
+    const res = await post(gw, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { _meta } }, { accept: 'text/event-stream' });
+    const session = res.headers.get('mcp-session-id')!;
+    assert.match(session, /^[0-9a-f-]{36}$/);
+    assert.equal(res.headers.get('content-type'), 'text/event-stream');
+    assert.match(await res.text(), /"protocolVersion"/);
+    const ack = await post(gw, { jsonrpc: '2.0', method: 'notifications/initialized', params: { _meta } }, {
+      accept: 'text/event-stream', 'mcp-session-id': session,
+    });
+    assert.equal(ack.status, 202);
+    assert.equal(ack.body, null);
+  }
+});
+
+test('MCP parse errors retain the JSON-RPC error and signal HTTP 400', async () => {
+  const gw = makeGateway();
+  for (const version of ['2025-11-25', '2026-07-28']) {
+    const res = await gw.handle(new Request('https://stream.example/mcp', {
+      method: 'POST', body: '{bad json',
+      headers: { 'content-type': 'application/json', 'mcp-protocol-version': version, accept: 'application/json, text/event-stream' },
+    }));
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+  }
+});
+
+test('MCP honors weights, exclusions, wildcard fallback and exact media names', async () => {
+  const gw = makeGateway();
+  const call = { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'slow', _meta: { progressToken: 0 } } };
+  for (const accept of [
+    '*/*', 'application/json', 'application/json, text/event-stream;q=0', 'text/event-stream;q=0, */*',
+    'application/json, text/event-stream;q=.9', 'application/json; note="a,b; text/event-stream"',
+  ]) {
+    const res = await post(gw, call, { accept });
+    assert.match(res.headers.get('content-type')!, /application\/json/, accept);
+    assert.equal((await res.json()).id, 14);
+  }
+  for (const accept of ['application/json, TEXT/EVENT-STREAM', 'application/*;q=.2, text/*', 'application/json;q=0, */*']) {
+    const res = await post(gw, call, { accept });
+    assert.equal(res.headers.get('content-type'), 'text/event-stream', accept);
+    assert.match(await res.text(), /"progressToken":0/);
+  }
+  const session = await init(gw);
+  const excluded = await gw.handle(new Request('https://stream.example/mcp', {
+    headers: { accept: 'text/event-stream;q=0, */*', 'mcp-session-id': session },
+  }));
+  assert.equal(excluded.status, 400);
+});
+
+test('an unacceptable response format is rejected before a tool can run', async () => {
+  let calls = 0;
+  const gw = makeGateway(() => calls++);
+  const call = { jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'slow' } };
+  for (const accept of ['text/event-stream-plus', 'text/event-stream;q=0, application/*;q=0, */*', 'image/png']) {
+    const res = await post(gw, call, { accept });
+    assert.equal(res.status, 406, accept);
+    assert.equal((await res.json()).id, 15);
+  }
+  assert.equal(calls, 0);
+});
+
+test('SSE preserves legacy batch rules and emits one event per reply', async () => {
+  const gw = makeGateway();
+  const batch = [{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'ping' }];
+  const legacy = await post(gw, batch, { accept: 'text/event-stream', 'mcp-protocol-version': '2025-03-26' });
+  assert.equal(await legacy.text(), [1, 2].map(id => `event: message\ndata: {"jsonrpc":"2.0","id":${id},"result":{}}\n\n`).join(''));
+  const refused = await post(gw, batch, { accept: 'text/event-stream', 'mcp-protocol-version': '2025-11-25' });
+  assert.equal(refused.headers.get('content-type'), 'text/event-stream');
+  assert.match(await refused.text(), /"code":-32600/);
 });

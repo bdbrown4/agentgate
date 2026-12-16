@@ -32,7 +32,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `exposeErrors` | `boolean` | `false` | Return raw error messages to clients |
 | `onEvent` | `(event: AuditEvent) => void` | none | Structured audit hook |
 | `hooks` | `GatewayHooks` | none | `beforeToolCall` / `afterToolCall` around every tool call |
-| `validator` | `(schema, value) => string \| null` | built-in subset | [Validate plain JSON Schema arguments](validation.md) |
+| `validator` | `(schema, value) => string \| null` | built-in subset | [Validate JSON Schema arguments and declared structured outputs](validation.md) |
 | `state` | `StateStore` | `new MemoryStore()` | Gateway state including approvals. Configure OAuth, quota counters and A2A task stores separately. MCP sessions remain local. |
 | `approvals` | `ApprovalOptions` | none | Human approval gates (see approver-integration.md) |
 | `access` | `{ requireExplicitPolicy?: boolean }` | `false` | Startup access-policy enforcement |
@@ -155,6 +155,8 @@ A tool:
 
 `title` and `annotations` are advertised in `tools/list` and the tool card.
 Explicit `false` values are kept (they are meaningful hints).
+Set [`outputSchema`](validation.md#structured-tool-results) to an object-root
+JSON Schema to publish and validate successful `structuredContent` too.
 
 A resource: `{ uri, name?, description?, mimeType?, scopes?, handler }` where
 the handler returns `{ contents: [{ uri, mimeType, text | blob }] }`.
@@ -172,6 +174,14 @@ A prompt: `{ name, description?, arguments?, scopes?, handler }` returning
 | `store` | `A2ATaskStore` | state-backed | Where tasks live |
 | `scopes` | `string[]` | none | Required for `message/send` and `message/stream` |
 | `taskOwner` | `(task) => string \| undefined` | principal id | Who may read or cancel a task |
+
+In `onMessage(message, ctx)`, the optional `ctx.acceptedOutputModes` lists
+the media types requested by the client in `params.configuration`. This
+works with both A2A wire versions and with streaming. Your handler picks
+the matching parts. For example, it can return `{ kind: 'data', data: quote }`
+for `application/json` and `{ kind: 'text', text: summary }` for `text/plain`.
+Use the skill's defaults if no preference is provided. These choices apply
+to message content independently of HTTP response framing.
 
 ## access
 

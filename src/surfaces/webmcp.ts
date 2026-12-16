@@ -51,7 +51,7 @@ async function start(
     await manager.registerTool({
       name, title, description, inputSchema, annotations,
       naturalLanguageProperties: modern
-        ? { title, description, inputSchema, annotations, outputSchema: { type: 'object' } }
+        ? { title, description, inputSchema, annotations, outputSchema: info.outputSchema ?? { type: 'object' } }
         : undefined,
       async execute(args = {}, options) {
         const execution = active(options?.signal);
@@ -75,6 +75,8 @@ export function webMcpScript(gateway: AgentGateway): string {
   const tools = gateway.visibleTools(anonymousPrincipal()).map(tool => ({
     name: tool.name, title: tool.title, description: tool.description || tool.title || tool.name,
     inputSchema: toolJsonSchema(tool.inputSchema, gateway.options.mcp?.jsonSchema),
+    // Raw mode returns the full MCP envelope, not just structuredContent.
+    ...(gateway.options.webMcp?.result === 'structured' && tool.outputSchema && { outputSchema: tool.outputSchema }),
     // Other MCP hints have no direct WebMCP equivalent.
     ...(tool.annotations?.readOnlyHint !== undefined && { annotations: { readOnlyHint: tool.annotations.readOnlyHint } }),
   }));

@@ -6,6 +6,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-16
+
+### Added
+
+- Tools can declare an [output schema](docs/validation.md#structured-tool-results). AgentGate advertises it in `tools/list`, the MCP tool card and structured WebMCP registrations. Successful results are checked after tool hooks. Tools without an output schema keep their previous behavior.
+- A2A handlers receive optional `ctx.acceptedOutputModes` for messages and streams in both 0.3 and 1.0. Invalid mode lists return JSON-RPC error `-32602`.
+
+### Fixed
+
+- Malformed MCP JSON now returns HTTP 400 with the original JSON-RPC parse error `-32700` and a null ID.
+- MCP POST honors `Accept` preferences, including exclusions and wildcards. SSE-only clients receive framed replies even without a progress token. Requests that accept neither JSON nor SSE receive HTTP 406 before a tool can execute. Clients should offer both types and read the response Content-Type.
+- Streamed initialization retains its session ID. Notifications still receive an empty HTTP 202 response.
+
 ## [2.6.0] - 2026-12-16
 
 ### Added

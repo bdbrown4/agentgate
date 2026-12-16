@@ -189,12 +189,18 @@ test('a 2026-07-28 request must carry matching headers and _meta', async () => {
       jsonrpc: '2.0', id: 41, method: 'tools/list', params: { _meta: meta },
     });
     assert.equal(listOk.status, 200);
-    assert.equal(listOk.headers.get('vary'), 'authorization, Origin');
+    assert.equal(listOk.headers.get('vary'), 'authorization, Accept, Origin');
+    const listStream = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/list', accept: 'text/event-stream' }, {
+      jsonrpc: '2.0', id: 41, method: 'tools/list', params: { _meta: meta },
+    });
+    assert.equal(listStream.headers.get('content-type'), 'text/event-stream');
+    assert.equal(listStream.headers.get('vary'), listOk.headers.get('vary'));
+    assert.equal(await listStream.text(), `event: message\ndata: ${await listOk.text()}\n\n`);
     const discoverOk = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' }, {
       jsonrpc: '2.0', id: 42, method: 'server/discover', params: { _meta: meta },
     });
     assert.equal(discoverOk.status, 200);
-    assert.equal(discoverOk.headers.get('vary'), 'Origin', 'public discovery varies by origin only');
+    assert.equal(discoverOk.headers.get('vary'), 'Accept, Origin', 'public discovery does not vary by credential');
 
     const missingMeta = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/list' }, { jsonrpc: '2.0', id: 4, method: 'tools/list' });
     assert.equal(missingMeta.status, 400);

@@ -135,6 +135,73 @@ test('POST /a2a message/send dispatches to the handler', async () => {
   });
 });
 
+for (const v1 of [false, true]) {
+  const version = v1 ? '1.0' : '0.3';
+  const message = v1
+    ? { role: 'ROLE_USER', messageId: 'ask', parts: [{ text: 'pickup' }] }
+    : { kind: 'message', role: 'user', messageId: 'ask', parts: [{ kind: 'text', text: 'pickup' }] };
+  for (const stream of [false, true]) {
+    const method = v1 ? (stream ? 'SendStreamingMessage' : 'SendMessage') : (stream ? 'message/stream' : 'message/send');
+    const request = (configuration?: unknown) => new Request(site.url + '/a2a', {
+      method: 'POST',
+      headers: { 'A2A-Version': version, 'content-type': 'application/json', accept: stream ? 'text/event-stream' : 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 21, method, params: { message, configuration } }),
+    });
+
+    test(`${method} passes client output modes to the handler without changing response framing`, async () => {
+      const observed: (readonly string[] | undefined)[] = [];
+      const gateway = createAgentGateway({ site, a2a: { onMessage: (_message, ctx) => {
+        observed.push(ctx.acceptedOutputModes);
+        const modes = ctx.acceptedOutputModes;
+        return {
+          kind: 'message', role: 'agent', messageId: 'answer',
+          parts: [
+            ...(!modes?.length || modes.includes('text/plain') ? [{ kind: 'text', text: 'Friday' }] : []),
+            ...(!modes?.length || modes.includes('application/json') ? [{ kind: 'data', data: { day: 'Friday' } }] : []),
+          ],
+        };
+      } } });
+      const text = v1 ? { text: 'Friday' } : { kind: 'text', text: 'Friday' };
+      const data = v1 ? { data: { day: 'Friday' } } : { kind: 'data', data: { day: 'Friday' } };
+      const cases: [string[] | undefined, unknown[]][] = [
+        [['application/json'], [data]], [['text/plain'], [text]],
+        [['application/json', 'text/plain'], [text, data]], [[], [text, data]], [undefined, [text, data]],
+      ];
+      for (const [acceptedOutputModes, parts] of cases) {
+        const res = await gateway.handle(request(acceptedOutputModes && { acceptedOutputModes, historyLength: 0 }));
+        assert.equal(res.headers.get('content-type')?.split(';')[0], stream ? 'text/event-stream' : 'application/json');
+        const response = stream ? JSON.parse((await res.text()).trim().replace(/^data: /, '')) : await res.json();
+        assert.equal(response.id, 21);
+        assert.deepEqual((v1 ? response.result.message : response.result).parts, parts);
+      }
+      assert.deepEqual(observed, cases.map(([modes]) => modes));
+      if (v1) {
+        for (const unset of [null, { acceptedOutputModes: null }]) {
+          await (await gateway.handle(request(unset))).text();
+        }
+        assert.deepEqual(observed.slice(cases.length), [undefined, undefined]);
+      }
+    });
+
+    test(`${method} rejects malformed output preferences before dispatch`, async () => {
+      let calls = 0;
+      const gateway = createAgentGateway({ site, a2a: { onMessage: () => { calls++; } } });
+      for (const configuration of [
+        'text/plain', [], { acceptedOutputModes: 'application/json' }, { acceptedOutputModes: [false] },
+        { acceptedOutputModes: ['text/plain', null] }, { acceptedOutputModes: [' '] },
+        ...(!v1 ? [null, { acceptedOutputModes: null }] : []),
+      ]) {
+        const res = await gateway.handle(request(configuration));
+        const { id, error } = await res.json();
+        assert.equal(id, 21);
+        assert.equal(error.code, -32602);
+        assert.match(error.message, /configuration/);
+      }
+      assert.equal(calls, 0);
+    });
+  }
+}
+
 test('POST /a2a with a bad body returns a JSON-RPC error', async () => {
   const res = await gatewayWithEcho().handle(new Request('http://localhost/a2a', { method: 'POST', body: 'not json' }));
   const body = await res.json();

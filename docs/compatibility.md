@@ -40,6 +40,14 @@ Both SDKs are dev dependencies only; the core has zero runtime dependencies.
 
 - MCP: the server accepts the versions in `MCP_PROTOCOL_VERSIONS` and falls back
   to the default for unknown ones, per the MCP spec's negotiation rules.
+  Send `Accept: application/json, text/event-stream` on POST. Check the response
+  type before parsing. AgentGate 2.7 honors quality weights and exclusions.
+  When both types have equal weight, a tool call with a progress token and
+  explicit SSE support gets a stream. Other calls default to JSON. An
+  SSE-only request gets a framed response even without a progress token.
+  Notifications receive an empty HTTP 202. If neither response type is
+  acceptable, HTTP 406 is returned before dispatch. Invalid JSON receives
+  HTTP 400 and JSON-RPC error `-32700`.
 - A2A: `A2A-Version` selects the wire format. Without it (or with `0.x`) the
   gateway speaks the 0.3 shapes and serves the 0.3 card; with `1.x` it serves
   the 1.0 card (`supportedInterfaces`) and reads/writes the 1.0 proto-JSON

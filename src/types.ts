@@ -238,7 +238,7 @@ export interface ApprovalChannel {
   deliver: (request: ApprovalDelivery) => HookToolResult | void | Promise<HookToolResult | void>;
 }
 
-/** Machine-readable approval state attached to a tool result's structuredContent. */
+/** Approval state in structuredContent, or in the result's error metadata for tools with outputSchema. */
 export interface ApprovalNotice {
   id: string;
   url: string;
@@ -343,8 +343,8 @@ export interface GatewayOptions {
   /** Lifecycle hooks around tool calls (policy, caching, audit). */
   hooks?: GatewayHooks;
   /**
-   * Validate plain JSON Schema tool arguments. Default: the built-in subset in
-   * validate.ts. A Standard Schema on a tool always validates itself.
+   * Validate JSON Schema arguments and declared structured outputs. Default:
+   * the built-in subset in validate.ts. Standard Schema inputs validate themselves.
    */
   validator?: (schema: JsonSchema, value: unknown) => string | null;
   /** API keys and whether protocol endpoints require one. */

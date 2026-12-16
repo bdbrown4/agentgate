@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { mediaPreferences } from '../accept.ts';
 import { anonymousSessionId } from '../middleware.ts';
 import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { validateJsonSchema } from '../validate.ts';
@@ -33,6 +34,8 @@ export interface McpTool<S extends InputSchema = JsonSchema & { type: 'object' }
   title?: string;
   description?: string;
   inputSchema: S;
+  /** Optional JSON Schema for successful structuredContent, checked after tool hooks. */
+  outputSchema?: JsonSchema & { type: 'object' };
   /** MCP annotation hints. Descriptive only: they never change access policy. */
   annotations?: McpToolAnnotations;
   /** Scopes the caller's API key must carry, e.g. ['orders:read']. */
@@ -426,6 +429,15 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         const name = body.params?.name;
         const tool = typeof name === 'string' ? gateway.registry.tools.get(name) : undefined;
         if (!tool) return error(id, -32602, `Unknown tool: ${String(name)}`);
+        // Some MCP clients validate any structuredContent against outputSchema,
+        // even on failures. Keep machine-readable error details outside success data.
+        const toolReply = (value: McpToolResult): Response => {
+          if (!tool.outputSchema || !value.isError || value.structuredContent === undefined) return respond(value);
+          const { structuredContent, _meta, ...rest } = value;
+          return respond({
+            ...rest, _meta: { ...(_meta as Record<string, unknown>), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
+          });
+        };
         const args = body.params?.arguments ?? {};
         const checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
         if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
@@ -519,7 +531,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
               isError: true,
             };
             const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
-            return respond( { ...base, structuredContent: structured });
+            return toolReply({ ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
           }
           if (approval.kind === 'denied') {
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
@@ -530,7 +542,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
               status: 'denied',
               channel: 'link',
             };
-            return respond( {
+            return toolReply({
               content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
               isError: true,
               structuredContent: { approval: notice },
@@ -579,9 +591,22 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           } catch (err) {
             return hookError(err);
           }
+          if (tool.outputSchema && !final.isError && !final.error) {
+            // Check the actual JSON representation (e.g. omitted undefined fields
+            // and serialized dates), including results supplied by either hook.
+            const wire: McpToolResult = JSON.parse(JSON.stringify(final));
+            const data = wire.structuredContent;
+            const validate = gateway.options.validator ?? validateJsonSchema;
+            if (!data || typeof data !== 'object' || Array.isArray(data) || validate(tool.outputSchema, data) !== null) {
+              // Neither the unchecked data nor its text copy should reach the client.
+              gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+              return respond({ isError: true, content: [{ type: 'text', text: 'Tool result did not match its output schema.' }] });
+            }
+            final = wire;
+          }
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError && !final.error });
           if (final.error) return error(id, final.error.code, final.error.message, final.error.data);
-          return respond( final);
+          return toolReply(final);
         } catch (err) {
           const aborted = afterAbort();
           if (aborted) return aborted;
@@ -640,7 +665,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     try {
       body = await req.json();
     } catch {
-      return error(null, -32700, 'Parse error');
+      return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
     }
 
     // ── Era selection (MCP 2026-07-28 is stateless per-request metadata) ──
@@ -697,10 +722,15 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       clientCapabilities = caps as Record<string, any>;
     }
 
+    const [sse, rpc] = mediaPreferences(req.headers.get('accept') || 'application/json', 'text/event-stream', 'application/json');
+    if (!sse.quality && !rpc.quality) {
+      // Reject before dispatch: a client may retry this request with a different Accept.
+      return json({ jsonrpc: '2.0', id: bodyId, error: { code: -32000, message: 'Accept must allow application/json or text/event-stream' } }, 406, { vary: 'Accept' });
+    }
     const progressToken = !Array.isArray(body) ? body?.params?._meta?.progressToken : undefined;
-    // The client accepts either content type; stream only when there is
-    // something to stream (progress notifications for a long-running call).
-    if (progressToken !== undefined && (req.headers.get('accept') ?? '').includes('text/event-stream')) {
+    // On a tie prefer JSON unless the caller explicitly accepts progress SSE.
+    const streamReply = sse.quality > rpc.quality || (sse.quality === rpc.quality && sse.explicit && progressToken !== undefined);
+    if (streamReply && progressToken !== undefined && body?.method === 'tools/call' && body.id !== undefined) {
       const encoder = new TextEncoder();
       // One abort scope per POST: a cancelled stream aborts the calls it started.
       const scope = new AbortController();
@@ -714,17 +744,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             }
           };
           const progress = (value: number, total?: number, message?: string) => {
-            if (progressToken === undefined) return;
             write({
               jsonrpc: '2.0',
               method: 'notifications/progress',
               params: { progressToken, progress: value, ...(total === undefined ? {} : { total }), ...(message ? { message } : {}) },
             });
           };
-          for (const item of Array.isArray(body) ? body : [body]) {
-            const response = await dispatch(item, auth.principal, req, progress, sessionHeader ?? undefined, scope.signal, modern, clientCapabilities);
-            if (response.status !== 202) write(await response.json());
-          }
+          const response = await dispatch(body, auth.principal, req, progress, sessionHeader ?? undefined, scope.signal, modern, clientCapabilities);
+          if (response.status !== 202) write(await response.json());
           try {
             controller.close();
           } catch {
@@ -736,9 +763,21 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         },
       });
       return new Response(stream, {
-        headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+        headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', vary: 'Accept' },
       });
     }
+
+    // Without live tool progress we can dispatch first, preserving initialize's
+    // session header, discovery's Vary and bodyless 202 acknowledgements.
+    const reply = async (response: Response): Promise<Response> => {
+      response.headers.append('vary', 'Accept');
+      if (!streamReply || !response.body) return response;
+      const payload = await response.json();
+      const frames = Array.isArray(payload) ? payload.map(frame).join('') : frame(payload);
+      response.headers.set('content-type', 'text/event-stream');
+      response.headers.set('cache-control', 'no-cache');
+      return new Response(frames, response);
+    };
 
     if (Array.isArray(body)) {
       // JSON-RPC batching was removed in MCP 2025-06-18: refuse it once the
@@ -750,9 +789,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       }
       const effectiveVersion = versionHeader ?? sessionVersion;
       if (effectiveVersion && effectiveVersion >= '2025-06-18') {
-        return error(null, -32600, `JSON-RPC batches are not supported in MCP ${effectiveVersion}`);
+        return reply(error(null, -32600, `JSON-RPC batches are not supported in MCP ${effectiveVersion}`));
       }
-      if (!body.length) return error(null, -32600, 'Invalid Request');
+      if (!body.length) return reply(error(null, -32600, 'Invalid Request'));
       const responses = await Promise.all(body.map((item) => dispatch(item, auth.principal, req, undefined, sessionHeader ?? undefined, undefined, modern, clientCapabilities)));
       const payloads = [];
       for (const res of responses) {
@@ -760,9 +799,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       }
       // Only notifications/responses in the batch: 202, no body (spec).
       if (!payloads.length) return new Response(null, { status: 202 });
-      return json(payloads);
+      return reply(json(payloads));
     }
-    return dispatch(body, auth.principal, req, undefined, sessionHeader ?? undefined, undefined, modern, clientCapabilities);
+    return reply(await dispatch(body, auth.principal, req, undefined, sessionHeader ?? undefined, undefined, modern, clientCapabilities));
   });
 
   // Server-initiated messages: one long-lived SSE stream per session.
@@ -774,7 +813,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     if ('response' in auth) return auth.response;
     const sessionId = req.headers.get('mcp-session-id');
     if (!sessionId) return badRequest('Mcp-Session-Id header is required for the SSE stream');
-    if (!(req.headers.get('accept') ?? '').includes('text/event-stream')) {
+    const [sse] = mediaPreferences(req.headers.get('accept'), 'text/event-stream', 'application/json');
+    if (!sse.explicit || !sse.quality) {
       return badRequest('Accept must include text/event-stream');
     }
     if (!ownsSession(sessionId, auth.principal.id)) return sessionNotFound();

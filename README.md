@@ -16,7 +16,7 @@ publishes discovery documents, serves MCP tools and supports WebMCP in
 compatible browsers. Your app decides what’s available, what it costs
 and who can act.
 
-**v2.6.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v2.7.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
@@ -66,10 +66,15 @@ slicing eligibility, prices and pickup rules. The bakery’s A2A pickup
 skill calls the same function.
 
 Rustbelt registered **nine server tools** with `createAgentGateway` and
-mounted them with `nextHandlers`. In the 2.6 integration, React loads
+mounted them with `nextHandlers`. React loads
 [`/webmcp.js`](https://rustbeltbakehouse.com/webmcp.js) on supported shopping
 pages and adds **five WebMCP actions** for the visible cart, pickup selection
 and checkout review. The shopper approves payment on Stripe.
+
+With 2.7 you can also declare an [output schema](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md#structured-tool-results)
+so a client can check that a quote includes an integer total in cents.
+An A2A handler can read `ctx.acceptedOutputModes` to send that same
+quote as structured data, text or both.
 
 [Walk through the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md)
 to see the request, the response and where the bakery’s code takes over.
@@ -259,7 +264,7 @@ pages and data are public.
 | Capability | When to use it |
 |---|---|
 | [OAuth and custom identity](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) | Connect your identity system. Use [shared OAuth storage](https://github.com/bdbrown4/agentgate/blob/main/docs/oauth-state.md) to register and redeem grants across instances. |
-| [Input validation](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md) | Check the built-in JSON Schema subset and upgrade notes, or supply a validator. Describe Standard Schema tools consistently in MCP and WebMCP. |
+| [Tool validation](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md) | Check tool inputs and structured outputs, review the built-in JSON Schema subset or supply a validator. |
 | [State stores](https://github.com/bdbrown4/agentgate/blob/main/docs/multi-instance.md) | Start with in-memory state. Select `/state/redis`, `/state/postgres` or `/state/sqlite` when you need an adapter. |
 | [Payments](https://github.com/bdbrown4/agentgate/blob/main/docs/payments.md) | Import `@bdbrown4/agentgate/payments` only when you need payment orchestration. Your provider handles settlement. The guide lists supported roles and limits for AP2, ACP and MPP. |
 | [OpenAPI import](https://github.com/bdbrown4/agentgate/blob/main/docs/openapi.md) | Map selected operations in an existing API to tools. |

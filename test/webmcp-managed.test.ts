@@ -5,6 +5,7 @@ import { loadWebMcp, webMcpManager, type WebMcpBridge } from '../src/webmcp.ts';
 
 const origin = 'https://bakery.example';
 const inputSchema = { type: 'object', properties: { quantity: { type: 'integer' } } };
+const outputSchema = { type: 'object', properties: { total: { type: 'integer' } }, required: ['total'] } as const;
 async function script(structured = true) {
   const handler = async () => ({ content: [{ type: 'text' as const, text: 'done' }] });
   const gateway = createAgentGateway({
@@ -12,7 +13,7 @@ async function script(structured = true) {
     webMcp: structured ? { credentials: 'omit', result: 'structured' } : undefined,
     auth: { keys: [{ key: 'test-only', scopes: ['orders'] }] },
     mcp: { tools: [
-      { name: 'quote', title: 'Quote basket', description: 'Get a quote.', inputSchema, handler, public: true,
+      { name: 'quote', title: 'Quote basket', description: 'Get a quote.', inputSchema, outputSchema, handler, public: true,
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
       { name: 'prepare', description: 'Prepare checkout.', inputSchema, handler, public: true, annotations: { readOnlyHint: false } },
       { name: 'orders', description: 'Private orders.', inputSchema, handler, scopes: ['orders'] },
@@ -119,7 +120,7 @@ test('managed WebMCP registers once with toolManager and shares a filtered, stru
   const quote = page.tools.get('quote')!;
   assert.deepEqual(quote.naturalLanguageProperties, {
     title: 'Quote basket', description: 'Get a quote.', annotations: { readOnlyHint: true },
-    inputSchema, outputSchema: { type: 'object' },
+    inputSchema, outputSchema,
   });
   for (const tool of page.tools.values()) assert.deepEqual(await tool.execute({ quantity: 2 }), { total: 20 });
   assert.equal(calls, 2);
@@ -153,6 +154,16 @@ for (const api of ['document', 'navigator'] as const) {
     assert.equal(page.tags.length, 0);
   });
 }
+
+test('raw WebMCP results do not advertise a schema for just the structured content', async t => {
+  const page = browser(t);
+  const controller = new AbortController();
+  const ready = loadWebMcp({ signal: controller.signal });
+  page.deliver(await script(false));
+  await ready;
+  assert.deepEqual(page.tools.get('quote')!.naturalLanguageProperties?.outputSchema, { type: 'object' });
+  controller.abort();
+});
 
 test('a late script after abort cannot register or interfere with a new mount', async t => {
   const page = browser(t);

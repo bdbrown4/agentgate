@@ -1,4 +1,4 @@
-# Tool input validation
+# Tool validation
 
 AgentGate validates MCP arguments before the handler runs. A call from
 `/webmcp.js` goes through the same MCP endpoint. A validation error returns
@@ -9,6 +9,51 @@ caller omits `arguments` or sends `null`, the gateway validates `{}`. Nested
 `null` values stay intact. The built-in validator does not coerce values or
 apply property defaults. The standalone `validateJsonSchema` function also
 accepts arrays and primitives at the root.
+
+## Structured tool results
+
+An optional `outputSchema` describes the JSON object a successful tool
+returns in `structuredContent`. For example, a client can use this tool's
+schema to read a total without parsing prose or guessing the currency.
+
+```ts
+import type { McpTool } from '@bdbrown4/agentgate';
+
+const exampleQuote: McpTool = {
+  name: 'example_quote',
+  public: true,
+  inputSchema: { type: 'object', additionalProperties: false },
+  outputSchema: {
+    type: 'object',
+    properties: { totalCents: { type: 'integer', minimum: 0 }, currency: { const: 'USD' } },
+    required: ['totalCents', 'currency'],
+    additionalProperties: false,
+  },
+  handler() {
+    const data = { totalCents: 2000, currency: 'USD' };
+    return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+  },
+};
+```
+
+The schema appears in `tools/list` and the caller's MCP tool card.
+With `webMcp.result: 'structured'`, the generated script also supplies
+it to `window.toolManager`. Raw WebMCP returns the full result envelope,
+so the schema for its nested data would describe the wrong value.
+
+AgentGate checks the serialized data after both tool hooks, including
+cache hits. The gateway's JSON Schema validator checks the output even
+when the input uses Standard Schema. A missing or mismatched object
+produces a tool error and withholds both the unchecked result and its
+text copy. With an output schema, tool error data moves to
+`_meta['io.github.bdbrown4.agentgate/errorData']`. Pending and denied
+approval notices use its `approval` field. This keeps the notices
+readable by clients that validate every `structuredContent` value.
+JSON-RPC errors and native elicitation keep their existing formats.
+Omitting `outputSchema` leaves results and notices unchanged.
+
+Validation happens after execution. It cannot undo side effects.
+Check the status of a write before retrying it.
 
 ## Plain JSON Schema
 

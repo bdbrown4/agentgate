@@ -5,6 +5,8 @@ export interface WebMcpToolInfo {
   title?: string;
   description: string;
   inputSchema: Args;
+  /** Schema of the value returned by execute, when known. */
+  outputSchema?: Args;
   annotations?: { readOnlyHint?: boolean };
 }
 

@@ -124,6 +124,8 @@ export interface A2ARequestContext {
   requestId: string | number | null;
   gateway: AgentGateway;
   principal: import('../types.ts').Principal;
+  /** Media types requested for message response parts, independent of JSON-RPC or SSE framing. */
+  acceptedOutputModes?: readonly string[];
   /** Aborted when the task is cancelled (tasks/cancel) or the stream disconnects. */
   signal: AbortSignal;
 }
@@ -399,11 +401,23 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
     const params = request.params ?? {};
     try {
       switch (request.method) {
-        case A2A_METHODS.sendMessage: {
+        case A2A_METHODS.sendMessage:
+        case A2A_METHODS.streamMessage: {
           if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
-          if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/send');
+          if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, `Insufficient scope for ${request.method}`);
           if (!params.message || !Array.isArray(params.message.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
+          }
+          const { configuration } = params;
+          if (configuration !== undefined && (!configuration || typeof configuration !== 'object' || Array.isArray(configuration))) {
+            return rpcError(id, RPC.invalidParams, 'Invalid params: configuration must be an object');
+          }
+          const modes = configuration?.acceptedOutputModes;
+          if (modes !== undefined) {
+            if (!Array.isArray(modes) || modes.some(mode => typeof mode !== 'string' || !mode.trim())) {
+              return rpcError(id, RPC.invalidParams, 'Invalid params: configuration.acceptedOutputModes must be an array of non-empty strings');
+            }
+            ctx.acceptedOutputModes = modes;
           }
           // Continuing a task by naming its taskId must not hand it over.
           if (typeof params.message.taskId === 'string') {
@@ -412,30 +426,21 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           }
           const taskId = typeof params.message.taskId === 'string' ? params.message.taskId : undefined;
           if (taskId) inflight.set(taskId, controller);
+          let streaming = false;
           try {
             const result = await handlers.onMessage(params.message, ctx);
+            if (request.method === A2A_METHODS.streamMessage) {
+              gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
+              const response = streamResult(id, result, auth.principal.id, controller, taskId, convert);
+              streaming = true; // The stream now owns cleanup until the last event.
+              return response;
+            }
             await persist(result, auth.principal.id);
             gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
             return reply(result);
           } finally {
-            if (taskId) inflight.delete(taskId);
+            if (taskId && !streaming) inflight.delete(taskId);
           }
-        }
-        case A2A_METHODS.streamMessage: {
-          if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
-          if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, 'Insufficient scope for message/stream');
-          if (!params.message || !Array.isArray(params.message.parts)) {
-            return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
-          }
-          if (typeof params.message.taskId === 'string') {
-            const existing = await store.get(params.message.taskId);
-            if (existing && !ownsTask(existing, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.message.taskId}`);
-          }
-          const streamTaskId = typeof params.message.taskId === 'string' ? params.message.taskId : undefined;
-          if (streamTaskId) inflight.set(streamTaskId, controller);
-          const result = await handlers.onMessage(params.message, ctx);
-          gateway.emit({ type: 'a2a_message', agent: auth.principal.name, ok: true });
-          return streamResult(id, result, auth.principal.id, controller, streamTaskId, convert);
         }
         case A2A_METHODS.getTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');

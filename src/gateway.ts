@@ -196,6 +196,9 @@ export class AgentGateway {
    * - with access.requireExplicitPolicy, every tool needs public: true or scopes.
    */
   private validateTool(tool: McpTool<any>): void {
+    if (tool.outputSchema !== undefined && tool.outputSchema?.type !== 'object') {
+      throw new ConfigurationError(`Tool "${tool.name}" needs an object at the root of outputSchema.`);
+    }
     if (tool.requiresApproval && !this.approvals) {
       throw new ConfigurationError(
         `Tool "${tool.name}" requires approval but no approval service is configured. ` +
