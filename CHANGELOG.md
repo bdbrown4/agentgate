@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-16
+
+### Added
+
+- Doctor warns when a tool offers full and compact responses but leaves
+  compact mode out of the tool description and applicable MCP instructions.
+  The check uses the existing handshake and tool list. It makes no extra
+  requests, calls no business tools and leaves the CLI exit status unchanged.
+
 ## [2.8.0] - 2026-12-16
 
 ### Added

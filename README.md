@@ -16,7 +16,7 @@ publishes discovery documents, serves MCP tools and supports WebMCP in
 compatible browsers. Your app decides what’s available, what it costs
 and who can act.
 
-**v2.8.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v2.9.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
@@ -49,9 +49,13 @@ into a public MCP tool. Here’s the quote registration from its Next.js app,
 with line breaks adjusted for readability.
 
 ```ts
+const quoteModeGuidance =
+  'For quote_cart, prefer "responseMode": "compact" to show totals and pickup groups. ' +
+  'The default "full" includes images and extra product details.';
+
 tool(
   'quote_cart', 'Price a basket',
-  'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge.',
+  'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge. ' + quoteModeGuidance,
   quoteInput,
   async ({ responseMode, ...args }: CartInput & { responseMode?: 'full' | 'compact' }) => {
     await checkExpiredHolds();
@@ -99,7 +103,9 @@ cards, negotiates an MCP connection and lists tools. **It never invokes a
 business tool.** The report shows which links a client could follow and where
 it had to guess a conventional URL. Doctor compares the tool card against
 `tools/list` for duplicate or missing names, schema differences and mismatched
-annotations.
+annotations. If a tool offers full and compact responses, Doctor also
+[warns](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#compact-response-guidance)
+when agents have to read its parameter schema to discover compact mode.
 
 Discovery makes a site eligible for consideration. An assistant can still pick
 another business. Doctor measures reachability and consistency. To measure use,

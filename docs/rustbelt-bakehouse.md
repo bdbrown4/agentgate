@@ -93,6 +93,9 @@ between reading a calendar and checking a basket. The helpers and business
 functions in this excerpt belong to the bakery.
 
 ```ts
+const quoteModeGuidance =
+  'For quote_cart, prefer "responseMode": "compact" to show totals and pickup groups. ' +
+  'The default "full" includes images and extra product details.';
 const tools = [
   tool(
     'get_pickup_options', 'Find pickup times',
@@ -102,7 +105,7 @@ const tools = [
   ),
   tool(
     'quote_cart', 'Price a basket',
-    'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge.',
+    'Validate a basket, discounts and pickup dates. Returns USD cents. No inventory hold or charge. ' + quoteModeGuidance,
     quoteInput,
     async ({ responseMode, ...args }: CartInput & { responseMode?: 'full' | 'compact' }) => {
       await checkExpiredHolds();
@@ -131,6 +134,11 @@ The SDK’s [`selectResponse` helper](efficiency.md) applies Rustbelt’s
 `unitPriceCents`. The pickup windows, discounts and totals stay intact.
 Omit the option for the original full quote. The pricing function runs once
 in either mode.
+
+Rustbelt shares `quoteModeGuidance` between the tool description and MCP
+server instructions. Clients can discover the option as soon as they connect.
+[Doctor checks for that guidance](doctor.md#compact-response-guidance) using
+the same handshake and tool list.
 
 ### Mount the gateway and publish discovery links
 

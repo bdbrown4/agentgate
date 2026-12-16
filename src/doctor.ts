@@ -1,6 +1,6 @@
 import { VERSION } from './version.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
-import { isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
+import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
 
 /**
@@ -1101,6 +1101,20 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
 
       // 7. The advertised documents must agree with a successful tools/list.
       if (listed) {
+        const guidance = compactGuidance(listed, outcome?.data.result.instructions);
+        if (guidance) {
+          add(state, {
+            id: 'mcp.compact-guidance',
+            title: 'Compact responses are explained to agents',
+            status: guidance.missing ? 'warn' : 'pass',
+            expected: 'Compact mode is mentioned in each applicable tool description or the MCP server instructions.',
+            observed: guidance.missing ? `Missing compact guidance for ${guidance.missing}` : `Compact guidance found for ${guidance.count} tool(s)`,
+            ...(guidance.missing ? {
+              remediation: 'In the tool description or MCP instructions, explain when to use responseMode: "compact" and what the full result adds.',
+            } : {}),
+          });
+        }
+
         const card = fetched.get('mcp.tool-card');
         if (card?.status === 200) {
           const differences = toolCardDifferences(card.body, listed);

@@ -70,6 +70,29 @@ of schema sets such as `required` and `enum`. It preserves positional arrays
 such as `prefixItems` and literal arrays inside `const`. This is a structural
 comparison. Doctor does not resolve references or prove schema equivalence.
 
+### Compact response guidance
+
+An assistant may read a tool description long before inspecting every input
+field. If a tool offers [compact responses](efficiency.md), tell the assistant
+when to request them. For example, put this sentence in the tool description
+or the MCP server instructions.
+
+> For quote_cart, prefer `"responseMode": "compact"` for totals and pickup
+> groups. The default `"full"` includes images and extra product details.
+
+After a successful listing, `mcp.compact-guidance` checks tools with a
+top-level `responseMode` property offering both `full` and `compact` in an
+`enum` or in `oneOf` or `anyOf` alternatives using `const`. The check is
+absent when no tool matches. It reads the tool descriptions and the
+instructions returned by `server/discover` or `initialize`. A hint in the
+parameter description alone triggers a warning.
+
+Doctor looks for the literal option or familiar English wording such as
+“compact mode.” In shared instructions, put the tool name and recommendation
+in the same sentence. This is a wording check. It cannot determine what
+an assistant will choose. It makes no extra requests, names tools missing
+guidance and leaves the normal warning exit behavior unchanged.
+
 ## Optional public page and browser checks
 
 Use either option on its own or combine them. Both use the normal Doctor

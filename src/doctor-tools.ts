@@ -85,6 +85,51 @@ export function readListedTools(value: unknown): ToolIndex {
   return tools;
 }
 
+// Recognize the documented SDK convention, without trying to resolve arbitrary
+// schema references or inferring a compact mode from an unrelated property.
+function offersCompact(tool: JsonObject): boolean {
+  const schema = tool.inputSchema;
+  if (!isRecord(schema) || !isRecord(schema.properties)) return false;
+  const mode = schema.properties.responseMode;
+  if (!isRecord(mode)) return false;
+  const types = Array.isArray(mode.type) ? mode.type : [mode.type];
+  if (mode.type !== undefined && !types.includes('string')) return false;
+  const both = (values: unknown[]) => values.includes('compact') && values.includes('full');
+  if (Array.isArray(mode.enum)) return both(mode.enum);
+  return [mode.oneOf, mode.anyOf].some(choices =>
+    Array.isArray(choices) && both(choices.map(choice => isRecord(choice) && choice.const)));
+}
+
+// Accept JSON, Markdown and ordinary prose. An isolated adjective such as
+// "compact cars" or a hint buried in the parameter description is insufficient.
+const compactOption = /\bresponseMode\b[\s"'`:=]*(?:to\s+)?["'`]?\bcompact\b/i;
+const compactWording = /\bcompact\b["'`]?\s+(?:mode|responses?|results?|output|format|repl(?:y|ies))\b/i;
+const compactAdvice = /\b(?:prefer|use|choose)\s+["'`]?compact\b["'`]?(?=\s+(?:for|when|unless|to|if)\b|[.,;!]|$)/i;
+function mentionsCompact(text: unknown): boolean {
+  return typeof text === 'string' && (compactOption.test(text) || compactWording.test(text) || compactAdvice.test(text));
+}
+
+/** Return only public tool names. Never copy instruction or schema text into a finding. */
+export function compactGuidance(listed: ToolIndex, instructions: unknown) {
+  const eligible = [...listed].filter(([, tool]) => offersCompact(tool));
+  if (!eligible.length) return;
+  const missing = new Set<string>();
+  for (const [name, tool] of eligible) {
+    if (!mentionsCompact(tool.description)) missing.add(name);
+  }
+  if (missing.size && typeof instructions === 'string') {
+    // A recommendation for a different tool must not mask missing guidance.
+    for (const clause of instructions.split(/[;\r\n]|[.!?](?=\s|$)|,\s*(?:then|and|but)\b/i)) {
+      if (!mentionsCompact(clause)) continue;
+      const names = (clause.match(/[\w.-]+/g) ?? []).filter(word => listed.has(word));
+      for (const name of names) missing.delete(name);
+      if (!names.length && eligible.length === 1) missing.clear();
+      if (!missing.size) break;
+    }
+  }
+  return { count: eligible.length, missing: summarize([...missing]) };
+}
+
 export function toolCardDifferences(body: string, listed: ToolIndex): string {
   let document: unknown;
   try {

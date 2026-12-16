@@ -53,6 +53,12 @@ Give callers a choice by adding an optional `responseMode` string with enum
 values `full` and `compact` to the tool’s input schema. Describe both shapes
 in the output schema and test clients against each.
 
+Tell agents what compact mode retains in the tool description or server
+instructions. For example, “For get_product, use `responseMode: "compact"`
+for a price check. The full result also includes the image.” Run
+[Doctor](doctor.md#compact-response-guidance) to check that agents can
+discover the option outside the parameter schema.
+
 ```ts
 import {
   analyzeToolResult, pickFields, selectResponse, type ResponseMode,
