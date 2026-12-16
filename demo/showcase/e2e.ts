@@ -150,7 +150,27 @@ async function main(): Promise<void> {
     const res = await fetch(base + '/webmcp.js');
     const body = await res.text();
     assert.equal(res.status, 200);
-    assert.ok(body.includes('registerTool') && body.includes('search_products') && body.includes("endpoint = \"/mcp\""));
+    const registered = new Map<string, { execute(args: object): Promise<unknown> }>();
+    const modelContext = {
+      registerTool(tool: { name: string; execute(args: object): Promise<unknown> }) {
+        registered.set(tool.name, tool);
+      },
+    };
+    let calls = 0;
+    new Function('document', 'fetch', body)({ modelContext }, (url: string, init: RequestInit) => {
+      calls++;
+      assert.equal(url, '/mcp');
+      const rpc = JSON.parse(String(init.body));
+      assert.equal(rpc.method, 'tools/call');
+      assert.equal(rpc.params.name, 'search_products');
+      assert.deepEqual(rpc.params.arguments, { query: 'salt' });
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { content: [] } });
+    });
+    assert.ok(!registered.has('create_quote'));
+    const search = registered.get('search_products');
+    assert.ok(search);
+    assert.deepEqual(await search.execute({ query: 'salt' }), { content: [] });
+    assert.equal(calls, 1);
   });
 
   await check('health endpoint reports the site', async () => {
