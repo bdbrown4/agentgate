@@ -1,9 +1,10 @@
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createAgentGateway, buildMcpConnectionCard, agentDiscoveryHeaders, agentHeadTags, agentNotice } from '../../src/index.ts';
 import type { AgentGateway } from '../../src/gateway.ts';
 import { nodeHandler } from '../../src/adapters/node.ts';
+import { markdownHeaders, prefersMarkdown } from '../../src/markdown.ts';
 
 /**
  * SDK-owned HTTP fixture for AgentGate Doctor and URL-only client tests.
@@ -18,6 +19,10 @@ import { nodeHandler } from '../../src/adapters/node.ts';
  * authenticated MCP endpoint, a hanging endpoint and disabled surfaces.
  */
 export interface DoctorSiteOptions {
+  /** Serve host-page discovery and a negotiated homepage through the SDK helpers. */
+  frontDoor?: boolean;
+  /** Allow a fixture to inspect requests or model a host response before dispatch. */
+  onRequest?: (req: IncomingMessage, res: ServerResponse) => void;
   /** Mount the gateway under this prefix, e.g. '/gateway'. */
   basePath?: string;
   /** Advertise destinations only in <head> metadata, never as body links. */
@@ -88,7 +93,15 @@ export async function startDoctorSite(options: DoctorSiteOptions = {}): Promise<
     const pathname = new URL(req.url ?? '/', 'http://fixture.invalid').pathname;
     const base = gateway.options.basePath;
 
-    if (req.method === 'GET' && (pathname === at('/') || pathname === base || pathname === `${base}/`)) {
+    options.onRequest?.(req, res);
+    if (res.writableEnded) return;
+    if ((req.method === 'GET' || (options.frontDoor && req.method === 'HEAD')) && (pathname === at('/') || pathname === base || pathname === `${base}/`)) {
+      if (options.frontDoor && prefersMarkdown(req.headers.accept ?? null)) {
+        const body = '# Doctor Fixture\n\nFixture menu\n';
+        markdownHeaders(body, { tokens: true }).forEach((value, key) => res.setHeader(key, value));
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
       const page = homepage();
       for (const [name, value] of Object.entries(page.headers)) res.setHeader(name, value);
       res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -241,6 +254,11 @@ export async function startDoctorSite(options: DoctorSiteOptions = {}): Promise<
         ? destinations.map(([, href]) => `<link rel="alternate" href="${href}">`).join('\n')
         : '';
       body = options.metadataOnly ? '' : `<ul>\n${anchors}\n</ul>`;
+    }
+    if (options.frontDoor) {
+      const page = { markdownUrl: at('/') };
+      head = agentHeadTags(gateway, { page });
+      Object.assign(headers, agentDiscoveryHeaders(gateway, { page }));
     }
     const html = `<!doctype html>
 <html lang="en">

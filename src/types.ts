@@ -1,6 +1,7 @@
 // ── Public configuration ─────────────────────────────────────────────
 
 import type { JsonSchema } from './validate.ts';
+import type { MarkdownOptions } from './markdown.ts';
 import { MemoryStore, type StateStore } from './state.ts';
 
 export interface SiteInfo {
@@ -418,6 +419,8 @@ export interface GatewayOptions {
     agentsMarkdown?: boolean;
     /** Render /llms.txt from the shared description (tools, facts, guide links). */
     llmsTxt?: boolean;
+    /** Include X-Markdown-Tokens on Markdown guides, using the built-in or a custom estimator. */
+    tokens?: MarkdownOptions['tokens'];
     /** Explicit host facts shown verbatim (escaped) in every guide. */
     facts?: { title: string; body: string }[];
   };
@@ -440,6 +443,7 @@ export interface ResolvedOptions {
     agents: boolean;
     agentsMarkdown: boolean;
     llmsTxt: boolean;
+    tokens?: MarkdownOptions['tokens'];
     facts: { title: string; body: string }[];
   };
   a2a?: GatewayOptions['a2a'];
@@ -529,6 +533,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
           agents: options.guides.agents === true,
           agentsMarkdown: options.guides.agentsMarkdown === true,
           llmsTxt: options.guides.llmsTxt === true,
+          ...(options.guides.tokens !== undefined ? { tokens: options.guides.tokens } : {}),
           facts: options.guides.facts ?? [],
         }
       : undefined,

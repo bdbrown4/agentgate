@@ -8,7 +8,7 @@ CORS and an audit hook.
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
 
-- Release documented here: **v2.1.0**
+- Release documented here: **v2.2.0**
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 
@@ -42,6 +42,23 @@ your own pages opt in with `agentDiscoveryHeaders` / `agentHeadTags` /
 Being listed in a catalog is not the same as being chosen: an assistant that
 discovers you may still pick another business for a task. Clear tool names,
 honest descriptions and useful results are what actually get you selected.
+
+## What a reader can see before JavaScript runs
+
+In 2.2, give `agentHeadTags` and `agentDiscoveryHeaders` the same
+`{ page: { markdownUrl: '/' } }` to advertise a Markdown version of the
+homepage. Serve it with `markdownPage` from `@bdbrown4/agentgate/markdown`.
+The host supplies public data and controls which pages participate.
+
+- [HTML and Markdown](https://github.com/bdbrown4/agentgate/blob/main/docs/guides.md) covers negotiation, HEAD, discovery links, and token estimates.
+- [Storefront example](https://github.com/bdbrown4/agentgate/blob/main/docs/storefront.md) uses catalog JSON-LD and an editable WebMCP form with manual submission.
+- [Public documents](https://github.com/bdbrown4/agentgate/blob/main/docs/public-documents.md) covers anonymous cross-origin reads, content preferences, and request counts. Each feature is opt-in.
+
+Verify your site with the optional [Doctor checks](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md).
+
+```sh
+npx agentgate doctor https://shop.example/ --front-door --origin https://reader.example --json
+```
 
 ## Five-minute start
 

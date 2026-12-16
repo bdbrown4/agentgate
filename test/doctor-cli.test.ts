@@ -60,9 +60,30 @@ test('agentgate doctor exits 1 when a check fails', async () => {
 });
 
 test('agentgate doctor exits 2 for usage errors', async () => {
+  assert.equal((await runCli(['doctor', 'http://127.0.0.1:1', '--origin'])).code, 2);
   assert.equal((await runCli(['doctor'])).code, 2);
   assert.equal((await runCli(['doctor', 'not-a-url'])).code, 2);
   assert.match((await runCli(['doctor'])).stderr, /usage/);
+});
+
+test('agentgate doctor accepts --front-door and --origin before the site URL', async () => {
+  const site = await startDoctorSite({
+    frontDoor: true,
+    onRequest(req, res) {
+      if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', '*');
+    },
+  });
+  try {
+    const { code, stdout } = await runCli(['doctor', '--front-door', '--origin', 'https://reader.example', site.url, '--json']);
+    const report = JSON.parse(stdout);
+    assert.equal(code, 0);
+    assert.equal(report.schemaVersion, 1);
+    assert.ok(report.checks.some((c: { id: string }) => c.id === 'front-door.markdown'));
+    assert.ok(report.checks.some((c: { id: string }) => c.id === 'origin.llms-txt'));
+    assert.equal(site.toolCalls, 0);
+  } finally {
+    await site.close();
+  }
 });
 
 test('agentgate doctor exits 2 on an incomplete run, still printing the JSON report', async () => {

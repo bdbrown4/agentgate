@@ -23,7 +23,8 @@ Usage:
   agentgate doctor <url>
                          Check a deployed site's agent discovery end to end
                          (--json, --timeout <ms>, --header "name: value",
-                          --allow-cross-origin, --expect-tools a,b,
+                          --front-door, --origin <url>, --allow-cross-origin,
+                          --expect-tools a,b,
                           --disable mcp,a2a,llmsTxt,aiCatalog,guides)
                          Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
   agentgate operations-migrate --store sqlite|redis|postgres --to op|legacy
@@ -367,17 +368,20 @@ async function doctor(args: string[]): Promise<number> {
     }
     headers[raw.slice(0, separator).trim().toLowerCase()] = raw.slice(separator + 1).trim();
   }
-  const url = args.find((arg, index) => !arg.startsWith('--') && args[index - 1] !== '--timeout' && args[index - 1] !== '--header' && args[index - 1] !== '--expect-tools' && args[index - 1] !== '--disable');
+  const takesValue = ['--timeout', '--header', '--expect-tools', '--disable', '--origin'];
+  const url = args.find((arg, index) => !arg.startsWith('--') && !takesValue.includes(args[index - 1]));
   const timeout = flag('timeout');
   const options: DoctorOptions = {
     ...(Object.keys(headers).length ? { headers } : {}),
     ...(timeout !== undefined ? { timeoutMs: Number(timeout) } : {}),
+    ...(args.includes('--front-door') ? { frontDoor: true } : {}),
+    ...(args.includes('--origin') ? { origin: flag('origin') ?? '' } : {}),
     ...(args.includes('--allow-cross-origin') ? { allowCrossOrigin: true } : {}),
     ...(flag('expect-tools') ? { expectedTools: (flag('expect-tools') ?? '').split(',').map((name) => name.trim()).filter(Boolean) } : {}),
     ...(flag('disable') ? { disabledSurfaces: (flag('disable') ?? '').split(',').map((name) => name.trim()).filter(Boolean) as DoctorSurface[] } : {}),
   };
   if (!url) {
-    process.stderr.write('agentgate doctor: usage: agentgate doctor <site-url> [--json] [--timeout <ms>] [--header "name: value"] [--allow-cross-origin] [--expect-tools a,b] [--disable mcp,a2a]\n');
+    process.stderr.write('agentgate doctor: usage: agentgate doctor <site-url> [--json] [--timeout <ms>] [--header "name: value"] [--front-door] [--origin <url>] [--allow-cross-origin] [--expect-tools a,b] [--disable mcp,a2a]\n');
     return 2;
   }
   try {

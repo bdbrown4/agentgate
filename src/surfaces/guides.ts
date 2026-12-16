@@ -1,6 +1,7 @@
 import type { AgentGateway } from '../gateway.ts';
 import { anonymousPrincipal } from '../middleware.ts';
-import { text } from '../types.ts';
+import { markdownHeaders, prefersMarkdown, type MarkdownOptions } from '../markdown.ts';
+export { prefersMarkdown } from '../markdown.ts';
 
 /**
  * Public agent guides: one description of what this site exposes to agents,
@@ -247,36 +248,11 @@ ${section('Host facts', facts)}
 `;
 }
 
-function response(body: string, contentType: string, extra: Record<string, string> = {}): Response {
-  return new Response(body, { headers: { 'content-type': contentType, ...extra } });
-}
-
-/**
- * Whether an Accept header prefers Markdown over HTML for a page that has
- * both representations. Weighted per RFC 9110 (q-values, subtype wildcard,
- * full wildcard); ties and wildcards keep HTML, the primary representation.
- */
-export function prefersMarkdown(accept: string | null | undefined): boolean {
-  if (!accept) return false;
-  const quality = new Map<string, number>();
-  for (const part of accept.split(',')) {
-    const [media, ...params] = part.trim().toLowerCase().split(';');
-    const type = media.trim();
-    if (!type) continue;
-    const q = params.map((param) => param.trim()).find((param) => param.startsWith('q='));
-    const value = q === undefined ? 1 : Number.parseFloat(q.slice(2));
-    quality.set(type, Number.isFinite(value) ? value : 0);
-  }
-  const score = (type: string): number => {
-    const [main] = type.split('/');
-    return quality.get(type) ?? quality.get(main + '/*') ?? quality.get('*/*') ?? 0;
-  };
-  const markdown = score('text/markdown');
-  return markdown > 0 && markdown > score('text/html');
-}
-
-function headOnly(res: Response): Response {
-  return new Response(null, { status: res.status, headers: res.headers });
+/** Fixed documents never negotiate. Keep Vary: Accept for the /agents variant only. */
+export function guideMarkdown(body: string, tokens: MarkdownOptions['tokens'], negotiated = false): Response {
+  const headers = markdownHeaders(body, { tokens });
+  if (!negotiated) headers.delete('Vary');
+  return new Response(body, { headers });
 }
 
 /**
@@ -293,14 +269,11 @@ export function mountGuides(gateway: AgentGateway): void {
     // Vary: Accept on both representations keeps caches honest.
     const page = (req: Request) =>
       prefersMarkdown(req.headers.get('accept'))
-        ? response(renderAgentsMarkdown(describe()), 'text/markdown; charset=utf-8', { vary: 'Accept' })
-        : response(renderAgentsPage(describe()), 'text/html; charset=utf-8', { vary: 'Accept' });
-    gateway.route('GET', gateway.path('/agents'), page);
-    gateway.route('HEAD', gateway.path('/agents'), (req) => headOnly(page(req)));
+        ? guideMarkdown(renderAgentsMarkdown(describe()), guides.tokens, true)
+        : new Response(renderAgentsPage(describe()), { headers: { 'content-type': 'text/html; charset=utf-8', vary: 'Accept' } });
+    gateway.document(gateway.path('/agents'), page);
   }
   if (guides.agentsMarkdown) {
-    const md = () => text(renderAgentsMarkdown(describe()), 'text/markdown; charset=utf-8');
-    gateway.route('GET', gateway.path('/agents.md'), md);
-    gateway.route('HEAD', gateway.path('/agents.md'), () => headOnly(md()));
+    gateway.document(gateway.path('/agents.md'), () => guideMarkdown(renderAgentsMarkdown(describe()), guides.tokens));
   }
 }

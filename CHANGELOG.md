@@ -6,6 +6,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-15
+
+### Added
+
+- Page-specific discovery links and browser-safe Markdown negotiation with optional UTF-8 token estimates. Guide routes can opt into estimates too.
+- Explicit HEAD handling for discovery documents and the Next adapter, including Next's automatic forwarding to GET.
+- Public catalog JSON-LD, escaped script data and declarative WebMCP form attributes for shopper-reviewed fields.
+- Selective anonymous document reads, typed content signals and bounded hourly request counts. All three require explicit adoption.
+- Optional Doctor `--front-door` and `--origin` checks for HTML, GET and HEAD consistency, negotiated Markdown and browser-origin access.
+
+See [the upgrade guide](docs/compatibility.md#upgrading-from-21-to-22) for opt-in settings and rollback.
+
+## [2.1.0]
+
 2.1.0 - backward compatible: no existing route, option, adapter or default
 changes behavior. See docs/compatibility.md for adoption and rollback.
 

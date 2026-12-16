@@ -8,6 +8,7 @@ the same thing, and can an MCP client actually connect and list tools?
 npx agentgate doctor https://kitchen.example
 npx agentgate doctor https://kitchen.example --json
 npx agentgate doctor https://kitchen.example --header "authorization: Bearer $AGENT_KEY"
+npx agentgate doctor https://kitchen.example --front-door --origin https://reader.example --json
 ```
 
 The library API is `probeSite(url, options?)` from `@bdbrown4/agentgate`; the
@@ -52,6 +53,50 @@ else on stdout; problems with the invocation go to stderr.
 the report records `toolCalls: 0` by design; the SDK fixture counts tool
 handler invocations to prove it (`test/doctor.test.ts`).
 
+## Optional public page and browser checks
+
+Use either option on its own or combine them. Both use the normal Doctor
+deadlines, response limits, disabled surfaces, JSON schema and exit codes.
+
+```ts
+import { probeSite } from '@bdbrown4/agentgate';
+
+const report = await probeSite('https://kitchen.example/', {
+  frontDoor: true,
+  origin: 'https://reader.example',
+});
+console.log(report.checks.filter(check => check.status === 'fail'));
+```
+
+Use `--front-door` when the public page supports negotiated Markdown.
+
+| Check ID | What Doctor verifies |
+| --- | --- |
+| `front-door.links` | Initial HTML head, GET Link and HEAD Link advertise matching discovery URLs, relations, media types and one page Markdown alternate. Doctor ignores scripts, comments and unrelated preloads. |
+| `front-door.markdown` | The same page handles GET and HEAD with `Accept: text/markdown`. Both HTML and Markdown vary by Accept. A blank body or an HTML fallback fails. |
+| `front-door.tokens` | Matching positive integer `X-Markdown-Tokens` values on Markdown GET and HEAD. Omitting both yields a warning. No particular tokenizer is assumed. |
+| `front-door.document.*` | The discovered guides, catalog, A2A card and both kinds of MCP cards return the expected type and nonempty content. JSON must parse and carry the expected top-level fields. |
+
+Doctor reads plain HTML without running scripts or submitting forms. Its
+HTML checks recognize common error pages and do not replace a browser or a
+full schema validator. Rewritten guide and catalog paths can be discovered
+through typed head or HTTP links.
+
+Use `--origin https://reader.example` to compare two anonymous GETs to
+each discovered public Markdown guide, llms.txt, AI Catalog, A2A card and
+MCP connection card. The second request sends that value as the Origin
+header. The destination stays the same. Neither request includes headers
+from `--header`. The comparison excludes the caller-specific MCP tool
+card, protocol POSTs, authenticated requests and the HTML guide.
+
+Each `origin.*` check requires HTTP 200, matching final URLs and bodies,
+and a readable response. For a different reader origin, the response must
+allow that origin or `*` in `Access-Control-Allow-Origin`. A 200/403 split
+is reported explicitly. Check the host and CDN policies for that document.
+Doctor cannot identify which layer rejected the request. This is a direct
+HTTP comparison of stable public documents. It does not run a browser,
+exercise preflights or establish whether a specific crawler has access.
+
 ## Bounds and the origin policy
 
 - Every request has a timeout (`--timeout`, default 5000 ms), and the whole
@@ -72,8 +117,10 @@ handler invocations to prove it (`test/doctor.test.ts`).
 | `--json` | - | off | Machine-readable report |
 | `--timeout <ms>` | `timeoutMs` | `5000` | Per request |
 | - | `maxDurationMs` | `30000` | Whole run (API only) |
-| `--header "name: value"` | `headers` | none | Repeatable; sent on every request (auth) |
-| `--allow-cross-origin` | `allowCrossOrigin` | `false` | Follow redirects off the origin |
+| `--header "name: value"` | `headers` | none | Repeatable. Applies to normal requests on the site origin. |
+| `--front-door` | `frontDoor` | `false` | Verify initial discovery, Markdown and public document content |
+| `--origin <origin>` | `origin` | none | Compare anonymous reads using an HTTP(S) origin without paths or credentials |
+| `--allow-cross-origin` | `allowCrossOrigin` | `false` | Permit cross-origin discovery and redirects independently of the simulated origin |
 | `--expect-tools a,b` | `expectedTools` | none | Names that must be in `tools/list` |
 | `--disable mcp,a2a,...` | `disabledSurfaces` | none | Skip checks for surfaces you do not run |
 

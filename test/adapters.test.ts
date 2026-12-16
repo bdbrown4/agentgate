@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createAgentGateway } from '../src/gateway.ts';
+import { AgentGateway, createAgentGateway } from '../src/gateway.ts';
 import { expressMiddleware } from '../src/adapters/express.ts';
 import { nodeHandler } from '../src/adapters/node.ts';
 import { nextHandlers } from '../src/adapters/next.ts';
@@ -107,6 +107,65 @@ test('nextHandlers exposes GET/POST/OPTIONS/DELETE as Fetch handlers', async () 
   assert.equal(res.status, 200);
   const options = await handlers.OPTIONS(new Request('http://localhost/mcp', { method: 'OPTIONS' }));
   assert.equal(options.status, 204);
+});
+
+test('explicit and automatic Next HEAD keep document headers and count once each', async () => {
+  const methods: string[] = [];
+  const gateway = createAgentGateway({
+    site: { name: 'Shop', url: 'https://shop.example' }, basePath: '/gateway',
+    guides: { agents: true, agentsMarkdown: true, tokens: true },
+    onEvent: event => { if (event.type === 'request' && event.method) methods.push(event.method); },
+  });
+  const handlers = nextHandlers(gateway);
+  for (const path of [
+    '/llms.txt', '/agents', '/agents.md', '/.well-known/ai-catalog.json', '/mcp/server-card',
+    '/.well-known/mcp-server-card.json', '/.well-known/agent-card.json', '/.well-known/agent.json', '/webmcp.js',
+  ]) {
+    const url = 'https://shop.example/gateway' + path;
+    const headers = { accept: 'text/markdown', 'a2a-version': '1.0' };
+    methods.length = 0;
+    const get = await handlers.GET(new Request(url, { headers }));
+    assert.equal(get.status, 200, path);
+    assert.ok((await get.text()).length, path);
+    // Next's automatic HEAD uses the GET function with an unchanged HEAD request.
+    for (const handler of [handlers.HEAD, handlers.GET]) {
+      const head = await handler(new Request(url, { method: 'HEAD', headers }));
+      assert.equal(head.status, 200, path);
+      assert.equal(head.body, null, path);
+      for (const key of ['content-type', 'cache-control', 'vary', 'x-markdown-tokens', 'link']) {
+        assert.equal(head.headers.get(key), get.headers.get(key), path + ' ' + key);
+      }
+    }
+    assert.deepEqual(methods, ['GET', 'HEAD', 'HEAD']);
+    assert.equal(gateway.isDocument('/gateway' + path), true);
+    assert.equal(gateway.isDocument(path), false);
+  }
+});
+
+test('HEAD keeps private card policies, errors and rate limiting, and never replays arbitrary GET handlers', async () => {
+  const site = { name: 'Shop', url: 'https://shop.example' };
+  const head = (path: string, headers?: HeadersInit) => new Request(site.url + path, { method: 'HEAD', headers });
+  const gw = createAgentGateway({ site, auth: { keys: [{ key: 'fixture', scopes: [] }] } });
+  const denied = await gw.handle(head('/.well-known/mcp-server-card.json', { 'x-api-key': 'invalid-fixture' }));
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+  assert.equal(denied.body, null);
+  let calls = 0;
+  gw.route('GET', '/custom', () => { calls++; return new Response('host'); });
+  const miss = await gw.handle(head('/custom'));
+  assert.equal(miss.status, 404);
+  assert.equal(miss.body, null);
+  assert.equal(calls, 0);
+  assert.equal(gw.isDocument('/mcp'), false);
+  const shadow = new AgentGateway({ site });
+  shadow.route('GET', '/docs/*', () => new Response('host'));
+  shadow.document('/docs/index', () => new Response('guide'));
+  assert.equal(shadow.isDocument('/docs/index'), false);
+  const limited = createAgentGateway({ site, rateLimit: { max: 1 } });
+  assert.equal((await limited.handle(head('/llms.txt'))).status, 200);
+  const second = await limited.handle(head('/llms.txt'));
+  assert.equal(second.status, 429);
+  assert.equal(second.body, null);
 });
 
 test('an oversized body gets a 413 response, not a dropped socket', async () => {

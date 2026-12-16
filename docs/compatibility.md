@@ -26,8 +26,13 @@ Independent clients, never the repository's own test client:
 - A2A: `ClientFactory` + `JsonRpcTransportFactory` with `legacyCompat: { enabled: true }`
   (`test/independent-clients.test.ts`).
 - WebMCP: a page loading `/webmcp.js` in a real browser, with a stand-in
-  `document.modelContext` (no shipping browser implements the proposal yet);
+  `document.modelContext` supplied by the test page,
   tool execution went through the HTTP MCP endpoint and returned real results.
+- Declarative WebMCP in 2.2 was tested separately in Chrome 159.0.8154.60
+  with experimental WebMCP enabled. A real browser tool invocation filled
+  the fields, accepted shopper edits, waited for submit and disappeared on
+  navigation. The schema showed descriptions and limits but omitted titles.
+  This result does not imply that the API is enabled by default.
 
 Both SDKs are dev dependencies only; the core has zero runtime dependencies.
 
@@ -72,6 +77,28 @@ credentials are unaffected.
 - A real target assistant (an actual MCP/A2A client outside this repository,
   such as a shipping agent product) has not been driven against the gateway in
   this environment; that remains the pass condition for the I1 gate.
+
+## Upgrading from 2.1 to 2.2
+
+Install `@bdbrown4/agentgate@2.2.0` and rebuild the host. The adapter now
+supports HEAD on discovery documents. Hosts implementing their own
+`NextRouteHandlers` object can delegate HEAD to the provided handler.
+Existing gateway configurations do not enable new counters, content policy,
+public CORS, forms, or token estimates. Doctor's additional checks require
+explicit flags. The core still has zero runtime dependencies.
+
+1. Share a page description across HTML and HTTP link helpers and supply a
+   public renderer. Check [content negotiation](guides.md) on GET and HEAD.
+2. Adopt the [storefront helpers](storefront.md) when you have public facts
+   and forms to expose. Business validation stays with the host.
+3. Choose [documents, signals and measurement](public-documents.md)
+   independently. Preserve the host's existing access rules on all other routes.
+4. Run [Doctor](doctor.md) against the deployed site, both with your previous
+   options and with the optional checks you enabled.
+
+To roll back, revert the host's 2.2 imports, configuration and lockfile together,
+then reinstall 2.1.0 and rebuild. These additions require no data migration.
+In-memory counters disappear when an instance stops.
 
 ## 2.1 metadata corrections
 

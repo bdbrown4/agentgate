@@ -1,5 +1,6 @@
 import { VERSION } from './version.ts';
-import { parseLinkHeader } from './discovery.ts';
+import { parseLinkHeader, type LinkEntry } from './discovery.ts';
+import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
 
 /**
  * AgentGate Doctor: probe a deployed site over HTTP and report whether its
@@ -64,8 +65,12 @@ export interface DoctorReport {
 export type DoctorSurface = 'mcp' | 'a2a' | 'llmsTxt' | 'aiCatalog' | 'guides';
 
 export interface DoctorOptions {
-  /** Headers sent on every request, e.g. { authorization: 'Bearer ...' } for a protected site. */
+  /** Headers for normal site requests. Anonymous Origin comparisons never use these. */
   headers?: Record<string, string>;
+  /** Check initial head links, HEAD, negotiated Markdown and document contents. Default false. */
+  frontDoor?: boolean;
+  /** Compare anonymous public document GETs with and without this HTTP(S) Origin header. */
+  origin?: string;
   /** Per-request timeout in milliseconds. Default 5000. */
   timeoutMs?: number;
   /** Total wall-clock budget for the whole run in milliseconds. Default 30000. */
@@ -158,20 +163,27 @@ async function readCapped(res: Response, max: number): Promise<string> {
  * fetch with Doctor's bounds: per-request timeout, a redirect cap that stays
  * on the site's origin unless explicitly allowed, and a response size cap.
  */
-async function boundedFetch(state: DoctorState, target: string, init: RequestInit = {}): Promise<Fetched> {
-  const remaining = state.deadline - Date.now();
-  if (remaining <= 0) throw new Error('exceeded the total time budget for this run');
-  const origin = new URL(state.origin).origin;
+async function boundedFetch(state: DoctorState, target: string, init: RequestInit = {}, anonymous = false): Promise<Fetched> {
+  const origin = state.origin;
   let current = new URL(target);
   for (let redirects = 0; ; redirects++) {
+    const remaining = state.deadline - Date.now();
+    if (remaining <= 0) throw new Error('exceeded the total time budget for this run');
+    if (current.origin !== origin && !state.options.allowCrossOrigin) {
+      state.originViolation = current.origin;
+      throw new Error('destination outside the site origin (use --allow-cross-origin to follow it)');
+    }
+    const headers = new Headers(!anonymous && current.origin === origin ? state.options.headers : undefined);
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     const res = await fetch(current, {
       ...init,
       redirect: 'manual',
       signal: AbortSignal.timeout(Math.min(state.options.timeoutMs, remaining)),
-      headers: { ...(state.options.headers ?? {}), ...(init.headers as Record<string, string> | undefined) },
+      headers,
     });
     const location = res.headers.get('location');
     if (location && res.status >= 300 && res.status < 400) {
+      await res.body?.cancel();
       const next = new URL(location, current);
       if (next.origin !== origin && !state.options.allowCrossOrigin) {
         state.originViolation = `${next.origin} (from ${current})`;
@@ -204,22 +216,24 @@ interface FoundLink {
 const decodeEntities = (value: string) =>
   value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 
+function attr(tag: string, name: string): string | undefined {
+  const match = new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
+  return match ? decodeEntities(match[2] ?? match[3] ?? match[4] ?? '') : undefined;
+}
+
 function htmlLinks(html: string): { anchors: string[]; metadata: string[]; scripts: string } {
-  const attr = (tag: string, name: string): string | undefined => {
-    const match = new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
-    return match ? decodeEntities(match[2] ?? match[3] ?? match[4] ?? '') : undefined;
-  };
   const anchors: string[] = [];
-  for (const tag of html.match(/<a\b[^>]*>/gi) ?? []) {
+  const scripts = (html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? []).join('\n');
+  const visible = stripInert(html);
+  for (const tag of visible.match(/<a\b[^>]*>/gi) ?? []) {
     const href = attr(tag, 'href');
     if (href) anchors.push(href);
   }
   const metadata: string[] = [];
-  for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
+  for (const tag of visible.match(/<link\b[^>]*>/gi) ?? []) {
     const href = attr(tag, 'href');
     if (href) metadata.push(href);
   }
-  const scripts = (html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? []).join('\n');
   return { anchors, metadata, scripts };
 }
 
@@ -347,6 +361,238 @@ function mediaType(value: string): string {
   return value.split(';')[0].trim().toLowerCase();
 }
 
+function stripInert(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+}
+
+function browserOrigin(value: string): string {
+  try {
+    const url = new URL(value);
+    if (/^https?:$/.test(url.protocol) && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash) {
+      return url.origin;
+    }
+  } catch { /* report a usage error without including caller input */ }
+  throw new DoctorUsageError('--origin needs an HTTP(S) origin without credentials, path, query or fragment');
+}
+
+type DocumentKey = Exclude<DestinationKey, 'mcp.endpoint'> | 'mcp.connection-card';
+const documentTypes: Record<DocumentKey, string> = {
+  'guides.agents': 'text/html',
+  'guides.agents-md': 'text/markdown',
+  'llms-txt': 'text/markdown',
+  'ai-catalog': AI_CATALOG_TYPE,
+  'mcp.tool-card': MCP_SERVER_CARD_TYPE,
+  'mcp.connection-card': MCP_SERVER_CARD_TYPE,
+  'a2a.agent-card': A2A_AGENT_CARD_TYPE,
+};
+
+function documentType(key: DocumentKey, url: string) {
+  return key === 'a2a.agent-card' && new URL(url).pathname.endsWith('/agent.json') ? 'application/json' : documentTypes[key];
+}
+
+// Diagnostics describe the failing property without copying response bodies into reports.
+function documentProblem(response: Fetched, key: DocumentKey): string | undefined {
+  if (response.status !== 200) return 'unexpected status';
+  const body = response.body.trim();
+  if (!body) return 'empty body';
+  const type = mediaType(response.contentType);
+  if (type !== documentType(key, response.url)) return 'wrong media type';
+  if (type === 'text/html') {
+    const text = stripInert(body).replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, '').replace(/<[^>]*>/g, ' ').trim();
+    return !text || /^(?:40[134]|5\d\d|access denied|forbidden|not found|internal server error)\b/i.test(text)
+      ? 'empty or error page' : undefined;
+  }
+  if (type === 'text/markdown') {
+    const content = stripInert(body).trim();
+    if (!content || /^(?:<!doctype\s+html|<(?:html|head|title|body|form)\b)/i.test(content)) return 'empty or HTML page';
+    return undefined;
+  }
+  try {
+    const data = JSON.parse(body);
+    if (key === 'ai-catalog' && (!Array.isArray(data?.entries) || !data.entries.length)) return 'missing catalog entries';
+    if (key === 'mcp.tool-card' && !Array.isArray(data?.tools)) return 'missing tools array';
+    if (key === 'a2a.agent-card' && (!data?.name || !Array.isArray(data.skills))) return 'missing name or skills';
+    if (key === 'mcp.connection-card') {
+      const remotes = Array.isArray(data?.remotes) ? data.remotes : [];
+      if (![...remotes, data?.transport].some((remote) => typeof remote?.url === 'string' && remote.url.trim())) return 'missing connection URL';
+    }
+  } catch {
+    return 'malformed JSON';
+  }
+}
+
+function describeResponse(response: Fetched, problem?: string): string {
+  return 'HTTP ' + response.status + ' ' + (mediaType(response.contentType) || '(no type)') + (problem ? ' (' + problem + ')' : '');
+}
+
+interface DocumentProbe {
+  key: DocumentKey;
+  target: string;
+  response?: Fetched;
+}
+
+async function checkDocuments(state: DoctorState, documents: DocumentProbe[], origin?: string) {
+  const seen = new Map<DocumentKey, number>();
+  for (const { key, target, response } of documents) {
+    const index = seen.get(key) ?? 0;
+    seen.set(key, index + 1);
+    const id = index ? key + '.' + (index + 1) : key;
+    const type = documentType(key, response?.url ?? target);
+    if (state.options.frontDoor) {
+      const problem = response ? documentProblem(response, key) : 'unavailable';
+      add(state, {
+        id: 'front-door.document.' + id,
+        title: 'Check ' + key + ' document',
+        status: problem ? 'fail' : 'pass',
+        expected: 'HTTP 200 with nonempty ' + type + ' content',
+        observed: response ? describeResponse(response, problem) : 'document unavailable',
+        ...(problem && { remediation: 'Serve the requested document with the advertised type and content, including on direct GETs.' }),
+      });
+    }
+
+    // Only public machine-readable documents. The caller's tool card, HTML,
+    // protocol endpoints and arbitrary catalog entries are outside this check.
+    if (!origin || key === 'mcp.tool-card' || key === 'guides.agents' || DESTINATIONS['mcp.tool-card'].matches(new URL(target).pathname)) continue;
+    let ok = false;
+    const result: string[] = [];
+    try {
+      const plain = await boundedFetch(state, target, { headers: { accept: '*/*' } }, true);
+      const before = documentProblem(plain, key);
+      result.push('without Origin: ' + describeResponse(plain, before));
+      const browser = await boundedFetch(state, target, { headers: { accept: '*/*', origin } }, true);
+      const after = documentProblem(browser, key);
+      const allow = browser.headers.get('access-control-allow-origin');
+      const readable = new URL(browser.url).origin === origin || allow === '*' || allow === origin;
+      result.push('with Origin: ' + describeResponse(browser, after) + (readable ? '' : ' (missing or mismatched Access-Control-Allow-Origin)'));
+      const same = plain.body === browser.body && plain.url === browser.url;
+      if (!same) result.push('document or final URL changed');
+      ok = !before && !after && readable && same;
+    } catch (error) {
+      result.push(describeError(error));
+    }
+    add(state, {
+      id: 'origin.' + id, title: 'Anonymous browser access to ' + key,
+      status: ok ? 'pass' : 'fail',
+      expected: 'same public ' + type + ' document, HTTP 200 with and without Origin, readable from ' + origin,
+      observed: result.join(', '),
+      ...(!ok && { remediation: 'Check the public route and CDN Origin rules. Permit anonymous reads for this document only if intended.' }),
+    });
+  }
+}
+
+const relSurface: Record<string, DoctorSurface> = {
+  'ai-catalog': 'aiCatalog', 'llms-txt': 'llmsTxt', 'service-doc': 'guides', mcp: 'mcp', a2a: 'a2a',
+};
+
+function pageLinks(entries: LinkEntry[], base: string, disabled: Set<DoctorSurface>) {
+  const links = new Set<string>();
+  for (const { rel, type, url } of entries) {
+    const mime = mediaType(type ?? '');
+    for (const name of rel.toLowerCase().split(/\s+/)) {
+      if (name === 'alternate' ? mime !== 'text/markdown' : !Object.hasOwn(relSurface, name) || disabled.has(relSurface[name])) continue;
+      try {
+        links.add([name, mime, new URL(url, base).href].join(' '));
+      } catch { /* a malformed link cannot match a required destination */ }
+    }
+  }
+  return links;
+}
+
+const varies = (res: Fetched) => /(?:^|,)\s*(?:accept|\*)\s*(?:,|$)/i.test(res.headers.get('vary') ?? '');
+
+function initialLinks(body: string): LinkEntry[] {
+  const initial = stripInert(body).match(/<head\b[^>]*>([\s\S]*?)<\/head\s*>/i)?.[1] ?? '';
+  return [...initial.matchAll(/<link\b[^>]*>/gi)].flatMap(([tag]) => {
+    const url = attr(tag, 'href');
+    const rel = attr(tag, 'rel');
+    return url && rel ? [{ url, rel, type: attr(tag, 'type') }] : [];
+  });
+}
+
+/** A public route can be rewritten, e.g. /shop/guide.md instead of /agents.md. */
+function discoveryRoute(link: LinkEntry): DestinationKey | undefined {
+  const rel = link.rel.toLowerCase();
+  if (rel === 'llms-txt' || rel === 'ai-catalog') return rel;
+  if (rel === 'mcp') return 'mcp.endpoint';
+  if (rel === 'service-doc') {
+    const type = mediaType(link.type ?? '');
+    if (type === 'text/markdown') return 'guides.agents-md';
+    if (type === 'text/html') return 'guides.agents';
+  }
+}
+
+async function checkFrontDoor(state: DoctorState, home: Fetched, found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>) {
+  const html = pageLinks(initialLinks(home.body), home.url, disabled);
+  const expected = new Set(html);
+  for (const [key, rel] of [
+    ['llms-txt', 'llms-txt'], ['ai-catalog', 'ai-catalog'], ['guides.agents', 'service-doc'],
+    ['guides.agents-md', 'service-doc'], ['mcp.endpoint', 'mcp'],
+  ] as const) {
+    const link = found.get(key);
+    if (!link || link.source === 'conventional-fallback' || link.requiresJs) continue;
+    expected.add([rel, key === 'mcp.endpoint' ? '' : documentTypes[key], new URL(link.href, home.url).href].join(' '));
+  }
+  const issues: string[] = [];
+  const alternates = [...html].filter((value) => value.startsWith('alternate text/markdown '));
+  if (!alternates.length) issues.push('no Markdown alternate in <head>');
+  if (alternates.length > 1) issues.push('multiple Markdown alternates in <head>');
+  if (mediaType(home.contentType) !== 'text/html') issues.push('GET ' + describeResponse(home));
+  const compare = (source: string, links: Set<string>) => {
+    const missing = [...expected].filter((link) => !links.has(link));
+    const extra = [...links].filter((link) => !expected.has(link));
+    const mismatches = new Set([...missing, ...extra].map((link) => link.split(' ')[0]));
+    if (mismatches.size) issues.push(source + ' missing or mismatched: ' + [...mismatches].join(', '));
+  };
+  compare('HTML', html);
+  compare('GET Link', pageLinks(parseLinkHeader(home.headers.get('link')), home.url, disabled));
+  try {
+    const head = await boundedFetch(state, home.url, { method: 'HEAD', headers: { accept: 'text/html' } });
+    if (head.status !== 200 || mediaType(head.contentType) !== 'text/html') issues.push('HEAD ' + describeResponse(head));
+    compare('HEAD Link', pageLinks(parseLinkHeader(head.headers.get('link')), home.url, disabled));
+    if (!varies(home) || !varies(head)) issues.push('HTML GET or HEAD missing Vary: Accept');
+  } catch (error) {
+    issues.push('HEAD ' + describeError(error));
+  }
+  add(state, {
+    id: 'front-door.links', title: 'Initial HTML and HTTP discovery agree', status: issues.length ? 'fail' : 'pass',
+    expected: 'Matching discovery links and page Markdown alternate in <head>, GET and HEAD, varying by Accept',
+    observed: issues.join('; ') || html.size + ' matching links',
+    ...(issues.length && { remediation: 'Emit agentHeadTags and agentDiscoveryHeaders from the same page settings before streaming HTML.' }),
+  });
+
+  let md: Fetched | undefined;
+  let head: Fetched | undefined;
+  const results: string[] = [];
+  const headers = { accept: 'text/markdown' };
+  try {
+    md = await boundedFetch(state, home.url, { headers });
+    results.push('GET ' + describeResponse(md, documentProblem(md, 'guides.agents-md')));
+    head = await boundedFetch(state, home.url, { method: 'HEAD', headers });
+    results.push('HEAD ' + describeResponse(head));
+  } catch (error) {
+    results.push(describeError(error));
+  }
+  if (md && head && (!varies(md) || !varies(head))) results.push('missing Vary: Accept');
+  const ok = md && head && !documentProblem(md, 'guides.agents-md') && head.status === 200 &&
+    mediaType(head.contentType) === 'text/markdown' && varies(md) && varies(head);
+  add(state, {
+    id: 'front-door.markdown', title: 'Homepage negotiates Markdown', status: ok ? 'pass' : 'fail',
+    expected: 'GET and HEAD return HTTP 200 text/markdown with Vary: Accept and a nonempty GET body',
+    observed: results.join(', '),
+    ...(!ok && { remediation: 'Handle Accept: text/markdown for public GET and HEAD and vary both representations by Accept.' }),
+  });
+  if (!ok || !md || !head) return;
+  const tokens = md.headers.get('x-markdown-tokens');
+  const headTokens = head.headers.get('x-markdown-tokens');
+  const valid = !!tokens && /^[1-9]\d*$/.test(tokens) && Number.isSafeInteger(Number(tokens)) && tokens === headTokens;
+  add(state, {
+    id: 'front-door.tokens', title: 'Markdown token estimate', status: valid ? 'pass' : tokens === null && headTokens === null ? 'warn' : 'fail',
+    expected: 'Matching positive integer X-Markdown-Tokens on Markdown GET and HEAD',
+    observed: 'GET ' + (tokens ?? 'missing') + ', HEAD ' + (headTokens ?? 'missing'),
+    ...(!valid && { remediation: 'Estimate tokens from the final Markdown and use the same headers on HEAD.' }),
+  });
+}
+
 /**
  * Probe one site. Never throws for network problems - they become failed or
  * skipped checks and `incomplete` - only DoctorUsageError for an invalid URL
@@ -362,6 +608,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new DoctorUsageError(`unsupported scheme: ${url.protocol}`);
   if (options.timeoutMs !== undefined && !(options.timeoutMs > 0)) throw new DoctorUsageError('timeoutMs must be positive');
   if (options.maxDurationMs !== undefined && !(options.maxDurationMs > 0)) throw new DoctorUsageError('maxDurationMs must be positive');
+  const origin = options.origin === undefined ? undefined : browserOrigin(options.origin);
   const started = Date.now();
   const state: DoctorState = {
     options: {
@@ -378,6 +625,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     incomplete: false,
   };
   const disabled = new Set(options.disabledSurfaces ?? []);
+  const documents: DocumentProbe[] = [];
 
   // 1. The homepage.
   let home: Fetched | undefined;
@@ -417,9 +665,19 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     // 2. Discovery: body link beats head metadata beats HTTP header beats a convention.
     const parsed = htmlLinks(home.body);
     const headerEntries = parseLinkHeader(home.headers.get('link'));
+    const pageUrl = new URL(home.url);
+    const routes = new Map<string, DestinationKey>();
+    if (options.frontDoor || origin) {
+      for (const link of [...initialLinks(home.body), ...headerEntries]) {
+        const key = discoveryRoute(link);
+        if (!key || !URL.canParse(link.url, pageUrl)) continue;
+        const destination = new URL(link.url, pageUrl);
+        if (destination.origin === pageUrl.origin) routes.set(destination.href, key);
+      }
+    }
     const found = new Map<DestinationKey, FoundLink>();
     const record = (href: string, source: DiscoverySource, requiresJs = false) => {
-      const key = classify(href, new URL(home!.url));
+      const key = classify(href, pageUrl) ?? (routes.size && URL.canParse(href, pageUrl) ? routes.get(new URL(href, pageUrl).href) : undefined);
       if (!key) return;
       const existing = found.get(key);
       const rank: Record<DiscoverySource, number> = { 'body-link': 0, 'head-metadata': 1, 'http-header': 2, 'conventional-fallback': 3, 'ai-catalog': 4 };
@@ -441,6 +699,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
       const surface = SURFACE_OF[key];
       if (disabled.has(surface)) {
+        found.delete(key);
         add(state, { id: `discovery.${key}`, title: `Discover ${destination.title}`, status: 'skip', observed: `surface disabled (${surface})` });
         continue;
       }
@@ -523,6 +782,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
           remediation: 'Fix the link or serve the document it points at.',
         });
       }
+      if (key !== 'mcp.endpoint') documents.push({ key, target, response: fetched.get(key) });
     }
 
     // 4. The AI Catalog: every entry's media type must match what the URL serves.
@@ -545,15 +805,27 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         ...(document && entries.length ? {} : { remediation: 'Serve a valid catalog at /.well-known/ai-catalog.json.' }),
       });
       for (const entry of entries) {
-        if (entry?.type && mediaType(String(entry.type)) === 'application/mcp-server-card+json') {
-          mcpCardEntries.push({ ...(entry.url ? { url: String(entry.url) } : {}), ...(entry.data !== undefined ? { data: entry.data } : {}) });
+        if (!entry?.type) continue;
+        const declared = mediaType(String(entry.type));
+        const route = entry.url ? classify(String(entry.url), new URL(catalog.url)) : undefined;
+        if (route && disabled.has(SURFACE_OF[route])) continue;
+        if (declared === A2A_AGENT_CARD_TYPE && disabled.has('a2a')) continue;
+        const connectionCard = declared === MCP_SERVER_CARD_TYPE;
+        let target = entry.url ? String(entry.url) : '';
+        if (target && URL.canParse(target, catalog.url)) target = new URL(target, catalog.url).href;
+        if (connectionCard) {
+          if (disabled.has('mcp')) continue;
+          mcpCardEntries.push({ ...(target ? { url: target } : {}), ...(entry.data !== undefined ? { data: entry.data } : {}) });
         }
-        if (!entry?.url || !entry?.type) continue;
+        if (!target) continue;
         const id = `catalog.entry.${String(entry.type).replace(/[^a-z0-9+.-]+/gi, '-')}`;
         try {
-          const res = await boundedFetch(state, String(entry.url), { headers: { accept: '*/*' } });
+          const res = await boundedFetch(state, target, { headers: { accept: '*/*' } });
+          if (connectionCard) documents.push({ key: 'mcp.connection-card', target, response: res });
+          else if (declared === A2A_AGENT_CARD_TYPE && !documents.some((doc) => doc.target === target)) {
+            documents.push({ key: 'a2a.agent-card', target, response: res });
+          }
           const actual = mediaType(res.contentType);
-          const declared = mediaType(String(entry.type));
           const status = res.status !== 200 || actual !== declared ? 'fail' : 'pass';
           add(state, {
             id,
@@ -614,7 +886,11 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     if (!mcpDisabled) {
       for (const entry of mcpCardEntries) {
         if (entry.data && typeof entry.data === 'object') {
-          readCard(entry.data, undefined, 'ai-catalog');
+          try {
+            readCard(entry.data, undefined, 'ai-catalog');
+          } catch {
+            cardProblems.push('inline card contains an invalid remote URL');
+          }
           continue;
         }
         if (!entry.url) continue;
@@ -894,6 +1170,8 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         });
       }
     }
+    if (options.frontDoor) await checkFrontDoor(state, home, found, disabled);
+    if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
   }
 
   add(state, {

@@ -16,6 +16,7 @@ interface Route {
   method: string;
   path: string;
   handler: (req: Request) => Promise<Response> | Response;
+  document?: boolean;
 }
 
 /**
@@ -322,6 +323,21 @@ export class AgentGateway {
     this.routes.push({ method: method.toUpperCase(), path: path.replace(/\/+$/, '') || '/', handler });
   }
 
+  /** A discovery document uses the same renderer and authorization for GET and HEAD. */
+  document(path: string, handler: Route['handler']): void {
+    const fixedPath = path.replace(/\/+$/, '') || '/';
+    for (const method of ['GET', 'HEAD']) {
+      this.routes.push({ method, path: fixedPath, handler, document: true });
+    }
+  }
+
+  /** Check first-match routing, including any earlier wildcard. A document can still require authorization. */
+  isDocument(pathname: string): boolean {
+    const path = pathname.replace(/\/+$/, '') || '/';
+    return ['GET', 'HEAD'].every((method) =>
+      this.routes.find((route) => this.matches(route, method, path))?.document === true);
+  }
+
   /** Whether a pathname belongs to the gateway. Adapters check this before taking over a request. */
   matchesPath(pathname: string): boolean {
     const path = new URL(pathname, 'http://gateway.invalid').pathname.replace(/\/+$/, '') || '/';
@@ -369,7 +385,7 @@ export class AgentGateway {
           { 'retry-after': String(Math.max(1, Math.ceil(retryAfterMs / 1000))), ...this.rateHeaders(limit) },
         );
         this.emit({ type: 'request', method: req.method, path, status: 429, durationMs: Date.now() - started });
-        return this.cors(response, req);
+        return this.cors(req.method === 'HEAD' ? new Response(null, response) : response, req);
       }
     }
 
@@ -389,6 +405,7 @@ export class AgentGateway {
       );
     }
     response ??= notFound();
+    if (req.method === 'HEAD' && response.body) response = new Response(null, response);
 
     if (limit) for (const [header, value] of Object.entries(this.rateHeaders(limit))) response.headers.set(header, value);
 

@@ -2,6 +2,8 @@ import type { AgentGateway } from '../gateway.ts';
 
 export interface NextRouteHandlers {
   GET: (req: Request) => Promise<Response>;
+  /** Optional on host-supplied adapters written before 2.2. */
+  HEAD?: (req: Request) => Promise<Response>;
   POST: (req: Request) => Promise<Response>;
   DELETE: (req: Request) => Promise<Response>;
   OPTIONS: (req: Request) => Promise<Response>;
@@ -12,9 +14,11 @@ export interface NextRouteHandlers {
  *
  *   import { nextHandlers } from 'agentgate';
  *   const handlers = nextHandlers(gateway);
- *   export const GET = handlers.GET; // ...and POST, DELETE, OPTIONS
+ *   export const GET = handlers.GET; // ...and HEAD, POST, DELETE, OPTIONS
  */
-export function nextHandlers(gateway: AgentGateway): NextRouteHandlers {
+export function nextHandlers(gateway: AgentGateway): NextRouteHandlers & { HEAD: NextRouteHandlers['GET'] } {
   const handle = (req: Request) => gateway.handle(req);
-  return { GET: handle, POST: handle, DELETE: handle, OPTIONS: handle };
+  // Next can dispatch a HEAD request through GET when HEAD isn't exported.
+  // Preserve the actual request method either way.
+  return { GET: handle, HEAD: handle, POST: handle, DELETE: handle, OPTIONS: handle };
 }

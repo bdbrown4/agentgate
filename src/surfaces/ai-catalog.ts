@@ -228,21 +228,21 @@ function cardJson(gateway: AgentGateway, principal: Principal): Response {
 export function mountAiCatalog(gateway: AgentGateway): void {
   const catalog = () => buildAiCatalog(gateway);
 
-  gateway.route('GET', gateway.path('/.well-known/ai-catalog.json'), () =>
+  gateway.document(gateway.path('/.well-known/ai-catalog.json'), () =>
     json(catalog(), 200, { 'content-type': `${AI_CATALOG_TYPE}; charset=utf-8` }),
   );
 
   if (gateway.options.surfaces.mcp) {
     // Standard connection card (SEP-2127): public, identical for every caller,
     // so unlike the tool card below it is cacheable.
-    gateway.route('GET', gateway.path('/mcp/server-card'), () =>
+    gateway.document(gateway.path('/mcp/server-card'), () =>
       json(buildMcpConnectionCard(gateway), 200, {
         'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8`,
         'cache-control': 'public, max-age=300',
       }),
     );
 
-    gateway.route('GET', gateway.path('/.well-known/mcp-server-card.json'), async (req) => {
+    gateway.document(gateway.path('/.well-known/mcp-server-card.json'), async (req) => {
       // Discovery must work without credentials: no key means the anonymous
       // view. A key that was SENT but is invalid gets the real 401 instead of
       // being silently downgraded.

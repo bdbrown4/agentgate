@@ -320,9 +320,9 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
   // The catalog declares application/a2a-agent-card+json for this document, so
   // serve it with that type instead of a bare application/json.
   const cardJson = (body: unknown) => json(body, 200, { 'content-type': `${A2A_AGENT_CARD_TYPE}; charset=utf-8` });
-  gateway.route('GET', gateway.path('/.well-known/agent-card.json'), (req) =>
+  gateway.document(gateway.path('/.well-known/agent-card.json'), (req) =>
     cardJson(wantsA2AV1(req) ? buildAgentCardV1(gateway, gateway.registry.skills.list()) : card()));
-  gateway.route('GET', gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
+  gateway.document(gateway.path('/.well-known/agent.json'), () => json(card())); // legacy path
 
   gateway.route('POST', gateway.path('/a2a'), async (req: Request) => {
     const auth = await gateway.requireAuth(req);

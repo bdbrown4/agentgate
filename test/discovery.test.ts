@@ -29,6 +29,59 @@ test('discovery links only include what the gateway serves', () => {
   assert.deepEqual(off, {});
 });
 
+test('one page description advertises the same enabled links in HTML and HTTP', () => {
+  const gateway = makeGateway({ basePath: '/api', guides: { agents: true, agentsMarkdown: true } });
+  const page = {
+    markdownUrl: '/products/42?size=2&color=red',
+    links: { agents: '/help', agentsMarkdown: 'https://docs.example/help.md', mcp: '/tools' },
+  };
+  const preload = '</fonts/site.woff>; rel=preload; as=font; crossorigin';
+  const headers = agentDiscoveryHeaders(gateway, { page, link: preload, vary: 'Origin' });
+  assert.ok(headers.link?.startsWith(preload + ', '));
+  assert.equal(headers.vary, 'Origin, Accept');
+  const links = parseLinkHeader(headers.link).slice(1);
+  assert.deepEqual(links.map(({ rel, url }) => [rel, url]), [
+    ['llms-txt', '/api/llms.txt'], ['service-doc', '/help'], ['service-doc', 'https://docs.example/help.md'],
+    ['ai-catalog', '/api/.well-known/ai-catalog.json'], ['mcp', '/tools'], ['a2a', '/api/a2a'],
+    ['alternate', '/products/42?size=2&color=red'],
+  ]);
+  assert.equal(links.at(-1)?.type, 'text/markdown');
+  const tags = agentHeadTags(gateway, { page });
+  assert.match(tags, /size=2&amp;color=red/);
+  const attributes = tags.split('\n').map((tag) => Object.fromEntries(
+    [...tag.matchAll(/(\w+)="([^"]+)"/g)].map(([, name, value]) => [name === 'href' ? 'url' : name, value.replaceAll('&amp;', '&')]),
+  ));
+  assert.deepEqual(attributes, links);
+  assert.deepEqual(agentDiscoveryHeaders(gateway, { ...headers, page }), headers);
+  const absolute = agentDiscoveryHeaders(gateway, { page, absolute: true });
+  assert.match(absolute.link!, /<https:\/\/helpers.example\/api\/a2a>/);
+  assert.match(absolute.link!, /<https:\/\/helpers.example\/products\/42\?/);
+  assert.match(absolute.link!, /<https:\/\/docs.example\/help.md>/);
+});
+
+test('page options respect disabled routes and distinguish an independent guide from a page alternate', () => {
+  const gateway = makeGateway({ guides: { agentsMarkdown: true }, surfaces: { a2a: false } });
+  const page = { links: { a2a: '/other', agents: '/help' } };
+  const headers = agentDiscoveryHeaders(gateway, { page });
+  assert.doesNotMatch(headers.link!, /alternate|\/other|\/help/);
+  assert.match(headers.link!, /service-doc/);
+  assert.equal(headers.vary, undefined);
+  const off = makeGateway({ surfaces: { llmsTxt: false, aiCatalog: false, a2a: false, mcp: false } });
+  const preload = '</main.css>; rel=preload; as=style';
+  assert.deepEqual(agentDiscoveryHeaders(off, { page, link: preload, vary: '*' }), { link: preload, vary: '*' });
+  assert.equal(agentHeadTags(off, { page }), '');
+  const own = agentDiscoveryHeaders(off, { page: { markdownUrl: '/' } });
+  assert.deepEqual(own, { link: '</>; rel="alternate"; type="text/markdown"', vary: 'Accept' });
+});
+
+test('page links require encoded root-relative or HTTP(S) addresses', () => {
+  const gateway = makeGateway();
+  for (const markdownUrl of ['missing/slash', '//elsewhere', '/unsafe>link', '/line\nbreak', 'data:text/plain,x']) {
+    assert.throws(() => agentHeadTags(gateway, { page: { markdownUrl } }), TypeError);
+    assert.throws(() => agentDiscoveryHeaders(gateway, { page: { markdownUrl } }), TypeError);
+  }
+});
+
 test('Link headers merge without duplicating existing entries', () => {
   const existing = '<https://cdn.example>; rel="preconnect", </llms.txt>; rel="llms-txt"';
   const merged = mergeLinkHeader(existing, [

@@ -1,6 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
-import { text } from '../types.ts';
-import { buildPublicDescription, renderLlmsTxtGuide } from './guides.ts';
+import { buildPublicDescription, guideMarkdown, renderLlmsTxtGuide } from './guides.ts';
 
 /**
  * llms.txt (https://llmstxt.org): a markdown map of the site for LLMs.
@@ -24,11 +23,11 @@ export function renderLlmsTxt(options: {
 }
 
 export function mountLlmsTxt(gateway: AgentGateway): void {
-  gateway.route('GET', gateway.path('/llms.txt'), () => {
+  gateway.document(gateway.path('/llms.txt'), () => {
     // guides.llmsTxt opts into the shared description (tools, facts, guide
     // links); without it the original link map is preserved exactly.
     if (gateway.options.guides?.llmsTxt) {
-      return text(renderLlmsTxtGuide(buildPublicDescription(gateway)), 'text/markdown; charset=utf-8');
+      return guideMarkdown(renderLlmsTxtGuide(buildPublicDescription(gateway)), gateway.options.guides.tokens);
     }
     const links: { title: string; url: string; note?: string }[] = [];
     if (gateway.options.surfaces.mcp) {
@@ -38,13 +37,13 @@ export function mountLlmsTxt(gateway: AgentGateway): void {
     if (gateway.options.surfaces.a2a) links.push({ title: 'A2A agent', url: gateway.absolutePath('/a2a'), note: 'delegate tasks to our agent' });
     if (gateway.options.surfaces.aiCatalog) links.push({ title: 'AI Catalog', url: gateway.absolutePath('/.well-known/ai-catalog.json'), note: 'machine-readable index of everything we expose' });
 
-    return text(
+    return guideMarkdown(
       renderLlmsTxt({
         name: gateway.options.site.name,
         description: gateway.options.site.description,
         links,
       }),
-      'text/markdown; charset=utf-8',
+      gateway.options.guides?.tokens,
     );
   });
 }
