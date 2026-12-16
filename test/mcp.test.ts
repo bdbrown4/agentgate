@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
 
-const gatewayWithTool = () => createAgentGateway({
+const gatewayWithTool = (instructions?: string) => createAgentGateway({
   site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' },
   mcp: {
     serverInfo: { name: 'mentor-kitchen', version: '1.0.0' },
+    instructions,
     tools: [{
       name: 'lookup_product',
       description: 'Find a product in the catalog by name.',
@@ -31,7 +32,33 @@ test('initialize negotiates the protocol and describes the server', async () => 
   const body = await res.json();
   assert.equal(body.result.protocolVersion, '2025-03-26');
   assert.equal(body.result.serverInfo.name, 'mentor-kitchen');
+  assert.equal(body.result.instructions, 'Agent endpoint for Mentor Kitchen Supply.');
   assert.ok(body.result.capabilities.tools);
+});
+
+test('initialize and server/discover share host instructions and the blank-value fallback', async () => {
+  for (const instructions of ['  Search first.\nConfirm pickup before ordering.  ', '   ', undefined]) {
+    const gateway = gatewayWithTool(instructions);
+    const expected = instructions?.trim() || 'Agent endpoint for Mentor Kitchen Supply.';
+    const hello = await rpc(gateway, {
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    assert.equal((await hello.json()).result.instructions, expected);
+    const modern = await gateway.handle(new Request('https://kitchen.example/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'server/discover', params: {
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} },
+      } }),
+    }));
+    const discovery = await modern.json();
+    assert.equal(discovery.result.instructions, expected);
+    assert.equal(discovery.result._meta['io.modelcontextprotocol/serverInfo'].name, 'mentor-kitchen');
+  }
 });
 
 test('notifications/initialized is accepted with 202', async () => {

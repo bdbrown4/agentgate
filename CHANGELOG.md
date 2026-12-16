@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-15
+
+### Added
+
+- Set `mcp.instructions` to share public workflow guidance through both `initialize` and `server/discover`. Omitted or blank instructions keep the existing site greeting.
+- Set `hideInventoryLevel` on a catalog product to publish availability without disclosing an exact count. This works on menus and standalone product pages.
+
 ## [2.2.0] - 2026-12-15
 
 ### Added

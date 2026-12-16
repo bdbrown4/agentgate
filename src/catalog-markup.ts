@@ -21,7 +21,7 @@ export interface CatalogPickup {
   publicLocation?: string;
 }
 
-export interface CatalogProduct {
+export interface CatalogProduct<HideInventory extends boolean = false> {
   name: string;
   url: string;
   sku: string;
@@ -29,6 +29,8 @@ export interface CatalogProduct {
   /** Decimal major units, e.g. "7.25". The host owns rounding and pricing. */
   price: string;
   inventory: number;
+  /** Omit the exact count from offers. Inventory still determines availability and pickup. */
+  hideInventoryLevel?: HideInventory;
   /** Public options such as size or slicing. */
   properties?: readonly { name: string; value: string }[];
   /** Omit for unrestricted inventory. Pass [] if pickup cannot be promised. */
@@ -65,7 +67,18 @@ function property(name: string, value: string) {
   return { '@type': 'PropertyValue', name: label(name), value: label(value) };
 }
 
-function product<S extends { '@id': string }>(business: CatalogBusiness, item: CatalogProduct, vendor: S) {
+type Stock = { inventoryLevel: { '@type': string; value: number } };
+
+// Keep the count required for callers whose input never hides it.
+function stock<P extends CatalogProduct<boolean>>(item: P): P extends CatalogProduct
+  ? Stock : Partial<Stock>;
+function stock(item: CatalogProduct<boolean>) {
+  return item.hideInventoryLevel ? {} : {
+    inventoryLevel: { '@type': 'QuantitativeValue', value: item.inventory },
+  };
+}
+
+function product<P extends CatalogProduct<boolean>, S extends { '@id': string }>(business: CatalogBusiness, item: P, vendor: S) {
   if (!Number.isSafeInteger(item.inventory) || item.inventory < 0) throw new TypeError('Expected nonnegative whole inventory.');
   if (typeof item.price !== 'string' || !/^\d+(?:\.\d+)?$/.test(item.price)) {
     throw new TypeError('Expected a nonnegative decimal price.');
@@ -89,7 +102,7 @@ function product<S extends { '@id': string }>(business: CatalogBusiness, item: C
     ...(additionalProperty.length > 0 && { additionalProperty }),
     offers: {
       '@type': 'Offer', url, priceCurrency: business.currency, price: item.price,
-      inventoryLevel: { '@type': 'QuantitativeValue', value: item.inventory },
+      ...stock(item),
       ...(availability && { availability }),
       ...(slots?.length && { availableDeliveryMethod: schema + '/OnSitePickup' }),
       seller: vendor,
@@ -98,12 +111,12 @@ function product<S extends { '@id': string }>(business: CatalogBusiness, item: C
 }
 
 /** Schema.org Product with an embedded seller for a standalone product page. */
-export function catalogProductJsonLd(business: CatalogBusiness, item: CatalogProduct) {
+export function catalogProductJsonLd<P extends CatalogProduct<boolean>>(business: CatalogBusiness, item: P) {
   return { '@context': schema, '@type': 'Product', ...product(business, item, seller(business)) };
 }
 
 /** Undefined items mean data was unavailable. An empty array publishes an empty menu. */
-export function catalogMenuJsonLd(business: CatalogBusiness, items: readonly CatalogProduct[] | undefined, menuName = 'Menu') {
+export function catalogMenuJsonLd<P extends CatalogProduct<boolean>>(business: CatalogBusiness, items: readonly P[] | undefined, menuName = 'Menu') {
   const vendor = seller(business);
   return {
     '@context': schema, ...vendor, url: publicUrl(business.url), currenciesAccepted: business.currency,

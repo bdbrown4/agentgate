@@ -61,6 +61,25 @@ on the public projection. Use the renderer's normal escaping for visible text.
   can be promised. Omit `pickups` if the product has no such constraint.
   Recheck the price, inventory and pickup date before accepting an order.
 
+By default, each offer includes its exact stock count. If the store uses a
+placeholder quantity or keeps counts private, set `hideInventoryLevel` on
+that product. Both helpers omit `offers.inventoryLevel` and still validate
+`inventory` and use it to determine availability and pickup eligibility.
+
+```ts
+const publicLoaf = { ...loaf, hideInventoryLevel: true };
+const publicMenu = catalogMenuJsonLd(shop, [publicLoaf]);
+const publicProduct = catalogProductJsonLd(shop, publicLoaf);
+```
+
+If you annotate input types explicitly, use `CatalogProduct<boolean>` for a
+mixture of visible and hidden counts. Check `offers.inventoryLevel` before
+reading its value. The default `CatalogProduct` keeps the count required
+on the returned offer for existing callers.
+
+Apply the same policy to the visible page, Markdown and tool responses.
+The option only controls the generated JSON-LD.
+
 ## Annotate an existing form
 
 [Declarative WebMCP](https://developer.chrome.com/docs/ai/webmcp) lets a

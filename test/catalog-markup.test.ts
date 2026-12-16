@@ -48,6 +48,28 @@ test('a closed pickup calendar does not change inventory and sold-out items neve
   assert.equal(unrestricted.offers.availableDeliveryMethod, undefined);
 });
 
+test('hiding a stock count preserves availability and pickup rules on the menu and product page', () => {
+  for (const [item, expected, pickup] of [
+    [{ ...loaf, inventory: 99_999_760 }, 'https://schema.org/InStock', true],
+    [{ ...loaf, inventory: 0 }, 'https://schema.org/OutOfStock', false],
+    [{ ...loaf, pickups: [] }, undefined, false],
+  ] as const) {
+    const hidden = { ...item, hideInventoryLevel: true };
+    const standalone = catalogProductJsonLd(bakery, hidden);
+    const menu = catalogMenuJsonLd(bakery, [hidden, loaf]).hasMenu!;
+    assert.equal(menu.hasMenuItem[1].offers.inventoryLevel?.value, loaf.inventory);
+    for (const entry of [standalone, menu.hasMenuItem[0]]) {
+      assert.ok(!('inventoryLevel' in entry.offers));
+      assert.equal(entry.offers.availability, expected);
+      assert.equal(entry.offers.availableDeliveryMethod, pickup ? 'https://schema.org/OnSitePickup' : undefined);
+      assert.equal(serializeJsonLd(entry).includes('2027-01-08'), pickup);
+      assert.doesNotMatch(serializeJsonLd(entry), /99999760|hideInventoryLevel/);
+    }
+  }
+  assert.equal(catalogMenuJsonLd(bakery, [loaf]).hasMenu!.hasMenuItem[0].offers.inventoryLevel.value, 4);
+  assert.equal(catalogProductJsonLd(bakery, { ...loaf, hideInventoryLevel: false }).offers.inventoryLevel.value, 4);
+});
+
 test('empty menus and missing snapshots give distinct responses without fabricating products', () => {
   assert.deepEqual(catalogMenuJsonLd(bakery, []).hasMenu?.hasMenuItem, []);
   assert.equal(catalogMenuJsonLd(bakery, undefined).hasMenu, undefined);
@@ -77,6 +99,7 @@ test('reject malformed public offers rather than publishing misleading prices or
     { url: 'file:///tmp/catalog' }, { name: '  ' },
   ]) {
     assert.throws(() => catalogMenuJsonLd(bakery, [{ ...loaf, ...fields }]), TypeError);
+    assert.throws(() => catalogProductJsonLd(bakery, { ...loaf, ...fields, hideInventoryLevel: true }), TypeError);
   }
   assert.throws(() => catalogProductJsonLd({ ...bakery, currency: '$' }, loaf), TypeError);
 });

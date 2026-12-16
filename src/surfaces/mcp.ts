@@ -104,6 +104,8 @@ interface Session {
 
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
+  /** Public guidance shared by initialize and server/discover. Blank values use the site default. */
+  instructions?: string;
   /**
    * Where the host publishes the standard MCP connection card (SEP-2127).
    * The AI catalog advertises this URL; the gateway serves its own card at
@@ -227,6 +229,7 @@ function error(id: string | number | null, code: number, message: string, data?:
 
 export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
   const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: VERSION };
+  const instructions = handlers.instructions?.trim() || `Agent endpoint for ${gateway.options.site.name}.`;
   // Tools, resources and prompts live in the gateway registry (the config is
   // registered at startup) and every surface reads it per request, so
   // registrations made after startup are served immediately.
@@ -396,7 +399,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           protocolVersion: negotiated,
           capabilities: capabilities(),
           serverInfo,
-          instructions: `Agent endpoint for ${gateway.options.site.name}.`,
+          instructions,
         }, { 'mcp-session-id': sessionId });
       }
       case 'server/discover': {
@@ -404,7 +407,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         return respond({
           supportedVersions: [...(gateway.options.mcp?.protocolVersions ?? []), ...MCP_PROTOCOL_VERSIONS],
           capabilities: capabilities(),
-          instructions: `Agent endpoint for ${gateway.options.site.name}.`,
+          instructions,
         });
       }
       case 'ping':

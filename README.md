@@ -8,7 +8,7 @@ CORS and an audit hook.
 Zero runtime dependencies. Fetch API in, Fetch API out - runs on Node, Express,
 Next.js, or anything that speaks `Request`/`Response`.
 
-- Release documented here: **v2.2.0**
+- Release documented here: **v2.3.0**
 - Runtime: Node 22.6+ (TypeScript stripped natively), or any Fetch-API runtime
 - License: MIT
 
@@ -113,6 +113,8 @@ export const gateway = createAgentGateway({
   rateLimit: { windowMs: 60_000, max: 120 },
 
   mcp: {
+    // Returned to all clients by initialize and server/discover. Keep this public.
+    instructions: 'Use list_orders to look up recent orders before asking about an order number.',
     tools: [{
       name: 'list_orders',
       description: 'List recent orders.',
