@@ -75,8 +75,8 @@ export async function run(): Promise<void> {
 
   await check('MCP enforces tool scopes', async () => {
     const body = await (await mcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_quote', arguments: { items: [{ id: 'salt', qty: 1 }] } } }, PUBLIC)).json();
-    expect(body.result?.isError === true, 'isError');
-    expect(textOf(body).startsWith('Forbidden: this tool requires scope(s) quotes:write'), textOf(body));
+    expect(body.error?.code === -32602, 'hidden tool');
+    expect(body.error?.message === 'Unknown tool: create_quote', 'no scope details');
   });
 
   await check('MCP streams progress over SSE', async () => {

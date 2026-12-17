@@ -223,11 +223,9 @@ test('a plugin tool with scopes is invisible and uncallable without them', async
   assert.deepEqual((await listTools(gateway, { authorization: 'Bearer reader' })).map((t) => t.name).sort(), ['lookup', 'public']);
 
   const anonymous = await rpc(gateway, 'lookup', {});
-  assert.equal(anonymous.isError, true, 'anonymous cannot call a scoped tool');
-  assert.match(anonymous.content[0].text ?? '', /inventory:read/);
+  assert.equal(anonymous.jsonRpcError, 'Unknown tool: lookup');
   const denied = await rpc(gateway, 'lookup', {}, { authorization: 'Bearer stranger' });
-  assert.equal(denied.isError, true);
-  assert.match(denied.content[0].text ?? '', /inventory:read/);
+  assert.equal(denied.jsonRpcError, anonymous.jsonRpcError);
   const allowed = await rpc(gateway, 'lookup', { text: 'x' }, { authorization: 'Bearer reader' });
   assert.equal(allowed.content[0].text, 'echo x');
 });

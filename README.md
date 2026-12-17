@@ -19,8 +19,13 @@ and who can act.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.3.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.4.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
+
+**Upgrading to 3.4** — Built-in OAuth requires fresh consent. Coordinate the
+cutover across workers and review saved ownership before reconnecting users.
+Read the [upgrade checklist](https://bdbrown4.github.io/agentgate/docs/migration/)
+and [OAuth migration guide](https://bdbrown4.github.io/agentgate/docs/oauth-state/).
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
 [Check your site](#check-a-site-before-installing) ·

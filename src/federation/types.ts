@@ -1,3 +1,5 @@
+import type { McpToolAnnotations } from '../surfaces/mcp.ts';
+
 /** Every upstream is operator-configured. Caller headers are never copied. */
 export interface FederationSource {
   namespace: string;
@@ -19,7 +21,11 @@ export interface FederatedAccess {
 
 export interface FederatedMcp extends FederationSource {
   /** Only named tools are imported. Each needs an explicit local access policy. */
-  tools: Record<string, FederatedAccess & { requiresApproval?: boolean }>;
+  tools: Record<string, FederatedAccess & {
+    requiresApproval?: boolean;
+    /** Publish only these host-reviewed hints. Upstream annotations are never inherited. */
+    annotations?: McpToolAnnotations;
+  }>;
   protocolVersion?: '2025-11-25' | '2026-07-28';
 }
 

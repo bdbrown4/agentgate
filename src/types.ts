@@ -37,8 +37,10 @@ export interface OAuthOptions {
   issuer?: string;
   /** Access token lifetime in ms. Default 1 hour. */
   accessTokenTtlMs?: number;
-  /** Refresh token lifetime in ms. Default 30 days. */
+  /** Inactivity limit for each refresh token in ms. Default 30 days. Zero disables refresh. */
   refreshTokenTtlMs?: number;
+  /** Absolute lifetime of a renewable grant in ms, including rotations. Defaults to refreshTokenTtlMs. */
+  refreshFamilyTtlMs?: number;
   /** Authorization code lifetime in ms. Default 5 minutes. */
   codeTtlMs?: number;
   /**
@@ -66,12 +68,23 @@ export interface OAuthOptions {
   /**
    * Consent decision at /oauth/authorize: true grants the requested scopes
    * (already intersected with the server's supported scopes), a string[]
-   * grants exactly those scopes (each must be supported), false denies
+   * grants a subset of those scopes, false denies
    * (access_denied), a Response takes over (e.g. redirect to your login).
+   * Return { subject, scopes? } with a trusted, stable account ID to preserve
+   * ownership across grants. Boolean/array approvals are isolated per grant
+   * and issue access tokens only, even if onRefresh is configured.
    * When omitted, a valid API key is required - and with no keys at all the
    * request is denied: OAuth never grants access by default.
    */
-  onAuthorize?: (request: AuthorizeRequest) => boolean | string[] | Response | Promise<boolean | string[] | Response>;
+  onAuthorize?: (request: AuthorizeRequest) =>
+    boolean | string[] | Response | { subject: string; scopes?: string[] }
+    | Promise<boolean | string[] | Response | { subject: string; scopes?: string[] }>;
+  /**
+   * Recheck consent and current permissions for a hook-issued grant on rotation.
+   * Return true only if all original scopes remain authorized for this subject.
+   * Custom consent requires both a stable subject and this callback for renewal.
+   */
+  onRefresh?: (grant: { clientId: string; subject: string; scopes: string[] }) => boolean | Promise<boolean>;
   /**
    * Allow the wildcard '*' scope to be granted. Default false: '*' is only
    * meaningful to API keys that carry it, and handing it to OAuth clients
@@ -153,7 +166,8 @@ export interface CorsOptions {
 export interface Principal {
   /**
    * Stable identity for ownership and quota checks: `key:<hash8>`,
-   * `oauth:<clientId>`, `jwt:<iss>#<sub>`, or for callers with no credential
+   * `oauth:<opaque digest>`, `jwt:<iss>#<sub>`, `introspect-user:<sub>`,
+   * `introspect-client:<client_id>`, or for callers with no credential
    * `anon:sess:<hash>` (transport session) / `anon:req:<uuid>` (per request).
    * Keys never collide the way display names can; never key a security check
    * on `name`.

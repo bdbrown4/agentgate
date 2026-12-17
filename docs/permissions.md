@@ -17,13 +17,16 @@ before invoking an operation.
 | --- | --- | --- |
 | No credential, anonymous access permitted, with or without configured keys | `anon:sess:<hash>` (per transport session) or `anon:req:<uuid>` | `[]` |
 | Valid API key | `key:<sha256-8>` | the key's `scopes`, or `['*']` when unset |
-| OAuth client | `oauth:<clientId>` | granted scopes |
+| Built-in OAuth | `oauth:<opaque digest>` bound to issuer, client and approving identity | granted scopes |
+| Introspection with a user subject | `introspect-user:<sub>` | verified scopes |
+| Client-only introspection | `introspect-client:<client_id>` | verified scopes |
 | Your `verify` / authenticators | whatever you return | whatever you return |
 
 `name` is for humans in audit logs. Use `id` for ownership checks. Anonymous callers
 receive no scopes. An intentionally public tool can still be called anonymously,
 as can an unscoped tool when explicit policy is disabled. A scoped tool requires
-an identity source at startup.
+an identity source at startup. On upgrade, follow the
+[ownership and consent checklist](migration.md) before restoring user access.
 
 ## MCP requests from browsers and proxies
 
@@ -80,6 +83,22 @@ transport checks do not authenticate a user.
 `auth.required: true` only closes the protocol endpoints (`/mcp`, `/a2a`) to
 callers with no credential at all. Per-tool scopes are the fine-grained control
 and apply even when `auth.required` is false.
+
+The gateway checks access before validating tool arguments. A tool hidden
+from a caller returns the same JSON-RPC error as an unknown tool. The
+application can still log a denied call using its audit hook.
+
+## Resources and prompts
+
+Declare `scopes` directly on a resource or prompt to filter the caller's
+tool card, lists and reads. For example, a resource with
+`scopes: ['library:read']` requires that scope or a wildcard. The scopes
+are independent of any tool with a similar name. Omit the field for
+public content. An empty scope array is a configuration error.
+
+These checks decide who can use an entry. Only expose a resource this way
+when every authorized caller should see the same data. For account-specific
+records use a scoped tool that checks the record against the principal.
 
 ## Reusable policy presets (`ToolPolicy`)
 

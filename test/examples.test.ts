@@ -39,7 +39,7 @@ test('protected-production example: anonymous callers see no private tools and a
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_quote', arguments: { id: 'q-a1' } } }),
   }));
   const body = await call.json() as any;
-  assert.equal(body.result.isError, true);
+  assert.deepEqual(body.error, { code: -32602, message: 'Unknown tool: get_quote' });
 
   const owner = await protectedShop.handle(new Request('https://quotes.example/mcp', {
     method: 'POST',

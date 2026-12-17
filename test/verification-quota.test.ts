@@ -19,7 +19,7 @@ function make(verify: NonNullable<AuthOptions['verify']>, store?: MemoryStore) {
 }
 
 for (const backend of ['memory', 'shared', 'store outage']) {
-  test(backend + ': exhausted addresses skip verification and reset at the next window', async t => {
+  test(backend + ': failed credentials share their own window without denying verified users', async t => {
     let now = 1_800_000_000_000;
     t.mock.method(Date, 'now', () => now);
     const store = backend === 'memory' ? undefined : new MemoryStore();
@@ -28,7 +28,10 @@ for (const backend of ['memory', 'shared', 'store outage']) {
       store.get = async () => { throw new Error('unavailable'); };
     }
     let calls = 0;
-    const verify = () => { calls++; return undefined; };
+    const verify = (token: string) => {
+      calls++;
+      return token === 'verified' ? { id: 'one', name: 'one', scopes: [], anonymous: false } : undefined;
+    };
     const first = make(verify, store);
     const second = backend === 'shared' ? make(verify, store) : first;
     assert.equal((await first('fixture')).status, 401);
@@ -36,12 +39,13 @@ for (const backend of ['memory', 'shared', 'store outage']) {
     assert.equal(limited.status, 429);
     assert.equal(limited.headers.get('retry-after'), '60');
     assert.equal((await second('static-fixture')).status, 200);
-    assert.equal(calls, 1);
+    assert.equal((await second('verified')).status, 200);
+    assert.equal(calls, 3);
     assert.equal((await second('fixture', '192.0.2.2')).status, 401);
-    assert.equal(calls, 2);
+    assert.equal(calls, 4);
     now += 60_000;
     assert.equal((await first('fixture')).status, 401);
-    assert.equal(calls, 3);
+    assert.equal(calls, 5);
   });
 }
 

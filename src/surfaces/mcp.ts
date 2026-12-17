@@ -2,7 +2,7 @@ import type { AgentGateway } from '../gateway.ts';
 import { mediaPreferences } from '../accept.ts';
 import { anonymousSessionId } from '../middleware.ts';
 import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
-import { validateJsonSchema } from '../validate.ts';
+import { validateJsonSchema, validateOutputSchema } from '../validate.ts';
 import { VERSION } from '../version.ts';
 
 // ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
@@ -67,6 +67,8 @@ export interface McpToolResult {
 }
 
 export interface McpResource {
+  /** All listed scopes are required for discovery and access. Omit for public access. */
+  scopes?: string[];
   uri: string;
   name: string;
   description?: string;
@@ -75,6 +77,8 @@ export interface McpResource {
 }
 
 export interface McpPrompt {
+  /** All listed scopes are required for discovery and access. Omit for public access. */
+  scopes?: string[];
   name: string;
   description?: string;
   arguments?: { name: string; description?: string; required?: boolean }[];
@@ -368,7 +372,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         ...value,
         ...(CACHEABLE.has(method) ? { ttlMs: publicResult ? 3_600_000 : 60_000, cacheScope: publicResult ? 'public' : 'private' } : {}),
         _meta: { ...((value._meta as Record<string, unknown>) ?? {}), [SERVER_INFO_META]: serverInfo },
-      }, CACHEABLE.has(method) && !publicResult ? { vary: 'authorization' } : {});
+      }, CACHEABLE.has(method) && !publicResult ? { vary: 'authorization, x-api-key', 'cache-control': 'private, no-store' } : {});
     };
 
     // Cancellation: abort the matching in-flight call; its own dispatch will
@@ -439,7 +443,10 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       case 'tools/call': {
         const name = body.params?.name;
         const tool = typeof name === 'string' ? gateway.registry.tools.get(name) : undefined;
-        if (!tool) return error(id, -32602, `Unknown tool: ${String(name)}`);
+        if (!tool || !gateway.decideToolCall(principal, tool).allowed) {
+          if (tool) gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+          return error(id, -32602, `Unknown tool: ${String(name)}`);
+        }
         // Some MCP clients validate any structuredContent against outputSchema,
         // even on failures. Keep machine-readable error details outside success data.
         const toolReply = (value: McpToolResult): Response => {
@@ -473,14 +480,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool policy changed after registration; refusing to run it';
           return respond( { content: [{ type: 'text', text }], isError: true });
         }
-        const decision = gateway.decideToolCall(principal, tool);
-        if (!decision.allowed) {
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          return respond( {
-            content: [{ type: 'text', text: `Forbidden: this tool requires scope(s) ${decision.requiredScopes.join(', ')}` }],
-            isError: true,
-          });
-        }
+        // Recheck after asynchronous Standard Schema validation.
+        if (!gateway.decideToolCall(principal, tool).allowed)
+          return error(id, -32602, `Unknown tool: ${String(name)}`);
         if (gateway.approvals && (policy.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
           let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
           // Modern continuation: requestState is single-use and bound to this
@@ -617,18 +619,22 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             // and serialized dates), including results supplied by either hook.
             const wire: McpToolResult = JSON.parse(JSON.stringify(final));
             const data = wire.structuredContent;
-            const validate = gateway.options.validator ?? validateJsonSchema;
-            const invalidOutput = () => {
+            const invalidOutput = (reason: 'invalid' | 'limit') => {
+              if (reason === 'limit') console.warn(`[agentgate] tool ${tool.name}: output validation exceeded its work limit`);
+              const text = reason === 'limit'
+                ? 'Tool result withheld because output validation exceeded its work limit.'
+                : 'Tool result did not match its output schema.';
               gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-              return respond({ isError: true, content: [{ type: 'text', text: 'Tool result did not match its output schema.' }] });
+              return respond({ isError: true, content: [{ type: 'text', text }] });
             };
             // Validate the full result even when the caller will see fewer fields.
-            if (!data || typeof data !== 'object' || Array.isArray(data) || validate(format?.full ?? tool.outputSchema, data) !== null) {
-              return invalidOutput();
-            }
+            if (!data || typeof data !== 'object' || Array.isArray(data)) return invalidOutput('invalid');
+            const failure = validateOutputSchema(format?.full ?? tool.outputSchema, data, gateway.options.validator);
+            if (failure) return invalidOutput(failure);
             if (format && compact) {
               const projected = format.project(data as Record<string, unknown>);
-              if (validate(format.schema, projected) !== null) return invalidOutput();
+              const compactFailure = validateOutputSchema(format.schema, projected, gateway.options.validator);
+              if (compactFailure) return invalidOutput(compactFailure);
               wire.structuredContent = projected;
               // A stale text copy or image attachment defeats the requested compact result.
               wire.content = [{ type: 'text', text: JSON.stringify(projected) }];
@@ -654,12 +660,13 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       }
       case 'resources/list':
         return respond( {
-          resources: gateway.registry.resources.list().map(({ read, ...resource }) => resource),
+          resources: gateway.registry.resources.list().filter(item => gateway.canRead(principal, item))
+            .map(({ read, scopes, ...resource }) => resource),
         });
       case 'resources/read': {
         const uri = body.params?.uri;
         const resource = typeof uri === 'string' ? gateway.registry.resources.get(uri) : undefined;
-        if (!resource) return error(id, -32602, `Unknown resource: ${String(uri)}`);
+        if (!resource || !gateway.canRead(principal, resource)) return error(id, -32602, `Unknown resource: ${String(uri)}`);
         try {
           return respond( await resource.read());
         } catch (err) {
@@ -669,12 +676,13 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       }
       case 'prompts/list':
         return respond( {
-          prompts: gateway.registry.prompts.list().map(({ get, ...prompt }) => prompt),
+          prompts: gateway.registry.prompts.list().filter(item => gateway.canRead(principal, item))
+            .map(({ get, scopes, ...prompt }) => prompt),
         });
       case 'prompts/get': {
         const name = body.params?.name;
         const prompt = typeof name === 'string' ? gateway.registry.prompts.get(name) : undefined;
-        if (!prompt) return error(id, -32602, `Unknown prompt: ${String(name)}`);
+        if (!prompt || !gateway.canRead(principal, prompt)) return error(id, -32602, `Unknown prompt: ${String(name)}`);
         try {
           return respond( await prompt.get(body.params?.arguments ?? {}));
         } catch (err) {

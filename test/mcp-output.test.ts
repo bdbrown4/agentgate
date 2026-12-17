@@ -83,6 +83,37 @@ test('the configured JSON validator can check the declared output', async () => 
   assert.doesNotMatch(JSON.stringify(reply), /private diagnostic/);
 });
 
+test('large result sets get a separate bounded validation budget with a private diagnostic', async (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  const columns = { id: 1, quantity: 2, price: 3, width: 4, depth: 5 };
+  const entry = { type: 'object', properties: Object.fromEntries(Object.keys(columns).map(key => [key, { type: 'integer' }])) };
+  const rowsSchema = { type: 'object', properties: { rows: { type: 'array', items: entry } } } as const;
+  const run = (count: number, invalid = false) => {
+    const rows = Array(count).fill(columns);
+    if (invalid) rows[count - 1] = { id: 'private-row' };
+    return fixture(undefined, {
+      mcp: { tools: [{ ...tool, outputSchema: rowsSchema, handler: () => ({
+        content: [{ type: 'text', text: 'private-copy' }], structuredContent: { rows },
+      }) }] },
+    });
+  };
+  const large = run(8400);
+  assert.equal((await large.rpc()).result.structuredContent.rows.length, 8400);
+  assert.deepEqual(large.calls, [true]);
+  const bad = await run(8400, true).rpc();
+  assert.match(bad.result.content[0].text, /output schema/);
+  assert.doesNotMatch(JSON.stringify(bad), /private-/);
+  assert.equal(warning.mock.callCount(), 0);
+  const excessive = run(84_000);
+  const reply = await excessive.rpc();
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.content[0].text, /validation exceeded its work limit/);
+  assert.doesNotMatch(JSON.stringify(reply), /private-copy|structuredContent/);
+  assert.deepEqual(excessive.calls, [false]);
+  assert.equal(warning.mock.callCount(), 1);
+  assert.deepEqual(warning.mock.calls[0].arguments, ['[agentgate] tool quote: output validation exceeded its work limit']);
+});
+
 test('error paths and tools without an output contract keep their previous result shapes', async () => {
   const error = { content: [{ type: 'text', text: 'Sold out' }], isError: true };
   assert.deepEqual((await fixture(error).rpc()).result, error);

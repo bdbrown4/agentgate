@@ -148,10 +148,10 @@ test('naming someone else\'s taskId in a message cannot take the task over', asy
 test('a custom onGetTask is gated by task ownership too', async () => {
   const gw = createAgentGateway({
     site: { name: 'Task Co', url: 'https://task.example' },
-    auth: { keys: [{ key: 'k-alice', name: 'alice' }, { key: 'k-eve', name: 'eve' }] },
+    auth: { verify: key => ({ id: key, name: 'k-alice', scopes: [], anonymous: false }) },
     a2a: {
       onMessage: () => task('task-1'),
-      onGetTask: (id: string) => ({ ...task(id), metadata: { owner: 'alice' } }),
+      onGetTask: (id: string) => ({ ...task(id), metadata: { owner: 'k-alice' } }),
     },
   });
   const get = (key: string) => gw.handle(new Request('https://task.example/a2a', {

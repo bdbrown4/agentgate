@@ -1,4 +1,5 @@
 import { matchesFormat } from './schema-formats.ts';
+import { compilePattern } from './schema-pattern.ts';
 
 // The built-in validator implements the subset documented in docs/validation.md.
 export interface JsonSchema {
@@ -20,6 +21,9 @@ export interface JsonSchema {
   definitions?: Record<string, Schema>;
   minimum?: number;
   maximum?: number;
+  /** Boolean modifiers are accepted only through the OpenAPI 3.0 importer. */
+  exclusiveMinimum?: number | boolean;
+  exclusiveMaximum?: number | boolean;
   minItems?: number;
   maxItems?: number;
   uniqueItems?: boolean;
@@ -34,24 +38,27 @@ type Schema = JsonSchema | boolean;
 // An unsupported or malformed schema must not count as a non-matching branch.
 // Otherwise oneOf could accept an argument simply because another branch failed to run.
 class SchemaError extends Error {}
+class WorkLimitError extends SchemaError {}
 
 interface Context {
   root: Schema;
-  patterns: Map<string, RegExp>;
+  patterns: Map<string, ReturnType<typeof compilePattern>>;
+  patternWork: number;
+  patternSource: number;
   strictFormats: boolean;
   remaining: number;
 }
 
 function consume(ctx: Context, depth: number): void {
   if (depth > 64) throw new SchemaError('schema nesting or cyclic $ref exceeds the depth limit');
-  if (--ctx.remaining < 0) throw new SchemaError('schema validation exceeds the work limit');
+  if (--ctx.remaining < 0) throw new WorkLimitError('schema validation exceeds the work limit');
 }
 
 const unsupported = new Set([
   'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas', 'dependencies',
   'minProperties', 'maxProperties', 'propertyNames', 'patternProperties', 'unevaluatedProperties',
   'additionalItems', 'prefixItems', 'contains', 'minContains', 'maxContains', 'unevaluatedItems',
-  'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', '$dynamicRef', '$recursiveRef',
+  'multipleOf', '$dynamicRef', '$recursiveRef',
 ]);
 
 // A reference is a URI fragment containing a JSON Pointer within the original
@@ -77,21 +84,24 @@ function resolve(root: Schema, ref: string): Schema {
   return node as JsonSchema;
 }
 
-function pattern(ctx: Context, source: string): RegExp {
+function matchesPattern(ctx: Context, source: string, value: string): boolean {
   if (typeof source !== 'string' || source.length > 512) throw new SchemaError('invalid or oversized pattern');
-  const cached = ctx.patterns.get(source);
-  if (cached) return cached;
-  // Patterns are developer-supplied. Require a custom validator for advanced
-  // regex constructs and repeated groups, which can backtrack on large inputs.
-  if (/\)[*+{]/.test(source)) throw new SchemaError('unsupported pattern construct (quantified group)');
-  if (/\\(?:[1-9]|k<)|\(\?[=!<]/.test(source)) throw new SchemaError('unsupported pattern construct');
-  try {
-    const re = new RegExp(source, 'u');
-    ctx.patterns.set(source, re);
-    return re;
-  } catch {
-    throw new SchemaError('invalid pattern');
+  if (value.length > 4096) throw new SchemaError('pattern input exceeds the length limit');
+  ctx.patternWork -= (source.length + 1) * (value.length + 1);
+  if (ctx.patternWork < 0) throw new WorkLimitError('pattern validation exceeds the work limit');
+  let matches = ctx.patterns.get(source);
+  if (!matches) {
+    ctx.patternSource -= source.length + 1;
+    if (ctx.patternSource < 0) throw new WorkLimitError('pattern compilation exceeds the work limit');
+    try {
+      matches = compilePattern(source);
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new SchemaError(error.message);
+      throw error;
+    }
+    ctx.patterns.set(source, matches);
   }
+  return matches(value);
 }
 
 function actualType(value: unknown): string {
@@ -138,6 +148,28 @@ function matchesType(value: unknown, type: string): boolean {
   }
 }
 
+function context(root: Schema, remaining: number, strictFormats = false): Context {
+  return { root, remaining, strictFormats, patterns: new Map(), patternWork: 4_000_000, patternSource: 32_768 };
+}
+
+// A tool can return many more records than it accepts. Give the built-in
+// validator a separate bounded budget for results. Never expose output values
+// or diagnostics from a custom validator to clients.
+export function validateOutputSchema(
+  schema: JsonSchema,
+  value: unknown,
+  custom?: (schema: JsonSchema, value: unknown) => string | null,
+): 'invalid' | 'limit' | null {
+  if (custom) return custom(schema, value) === null ? null : 'invalid';
+  try {
+    return validate(schema, value, '$', context(schema, 500_000), 0) === null ? null : 'invalid';
+  } catch (error) {
+    if (error instanceof WorkLimitError) return 'limit';
+    if (error instanceof SchemaError) return 'invalid';
+    throw error;
+  }
+}
+
 /**
  * Returns the first problem found, or null when the value is valid.
  * Unknown string formats are annotations unless strictFormats is true.
@@ -151,9 +183,7 @@ export function validateJsonSchema(
 ): string | null {
   if (schema === undefined) return null;
   try {
-    return validate(schema, value, path, {
-      root: schema, patterns: new Map(), strictFormats: options.strictFormats === true, remaining: 50_000,
-    }, 0);
+    return validate(schema, value, path, context(schema, 50_000, options.strictFormats === true), 0);
   } catch (error) {
     if (error instanceof SchemaError) return `${path}: ${error.message}. Check the tool schema or configure a custom validator.`;
     throw error;
@@ -175,6 +205,15 @@ function validate(schema: Schema, value: unknown, path: string, ctx: Context, de
   }
   for (const key of Object.keys(schema)) {
     if (unsupported.has(key)) throw new SchemaError('unsupported JSON Schema keyword ' + key);
+  }
+  for (const key of ['exclusiveMinimum', 'exclusiveMaximum'] as const) {
+    const bound = schema[key];
+    if (bound === undefined) continue;
+    if (typeof bound !== 'number' || !Number.isFinite(bound)) throw new SchemaError('invalid ' + key);
+    if (typeof value === 'number') {
+      if (key === 'exclusiveMinimum' && value <= bound) return `${path}: must be > ${bound}`;
+      if (key === 'exclusiveMaximum' && value >= bound) return `${path}: must be < ${bound}`;
+    }
   }
 
   if (schema.$ref !== undefined) {
@@ -208,10 +247,7 @@ function validate(schema: Schema, value: unknown, path: string, ctx: Context, de
       if (schema.minLength !== undefined && length < schema.minLength) return `${path}: must be at least ${schema.minLength} characters`;
       if (schema.maxLength !== undefined && length > schema.maxLength) return `${path}: must be at most ${schema.maxLength} characters`;
     }
-    if (schema.pattern !== undefined) {
-      if (value.length > 4096) throw new SchemaError('pattern input exceeds the length limit');
-      if (!pattern(ctx, schema.pattern).test(value)) return `${path}: does not match pattern`;
-    }
+    if (schema.pattern !== undefined && !matchesPattern(ctx, schema.pattern, value)) return `${path}: does not match pattern`;
     if (schema.format !== undefined) {
       if (typeof schema.format !== 'string') throw new SchemaError('format must be a string');
       const matched = matchesFormat(schema.format, value);

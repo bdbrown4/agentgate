@@ -1,2 +1,2 @@
 // The release version, kept in sync with package.json by test/version.test.ts.
-export const VERSION = '3.3.0';
+export const VERSION = '3.4.0';

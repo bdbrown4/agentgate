@@ -1,4 +1,39 @@
-# Migrating from 2.x to 3.0
+# Upgrading AgentGate
+
+## Upgrade to 3.4
+
+For an existing deployment, review these changes before moving traffic.
+Applications using only public tools can skip the identity migration.
+
+1. **Coordinate OAuth workers.** Drain the older built-in OAuth servers and
+   resource servers together. Deploy all workers with matching store, issuer,
+   scopes and hooks. Require fresh consent. Older codes and tokens cannot
+   identify the approving account. See [shared OAuth state](oauth-state.md)
+   for the rollout sequence and a typed hook example.
+2. **Review record ownership.** Never assign historical client-owned tasks or
+   approvals to the next person to sign in. Start fresh or migrate only
+   where the application can establish the owner independently. For
+   introspected credentials, migrate the old shared identifier to the
+   appropriate [user or client identity](permissions.md) using verified
+   records. A2A custom stores must return the principal ID as owner.
+3. **Check renewals.** Use a stable account subject and `onRefresh` for
+   renewable custom grants. Other hook approvals receive access tokens
+   only. Serialize refresh requests. After a lost response, request fresh
+   consent rather than reusing a consumed refresh token.
+4. **Check clients and proxies.** Missing credentials produce 401 on required
+   protocol routes even with only `auth.verify`. Hidden tools produce the
+   unknown-tool error before validation. Supply a trusted remote address for
+   anonymous rate limits. Inspect [quota behavior](config-reference.md#ratelimit).
+5. **Review imported definitions.** Declare trusted annotation hints in your
+   [federation policy](federation.md). Verify [pattern support](validation.md)
+   against your schemas. Doctor accepts only public HTTPS destinations
+   when following links across origins.
+
+Verify a protected operation as two distinct users and check that each
+can access only their own records. If a rollback is necessary, keep the
+older authorization endpoints disabled until you can guarantee isolation.
+
+## Migrating from 2.x to 3.0
 
 **Declare access for every MCP tool.** AgentGate 3 rejects an undeclared
 tool when the gateway starts or when a plugin registers it later. Existing

@@ -11,6 +11,8 @@ test('only globally routable addresses are public', () => {
     '192.168.1.1', '224.0.0.1', '255.255.255.255',
     '::', '::1', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '2002:7f00:1::1', '64:ff9b::a00:1',
     '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:10.0.0.1',
+    '192.88.99.0', '192.88.99.255', '::ffff:192.88.99.1',
+    'fec0::', 'feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', '2001::', '2001:0:ffff:ffff:ffff:ffff:ffff:ffff',
   ]) {
     assert.equal(isPublicAddress(address), false, `${address} is not public`);
   }

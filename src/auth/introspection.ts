@@ -59,7 +59,7 @@ export function introspectionAuthenticator(options: IntrospectionAuthenticatorOp
       if (!subject) return undefined;
       return principalFromClaims(body, {
         source: 'introspect',
-        id: `introspect:${subject}`,
+        id: typeof body.sub === 'string' ? 'introspect-user:' + subject : 'introspect-client:' + subject,
         scopesClaim: options.scopesClaim,
         nameClaim: options.nameClaim,
       });

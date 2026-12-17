@@ -12,6 +12,7 @@ import { MemoryStore, type StateStore } from './state.ts';
 const CIMD_TIMEOUT_MS = 5_000;
 /** Most bytes a client metadata document may be. */
 const CIMD_MAX_BYTES = 64 * 1024;
+const DEFAULT_REFRESH_MS = 30 * 86_400_000;
 
 /** Read at most `max` bytes of a body; undefined when it is larger (the rest is cancelled). */
 const readCapped = async (res: Response, max: number): Promise<string | undefined> => {
@@ -49,19 +50,29 @@ export interface RegisteredClient {
 
 type StoredClient = RegisteredClient & { registeredAt: number };
 
-interface AuthorizationCode {
+// Subjects stay server-side. Display names are not unique and a client ID
+// names the application, not the account that authorized it.
+type Approver =
+  | { kind: 'key'; id: string }
+  | { kind: 'subject'; id: string }
+  | { kind: 'grant'; id: string };
+
+interface Grant {
   clientId: string;
   redirectUri: string;
-  codeChallenge: string;
+  approver: Approver;
   scopes: string[];
-  /** Resource identifiers this code was issued for (RFC 8707). */
-  audience: string[];
   expiresAt: number;
 }
 
+interface AuthorizationCode extends Grant {
+  codeChallenge: string;
+  /** Resource identifiers this code was issued for (RFC 8707). */
+  audience: string[];
+}
+
 interface TokenRecord {
-  clientId: string;
-  scopes: string[];
+  family: string;
   /** Resource identifiers the token is valid for (RFC 8707). */
   audience: string[];
   expiresAt: number;
@@ -129,27 +140,34 @@ export class OAuthServer {
     return { audience: base ?? allowed };
   }
 
-  private recordKey(kind: 'code' | 'access' | 'refresh', handle: string): string {
-    return this.prefix + kind + ':' + sha256(handle);
+  private recordKey(kind: 'code' | 'access' | 'refresh' | 'redeem' | 'family', handle: string): string {
+    // Keep legacy client-only tokens and codes isolated in both directions.
+    return this.prefix + 'grants2:' + kind + ':' + sha256(handle);
   }
 
-  private principal(record?: TokenRecord): Principal | undefined {
-    if (!record || record.expiresAt <= Date.now()) return undefined;
+  private principal(record: TokenRecord, grant?: Grant): Principal | undefined {
+    if (record.expiresAt <= Date.now() || !grant || grant.expiresAt <= Date.now()) return undefined;
     const allowed = this.audience;
     if (!record.audience.some((value) => allowed.includes(value))) return undefined;
-    return { id: `oauth:${record.clientId}`, name: `oauth:${record.clientId}`, scopes: [...record.scopes], anonymous: false };
+    const { clientId, approver } = grant;
+    const id = 'oauth:' + sha256(JSON.stringify([this.issuer, clientId, approver.kind, approver.id]));
+    return { id, name: id, scopes: [...grant.scopes], anonymous: false };
   }
 
   /** Synchronous compatibility API for MemoryStore. Use verifyAsync for any store. */
   verify(accessToken: string): Principal | undefined {
     if (!(this.store instanceof MemoryStore)) throw new TypeError('Use await oauth.verifyAsync(token) with a shared store.');
-    return this.principal(this.store.getSync<TokenRecord>(this.recordKey('access', accessToken)));
+    const record = this.store.getSync<TokenRecord>(this.recordKey('access', accessToken));
+    if (!record?.family) return undefined; // Includes pre-upgrade client-only grants.
+    return this.principal(record, this.store.getSync<Grant>(this.recordKey('family', record.family)));
   }
 
   /** Resolve an access token from the configured store, including across instances. */
   async verifyAsync(accessToken: string): Promise<Principal | undefined> {
     if (!accessToken.startsWith('agt_')) return undefined;
-    return this.principal(await this.store.get<TokenRecord>(this.recordKey('access', accessToken)));
+    const record = await this.store.get<TokenRecord>(this.recordKey('access', accessToken));
+    if (!record?.family) return undefined;
+    return this.principal(record, await this.store.get<Grant>(this.recordKey('family', record.family)));
   }
 
   /** Scopes the server knows about: everything any API key can do. */
@@ -162,6 +180,17 @@ export class OAuthServer {
     return [...scopes];
   }
 
+  private canRefresh(approver?: Approver): boolean {
+    // Discovery lists server capabilities. At issuance the specific consent
+    // also needs an identity the server can recheck.
+    return approver?.kind !== 'grant' && (this.options.refreshTokenTtlMs ?? DEFAULT_REFRESH_MS) > 0
+      && (!this.options.onAuthorize || !!this.options.onRefresh);
+  }
+
+  private grantTypes(): string[] {
+    return this.canRefresh() ? ['authorization_code', 'refresh_token'] : ['authorization_code'];
+  }
+
   authorizationServerMetadata(): Record<string, unknown> {
     return {
       issuer: this.issuer,
@@ -169,7 +198,7 @@ export class OAuthServer {
       token_endpoint: this.gateway.absolutePath('/oauth/token'),
       registration_endpoint: this.gateway.absolutePath('/oauth/register'),
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code', 'refresh_token'],
+      grant_types_supported: this.grantTypes(),
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'],
       scopes_supported: this.supportedScopes(),
@@ -185,11 +214,22 @@ export class OAuthServer {
     };
   }
 
-  // A fixed ring of registrations preserves the cap across replicas without
-  // listing the backing store. A slot is only a locator. Always compare the
-  // full random client ID, since the slot is reused when the ring wraps.
+  // Slots are locators. Compare the full client ID and reuse only expired slots.
   private registrationKey(slot: number): string {
     return this.prefix + 'client:' + slot;
+  }
+
+  private async claimRegistration(slot: number, client: StoredClient): Promise<boolean> {
+    const key = this.registrationKey(slot);
+    const ttl = OAuthServer.CLIENT_TTL_MS / 1000;
+    if (this.store.add) return this.store.add(key, client, ttl);
+    // Older custom adapters may only implement atomic incr. Reserve the slot
+    // for at least the full registration lifetime, including across replicas.
+    if (await this.store.get(key) || await this.store.incr(key + ':claim', ttl) !== 1) return false;
+    const remaining = client.registeredAt + OAuthServer.CLIENT_TTL_MS - Date.now();
+    if (remaining <= 0) return false;
+    await this.store.set(key, client, remaining / 1000);
+    return true;
   }
 
   private metadataKey(id: string): string {
@@ -283,7 +323,7 @@ export class OAuthServer {
       client_name: typeof doc.client_name === 'string' ? doc.client_name : undefined,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: 'none',
-      grant_types: ['authorization_code', 'refresh_token'],
+      grant_types: this.grantTypes(),
       response_types: ['code'],
       registeredAt: Date.now(),
     };
@@ -326,16 +366,17 @@ export class OAuthServer {
       client_name: typeof body.client_name === 'string' ? body.client_name : undefined,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: 'none',
-      grant_types: ['authorization_code', 'refresh_token'],
+      grant_types: this.grantTypes(),
       response_types: ['code'],
     };
-    await this.store.set(this.registrationKey(slot), { ...client, registeredAt: Date.now() }, OAuthServer.CLIENT_TTL_MS / 1000);
+    if (!await this.claimRegistration(slot, { ...client, registeredAt: Date.now() })) {
+      return json({ error: 'temporarily_unavailable', error_description: 'Registration capacity reached' },
+        429, { 'cache-control': 'no-store', 'retry-after': '60' });
+    }
     return json(client, 201);
   }
 
-  async authorize(req: Request): Promise<Response> {
-    const params = new URL(req.url).searchParams;
-    const clientId = params.get('client_id') ?? '';
+  private async lookupClient(clientId: string): Promise<{ key: string; client: StoredClient } | Response> {
     const unknownClient = () => oauthError('invalid_client', `Unknown client_id. Register at ${this.gateway.absolutePath('/oauth/register')}`);
     const match = /^agc_(\d+)_/.exec(clientId);
     const slot = match ? Number(match[1]) : undefined;
@@ -349,6 +390,15 @@ export class OAuthServer {
     if (!client || client.client_id !== clientId || client.registeredAt + OAuthServer.CLIENT_TTL_MS <= Date.now()) {
       return unknownClient();
     }
+    return { key, client };
+  }
+
+  async authorize(req: Request): Promise<Response> {
+    const params = new URL(req.url).searchParams;
+    const clientId = params.get('client_id') ?? '';
+    const lookup = await this.lookupClient(clientId);
+    if (lookup instanceof Response) return lookup;
+    const { key, client } = lookup;
     const redirectUri = params.get('redirect_uri') ?? '';
     if (!client.redirect_uris.includes(redirectUri)) {
       return oauthError('invalid_request', 'redirect_uri is not registered for this client');
@@ -399,18 +449,30 @@ export class OAuthServer {
       scopes.filter((scope) => (scope === '*' ? allowWildcard && supported.includes('*') : supported.includes(scope)));
     const requested = narrow((params.get('scope') ?? supported.join(' ')).split(/\s+/).filter(Boolean));
     let granted = requested;
+    let approver: Approver;
 
     if (this.options.onAuthorize) {
       const decision = await this.options.onAuthorize({
         clientId,
         clientName: client.client_name,
         redirectUri,
-        scopes: requested,
+        scopes: [...requested],
         request: req,
       });
       if (decision instanceof Response) return decision;
       if (!decision) return errorRedirect({ error: 'access_denied' });
-      if (Array.isArray(decision)) granted = narrow(decision);
+      if (decision === true || Array.isArray(decision)) {
+        approver = { kind: 'grant', id: random('') };
+        if (Array.isArray(decision)) granted = requested.filter(scope => decision.includes(scope));
+      } else {
+        if (typeof decision.subject !== 'string' || !decision.subject.trim()
+          || (decision.scopes !== undefined && !Array.isArray(decision.scopes))) {
+          return errorRedirect({ error: 'access_denied' });
+        }
+        approver = { kind: 'subject', id: decision.subject };
+        const allowed = decision.scopes;
+        if (allowed) granted = requested.filter(scope => allowed.includes(scope));
+      }
     } else {
       const keys = this.gateway.options.auth?.keys ?? [];
       if (!keys.length) {
@@ -420,6 +482,7 @@ export class OAuthServer {
       const provided = extractApiKey(req);
       const match = provided ? matchApiKey(provided, keys) : undefined;
       if (!match) return unauthorized(this.gateway.absolutePath('/.well-known/oauth-protected-resource'));
+      approver = { kind: 'key', id: sha256(match.key) };
       const allowed = match.scopes ?? ['*'];
       const outside = granted.filter((scope) => !allowed.includes('*') && !allowed.includes(scope));
       if (outside.length) return errorRedirect({ error: 'invalid_scope', error_description: `Not allowed: ${outside.join(' ')}` });
@@ -433,6 +496,7 @@ export class OAuthServer {
     await this.store.set<AuthorizationCode>(this.recordKey('code', code), {
       clientId,
       redirectUri,
+      approver,
       codeChallenge,
       scopes: granted,
       audience: binding.audience,
@@ -441,6 +505,25 @@ export class OAuthServer {
     const remaining = client.registeredAt + OAuthServer.CLIENT_TTL_MS - Date.now();
     if (remaining > 0) await this.store.set(key + ':used', used, remaining / 1000);
     return redirect({ code });
+  }
+
+  private async stillAuthorized(grant: Grant, refreshing: boolean): Promise<boolean> {
+    const { clientId, redirectUri, scopes, approver } = grant;
+    const lookup = await this.lookupClient(clientId);
+    if (lookup instanceof Response || !lookup.client.redirect_uris.includes(redirectUri)) return false;
+    const supported = this.supportedScopes();
+    if (scopes.some(scope => !supported.includes(scope) || (scope === '*' && !this.options.allowWildcardScope))) return false;
+    if (approver.kind === 'key') {
+      if (this.options.onAuthorize) return false;
+      const key = this.gateway.options.auth?.keys?.find(candidate => sha256(candidate.key) === approver.id);
+      if (!key) return false;
+      const allowed = key.scopes ?? ['*'];
+      return allowed.includes('*') || scopes.every(scope => allowed.includes(scope));
+    }
+    if (!this.options.onAuthorize) return false;
+    if (!refreshing) return true;
+    if (approver.kind !== 'subject') return false;
+    return await this.options.onRefresh?.({ clientId, subject: approver.id, scopes: [...scopes] }) === true;
   }
 
   async token(req: Request): Promise<Response> {
@@ -454,7 +537,7 @@ export class OAuthServer {
     if (grant === 'authorization_code') {
       const code = params.get('code') ?? '';
       const record = await this.store.take<AuthorizationCode>(this.recordKey('code', code));
-      if (!record || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired code');
+      if (!record?.approver || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired code');
       if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
       if (params.get('redirect_uri') !== record.redirectUri) return oauthError('invalid_grant', 'redirect_uri mismatch');
       const verifier = params.get('code_verifier') ?? '';
@@ -465,39 +548,68 @@ export class OAuthServer {
       // A resource named here must match the one the code was bound to.
       const binding = this.bindAudience(params, record.audience);
       if ('error' in binding) return oauthError('invalid_target', `Unknown resource: ${binding.error}`);
-      return json(await this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
+      if (!await this.stillAuthorized(record, false) || record.expiresAt <= Date.now()) return oauthError('invalid_grant');
+      const family = random('');
+      const { clientId, redirectUri, approver, scopes } = record;
+      const ttl = this.canRefresh(approver)
+        ? this.options.refreshFamilyTtlMs ?? this.options.refreshTokenTtlMs ?? DEFAULT_REFRESH_MS
+        : this.options.accessTokenTtlMs ?? 3_600_000;
+      if (!Number.isSafeInteger(ttl) || ttl <= 0) return oauthError('invalid_grant');
+      const consent = { clientId, redirectUri, approver, scopes, expiresAt: Date.now() + ttl };
+      // This is the only place where the family can be created. Refreshes
+      // never write it back, even if a concurrent replay revokes it.
+      await this.store.set<Grant>(this.recordKey('family', family), consent, ttl / 1000);
+      return this.issue(family, consent, binding.audience);
     }
 
     if (grant === 'refresh_token') {
       const value = params.get('refresh_token') ?? '';
-      const record = await this.store.take<TokenRecord>(this.recordKey('refresh', value));
-      if (!record || record.expiresAt <= Date.now()) return oauthError('invalid_grant', 'Unknown or expired refresh token');
-      if (params.get('client_id') !== record.clientId) return oauthError('invalid_grant', 'client_id mismatch');
+      // The immutable link outlives its one-use ticket. Reuse (including a
+      // concurrent redemption) invalidates every token issued under this grant.
+      const record = await this.store.get<TokenRecord>(this.recordKey('refresh', value));
+      if (!record?.family) return oauthError('invalid_grant');
+      const key = this.recordKey('family', record.family);
+      const consent = await this.store.get<Grant>(key);
+      if (!consent || consent.expiresAt <= Date.now()) return oauthError('invalid_grant');
+      const claimed = await this.store.take<boolean>(this.recordKey('redeem', value));
+      if (!this.canRefresh(consent.approver) || !claimed || record.expiresAt <= Date.now() || params.get('client_id') !== consent.clientId
+        || !await this.stillAuthorized(consent, true)) {
+        await this.store.delete(key);
+        return oauthError('invalid_grant');
+      }
       const binding = this.bindAudience(params, record.audience);
       if ('error' in binding) return oauthError('invalid_target', `Unknown resource: ${binding.error}`);
-      return json(await this.issue(record.clientId, record.scopes, binding.audience), 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
+      return this.issue(record.family, consent, binding.audience);
     }
 
     return oauthError('unsupported_grant_type', `Unsupported grant_type: ${String(grant)}`);
   }
 
-  private async issue(clientId: string, scopes: string[], audience: string[]) {
-    const accessTtl = this.options.accessTokenTtlMs ?? 3_600_000;
-    const refreshTtl = this.options.refreshTokenTtlMs ?? 30 * 86_400_000;
-    const access = random('agt_');
-    const refresh = random('agr_');
+  private async issue(family: string, consent: Grant, audience: string[]): Promise<Response> {
     const now = Date.now();
-    await Promise.all([
-      this.store.set<TokenRecord>(this.recordKey('access', access), { clientId, scopes, audience, expiresAt: now + accessTtl }, accessTtl / 1000),
-      this.store.set<TokenRecord>(this.recordKey('refresh', refresh), { clientId, scopes, audience, expiresAt: now + refreshTtl }, refreshTtl / 1000),
-    ]);
-    return {
+    const remaining = consent.expiresAt - now;
+    if (remaining <= 0) return oauthError('invalid_grant');
+    const accessTtl = Math.min(this.options.accessTokenTtlMs ?? 3_600_000, remaining);
+    const refreshTtl = Math.min(this.options.refreshTokenTtlMs ?? DEFAULT_REFRESH_MS, remaining);
+    const access = random('agt_');
+    const refresh = this.canRefresh(consent.approver) ? random('agr_') : undefined;
+    const writes = [
+      this.store.set<TokenRecord>(this.recordKey('access', access), { family, audience, expiresAt: now + accessTtl }, accessTtl / 1000),
+    ];
+    if (refresh) {
+      writes.push(
+        this.store.set<TokenRecord>(this.recordKey('refresh', refresh), { family, audience, expiresAt: now + refreshTtl }, remaining / 1000),
+        this.store.set(this.recordKey('redeem', refresh), true, refreshTtl / 1000),
+      );
+    }
+    await Promise.all(writes);
+    return json({
       access_token: access,
       token_type: 'Bearer',
       expires_in: Math.max(0, Math.floor(accessTtl / 1000)),
       refresh_token: refresh,
-      scope: scopes.join(' '),
-    };
+      scope: consent.scopes.join(' '),
+    }, 200, { 'cache-control': 'no-store', pragma: 'no-cache' });
   }
 }
 

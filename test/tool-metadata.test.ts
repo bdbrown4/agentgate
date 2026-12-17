@@ -75,8 +75,7 @@ test('annotation hints never change access policy', async () => {
   const anon = await rpc(gw, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   assert.deepEqual(anon.result.tools.map((t: any) => t.name), ['search']);
   const call = await rpc(gw, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'my_quotes', arguments: {} } });
-  assert.equal(call.result.isError, true);
-  assert.match(call.result.content[0].text, /Forbidden/);
+  assert.deepEqual(call.error, { code: -32602, message: 'Unknown tool: my_quotes' });
 });
 
 test('webmcp.js passes only fields WebMCP supports', async () => {

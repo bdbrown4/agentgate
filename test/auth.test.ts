@@ -198,6 +198,36 @@ describe('jwt authenticator', () => {
     assert.deepEqual((await authenticator.authenticate(withBearer(roles)))?.scopes, ['admin', 'auditor']);
   });
 
+  it('bounds cold JWKS retrieval, shares failure backoff and recovers after the deadline', async t => {
+    let now = NOW * 1000;
+    t.mock.method(Date, 'now', () => now);
+    const pair = await ecPair();
+    const keys = [{ ...await subtle.exportKey('jwk', pair.publicKey), kid: 'current' }];
+    const token = await signEs256(pair, { alg: 'ES256', kid: 'current' }, baseClaims());
+    let calls = 0;
+    let signal: AbortSignal | undefined;
+    const auth = jwtAuthenticator({
+      issuer: ISSUER, audience: AUDIENCE, jwksUri: ISSUER + '/keys', jwksMaxBytes: 1024, jwksTimeoutMs: 100,
+      fetch: async (_, init) => {
+        calls++;
+        signal = init?.signal ?? undefined;
+        if (calls === 1) return new Response(new ReadableStream());
+        if (calls === 2) return new Response(' '.repeat(1025));
+        return Response.json({ keys });
+      },
+    });
+    const read = async () => auth.authenticate(withBearer(token));
+    await Promise.all([assert.rejects(read, /timed out/), assert.rejects(read, /timed out/)]);
+    assert.ok(signal?.aborted);
+    await assert.rejects(read, /timed out/);
+    assert.equal(calls, 1);
+    now += 5001;
+    await assert.rejects(read, /oversized/i);
+    now += 5001;
+    assert.ok(await read());
+    assert.equal(calls, 3);
+  });
+
   it('fetches the JWKS once and reuses it', async () => {
     const pair = await rsaPair();
     const jwk = { ...(await subtle.exportKey('jwk', pair.publicKey)), kid: 'k1', alg: 'RS256' };
@@ -314,6 +344,9 @@ describe('jwt authenticator', () => {
     await Promise.all([rejected(other), rejected(valid)]);
     assert.equal(calls, 2);
     await rejected(valid);
+    assert.equal(calls, 2, 'expired keys are never reused during failure backoff');
+    now += 5001;
+    await rejected(valid);
     assert.equal(calls, 3);
   });
 
@@ -387,7 +420,12 @@ describe('introspection authenticator', () => {
     });
     const principal = await authenticator.authenticate(withBearer('opaque-token'));
     assert.ok(principal);
-    assert.equal(principal.id, 'introspect:u1');
+    assert.equal(principal.id, 'introspect-user:u1');
+    const app = introspectionAuthenticator({
+      endpoint: 'https://id.example/introspect', clientId: 'gateway', clientSecret: 'fixture',
+      audience: AUDIENCE, fetch: fakeFetch({ active: true, client_id: 'u1', aud: AUDIENCE }),
+    });
+    assert.equal((await app.authenticate(withBearer('opaque-token')))?.id, 'introspect-client:u1');
     assert.equal(principal.name, 'ben');
     assert.deepEqual(principal.scopes, ['read', 'write']);
   });

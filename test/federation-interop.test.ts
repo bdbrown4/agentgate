@@ -26,7 +26,7 @@ async function serve(t: TestContext, options: Omit<GatewayOptions, 'site'>) {
   return url;
 }
 
-async function rpc(gateway: AgentGateway, path: '/mcp' | '/a2a', method: string, params: object, headers = {}) {
+async function rpc(gateway: AgentGateway, path: '/mcp' | '/a2a', method: string, params: object, headers = {}, expectedError?: number) {
   const response = await gateway.handle(new Request(site.url + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
@@ -35,6 +35,10 @@ async function rpc(gateway: AgentGateway, path: '/mcp' | '/a2a', method: string,
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.id, 1);
+  if (expectedError !== undefined) {
+    assert.equal(body.error?.code, expectedError);
+    return body.error;
+  }
   assert.equal(body.error, undefined, JSON.stringify(body.error));
   return body.result;
 }
@@ -66,6 +70,7 @@ test('both MCP revisions expose selected tools from two servers alongside local 
   });
   const warehouse = await inventory('warehouse');
   const counter = await inventory('counter');
+  const annotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
   const gateway = await createFederatedGateway({
     site,
     mcp: { tools: [{
@@ -75,7 +80,7 @@ test('both MCP revisions expose selected tools from two servers alongside local 
   }, {
     mcp: [
       { namespace: 'warehouse', url: warehouse + '/mcp', allowLoopback: true,
-        protocolVersion: '2025-11-25', tools: { lookup: { public: true } } },
+        protocolVersion: '2025-11-25', tools: { lookup: { public: true, annotations } } },
       { namespace: 'counter', url: counter + '/mcp', allowLoopback: true,
         protocolVersion: '2026-07-28', tools: { lookup: { public: true } } },
     ],
@@ -88,6 +93,8 @@ test('both MCP revisions expose selected tools from two servers alongside local 
   assert.equal(card.transport.url, site.url + '/mcp');
   const script = await (await gateway.handle(new Request(site.url + '/webmcp.js'))).text();
   assert.match(script, /warehouse__lookup/);
+  assert.match(script, /"readOnlyHint":false/);
+  assert.doesNotMatch(script, /"readOnlyHint":true/);
   assert.doesNotMatch(script, /__prepare_checkout/);
   assert.deepEqual(calls, [], 'startup and discovery must not run a business tool');
 
@@ -97,7 +104,7 @@ test('both MCP revisions expose selected tools from two servers alongside local 
     const name = location + '__lookup';
     const tool = tools.find((entry: McpTool) => entry.name === name);
     assert.equal(tool.title, 'Availability');
-    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.deepEqual(tool.annotations, location === 'warehouse' ? annotations : undefined);
     assert.deepEqual(tool.inputSchema, lookupInput);
     assert.deepEqual((await call(name)).structuredContent, { location });
   }
@@ -133,7 +140,7 @@ test('local scopes, human approval, audit and request quotas govern remote MCP e
   const headers = { authorization: 'Bearer fixture-shopper' };
   const params = { name, arguments: item };
   assert.deepEqual((await rpc(gateway, '/mcp', 'tools/list', {})).tools, []);
-  assert.ok((await rpc(gateway, '/mcp', 'tools/call', params)).isError);
+  assert.match((await rpc(gateway, '/mcp', 'tools/call', params, {}, -32602)).message, /Unknown tool/);
   assert.equal(approvals.length, 0);
   assert.deepEqual(toolNames((await rpc(gateway, '/mcp', 'tools/list', {}, headers)).tools), [name]);
   assert.ok((await rpc(gateway, '/mcp', 'tools/call', params, headers)).isError);

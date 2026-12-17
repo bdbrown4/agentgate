@@ -61,8 +61,7 @@ test('a tool runs when the key has its scope', async () => {
 
 test('a tool is refused when the key lacks its scope', async () => {
   const body = await (await rpc(make(), { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'place_order', arguments: {} } }, bearer)).json();
-  assert.equal(body.result.isError, true);
-  assert.match(body.result.content[0].text, /orders:write/);
+  assert.deepEqual(body.error, { code: -32602, message: 'Unknown tool: place_order' });
 });
 
 test('rate limiting returns 429 with Retry-After', async () => {

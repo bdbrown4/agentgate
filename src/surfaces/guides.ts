@@ -1,5 +1,6 @@
 import type { AgentGateway } from '../gateway.ts';
 import { anonymousPrincipal } from '../middleware.ts';
+import { cleanMetadata } from '../metadata.ts';
 import { markdownHeaders, prefersMarkdown, type MarkdownOptions } from '../markdown.ts';
 export { prefersMarkdown } from '../markdown.ts';
 
@@ -99,11 +100,20 @@ export function buildPublicDescription(gateway: AgentGateway, options: PublicDes
   };
 }
 
+// Treat catalog copy as one line of plain text even inside a Markdown link.
+// Escape delimiters, HTML, entity references, emphasis and table separators.
+function markdownText(text: string, limit = 2048): string {
+  return cleanMetadata(text, limit)
+    .replace(/[\\`*\[\]<>#|~&!]/g, '\\$&')
+    .replace(/(^|\W)_(?=\S)|_(?=\W|$)/g, value => value.slice(0, -1) + '\\_');
+}
+
 function toolLine(tool: PublicGuideTool): string {
-  const label = tool.title && tool.title !== tool.name ? `${tool.name} (${tool.title})` : tool.name;
+  const name = markdownText(tool.name, 256);
+  const label = tool.title && tool.title !== tool.name ? `${name} (${markdownText(tool.title, 256)})` : name;
   const notes = [tool.description, tool.browser ? 'browser agents' : undefined, tool.requiresApproval ? 'needs approval' : undefined]
     .filter((note): note is string => Boolean(note))
-    .map(oneLine);
+    .map(note => markdownText(note));
   return notes.length ? `${label}: ${notes.join(' - ')}` : label;
 }
 
@@ -122,7 +132,7 @@ export function renderLlmsTxtGuide(description: PublicDescription): string {
   if (description.tools.length) {
     for (const tool of description.tools) {
       const target = description.mcp ? `(${description.mcp.endpoint})` : '';
-      lines.push(`- [${tool.name}]${target}: ${toolLine(tool)}`);
+      lines.push(`- [${markdownText(tool.name, 256)}]${target}: ${toolLine(tool)}`);
     }
   } else {
     lines.push('No tools are public.');

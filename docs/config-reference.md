@@ -57,7 +57,10 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 `oauth` options: `issuer`, `accessTokenTtlMs` (1 hour), `refreshTokenTtlMs`
 (30 days), `codeTtlMs` (5 minutes), `allowClientMetadataDocuments` (false -
 client metadata documents are fetched only when a host opts in),
-`fetch`, `onAuthorize`, `allowWildcardScope` (false).
+`fetch`, `onAuthorize`, `onRefresh`, `refreshFamilyTtlMs` (defaults to
+`refreshTokenTtlMs`) and `allowWildcardScope` (false). A renewable custom
+grant requires a stable subject from `onAuthorize` and an `onRefresh`
+callback that confirms consent and permissions are still current.
 
 Credentials are read from `Authorization: Bearer <token>` or `X-Api-Key`.
 
@@ -73,6 +76,10 @@ default. Inline key sets never trigger a fetch. If an early refresh fails,
 requests can use keys until their original expiry. Tokens that specify a
 key ID must match a key with that ID. Unresolved IDs are unauthorized.
 An unavailable provider with no fresh cache still causes a provider error.
+Each remote fetch has a five-second deadline (`jwksTimeoutMs`) and a
+1 MiB decoded body limit (`jwksMaxBytes`). Concurrent callers share one
+fetch. Failed attempts back off for one to five seconds, without extending
+the key lifetime.
 
 ## rateLimit
 
@@ -86,17 +93,19 @@ An unavailable provider with no fresh cache still causes a provider error.
 `429` responses carry `Retry-After` and `X-RateLimit-*` headers.
 
 Routes that authenticate callers share a quota across tokens for the same
-verified identity, including a built-in OAuth client or JWT issuer and
-subject. API keys keep their own buckets. Unverified callers use the address
-bucket. Public documentation requests do not invoke external authenticators.
+verified identity, including OAuth grants for the same client and subject
+or JWTs for the same issuer and subject. Static keys have separate quotas.
+Anonymous requests and failed credentials each use a separate address
+quota. Neither can spend a verified user's quota. Public documentation
+requests never invoke external authenticators.
 
-Before checking a non-static credential the gateway checks the remaining
-address quota. It reserves a local slot during verification and releases
-it after charging the final quota. Successful verifications charge only
-the verified identity. Unverified requests charge the address. A full
-address bucket returns 429 before verification, even for a new valid
-token from the same address. Allow enough headroom for shared networks
-and set up trusted forwarding or pass the socket address in the adapter.
+Pass a trusted socket address to `gateway.handle(request, { remoteAddress })`
+or configure a trusted proxy. Without an address, anonymous callers share
+a fallback limit and failed credentials share a second limit. A verified
+user still receives an individual quota. Verification consumes an in-flight
+slot until the quota check completes. Per address the cap is the smaller
+of `max` and 64, or 64 across requests with no address. Protect costly
+custom verification with ingress limits and bounded timeouts.
 
 Shared stores keep completed counts across instances. The in-flight limit
 is per process. Simultaneous verifications on separate workers can start
@@ -161,11 +170,11 @@ JSON Schema to publish and validate successful `structuredContent` too.
 Mark named output properties with `"x-agentgate-compact": "omit"` to
 [generate a compact response option](efficiency.md#automatic-compact-responses).
 
-A resource uses `{ uri, name, description?, mimeType?, read }`. The
+A resource uses `{ uri, name, description?, mimeType?, scopes?, read }`. The
 `read` callback returns `{ contents: [{ uri, mimeType?, text }] }`.
-A prompt uses `{ name, description?, arguments?, get }`. Its `get`
-callback returns `{ messages: [...] }`. The tool-level `scopes` field
-does not apply to resources or prompts.
+A prompt uses `{ name, description?, arguments?, scopes?, get }`. Its `get`
+callback returns `{ messages: [...] }`. Omit `scopes` to keep the entry
+public. Otherwise provide a nonempty list of required scopes.
 
 ## webMcp
 

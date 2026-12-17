@@ -255,8 +255,7 @@ async function main(): Promise<void> {
 
   await check('MCP enforces tool scopes', async () => {
     const body = await json(await tool('create_quote', { items: [{ id: 'salt', qty: 1 }] }, PUBLIC));
-    assert.equal(body.result.isError, true);
-    assert.match(textOf(body), /^Forbidden: this tool requires scope\(s\) quotes:write/);
+    assert.deepEqual(body.error, { code: -32602, message: 'Unknown tool: create_quote' });
   });
 
   await check('MCP scoped tool works with the operator key', async () => {
@@ -267,7 +266,7 @@ async function main(): Promise<void> {
 
   await check('MCP order_status needs orders:read', async () => {
     const denied = await json(await tool('order_status', { orderId: 'ORD-1001' }, PUBLIC));
-    assert.match(textOf(denied), /Forbidden/);
+    assert.deepEqual(denied.error, { code: -32602, message: 'Unknown tool: order_status' });
     const ok = await json(await tool('order_status', { orderId: 'ORD-1001' }, OPERATOR));
     assert.match(textOf(ok), /ORD-1001: shipped/);
   });

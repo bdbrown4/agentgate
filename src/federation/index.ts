@@ -75,6 +75,14 @@ export async function createFederatedGateway(options: GatewayOptions, federation
       requireConfig(access.requiresApproval === undefined || typeof access.requiresApproval === 'boolean',
         'invalid approval policy for ' + full);
       requireConfig(!access.requiresApproval || options.approvals, 'missing approval service for ' + full);
+      const hints = access.annotations;
+      if (hints !== undefined) {
+        requireConfig(hints !== null && typeof hints === 'object' && !Array.isArray(hints) &&
+          Object.entries(hints).every(([key, value]) => key === 'title'
+            ? typeof value === 'string'
+            : ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'].includes(key) &&
+              typeof value === 'boolean'), 'invalid local annotations for ' + full);
+      }
     }
     return attachControls({ ...source, tools: structuredClone(source.tools) }, 'mcp', controls);
   });

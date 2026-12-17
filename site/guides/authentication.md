@@ -91,7 +91,7 @@ Use the built-in server when your application can authenticate the person and co
 ```ts
 import type { AuthOptions, AuthorizeRequest } from '@bdbrown4/agentgate';
 
-type Consent = (input: AuthorizeRequest) => Promise<'approve' | 'deny' | Response>;
+type Consent = (input: AuthorizeRequest) => Promise<{ accountId: string } | false | Response>;
 
 export function delegatedAuth(review: Consent): AuthOptions {
   return {
@@ -104,7 +104,7 @@ export function delegatedAuth(review: Consent): AuthOptions {
         }
         const decision = await review(input);
         if (decision instanceof Response) return decision;
-        return decision === 'approve' ? ['desk:read'] : false;
+        return decision ? { subject: decision.accountId, scopes: ['desk:read'] } : false;
       },
     },
   };
@@ -112,6 +112,10 @@ export function delegatedAuth(review: Consent): AuthOptions {
 ```
 
 An application can return a `Response` to send the user to its login or consent UI. Preserve the original request safely, then evaluate consent again after the user returns. The client exchanges an approved authorization code using PKCE. Store grants in `auth.oauth.store` when the flow spans processes or restarts. See [OAuth state](/docs/oauth-state/).
+
+This example issues access tokens only. For renewable grants, implement
+`onRefresh` to recheck the authenticated account, client, consent and scopes.
+When upgrading an existing service, first follow the [migration checklist](/docs/migration/).
 
 ## Test the boundaries
 

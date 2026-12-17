@@ -1,5 +1,6 @@
 import type { GatewayOptions } from '../types.ts';
 import { hasScopes } from '../middleware.ts';
+import { cleanMetadata } from '../metadata.ts';
 import {
   A2ARequestError, A2A_TASK_FALLTHROUGH, RPC,
   type A2AMessage, type A2ARequestContext, type AgentSkill,
@@ -51,9 +52,11 @@ async function discover(source: FederatedA2A) {
     const selector = source.namespace + '__' + id;
     const skill: AgentSkill = {
       id: selector,
-      name: item.name,
-      description: 'Set message.metadata["agentgate.skill"] to ' + JSON.stringify(selector) + '. ' + item.description,
-      tags: Array.isArray(item.tags) ? item.tags.filter((tag: unknown) => typeof tag === 'string') : [],
+      name: cleanMetadata(item.name, 256) || selector,
+      description: 'Set message.metadata["agentgate.skill"] to ' + JSON.stringify(selector) + '. ' + cleanMetadata(item.description),
+      tags: Array.isArray(item.tags) ? item.tags.slice(0, 32)
+        .filter((tag: unknown) => typeof tag === 'string')
+        .map((tag: string) => cleanMetadata(tag, 128)).filter(Boolean) : [],
     };
     return { skill, route: { selector, source } };
   });

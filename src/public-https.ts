@@ -1,12 +1,12 @@
-import { request as httpsRequest } from 'node:https';
+import type { IncomingMessage } from 'node:http';
+import https from 'node:https';
+import { addAbortSignal } from 'node:stream';
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 
-// The transport for client metadata documents (CIMD): a client names an https
-// URL, so the gateway must not be talked into connecting to the machine it
-// runs on (or the network around it). A hostname check alone is not enough -
-// DNS can answer with anything - so the address is checked where the socket
-// actually resolves it: in the lookup the connection uses.
+// Federation, cross-origin Doctor probes and client metadata downloads share
+// one public HTTPS transport. Check addresses in the connection's own lookup
+// so DNS cannot change between validation and the socket connecting.
 
 const BLOCKED = new BlockList();
 // IPv4: this network, private, link-local, CGNAT, documentation, multicast,
@@ -20,6 +20,7 @@ for (const [network, prefix] of [
   ['172.16.0.0', 12],
   ['192.0.0.0', 24],
   ['192.0.2.0', 24],
+  ['192.88.99.0', 24], // Deprecated 6to4 relay anycast.
   ['192.168.0.0', 16],
   ['198.18.0.0', 15],
   ['198.51.100.0', 24],
@@ -38,7 +39,9 @@ BLOCKED.addSubnet('::', 96, 'ipv6');
 BLOCKED.addSubnet('::ffff:0:0:0', 96, 'ipv6');
 BLOCKED.addSubnet('fc00::', 7, 'ipv6');
 BLOCKED.addSubnet('fe80::', 10, 'ipv6');
+BLOCKED.addSubnet('fec0::', 10, 'ipv6'); // Deprecated site-local.
 BLOCKED.addSubnet('ff00::', 8, 'ipv6');
+BLOCKED.addSubnet('2001::', 32, 'ipv6'); // Teredo.
 BLOCKED.addSubnet('2001:db8::', 32, 'ipv6');
 BLOCKED.addSubnet('2002::', 16, 'ipv6');
 BLOCKED.addSubnet('64:ff9b::', 96, 'ipv6');
@@ -62,51 +65,88 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
     // Any private answer rejects the whole name: a host that answers with
     // both is either misconfigured or trying to rebind us somewhere local.
     if (!resolved.length || resolved.some((entry) => !isPublicAddress(entry.address))) {
-      return done(new Error(`Refusing to connect to a non-public address for ${hostname}`));
+      return done(new PublicDestinationError(`Refusing to connect to a non-public address for ${hostname}`));
     }
     if (options?.all) return done(null, resolved);
     return done(null, resolved[0]!.address, resolved[0]!.family);
   });
 };
 
-/**
- * GET an https URL over a connection whose resolved address was checked to be
- * public. Redirects are returned as-is (never followed), and the caller's
- * signal bounds the whole request.
- */
-export const getPublicHttps = (url: string, signal: AbortSignal): Promise<Response> =>
-  new Promise<Response>((resolve, reject) => {
-    // lookup() is skipped for an IP literal, so a literal has to be checked
-    // here; a hostname is checked in the lookup the connection itself uses.
-    const hostname = new URL(url).hostname.replace(/^\[|\]$/g, '');
-    if (isIP(hostname) && !isPublicAddress(hostname)) {
-      reject(new Error(`Refusing to connect to a non-public address for ${hostname}`));
-      return;
+export class PublicDestinationError extends Error {}
+
+// Pull from the socket only as fast as the reader consumes. Cancel can race
+// a pending read when an SSE client has already found the matching RPC reply.
+function responseBody(response: IncomingMessage, signal: AbortSignal) {
+  const chunks = addAbortSignal(signal, response)[Symbol.asyncIterator]();
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { value, done } = await chunks.next();
+      if (cancelled) return;
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() {
+      cancelled = true;
+      response.destroy();
+    },
+  }, { highWaterMark: 0 });
+}
+
+/** The caller checks the origin. Check the destination on the socket that will carry the exchange. */
+export function publicHttpsRequest(target: URL, init: RequestInit & { headers: Headers; signal: AbortSignal }): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const { signal, method = 'GET', body } = init;
+    signal.throwIfAborted();
+    const hostname = target.hostname.replace(/^\[|\]$/g, '');
+    // IP literals skip the connection's lookup callback.
+    if (target.protocol !== 'https:' || target.username || target.password || target.hash ||
+        (isIP(hostname) && !isPublicAddress(hostname))) {
+      throw new PublicDestinationError('Expected a public HTTPS destination');
     }
-    const request = httpsRequest(url, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-      lookup: publicLookup,
-      signal,
-    }, (response) => {
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          response.on('data', (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
-          response.on('end', () => {
-            try {
-              controller.close();
-            } catch {
-              // already closed by a cancel
-            }
-          });
-          response.on('error', (error) => controller.error(error));
-        },
-        cancel() {
+    if (body != null && typeof body !== 'string') throw new TypeError('Expected a JSON string');
+
+    const headers = new Headers(init.headers);
+    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'upgrade', 'proxy-authorization', 'cookie']) {
+      headers.delete(name);
+    }
+    // Node HTTPS does not transparently decompress responses.
+    headers.set('accept-encoding', 'identity');
+    if (body != null) headers.set('content-length', String(Buffer.byteLength(body)));
+
+    const request = https.request({
+      hostname, port: target.port || 443, path: target.pathname + target.search,
+      method, headers: Object.fromEntries(headers), signal,
+      // No pooled socket from a different policy or process-wide proxy agent.
+      agent: new https.Agent({ keepAlive: false, maxCachedSessions: 0 }),
+      lookup: publicLookup, rejectUnauthorized: true,
+    }, response => {
+      try {
+        const status = response.statusCode ?? 0;
+        const redirect = status >= 300 && status < 400;
+        if (redirect && init.redirect !== 'manual') throw new PublicDestinationError('Redirects are disabled');
+        const responseHeaders = new Headers();
+        for (let i = 0; i < response.rawHeaders.length; i += 2) {
+          responseHeaders.append(response.rawHeaders[i], response.rawHeaders[i + 1]);
+        }
+        if (redirect || status === 204 || status === 205 || method === 'HEAD') {
           response.destroy();
-        },
-      });
-      resolve(new Response(body, { status: response.statusCode ?? 0, headers: response.headers as HeadersInit }));
+          return resolve(new Response(null, { status, headers: responseHeaders }));
+        }
+        resolve(new Response(responseBody(response, signal), { status, headers: responseHeaders }));
+      } catch (error) {
+        response.destroy();
+        reject(error);
+      }
     });
     request.on('error', reject);
-    request.end();
+    request.end(body ?? undefined);
   });
+}
+
+/** Fetch client metadata without following redirects. */
+export async function getPublicHttps(url: string, signal: AbortSignal): Promise<Response> {
+  return publicHttpsRequest(new URL(url), {
+    headers: new Headers({ accept: 'application/json' }), signal, redirect: 'manual',
+  });
+}

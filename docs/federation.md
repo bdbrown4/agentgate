@@ -40,7 +40,7 @@ const gateway = await createFederatedGateway({
   mcp: [{
     namespace: 'stock',
     url: 'https://inventory.example/mcp',
-    tools: { lookup: { public: true } },
+    tools: { lookup: { public: true, annotations: { readOnlyHint: true, destructiveHint: false } } },
   }],
   a2a: [{
     namespace: 'planner',
@@ -57,8 +57,20 @@ export default gateway;
 Mount the returned gateway with your existing adapter. Its `/mcp` endpoint
 lists `get_hours` and `stock__lookup`. Calling `stock__lookup` sends the
 validated arguments to the inventory server’s `lookup` tool. AgentGate
-imports the selected tool schemas and annotations. It leaves upstream
-resources, prompts and unselected tools out of the local registry.
+imports the selected tool schemas. It leaves upstream resources, prompts
+and unselected tools out of the local registry.
+
+**Review hints when upgrading.** An upstream server cannot decide which
+tools your clients should treat as read-only or destructive. Earlier versions
+copied the upstream MCP annotations. They are now omitted by default. Set
+`tools.<name>.annotations` in your own configuration after reviewing the
+operation. The local hints appear in MCP discovery and the tool card.
+WebMCP receives the local read-only hint. Hints grant no permissions.
+
+AgentGate limits imported titles and skill names to 256 UTF-16 code units
+and descriptions to 2,048 before adding routing instructions. It keeps up
+to 32 skill tags of 128 code units each and flattens line breaks and control
+characters to spaces. Still review the meaning of any text you publish.
 
 The public Agent Card advertises `planner__pickup`. To delegate a new
 message, set the following field on the A2A **message**.
@@ -119,7 +131,8 @@ function controlsFor(readSwitch: () => Promise<boolean>): FederationControls {
   after the switch is restored. Omitting the switch permits exchanges.
 - **Monitoring.** `onEvent` receives only `protocol`, `namespace`, `operation`,
   `outcome` and `durationMs`. Choose short, non-sensitive namespaces.
-  Outcomes are `ok`, `blocked`, `failed`, `timeout` or `cancelled`. Monitor
+  Outcomes are `ok`, `blocked`, `failed`, `timeout` or `cancelled`. A tool
+  deadline reports `timeout`. A caller disconnect reports `cancelled`. Monitor
   unsuccessful exchanges and unexpected volume. The event covers the HTTP
   exchange and RPC envelope. A business tool may still decline a request
   after a successful exchange. A suppressed startup reports `startup` per
@@ -133,7 +146,7 @@ function controlsFor(readSwitch: () => Promise<boolean>): FederationControls {
 - Imported MCP tools use the gateway’s quotas, hooks, audits and approval
   checks. For example, `reserve: { scopes: ['stock:write'], requiresApproval: true }`
   needs a configured [approval service](approver-integration.md). Match
-  `stock__reserve` in local policy. Remote hints grant no permissions.
+  `stock__reserve` in local policy.
 - Use a source’s `headers` callback for service credentials. It runs for each
   outbound request, including discovery. Caller credentials and cookies stay
   local. Tool arguments, message parts and other message metadata can reach

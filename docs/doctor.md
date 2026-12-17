@@ -144,11 +144,20 @@ exercise preflights or establish whether a specific crawler has access.
   timeout is capped at the budget that remains, so a slow site cannot stretch
   one probe into an unbounded run. Once the budget is spent, further requests
   surface as fetch failures in the report.
-- Redirects are capped (3 by default) and a redirect to another origin is
-  refused unless you pass `--allow-cross-origin`: discovery stays on the site's
-  origin. A violation is reported as `network.origin-bound`.
+- Only run Doctor against a starting URL you trust. It can be a local
+  development server. By default, all discovery stays on that origin.
+- Redirects are capped at three by default. With `--allow-cross-origin`,
+  other origins must use public HTTPS. This applies to catalog entries,
+  redirects, cards and MCP requests. The Node HTTPS transport checks the
+  literal IP or every DNS answer as the socket connects. A private or mixed
+  address response stops the request. A destination refusal appears as
+  `network.origin-bound`. Each redirect hop goes through the same checks.
+  Doctor keeps custom headers on the original site and refuses cross-origin
+  redirects carrying an MCP session. To check a local service on another
+  port, run Doctor directly against its own URL.
 - Response bodies are capped (512 KiB by default) and read through a bounded
-  reader.
+  reader. HTML discovery skips inert blocks in a forward scan. An unclosed
+  script, style, template or comment hides the remaining markup.
 
 ## Options
 
@@ -160,7 +169,7 @@ exercise preflights or establish whether a specific crawler has access.
 | `--header "name: value"` | `headers` | none | Repeatable. Applies to normal requests on the site origin. |
 | `--front-door` | `frontDoor` | `false` | Verify initial discovery, Markdown and public document content |
 | `--origin <origin>` | `origin` | none | Compare anonymous reads using an HTTP(S) origin without paths or credentials |
-| `--allow-cross-origin` | `allowCrossOrigin` | `false` | Permit cross-origin discovery and redirects independently of the simulated origin |
+| `--allow-cross-origin` | `allowCrossOrigin` | `false` | Permit discovery and redirects to other public HTTPS origins on Node |
 | `--expect-tools a,b` | `expectedTools` | none | Names that must be in `tools/list` |
 | `--disable mcp,a2a,...` | `disabledSurfaces` | none | Skip checks for surfaces you do not run |
 

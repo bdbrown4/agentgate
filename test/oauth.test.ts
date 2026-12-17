@@ -188,7 +188,7 @@ test('a wrong verifier, a reused code, or a mismatched client is rejected', asyn
   assert.equal((await reused.json()).error, 'invalid_grant');
 });
 
-test('refresh tokens rotate: the old one dies, the new one works', async () => {
+test('refresh token reuse revokes the entire family, including access tokens', async () => {
   const gw = makeGateway();
   const client = await register(gw);
   const code = new URL((await authorize(gw, client.client_id)).headers.get('location')!).searchParams.get('code')!;
@@ -198,16 +198,21 @@ test('refresh tokens rotate: the old one dies, the new one works', async () => {
   assert.equal(refreshed.status, 200);
   const second = await refreshed.json();
   assert.notEqual(second.refresh_token, first.refresh_token);
+  assert.ok(gw.oauth!.verify(second.access_token));
 
   const oldAgain = await get(gw, '/oauth/token', form({ grant_type: 'refresh_token', refresh_token: first.refresh_token, client_id: client.client_id }));
   assert.equal((await oldAgain.json()).error, 'invalid_grant');
+  assert.equal(gw.oauth!.verify(first.access_token), undefined);
+  assert.equal(gw.oauth!.verify(second.access_token), undefined);
+  const revoked = await get(gw, '/oauth/token', form({ grant_type: 'refresh_token', refresh_token: second.refresh_token, client_id: client.client_id }));
+  assert.equal((await revoked.json()).error, 'invalid_grant');
 
   const mcp = await get(gw, '/mcp', {
     method: 'POST',
     headers: { authorization: `Bearer ${second.access_token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
   });
-  assert.equal(mcp.status, 200);
+  assert.equal(mcp.status, 401);
 });
 
 test('an expired token is a 401 that points at the resource metadata', async () => {
@@ -277,7 +282,8 @@ test('onAuthorize can narrow the granted scopes', async () => {
   });
   assert.equal((await (await call('read-orders')).json()).result.content[0].text, 'ok');
   const denied = await (await call('write-quotes')).json();
-  assert.equal(denied.result?.isError, true, 'a scope that onAuthorize dropped must be refused');
+  assert.equal(denied.error?.code, -32602, 'a tool for a dropped scope is hidden');
+  assert.match(denied.error.message, /Unknown tool/);
 });
 
 test('a wildcard request is dropped unless the host opts in', async () => {

@@ -31,6 +31,10 @@ export interface JwtAuthenticatorOptions {
   jwksCacheMs?: number;
   /** Minimum time between early refreshes for unknown key IDs. Default 30 seconds. */
   jwksRefreshCooldownMs?: number;
+  /** Maximum time to receive and read the entire JWKS. Default 5 seconds. */
+  jwksTimeoutMs?: number;
+  /** Maximum decoded JWKS response length. Default 1 MiB. */
+  jwksMaxBytes?: number;
   /** Fetch implementation for the JWKS (tests, or your own caching/proxy). */
   fetch?: typeof fetch;
 }
@@ -76,19 +80,66 @@ export function jwtAuthenticator(options: JwtAuthenticatorOptions): Authenticato
   const skew = options.clockToleranceSeconds ?? 0;
   const cooldown = options.jwksRefreshCooldownMs ?? 30_000;
   if (!Number.isFinite(cooldown) || cooldown < 0) throw new TypeError('jwksRefreshCooldownMs must be a nonnegative number');
+  const timeout = options.jwksTimeoutMs ?? 5000;
+  const maxBytes = options.jwksMaxBytes ?? 1024 * 1024;
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)
+    throw new TypeError('jwksTimeoutMs must be a positive timer duration');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
+    throw new TypeError('jwksMaxBytes must be a positive integer');
+  let failure: { retryAt: number; cause: unknown } | undefined;
   let nextRefresh = 0;
   let cached: { keys: JsonWebKey[]; at: number } | undefined;
   let pending: Promise<JsonWebKey[]> | undefined;
 
-  async function fetchKeys(): Promise<JsonWebKey[]> {
-    const response = await fetchImpl(options.jwksUri!);
-    if (!response.ok) throw new Error(`JWKS fetch failed: ${response.status}`);
-    const body = (await response.json()) as { keys?: JsonWebKey[] };
+  async function readKeys(signal: AbortSignal): Promise<JsonWebKey[]> {
+    const response = await fetchImpl(options.jwksUri!, { signal });
+    if (!response.ok || !response.body || signal.aborted || Number(response.headers.get('content-length')) > maxBytes) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(!response.ok ? 'JWKS fetch failed: ' + response.status : 'Invalid or oversized JWKS');
+    }
+    const reader = response.body.getReader();
+    const cancel = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener('abort', cancel, { once: true });
+    const decoder = new TextDecoder();
+    let size = 0, json = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) { cancel(); throw new Error('Oversized JWKS'); }
+        json += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      reader.releaseLock();
+    }
+    const body = JSON.parse(json + decoder.decode()) as { keys?: JsonWebKey[] };
     if (!Array.isArray(body?.keys) || !body.keys.every(key => key && typeof key.kty === 'string')) {
       throw new Error('Invalid JWKS response');
     }
-    cached = { keys: body.keys, at: Date.now() };
-    return cached.keys;
+    return body.keys;
+  }
+
+  async function fetchKeys(): Promise<JsonWebKey[]> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('JWKS fetch timed out');
+          reject(error);
+          controller.abort(error);
+        }, timeout);
+      });
+      // A late response from a custom fetch that ignores abort must never
+      // overwrite the cache after the deadline.
+      const keys = await Promise.race([readKeys(controller.signal), deadline]);
+      cached = { keys, at: Date.now() };
+      failure = undefined;
+      return keys;
+    } finally { clearTimeout(timer); }
   }
 
   async function jwks(kid?: string): Promise<JsonWebKey[]> {
@@ -103,9 +154,15 @@ export function jwtAuthenticator(options: JwtAuthenticatorOptions): Authenticato
       if (now < nextRefresh) return fresh.keys;
       nextRefresh = now + cooldown;
     }
+    if (!pending && failure && now < failure.retryAt) {
+      if (fresh) return fresh.keys;
+      throw failure.cause;
+    }
     // All waiters share the fallback. An early refresh can outlast the
     // remaining TTL, so check again at failure without extending the cache.
     pending ??= fetchKeys().catch(error => {
+      // Cold and expired caches need backoff too, independent of key rotation.
+      failure = { retryAt: Date.now() + Math.max(1000, Math.min(cooldown, 5000)), cause: error };
       if (fresh && Date.now() - fresh.at < cacheMs) return fresh.keys;
       throw error;
     }).finally(() => { pending = undefined; });

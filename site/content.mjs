@@ -33,7 +33,7 @@ const list = [
   ['Releases',
     ['support','Feature maturity','Review stable, supported, preview and experimental features.'],
     ['compatibility','Compatibility','Find tested protocol revisions and supported clients.'],
-    ['migration','Migration guide','Upgrade from 2.x to the explicit access model in 3.x.'],
+    ['migration','Migration guide','Plan the 3.4 identity cutover or move from 2.x to explicit tool permissions.'],
     ['protocol-upgrades','Protocol upgrades','Migrate MCP and A2A clients between revisions.']],
 ];
 const order=['Getting started','Frameworks','Protocols','Security','Integrations','Production','Examples','Releases'];

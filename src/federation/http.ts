@@ -55,7 +55,7 @@ async function timed<T>(source: FederationSource, operation: string, parent: Abo
     });
     return await Promise.race([run(controller.signal), deadline]);
   } catch (error) {
-    if (parent?.aborted) outcome = parent.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled';
+    if (parent?.aborted) outcome = parent.reason === 'timeout' || parent.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled';
     else if (controller.signal.aborted) outcome = 'timeout';
     else outcome = error instanceof FederationDestinationError ? 'blocked' : 'failed';
     // Host headers, URLs, arbitrary upstream JSON and error details stay on the service side.

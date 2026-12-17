@@ -42,8 +42,8 @@ export const ANONYMOUS: Principal = anonymousPrincipal();
 export function buildMcpServerCard(gateway: AgentGateway, principal: Principal = ANONYMOUS): Record<string, unknown> {
   const mcp = gateway.options.mcp ?? {};
   const tools = gateway.visibleTools(principal);
-  const resources = gateway.registry.resources.list();
-  const prompts = gateway.registry.prompts.list();
+  const resources = gateway.registry.resources.list().filter(item => gateway.canRead(principal, item));
+  const prompts = gateway.registry.prompts.list().filter(item => gateway.canRead(principal, item));
   return {
     name: mcp.serverInfo?.name ?? gateway.options.site.name,
     description: gateway.options.site.description ?? `MCP server for ${gateway.options.site.name}.`,
@@ -61,8 +61,8 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
     tools: tools.map(({ handler, ...tool }) => ({
       ...tool, inputSchema: toolJsonSchema(tool.inputSchema, mcp.jsonSchema),
     })),
-    resources: resources.map(({ read, ...resource }) => resource),
-    prompts: prompts.map(({ get, ...prompt }) => prompt),
+    resources: resources.map(({ read, scopes, ...resource }) => resource),
+    prompts: prompts.map(({ get, scopes, ...prompt }) => prompt),
   };
 }
 

@@ -1,11 +1,12 @@
 import { compileCompactSchema } from '../compact-schema.ts';
-import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, type McpTool, type McpToolAnnotations, type McpToolResult } from '../surfaces/mcp.ts';
+import { cleanMetadata } from '../metadata.ts';
+import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, type McpTool, type McpToolResult } from '../surfaces/mcp.ts';
 import { VERSION } from '../version.ts';
 import { closeSession, rpc } from './http.ts';
 import type { FederatedMcp } from './types.ts';
 
 type McpRequest = (method: string, params: Record<string, unknown>) => Promise<unknown>;
-type Descriptor = Pick<McpTool, 'title' | 'description' | 'inputSchema' | 'outputSchema' | 'annotations'>;
+type Descriptor = Pick<McpTool, 'title' | 'description' | 'inputSchema' | 'outputSchema'>;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -61,23 +62,20 @@ function objectSchema(value: unknown): McpTool['inputSchema'] {
 // authorization, approval, timeouts, executable schemas or compact projections.
 function descriptor(raw: Record<string, unknown>): Descriptor {
   const tool: Descriptor = { inputSchema: objectSchema(raw.inputSchema) };
-  if (typeof raw.title === 'string') tool.title = raw.title;
-  if (typeof raw.description === 'string') tool.description = raw.description;
+  if (typeof raw.title === 'string') tool.title = cleanMetadata(raw.title, 256);
+  if (typeof raw.description === 'string') tool.description = cleanMetadata(raw.description);
   if (raw.outputSchema !== undefined) {
     const output = objectSchema(raw.outputSchema);
     tool.outputSchema = compileCompactSchema(output)?.full ?? output;
   }
   if (raw.annotations !== undefined) {
+    // Reject malformed contracts as before, but never copy remote hints to the host.
     if (!record(raw.annotations)) invalid('invalid tool annotations');
-    const hints: McpToolAnnotations = {};
-    if (typeof raw.annotations.title === 'string') hints.title = raw.annotations.title;
     for (const key of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const) {
       const value = raw.annotations[key];
       if (value === undefined) continue;
       if (typeof value !== 'boolean') invalid('invalid tool hint');
-      hints[key] = value;
     }
-    tool.annotations = hints;
   }
   return tool;
 }
@@ -132,6 +130,7 @@ export async function importMcp(source: FederatedMcp): Promise<McpTool[]> {
     return {
       ...tool,
       name: source.namespace + '__' + name,
+      ...(policy.annotations && { annotations: { ...policy.annotations } }),
       ...(policy.public === true ? { public: true } : {}),
       ...(policy.scopes ? { scopes: [...policy.scopes] } : {}),
       ...(policy.requiresApproval ? { requiresApproval: true } : {}),

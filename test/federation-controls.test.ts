@@ -141,6 +141,26 @@ test('the switch can stop dispatch during asynchronous service header preparatio
   assert.deepEqual(events.map(e => [e.operation, e.outcome]), [['card', 'ok'], ['message/send', 'blocked']]);
 });
 
+test('MCP tool deadlines count as timeouts', async () => {
+  const events: FederationEvent[] = [];
+  const gateway = await createFederatedGateway(local, {
+    controls: { onEvent: event => { events.push(event); } },
+    mcp: [{
+      ...stock, timeoutMs: 100,
+      async fetch(_url, init) {
+        const body = JSON.parse(String(init!.body));
+        if (body.method === 'tools/call') return new Promise<Response>(() => {});
+        const result = body.method === 'server/discover'
+          ? { supportedVersions: [stock.protocolVersion] }
+          : { tools: [{ name: 'lookup', inputSchema: { type: 'object', properties: {} } }] };
+        return Response.json({ jsonrpc: '2.0', id: body.id, result });
+      },
+    }],
+  });
+  assert.equal((await call(gateway, 'mcp')).result.isError, true);
+  assert.deepEqual(events.filter(event => event.operation === 'tools/call').map(event => event.outcome), ['timeout']);
+});
+
 test('failed and timed out discovery emit one safe event each, without leaking peer details', async () => {
   const events: FederationEvent[] = [];
   for (const timeout of [false, true]) {

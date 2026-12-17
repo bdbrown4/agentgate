@@ -105,13 +105,13 @@ const headers = { Authorization: 'Bearer ' + key };
 const staff = (await run(auth.ts[0].replace('process.env.LIBRARY_STAFF_KEY', JSON.stringify(key)))).gateway;
 const desk = { name: 'desk_queue', arguments: {} };
 assert.equal((await rpc(staff, 'tools/list')).result.tools.length, 1);
-assert.equal((await rpc(staff, 'tools/call', desk)).result.isError, true);
+assert.deepEqual((await rpc(staff, 'tools/call', desk)).error, { code: -32602, message: 'Unknown tool: desk_queue' });
 assert.equal((await rpc(staff, 'tools/list', {}, headers)).result.tools.length, 2);
 assert.equal((await rpc(staff, 'tools/call', desk, headers)).result.structuredContent.waiting, 3);
 assert.equal((await run(auth.ts[1])).auth.authenticators.length, 1);
 const { delegatedAuth } = await run(auth.ts[2]);
-const oauth = delegatedAuth(async () => 'approve').oauth;
-assert.deepEqual(await oauth.onAuthorize({ scopes: ['desk:read'] }), ['desk:read']);
+const oauth = delegatedAuth(async () => ({ accountId: 'member:7' })).oauth;
+assert.deepEqual(await oauth.onAuthorize({ scopes: ['desk:read'] }), { subject: 'member:7', scopes: ['desk:read'] });
 assert.equal(await oauth.onAuthorize({ scopes: ['library:admin'] }), false);
 
 moduleFor['./handle.ts'] = url(guide('fetch').ts[0]);

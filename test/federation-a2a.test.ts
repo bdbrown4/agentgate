@@ -40,6 +40,20 @@ function service(a2a: GatewayOptions['a2a'], options: Partial<FederatedA2A> = {}
   return { calls, source };
 }
 
+test('remote display metadata is normalized before publishing the selected A2A skill', async () => {
+  const { source } = service({ skills: [{
+    ...skill, name: 'Bakery\u0000 \r\n' + 'b'.repeat(270),
+    description: 'Oven\u2028\u2029\u202e' + 'x'.repeat(2060),
+    tags: Array(33).fill('a\n' + 'k'.repeat(130)),
+  }] });
+  const gateway = await createFederatedGateway({ site }, { a2a: [source] });
+  const card = await (await gateway.handle(new Request(site.url + '/.well-known/agent-card.json'))).json();
+  const [published] = card.skills;
+  assert.equal(published.name, 'Bakery ' + 'b'.repeat(246));
+  assert.match(published.description, /Oven x{2041}$/);
+  assert.deepEqual(published.tags, Array(32).fill('a ' + 'k'.repeat(126)));
+});
+
 for (const version of ['0.3', '1.0'] as const) {
   test('federated A2A ' + version + ' imports selected skills and routes only explicit requests', async () => {
     const { calls, source } = service({

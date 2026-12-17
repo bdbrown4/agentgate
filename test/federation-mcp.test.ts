@@ -54,7 +54,7 @@ for (const protocolVersion of ['2025-11-25', '2026-07-28'] as const) {
     assert.equal(imported.length, 1);
     assert.equal(imported[0].public, true);
     assert.equal(imported[0].scopes, undefined);
-    assert.deepEqual(imported[0].annotations, lookup.annotations);
+    assert.equal(imported[0].annotations, undefined, 'trust hints require a local review');
     assert.deepEqual(imported[0].inputSchema, lookup.inputSchema);
     assert.deepEqual(imported[0].outputSchema, lookup.outputSchema);
     assert.equal(imported[0].title, lookup.title);
@@ -127,16 +127,26 @@ test('paginates, drops host-only metadata and uses separate sessions for concurr
   assert.equal(tool.timeoutMs, undefined);
   assert.deepEqual(tool.scopes, ['local:read']);
   assert.deepEqual(tool.outputSchema, lookup.outputSchema);
-  assert.deepEqual(tool.annotations, lookup.annotations);
+  assert.equal(tool.annotations, undefined);
   const gateway = createAgentGateway({ site, auth: { keys: [{ key: 'local-app', scopes: ['local:read'] }] }, mcp: { tools } });
   assert.deepEqual((await post(gateway, 'tools/list')).result.tools, []);
-  assert.equal((await post(gateway, 'tools/call', args)).result.isError, true);
+  assert.equal((await post(gateway, 'tools/call', args)).error.code, -32602);
   assert.deepEqual(events, ['initialize:-', 'notifications/initialized:S1', 'tools/list:S1', 'tools/list:S1', 'DELETE:S1']);
   const replies = await Promise.all([post(gateway, 'tools/call', args, true), post(gateway, 'tools/call', args, true)]);
   assert.deepEqual(replies.map(r => r.result), [ok, ok]);
   for (const verb of ['tools/call', 'DELETE']) {
     assert.deepEqual(events.filter(e => e.startsWith(verb + ':S') && !e.endsWith(':S1')).sort(), [verb + ':S2', verb + ':S3']);
   }
+});
+
+test('imported catalog copy is bounded and cannot add control characters or new lines', async () => {
+  const { opts } = fixture(() => ({ tools: [{
+    ...lookup, title: 'Find\r\nbread\u0000\u202e' + 'a'.repeat(243) + '🍞', description: 'b'.repeat(2050),
+  }] }));
+  const [tool] = await importMcp(opts);
+  assert.match(tool.title!, /^Find bread a+$/);
+  assert.ok(tool.title!.length <= 256);
+  assert.equal(tool.description, 'b'.repeat(2048));
 });
 
 test('local approval is required even when the peer describes the tool as public and read-only', async () => {

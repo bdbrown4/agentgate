@@ -10,6 +10,7 @@
 
 import type { McpTool } from '../surfaces/mcp.ts';
 import type { JsonSchema } from '../validate.ts';
+import { cleanMetadata } from '../metadata.ts';
 
 export interface OpenApiParameter {
   name: string;
@@ -117,6 +118,48 @@ function inlineRefs(value: unknown, root: unknown, stack: string[] = []): unknow
   return Object.fromEntries(Object.entries(record).map(([key, entry]) => [key, inlineRefs(entry, root, stack)]));
 }
 
+// Convert schema nodes only. Property names and literal example, default,
+// enum and const values can themselves contain words like "nullable".
+function normalizeSchema(schema: JsonSchema, legacy: boolean): JsonSchema {
+  // Leave malformed schema nodes visible to the validator. Spreading an
+  // array here would turn an unsupported tuple into an unconstrained object.
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+  const result = { ...schema };
+  if (typeof schema.title === 'string') result.title = cleanMetadata(schema.title, 256);
+  else delete result.title;
+  if (typeof schema.description === 'string') result.description = cleanMetadata(schema.description);
+  else delete result.description;
+  if (legacy) {
+    if (schema.nullable === true && typeof schema.type === 'string' && schema.type !== 'null') {
+      result.type = [schema.type, 'null'];
+    }
+    delete result.nullable;
+    for (const [inclusive, exclusive] of [['minimum', 'exclusiveMinimum'], ['maximum', 'exclusiveMaximum']] as const) {
+      if (schema[exclusive] === false) delete result[exclusive];
+      if (schema[exclusive] === true) {
+        const bound = schema[inclusive];
+        if (typeof bound !== 'number' || !Number.isFinite(bound)) {
+          throw new Error(`OpenAPI 3.0 ${exclusive} requires a numeric ${inclusive}`);
+        }
+        result[exclusive] = bound;
+        delete result[inclusive];
+      }
+    }
+  }
+  const child = (value: JsonSchema | boolean) =>
+    typeof value === 'boolean' ? value : normalizeSchema(value, legacy);
+  if (schema.properties) {
+    result.properties = Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, child(v)]));
+  }
+  if (schema.items !== undefined) result.items = child(schema.items);
+  if (schema.additionalProperties !== undefined) result.additionalProperties = child(schema.additionalProperties);
+  for (const key of ['allOf', 'anyOf', 'oneOf'] as const) {
+    if (Array.isArray(schema[key])) result[key] = schema[key].map(child);
+  }
+  if (schema.not && typeof schema.not === 'object') result.not = normalizeSchema(schema.not as JsonSchema, legacy);
+  return result;
+}
+
 export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
   const { document: source } = options;
   const document = typeof source === 'string'
@@ -125,6 +168,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
       : (() => { throw new Error('document is a raw string: pass parseDocument (e.g. a YAML parser) or hand in the parsed object'); })()
     : source;
   const doFetch = options.fetch ?? globalThis.fetch;
+  const legacy = document.openapi === '3.0' || document.openapi?.startsWith('3.0.') === true;
   const base = (options.baseUrl ?? document.servers?.[0]?.url ?? '').replace(/\/+$/, '');
   const tools: McpTool[] = [];
   const names = new Set<string>();
@@ -184,7 +228,8 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
         if (requestBody?.required) required.push('body');
       }
 
-      const description = operation.summary ?? operation.description ?? `${method.toUpperCase()} ${path}`;
+      const copy = operation.summary ?? operation.description;
+      const description = cleanMetadata(typeof copy === 'string' ? copy : `${method.toUpperCase()} ${path}`);
 
       const inputSchema: JsonSchema & { type: 'object' } = { type: 'object', properties, ...(required.length ? { required } : {}) };
 
@@ -193,7 +238,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
       tools.push({
         name,
         description,
-        inputSchema,
+        inputSchema: normalizeSchema(inputSchema, legacy) as typeof inputSchema,
         ...(options.requireApproval?.({ method, path, operationId: operation.operationId }) ? { requiresApproval: true } : {}),
         ...(scopes?.length ? { scopes } : options.public?.(source) === true ? { public: true } : {}),
         handler: async (args: Record<string, unknown>, context) => {

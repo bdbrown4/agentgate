@@ -184,7 +184,7 @@ test('an advertised remote that does not answer fails explicitly', async () => {
   assert.match(handshake.observed ?? '', /advertised MCP server .* is unreachable/);
 });
 
-test('an off-origin advertised remote is not probed without --allow-cross-origin', async () => {
+test('an off-origin advertised remote needs --allow-cross-origin and a public HTTPS target', async () => {
   const options: DoctorSiteOptions = { mcpHomepageLink: false, mcpCard: { layout: 'remotes', remoteUrl: 'http://localhost:{{port}}/mcp' } };
   const refused = await probe(options);
   assert.equal(check(refused.report, 'mcp.handshake').status, 'skip');
@@ -194,19 +194,23 @@ test('an off-origin advertised remote is not probed without --allow-cross-origin
   assert.match(card.observed ?? '', /outside/);
   assert.equal(refused.report.ok, true, 'origin refusal is not a failure of the site');
 
-  const allowed = await probe(options, { allowCrossOrigin: true });
-  assert.equal(check(allowed.report, 'mcp.handshake').status, 'pass');
-  assert.equal(check(allowed.report, 'mcp.connection-card').status, 'pass');
+  const blocked = await probe(options, { allowCrossOrigin: true });
+  assert.equal(check(blocked.report, 'mcp.handshake').status, 'fail');
+  assert.match(check(blocked.report, 'mcp.handshake').observed ?? '', /public HTTPS/);
+  assert.equal(check(blocked.report, 'network.origin-bound').status, 'fail');
+  assert.equal(blocked.toolCalls, 0);
 });
 
-test('redirects off the origin are refused unless explicitly allowed', async () => {
+test('redirects off the origin to local services are refused with or without cross-origin discovery', async () => {
   const refused = await probe({ crossOriginRedirect: true });
   assert.equal(check(refused.report, 'fetch.guides.agents-md').status, 'fail');
   assert.match(check(refused.report, 'fetch.guides.agents-md').observed ?? '', /redirect leaves/);
   assert.equal(check(refused.report, 'network.origin-bound').status, 'fail');
 
-  const allowed = await probe({ crossOriginRedirect: true }, { allowCrossOrigin: true });
-  assert.equal(check(allowed.report, 'fetch.guides.agents-md').status, 'pass');
+  const blocked = await probe({ crossOriginRedirect: true }, { allowCrossOrigin: true });
+  assert.equal(check(blocked.report, 'fetch.guides.agents-md').status, 'fail');
+  assert.match(check(blocked.report, 'fetch.guides.agents-md').observed ?? '', /public HTTPS/);
+  assert.equal(blocked.toolCalls, 0);
 });
 
 test('an unreachable site is an incomplete run, not a crash', async () => {
@@ -409,6 +413,22 @@ test('a script cannot stand in for a real initial head, and an HTML body fails M
   assert.equal(check(report, 'front-door.markdown').status, 'fail');
   assert.match(check(report, 'front-door.markdown').observed!, /HTML page/);
   assert.equal(toolCalls, 0);
+});
+
+test('an unterminated inert block cannot expose links from its contents', async () => {
+  for (const opening of ['<!--', '<script>', '<style>', '<template>']) {
+    const { report, toolCalls } = await probe({
+      onRequest(req, res) {
+        if (req.url !== '/') return;
+        res.setHeader('Content-Type', 'text/html');
+        res.end('<head></head><body><a href="/agents">Guide</a>' + opening +
+          'Example snippet <script><a href="/agents.md">Markdown</a>');
+      },
+    }, { maxDurationMs: 5000 });
+    assert.equal(check(report, 'discovery.guides.agents').discoverySource, 'body-link');
+    assert.notEqual(check(report, 'discovery.guides.agents-md').discoverySource, 'body-link');
+    assert.equal(toolCalls, 0);
+  }
 });
 
 test('Origin must be an HTTP(S) origin with no path, credentials, query or fragment', async () => {

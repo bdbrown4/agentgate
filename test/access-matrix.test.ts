@@ -32,7 +32,7 @@ const mcpCall = async (shop: ReturnType<typeof makeQuoteShop>, token: string | u
   );
   if (res.status === 401) return { status: 401 as const };
   const body = (await res.json()) as any;
-  return { status: res.status, text: body.result?.content?.[0]?.text as string, isError: body.result?.isError === true };
+  return { status: res.status, text: body.result?.content?.[0]?.text as string, isError: body.result?.isError === true, error: body.error };
 };
 
 const a2aCall = async (shop: ReturnType<typeof makeQuoteShop>, token: string | undefined, text: string) => {
@@ -61,8 +61,7 @@ for (const row of ROWS) {
       assert.equal(out.text, 'Not found');
       assert.equal(out.isError, true);
     } else {
-      assert.match(out.text!, /^Forbidden: this tool requires scope\(s\) quotes:read$/);
-      assert.equal(out.isError, true);
+      assert.deepEqual(out.error, { code: -32602, message: 'Unknown tool: get_quote' });
     }
   });
 

@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { serializeJsonLd } from '../catalog-markup.ts';
 import { anonymousPrincipal } from '../middleware.ts';
 import { text, type GatewayOptions } from '../types.ts';
 import { webMcpManager, type WebMcpBridge, type WebMcpOptions, type WebMcpToolInfo } from '../webmcp.ts';
@@ -87,7 +88,7 @@ export function webMcpScript(gateway: AgentGateway): string {
   const manager = (${webMcpManager.toString()})();
   if (!manager) return;
   const mount = (options) => (${start.toString()})(manager, ${readWebMcpResponse.toString()},
-    ${JSON.stringify(gateway.path('/mcp'))}, ${JSON.stringify(tools)}, ${JSON.stringify(config)}, options);
+    ${JSON.stringify(gateway.path('/mcp')).replace(/</g, '\\u003c')}, ${serializeJsonLd(tools)}, ${serializeJsonLd(config)}, options);
   const script = document.currentScript;
   if (script?.dataset?.agentgateManaged === 'true') {
     script.agentGateStart = mount;

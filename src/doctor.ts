@@ -80,7 +80,7 @@ export interface DoctorOptions {
   maxRedirects?: number;
   /** Largest response body Doctor will read. Default 512 KiB. */
   maxResponseBytes?: number;
-  /** Follow redirects to another origin. Default false: discovery stays on the site's origin. */
+  /** Permit discovery and redirects to other public HTTPS origins. Default false. */
   allowCrossOrigin?: boolean;
   /** Surfaces the site does not run; their checks are skipped instead of failed. */
   disabledSurfaces?: DoctorSurface[];
@@ -167,25 +167,39 @@ async function readCapped(res: Response, max: number): Promise<string> {
 async function boundedFetch(state: DoctorState, target: string, init: RequestInit = {}, anonymous = false): Promise<Fetched> {
   const origin = state.origin;
   let current = new URL(target);
+  let useCallerHeaders = !anonymous;
   for (let redirects = 0; ; redirects++) {
     const remaining = state.deadline - Date.now();
     if (remaining <= 0) throw new Error('exceeded the total time budget for this run');
-    if (current.origin !== origin && !state.options.allowCrossOrigin) {
+    const remote = current.origin !== origin;
+    if (remote && !state.options.allowCrossOrigin) {
       state.originViolation = current.origin;
       throw new Error('destination outside the site origin (use --allow-cross-origin to follow it)');
     }
-    const headers = new Headers(!anonymous && current.origin === origin ? state.options.headers : undefined);
+    if (remote) useCallerHeaders = false;
+    const headers = new Headers(useCallerHeaders ? state.options.headers : undefined);
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-    const res = await fetch(current, {
-      ...init,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(Math.min(state.options.timeoutMs, remaining)),
-      headers,
-    });
+    const signal = AbortSignal.timeout(Math.min(state.options.timeoutMs, remaining));
+    const request = { ...init, redirect: 'manual' as const, headers, signal };
+    let res: Response;
+    if (remote) {
+      // Socket-bound validation covers literal IPs and every DNS answer. Never
+      // fall back to unrestricted fetch when the Node transport is unavailable.
+      const { publicHttpsRequest, PublicDestinationError } = await import('./public-https.ts');
+      try {
+        res = await publicHttpsRequest(current, request);
+      } catch (error) {
+        if (error instanceof PublicDestinationError) state.originViolation = current.origin;
+        throw error;
+      }
+    } else res = await fetch(current, request);
     const location = res.headers.get('location');
     if (location && res.status >= 300 && res.status < 400) {
       await res.body?.cancel();
       const next = new URL(location, current);
+      if (next.origin !== current.origin && headers.has('mcp-session-id')) {
+        throw new Error('refusing to redirect an MCP session to another origin');
+      }
       if (next.origin !== origin && !state.options.allowCrossOrigin) {
         state.originViolation = `${next.origin} (from ${current})`;
         throw new Error(`redirect leaves ${origin}: ${next.origin}`);
@@ -222,20 +236,20 @@ function attr(tag: string, name: string): string | undefined {
   return match ? decodeEntities(match[2] ?? match[3] ?? match[4] ?? '') : undefined;
 }
 
-function htmlLinks(html: string): { anchors: string[]; metadata: string[]; scripts: string } {
+function htmlLinks(html: string, inspectHead: boolean) {
   const anchors: string[] = [];
-  const scripts = (html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? []).join('\n');
-  const visible = stripInert(html);
-  for (const tag of visible.match(/<a\b[^>]*>/gi) ?? []) {
+  const scripts: string[] = [];
+  const visible = stripInert(html, scripts);
+  for (const tag of visible.match(/<a\b[^<>]*>/gi) ?? []) {
     const href = attr(tag, 'href');
     if (href) anchors.push(href);
   }
   const metadata: string[] = [];
-  for (const tag of visible.match(/<link\b[^>]*>/gi) ?? []) {
+  for (const tag of visible.match(/<link\b[^<>]*>/gi) ?? []) {
     const href = attr(tag, 'href');
     if (href) metadata.push(href);
   }
-  return { anchors, metadata, scripts };
+  return { anchors, metadata, scripts: scripts.join('\n'), head: inspectHead ? initialLinks(visible) : [] };
 }
 
 type DestinationKey =
@@ -297,7 +311,7 @@ const SURFACE_OF: Record<DestinationKey, DoctorSurface> = {
 
 function directory(url: URL): URL {
   const copy = new URL(url.toString());
-  if (!copy.pathname.endsWith('/')) copy.pathname = copy.pathname.replace(/[^/]*$/, '');
+  if (!copy.pathname.endsWith('/')) copy.pathname = copy.pathname.slice(0, copy.pathname.lastIndexOf('/') + 1);
   return copy;
 }
 
@@ -309,7 +323,10 @@ function classify(href: string, base: URL): DestinationKey | undefined {
     return undefined;
   }
   if (url.origin !== base.origin) return undefined;
-  const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  const path = url.pathname;
+  let end = path.length;
+  while (end > 1 && path[end - 1] === '/') end--;
+  const pathname = path.slice(0, end);
   for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
     if (destination.matches(pathname)) return key;
   }
@@ -392,8 +409,29 @@ function mediaType(value: string): string {
   return value.split(';')[0].trim().toLowerCase();
 }
 
-function stripInert(html: string): string {
-  return html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+// Consume each opening marker and its contents once. An unclosed comment or
+// raw-text block hides the remainder, even if it contains more start tags.
+function stripInert(html: string, scripts?: string[], omitHead = false): string {
+  const open = omitHead ? /<!--|<(script|style|template|head)\b/gi : /<!--|<(script|style|template)\b/gi;
+  const close = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi, template: /<\/template\s*>/gi, head: /<\/head\s*>/gi };
+  const chunks: string[] = [];
+  let offset = 0;
+  for (let match; (match = open.exec(html));) {
+    chunks.push(html.slice(offset, match.index));
+    if (match[0] === '<!--') {
+      const end = html.indexOf('-->', open.lastIndex);
+      offset = end < 0 ? html.length : end + 3;
+    } else {
+      const name = match[1].toLowerCase() as keyof typeof close;
+      const closing = close[name];
+      closing.lastIndex = open.lastIndex;
+      offset = closing.test(html) ? closing.lastIndex : html.length;
+      if (name === 'script') scripts?.push(html.slice(match.index, offset));
+    }
+    open.lastIndex = offset;
+  }
+  chunks.push(html.slice(offset));
+  return chunks.join(' ');
 }
 
 function browserOrigin(value: string): string {
@@ -429,7 +467,7 @@ function documentProblem(response: Fetched, key: DocumentKey): string | undefine
   const type = mediaType(response.contentType);
   if (type !== documentType(key, response.url)) return 'wrong media type';
   if (type === 'text/html') {
-    const text = stripInert(body).replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, '').replace(/<[^>]*>/g, ' ').trim();
+    const text = stripInert(body, undefined, true).replace(/<[^<>]*>/g, ' ').trim();
     return !text || /^(?:40[134]|5\d\d|access denied|forbidden|not found|internal server error)\b/i.test(text)
       ? 'empty or error page' : undefined;
   }
@@ -519,7 +557,7 @@ function pageLinks(entries: LinkEntry[], base: string, disabled: Set<DoctorSurfa
   const links = new Set<string>();
   for (const { rel, type, url } of entries) {
     const mime = mediaType(type ?? '');
-    for (const name of rel.toLowerCase().split(/\s+/)) {
+    for (const name of new Set(rel.toLowerCase().split(/\s+/))) {
       if (name === 'alternate' ? mime !== 'text/markdown' : !Object.hasOwn(relSurface, name) || disabled.has(relSurface[name])) continue;
       try {
         links.add([name, mime, new URL(url, base).href].join(' '));
@@ -531,9 +569,13 @@ function pageLinks(entries: LinkEntry[], base: string, disabled: Set<DoctorSurfa
 
 const varies = (res: Fetched) => /(?:^|,)\s*(?:accept|\*)\s*(?:,|$)/i.test(res.headers.get('vary') ?? '');
 
-function initialLinks(body: string): LinkEntry[] {
-  const initial = stripInert(body).match(/<head\b[^>]*>([\s\S]*?)<\/head\s*>/i)?.[1] ?? '';
-  return [...initial.matchAll(/<link\b[^>]*>/gi)].flatMap(([tag]) => {
+function initialLinks(visible: string): LinkEntry[] {
+  const start = /<head\b[^<>]*>/i.exec(visible);
+  if (!start) return [];
+  const rest = visible.slice(start.index + start[0].length);
+  const end = rest.search(/<\/head\s*>/i);
+  if (end < 0) return [];
+  return [...rest.slice(0, end).matchAll(/<link\b[^<>]*>/gi)].flatMap(([tag]) => {
     const url = attr(tag, 'href');
     const rel = attr(tag, 'rel');
     return url && rel ? [{ url, rel, type: attr(tag, 'type') }] : [];
@@ -552,8 +594,9 @@ function discoveryRoute(link: LinkEntry): DestinationKey | undefined {
   }
 }
 
-async function checkFrontDoor(state: DoctorState, home: Fetched, found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>) {
-  const html = pageLinks(initialLinks(home.body), home.url, disabled);
+async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntry[],
+  found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>) {
+  const html = pageLinks(links, home.url, disabled);
   const expected = new Set(html);
   for (const [key, rel] of [
     ['llms-txt', 'llms-txt'], ['ai-catalog', 'ai-catalog'], ['guides.agents', 'service-doc'],
@@ -694,12 +737,12 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     });
 
     // 2. Discovery: body link beats head metadata beats HTTP header beats a convention.
-    const parsed = htmlLinks(home.body);
+    const parsed = htmlLinks(home.body, Boolean(options.frontDoor || origin));
     const headerEntries = parseLinkHeader(home.headers.get('link'));
     const pageUrl = new URL(home.url);
     const routes = new Map<string, DestinationKey>();
     if (options.frontDoor || origin) {
-      for (const link of [...initialLinks(home.body), ...headerEntries]) {
+      for (const link of [...parsed.head, ...headerEntries]) {
         const key = discoveryRoute(link);
         if (!key || !URL.canParse(link.url, pageUrl)) continue;
         const destination = new URL(link.url, pageUrl);
@@ -1197,7 +1240,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         });
       }
     }
-    if (options.frontDoor) await checkFrontDoor(state, home, found, disabled);
+    if (options.frontDoor) await checkFrontDoor(state, home, parsed.head, found, disabled);
     if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
   }
 

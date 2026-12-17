@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
 import { importOpenApiTools, type OpenApiDocument } from '../src/importers/openapi.ts';
+import { validateJsonSchema, type JsonSchema } from '../src/validate.ts';
 import type { ToolContext } from '../src/types.ts';
 
 const ctx = (headers: Record<string, string> = {}): ToolContext => ({
@@ -112,6 +113,75 @@ test('$refs are inlined into the tool schema', async () => {
   const text = JSON.stringify(create.inputSchema);
   assert.ok(!text.includes('$ref'), `schema still has a $ref: ${text}`);
   assert.match(text, /"name"/);
+});
+
+test('3.0 imports normalize nullable and exclusive bounds throughout request schemas without mutating examples', () => {
+  const example = { type: 'integer', nullable: true, exclusiveMinimum: true, minimum: 0 };
+  const document: OpenApiDocument = {
+    openapi: '3.0.3',
+    components: { schemas: { Weight: { type: 'number', nullable: true, minimum: 0, exclusiveMinimum: true,
+      maximum: 5, exclusiveMaximum: false } } },
+    paths: { '/weights': { post: {
+      parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', maximum: 3, exclusiveMaximum: true } }],
+      requestBody: { required: true, content: { 'application/json': { schema: {
+        type: 'object', example, properties: {
+          weights: { type: 'array', items: { $ref: '#/components/schemas/Weight' } },
+          nullable: { type: 'string', nullable: true },
+          category: { type: 'string', nullable: true, enum: ['a'] },
+          label: { allOf: [{ type: 'string', nullable: true }] },
+        }, additionalProperties: { type: 'integer', nullable: true },
+      } } } },
+    } } },
+  };
+  const before = structuredClone(document);
+  const [tool] = importOpenApiTools({ document });
+  const schema = tool.inputSchema as JsonSchema;
+  const body = schema.properties!.body as JsonSchema;
+  assert.deepEqual(document, before);
+  assert.deepEqual(body.example, example);
+  assert.deepEqual(schema.properties!.limit, { type: 'integer', exclusiveMaximum: 3 });
+  assert.deepEqual(body.properties!.nullable, { type: ['string', 'null'] });
+  assert.deepEqual((body.properties!.weights as JsonSchema).items, { type: ['number', 'null'], exclusiveMinimum: 0, maximum: 5 });
+  assert.equal(validateJsonSchema(schema, {
+    limit: 2, body: { weights: [null, 5], nullable: null, category: 'a', label: null, extra: null },
+  }), null);
+  assert.match(validateJsonSchema(schema, { limit: 3, body: {} })!, /must be < 3/);
+  assert.match(validateJsonSchema(schema, { body: { weights: [0] } })!, /must be > 0/);
+  assert.match(validateJsonSchema(schema, { body: { weights: [6] } })!, /must be <= 5/);
+  assert.match(validateJsonSchema(schema, { body: { category: null } })!, /must be one of/);
+});
+
+test('3.1 retains native numeric bounds and 3.0 rejects an exclusive bound with no value', () => {
+  const operation = (openapi: string, schema: JsonSchema) => importOpenApiTools({ document: {
+    openapi, paths: { '/t': { get: { parameters: [{ name: 'n', in: 'query', schema }] } } },
+  } });
+  const [tool] = operation('3.1.0', { type: 'integer', exclusiveMinimum: 0, nullable: true });
+  const schema = tool.inputSchema as JsonSchema;
+  assert.deepEqual(schema.properties!.n, { type: 'integer', exclusiveMinimum: 0, nullable: true });
+  assert.equal(validateJsonSchema(schema, { n: 1 }), null);
+  assert.match(validateJsonSchema(schema, { n: 0 })!, /must be > 0/);
+  assert.match(validateJsonSchema(schema, { n: null })!, /expected integer/);
+  assert.throws(() => operation('3.0.3', { type: 'integer', exclusiveMinimum: true }), /requires a numeric minimum/);
+});
+
+test('OpenAPI operation and schema copy is bounded and single-line while patterns remain enforced', () => {
+  const [tool] = importOpenApiTools({ document: {
+    openapi: '3.0.3',
+    paths: { '/v': { get: {
+      summary: 'Look\nup\tversion ' + 'v'.repeat(3000),
+      parameters: [{ name: 'version', in: 'query', description: 'Release\r\nnumber', schema: {
+        type: 'string', title: 'v'.repeat(500), pattern: '^v\\d+\\.?\\d*\\.?\\d*$',
+      } }],
+    } } },
+  } });
+  const schema = tool.inputSchema as JsonSchema;
+  const param = schema.properties!.version as JsonSchema;
+  assert.ok(tool.description!.length <= 2048);
+  assert.match(tool.description!, /^Look up version /);
+  assert.equal(param.description, 'Release number');
+  assert.equal(param.title, 'v'.repeat(256));
+  assert.equal(validateJsonSchema(schema, { version: 'v3.3.0' }), null);
+  assert.match(validateJsonSchema(schema, { version: 'v3.3.beta' })!, /does not match pattern/);
 });
 
 test('naming: operationId wins, otherwise method and path are slugged', () => {

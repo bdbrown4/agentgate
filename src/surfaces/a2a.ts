@@ -310,10 +310,9 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
   }
 
   /**
-   * A task belongs to the principal whose id was stamped on it. Tasks written
-   * by v0.3 handlers or custom stores may still carry a display name as the
-   * owner, so that form keeps working - but a name can't tell two same-named
-   * keys apart, which is why the gateway itself now stamps ids.
+   * A stored task belongs to its original principal ID. Hosts migrating
+   * legacy records must resolve owners using a trusted account mapping.
+   * A display name is never an identity.
    *
    * Anonymous callers have no verified identity to own anything with: the
    * server-issued, unguessable task id is the only capability they hold, and
@@ -321,10 +320,25 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
    * continue anonymously-owned tasks (including records written by 2.0.1
    * under the old 'anon' label) but never a task owned by a keyed principal.
    */
-  function ownsTask(task: A2ATask, principal: { id: string; name: string; anonymous?: boolean }): boolean {
+  function ownsTask(task: A2ATask, principal: { id: string; anonymous?: boolean }): boolean {
     const owner = handlers.taskOwner ? handlers.taskOwner(task) : (task.metadata as { owner?: string } | undefined)?.owner;
     if (principal.anonymous) return owner === undefined || owner === 'anon' || owner === 'anonymous' || owner.startsWith('anon:');
-    return owner === undefined || owner === principal.id || owner === principal.name;
+    return owner === principal.id;
+  }
+
+  // A delegated result need not echo private ownership metadata back over
+  // the wire. Look up the original local binding before calling a custom
+  // handler, including a handler that cancels a task as a side effect.
+  function allowedResult(found: A2ATask, saved: A2ATask | undefined, principal: { id: string; anonymous?: boolean }): boolean {
+    if (!handlers.taskOwner && saved && (found.metadata as { owner?: string } | undefined)?.owner === undefined && found.id === saved.id)
+      return ownsTask(saved, principal);
+    return ownsTask(found, principal);
+  }
+
+  function publicError(err: unknown) {
+    if (err instanceof A2ARequestError) return { code: err.code, message: err.message };
+    console.error('[agentgate] a2a threw:', err);
+    return { code: RPC.internalError, message: gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error' };
   }
 
   /** SSE response: one JSON-RPC event per handler yield, or a single event. */
@@ -351,7 +365,7 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
             write({ jsonrpc: '2.0', id, result: convert(result) });
           }
         } catch (err) {
-          write({ jsonrpc: '2.0', id, error: { code: RPC.internalError, message: err instanceof Error ? err.message : String(err) } });
+          write({ jsonrpc: '2.0', id, error: publicError(err) });
         } finally {
           if (taskId) inflight.delete(taskId);
           try {
@@ -456,17 +470,18 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
         }
         case A2A_METHODS.getTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
+          const task = await store.get(params.id);
+          if (task && !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           if (handlers.onGetTask) {
             const found = await handlers.onGetTask(params.id, ctx);
             if (found !== A2A_TASK_FALLTHROUGH) {
               // Custom stores get the same ownership gate as the built-in one.
-              if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
+              if (found && typeof found === 'object' && !allowedResult(found as A2ATask, task, auth.principal)) {
                 return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
               }
               return reply(found);
             }
           }
-          const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           const historyLength = typeof params.historyLength === 'number' ? params.historyLength : undefined;
           if (historyLength !== undefined && Array.isArray(task.history)) {
@@ -476,17 +491,18 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
         }
         case A2A_METHODS.cancelTask: {
           if (typeof params.id !== 'string') return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
+          const task = await store.get(params.id);
+          if (task && !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           if (handlers.onCancelTask) {
             const found = await handlers.onCancelTask(params.id, ctx);
             if (found !== A2A_TASK_FALLTHROUGH) {
-              if (found && typeof found === 'object' && !ownsTask(found as A2ATask, auth.principal)) {
+              if (found && typeof found === 'object' && !allowedResult(found as A2ATask, task, auth.principal)) {
                 return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
               }
               inflight.get(params.id)?.abort('cancelled');
               return reply(found);
             }
           }
-          const task = await store.get(params.id);
           if (!task || !ownsTask(task, auth.principal)) return rpcError(id, RPC.taskNotFound, `Task not found: ${params.id}`);
           if (TERMINAL_STATES.has(task.status.state)) {
             return rpcError(id, RPC.taskNotCancelable, `Task cannot be canceled (state: ${task.status.state})`);
@@ -500,10 +516,8 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
           return rpcError(id, RPC.methodNotFound, `Method not found: ${body.method}`);
       }
     } catch (err) {
-      if (err instanceof A2ARequestError) return rpcError(id, err.code, err.message);
-      console.error('[agentgate] a2a threw:', err);
-      const message = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error';
-      return rpcError(id, RPC.internalError, message);
+      const error = publicError(err);
+      return rpcError(id, error.code, error.message);
     }
   });
 }

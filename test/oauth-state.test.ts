@@ -20,30 +20,32 @@ const challenge = createHash('sha256').update(verifier).digest('base64url');
 const gateway = (state?: StateStore, oauth: OAuthOptions = {}, audience?: string) => createAgentGateway({
   site, state, auth: {
     audience, required: true, keys: [{ key: 'fixture', scopes: ['catalog:read'] }],
-    oauth: { store: state, onAuthorize: () => true, ...oauth },
+    oauth: { store: state, onAuthorize: () => ({ subject: 'reader' }), onRefresh: () => true, ...oauth },
   },
 });
 type Gateway = ReturnType<typeof gateway>;
 
+const registration = (gw: Gateway) => gw.handle(new Request(site.url + '/oauth/register', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ client_name: 'Reader', redirect_uris: [redirect] }),
+}));
+
 async function register(gw: Gateway): Promise<string> {
-  const response = await gw.handle(new Request(site.url + '/oauth/register', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_name: 'Reader', redirect_uris: [redirect] }),
-  }));
+  const response = await registration(gw);
   assert.equal(response.status, 201);
   return (await response.json()).client_id;
 }
 
-const authorize = (gw: Gateway, client_id: string, response_type = 'code') => {
+const authorize = (gw: Gateway, client_id: string, response_type = 'code', key?: string) => {
   const query = new URLSearchParams({
     response_type, client_id, redirect_uri: redirect, code_challenge_method: 'S256',
     code_challenge: challenge, scope: 'catalog:read',
   });
-  return gw.handle(new Request(site.url + '/oauth/authorize?' + query));
+  return gw.handle(new Request(site.url + '/oauth/authorize?' + query, key ? { headers: { 'x-api-key': key } } : {}));
 };
 
-async function grant(gw: Gateway, id: string) {
-  const res = await authorize(gw, id);
+async function grant(gw: Gateway, id: string, key?: string) {
+  const res = await authorize(gw, id, 'code', key);
   assert.equal(res.status, 302);
   const code = new URL(res.headers.get('location')!).searchParams.get('code');
   assert.ok(code);
@@ -53,6 +55,8 @@ async function grant(gw: Gateway, id: string) {
 const exchange = (gw: Gateway, fields: Record<string, string>) => gw.handle(new Request(site.url + '/oauth/token', {
   method: 'POST', body: new URLSearchParams(fields),
 }));
+
+const renew = (client_id: string, refresh_token: string) => ({ grant_type: 'refresh_token', client_id, refresh_token });
 
 const listTools = (gw: Gateway, token: string) => gw.handle(new Request(site.url + '/mcp', {
   method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -75,12 +79,21 @@ async function roundTrip(first: StateStore, second: StateStore) {
   assert.equal(previous.status, 302, 'completed authorizations are visible to both instances');
   assert.equal((await first.list()).some(key => key.includes(code.code)), false);
   const issued = await once(a, b, code);
-  assert.equal((await b.oauth!.verifyAsync(issued.access_token))?.id, 'oauth:' + id);
-  const pair = await once(a, b, { grant_type: 'refresh_token', refresh_token: issued.refresh_token, client_id: id });
+  const owner = (await b.oauth!.verifyAsync(issued.access_token))?.id;
+  assert.match(owner!, /^oauth:[\w-]{43}$/);
+  const raced = await once(a, b, renew(id, issued.refresh_token));
+  assert.equal(await a.oauth!.verifyAsync(raced.access_token), undefined, 'parallel replay revokes the winning pair');
+  assert.equal((await exchange(b, renew(id, raced.refresh_token))).status, 400);
+
+  const fresh = await (await exchange(a, await grant(b, id))).json();
+  const freshOwner = (await b.oauth!.verifyAsync(fresh.access_token))?.id;
+  assert.equal(freshOwner, owner, 'a new consent by the same account retains ownership');
+  const pair = await (await exchange(b, renew(id, fresh.refresh_token))).json();
   const snapshot = await second.list();
   assert.equal(snapshot.some(key => key.includes(pair.access_token) || key.includes(pair.refresh_token)), false);
   const restarted = gateway(second);
   const principal = await restarted.oauth!.verifyAsync(pair.access_token);
+  assert.equal(principal?.id, freshOwner);
   assert.deepEqual(principal?.scopes, ['catalog:read']);
   const response = await listTools(restarted, pair.access_token);
   assert.equal(response.status, 200);
@@ -95,12 +108,146 @@ test('memory: gateways share registrations, tokens and single-use grants', async
   await roundTrip(state, state);
 });
 
+test('approvals for the same client isolate keys and quotas and recheck the approving key', async () => {
+  const state = new MemoryStore();
+  const make = (...keys: string[]) => createAgentGateway({
+    site, auth: {
+      oauth: { store: state },
+      keys: keys.map(key => ({ key, name: 'Reader', scopes: ['catalog:read'] })),
+    },
+    rateLimit: { max: 1, store: state },
+  });
+  const issuer = createAgentGateway({
+    site, auth: {
+      oauth: { store: state },
+      keys: ['first', 'second'].map(key => ({ key, name: 'Reader', scopes: ['catalog:read'] })),
+    },
+  });
+  const api = make('first', 'second');
+  const id = await register(issuer);
+  const request = async (key: string) => (await exchange(issuer, await grant(issuer, id, key))).json();
+  const one = await request('first');
+  const two = await request('second');
+  const again = await request('first');
+  const owner = async (token: string) => (await api.oauth!.verifyAsync(token))!.id;
+  assert.notEqual(await owner(one.access_token), await owner(two.access_token));
+  assert.equal(await owner(one.access_token), await owner(again.access_token));
+  assert.equal((await listTools(api, one.access_token)).status, 200);
+  assert.equal((await listTools(api, two.access_token)).status, 200);
+  const pending = await grant(issuer, id, 'first');
+  const removed = make('second');
+  assert.equal((await exchange(removed, renew(id, one.refresh_token))).status, 400);
+  assert.equal(await issuer.oauth!.verifyAsync(one.access_token), undefined);
+  assert.ok(await issuer.oauth!.verifyAsync(two.access_token));
+  const changed = createAgentGateway({
+    site, auth: { oauth: { store: state }, keys: [
+      { key: 'first', scopes: ['another'] }, { key: 'second', scopes: ['catalog:read'] },
+    ] },
+  });
+  assert.equal((await exchange(changed, pending)).status, 400);
+  assert.equal((await exchange(changed, renew(id, again.refresh_token))).status, 400);
+});
+
+test('custom consent binds a subject to a client and revalidates it without extending privileges', async () => {
+  const state = new MemoryStore();
+  let subject = 'member-a';
+  let allowed = true;
+  const issuer = gateway(state, {
+    onAuthorize: () => ({ subject, scopes: ['catalog:read', 'another'] }),
+    onRefresh: decision => {
+      assert.deepEqual(decision, { clientId: id, subject: 'member-a', scopes: ['catalog:read'] });
+      return allowed;
+    },
+  });
+  const id = await register(issuer);
+  const request = async (clientId: string) => (await exchange(issuer, await grant(issuer, clientId))).json();
+  const owner = (token: string) => issuer.oauth!.verify(token)!.id;
+  const first = await request(id);
+  assert.equal(first.scope, 'catalog:read');
+  assert.equal(owner(first.access_token), owner((await request(id)).access_token));
+  assert.notEqual(owner(first.access_token), owner((await request(await register(issuer))).access_token));
+  subject = 'member-b';
+  const second = await request(id);
+  assert.notEqual(owner(first.access_token), owner(second.access_token));
+  const rotated = await (await exchange(issuer, renew(id, first.refresh_token))).json();
+  assert.equal(owner(rotated.access_token), owner(first.access_token));
+  allowed = false;
+  assert.equal((await exchange(issuer, renew(id, rotated.refresh_token))).status, 400);
+  assert.equal(issuer.oauth!.verify(first.access_token), undefined);
+  assert.ok(issuer.oauth!.verify(second.access_token));
+  subject = ' ';
+  const denied = new URL((await authorize(issuer, id)).headers.get('location')!);
+  assert.equal(denied.searchParams.get('error'), 'access_denied');
+  assert.equal(denied.searchParams.has('code'), false);
+});
+
+test('legacy consent is grant-isolated and access-only even with a renewal hook', async () => {
+  for (const decision of [true, ['catalog:read']]) {
+    const gw = gateway(undefined, {
+      onAuthorize: () => decision,
+      onRefresh: () => assert.fail('renewal requires a stable subject'),
+    });
+    const clientId = await register(gw);
+    const authorizeAgain = async () => {
+      const pair = await (await exchange(gw, await grant(gw, clientId))).json();
+      assert.equal('refresh_token' in pair, false);
+      return gw.oauth!.verify(pair.access_token)!.id;
+    };
+    assert.notEqual(await authorizeAgain(), await authorizeAgain());
+  }
+});
+
+test('access-only consent omits refresh from discovery, registration and token responses', async () => {
+  for (const options of [{ onRefresh: undefined }, { refreshTokenTtlMs: 0 }]) {
+    const gw = gateway(undefined, options);
+    assert.deepEqual(gw.oauth!.authorizationServerMetadata().grant_types_supported, ['authorization_code']);
+    const { client_id, grant_types } = await (await registration(gw)).json();
+    assert.deepEqual(grant_types, ['authorization_code']);
+    const issued = await (await exchange(gw, await grant(gw, client_id))).json();
+    assert.ok(gw.oauth!.verify(issued.access_token));
+    assert.equal('refresh_token' in issued, false);
+  }
+});
+
+test('a grant cannot outlive its absolute deadline, even with repeated rotation', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const state = new MemoryStore({ now: () => now });
+  const gw = gateway(state, { refreshTokenTtlMs: 1000, refreshFamilyTtlMs: 2400 });
+  const id = await register(gw);
+  let pair = await (await exchange(gw, await grant(gw, id))).json();
+  for (now of [900, 1800, 2300]) {
+    pair = await (await exchange(gw, renew(id, pair.refresh_token))).json();
+    assert.ok(gw.oauth!.verify(pair.access_token));
+  }
+  now = 2400;
+  assert.equal(gw.oauth!.verify(pair.access_token), undefined);
+  assert.equal((await exchange(gw, renew(id, pair.refresh_token))).status, 400);
+});
+
+test('legacy client-only grants require new consent even when their registration remains live', async () => {
+  const state = new MemoryStore();
+  const gw = gateway(state);
+  const clientId = await register(gw);
+  const hash = (value: string) => createHash('sha256').update(value).digest('base64url');
+  const record = { clientId, audience: [site.url], scopes: ['catalog:read'], expiresAt: Date.now() + 10_000 };
+  for (const [kind, handle] of [['access', 'agt_old'], ['refresh', 'agr_old'], ['code', 'agcode_old']]) {
+    await state.set(`oauth:${hash(site.url)}:${kind}:${hash(handle)}`, { ...record, codeChallenge: challenge, redirectUri: redirect });
+  }
+  assert.equal(gw.oauth!.verify('agt_old'), undefined);
+  assert.equal(await gw.oauth!.verifyAsync('agt_old'), undefined);
+  assert.equal((await exchange(gw, renew(clientId, 'agr_old'))).status, 400);
+  const current = await grant(gw, clientId);
+  assert.equal((await exchange(gw, { ...current, code: 'agcode_old' })).status, 400);
+  assert.equal((await exchange(gw, current)).status, 200);
+});
+
 test('a top-level store alone preserves private, synchronous OAuth verification', async () => {
   const state = Object.assign(new MemoryStore(), { takeIsAtomic: false });
   const a = gateway(state, { store: undefined });
   const id = await register(a);
   const pair = await (await exchange(a, await grant(a, id))).json();
-  assert.equal(a.oauth!.verify(pair.access_token)?.id, 'oauth:' + id);
+  assert.match(a.oauth!.verify(pair.access_token)!.id, /^oauth:[\w-]{43}$/);
   assert.equal(await gateway(state, { store: undefined }).oauth!.verifyAsync(pair.access_token), undefined);
   assert.deepEqual(await state.list(), []);
 });
@@ -189,16 +336,24 @@ test('OAuth expiry is enforced for registrations, codes, access tokens and refre
   assert.equal((await authorize(b, id)).status, 401);
 });
 
-test('registration slots are bounded and replacement never inherits previous consent', async () => {
-  const state = new MemoryStore();
+test('registration capacity preserves live clients, then recovers without carrying over grants', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const state = new MemoryStore({ now: () => now });
   const a = gateway(state);
   const b = gateway(state);
   const id = await register(a);
-  await grant(b, id);
+  const original = await (await exchange(b, await grant(b, id))).json();
   for (let n = 1; n < 1000; n++) await register(n % 2 ? a : b);
-  const last = await register(b);
+  assert.equal((await registration(b)).status, 429);
   assert.equal((await state.list()).filter(key => /:client:\d+$/.test(key)).length, 1000);
+  assert.equal((await authorize(a, id)).status, 302);
+  const rotated = await exchange(a, renew(id, original.refresh_token));
+  assert.equal(rotated.status, 200);
+  now = 24 * 3600_000;
+  const last = await register(b);
   assert.equal((await authorize(a, id)).status, 401);
+  assert.equal((await exchange(a, renew(id, (await rotated.json()).refresh_token))).status, 400);
   assert.equal((await authorize(a, last, 'unsupported')).status, 400);
   assert.equal((await authorize(a, last)).status, 302);
 });

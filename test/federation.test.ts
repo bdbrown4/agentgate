@@ -17,6 +17,7 @@ test('invalid declarations across the entire federation fail before discovery st
     { ...source, tools: { lookup: { public: true, scopes: ['read'] } } },
     { ...source, tools: { lookup: { scopes: ['read'] } } },
     { ...source, tools: { lookup: { public: true, requiresApproval: true } } },
+    { ...source, tools: { lookup: { public: true, annotations: { readOnlyHint: 'yes' as unknown as boolean } } } },
   ];
   for (const bad of invalid) {
     await assert.rejects(createFederatedGateway({ ...options, access: { requireExplicitPolicy: false } },

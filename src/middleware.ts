@@ -59,7 +59,7 @@ export function matchApiKey(provided: string, keys: AuthOptions['keys'] = []): i
 /**
  * Resolve the caller. Rules:
  * - no credential → anonymous with no scopes, even if no keys are configured
- *   (or 401 when authentication is required and configured)
+ *   (or 401 when authentication is required)
  * - a key presented → must be valid; scopes come from that key
  * - a bearer token → the built-in OAuth server first, then `verify`, then
  *   each configured authenticator in order
@@ -73,7 +73,7 @@ export async function authenticate(
   const keys = options?.keys ?? [];
   const provided = extractApiKey(req);
   if (!provided) {
-    if (options?.required && (keys.length || verifyToken || options.authenticators?.length))
+    if (options?.required)
       return { response: unauthorized(resourceMetadata) };
     // Open gateways get no scopes: tools that declare scopes stay closed to
     // anonymous callers. Unscoped tools remain callable. The identity is
@@ -127,32 +127,20 @@ export class RateLimiter {
   }
 
   /**
-   * Check remaining address capacity before invoking a verifier. Hold a
-   * process-local slot until the final charge completes, so overlapping
-   * requests cannot all observe the same unused slot. Successful principals
-   * pay only their own quota. The final shared increment remains atomic.
+   * Bound concurrent verification without pre-charging the anonymous quota.
+   * Only failed credentials consume the failure bucket. A saturated address
+   * (including a shared proxy) cannot spend a verified principal's window.
    */
-  async checkCredential(address: string, identify: () => Promise<string>): Promise<ReturnType<RateLimiter['check']>> {
-    const now = Date.now();
-    const windowMs = this.options.windowMs ?? 60_000;
-    const start = Math.floor(now / windowMs) * windowMs;
+  async checkCredential(address: string, identify: () => Promise<string | undefined>): Promise<ReturnType<RateLimiter['check']>> {
     const pending = this.verifying.get(address) ?? 0;
-    const blocked = (resetAt: number) => ({ ok: false, limit: this.max, remaining: 0, resetAt });
-    const bucket = this.buckets.get(address);
-    if (bucket && bucket.resetAt > now && bucket.count + pending >= this.max) return blocked(bucket.resetAt);
-    if (pending >= this.max) return blocked(now + Math.min(1000, windowMs));
+    // Without an address we can only set a process-wide work limit. Keep
+    // this independent of a potentially tiny per-principal request quota.
+    const capacity = address === 'unattributed' ? 64 : Math.min(64, this.max);
+    if (pending >= capacity) return { ok: false, limit: this.max, remaining: 0, resetAt: Date.now() + 1000 };
     this.verifying.set(address, pending + 1);
     try {
-      if (this.options.store) {
-        try {
-          const used = await this.options.store.get<number>(`rate:${address}:${start}`) ?? 0;
-          if (used + pending >= this.max) return blocked(start + windowMs);
-        } catch {
-          // The local fallback was checked above. checkShared still attempts
-          // the atomic increment if only the store's read failed.
-        }
-      }
-      return await this.checkShared(await identify());
+      const verified = await identify();
+      return await this.checkShared(verified ?? 'failed:' + address);
     } finally {
       const left = (this.verifying.get(address) ?? 1) - 1;
       if (left) this.verifying.set(address, left);
@@ -214,7 +202,7 @@ export class RateLimiter {
  * Keep static API key quotas stable. Other verified callers share one quota
  * across token renewals. Anonymous and unverified callers use the client IP.
  * Forwarded headers are only believed when trustProxy is on, and the
- * socket address (passed by the adapter) wins over 'unknown'.
+ * socket address (passed by the adapter) wins over the anonymous fallback.
  * Only a token the auth layer would accept gets its own bucket: otherwise a
  * made-up bearer string would buy a fresh bucket per request.
  */
@@ -235,5 +223,6 @@ export function rateLimitKey(
   const forwarded = options.trustProxy
     ? req.headers.get('x-forwarded-for')?.split(',').map((s) => s.trim()).filter(Boolean).pop() || req.headers.get('x-real-ip')?.trim()
     : undefined;
-  return `ip:${forwarded || options.remoteAddress || 'unknown'}`;
+  const address = forwarded || options.remoteAddress;
+  return address ? 'ip:' + address : 'unattributed';
 }

@@ -151,8 +151,8 @@ export class AgentGateway {
           this.toolPolicy.delete(name);
         },
       }),
-      resources: new Registry((resource) => resource.uri),
-      prompts: new Registry((prompt) => prompt.name),
+      resources: new Registry((resource) => resource.uri, resource => this.registerAccess(resource)),
+      prompts: new Registry((prompt) => prompt.name, prompt => this.registerAccess(prompt)),
       skills: new Registry((skill) => skill.id),
     };
     if (this.options.rateLimit) this.limiter = new RateLimiter(this.options.rateLimit);
@@ -194,6 +194,25 @@ export class AgentGateway {
   decideToolCall(principal: Principal, tool: Pick<McpTool<any>, 'name' | 'scopes'>): ToolCallDecision {
     if (hasScopes(principal, tool.scopes)) return { allowed: true };
     return { allowed: false, reason: 'missing_scopes', requiredScopes: tool.scopes ?? [] };
+  }
+
+  private readonly accessScopes = new WeakMap<McpResource | McpPrompt, readonly string[]>();
+
+  private registerAccess(entry: McpResource | McpPrompt): void {
+    if (entry.scopes !== undefined) {
+      if (!Array.isArray(entry.scopes) || !entry.scopes.length ||
+          entry.scopes.findIndex(scope => typeof scope !== 'string' || !scope.trim()) !== -1)
+        throw new ConfigurationError('MCP resource and prompt scopes must be non-empty strings in a non-empty array.');
+      this.validateIdentitySource(entry.name);
+    }
+    this.accessScopes.set(entry, [...(entry.scopes ?? [])]);
+  }
+
+  /** @internal Omitted scopes preserve public resources and prompts. Changes require re-registration. */
+  canRead(principal: Principal, entry: McpResource | McpPrompt): boolean {
+    const scopes = this.accessScopes.get(entry);
+    return !!scopes && scopes.length === (entry.scopes?.length ?? 0) &&
+      scopes.every((scope, index) => scope === entry.scopes?.[index]) && hasScopes(principal, entry.scopes);
   }
 
   /** Tools this principal could call - the per-principal view behind tools/list and discovery. */
@@ -446,10 +465,11 @@ export class AgentGateway {
       const key = bucket();
       if (token && route?.principalQuota && !staticKey) {
         limit = await this.limiter.checkCredential(key, async () => {
-          // Failed verification consumes the address quota. The handler reuses
+          // Failed credentials have a separate quota. The handler reuses
           // this same decision, including any provider error.
           const result = await resolveAuth().catch(() => undefined);
-          return result && 'principal' in result ? bucket(result.principal) : key;
+          return result && 'principal' in result && !result.principal.anonymous && result.principal.id
+            ? bucket(result.principal) : undefined;
         });
       } else {
         limit = this.limiter.shared ? await this.limiter.checkShared(key) : this.limiter.check(key);

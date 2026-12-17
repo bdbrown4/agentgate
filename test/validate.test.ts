@@ -36,6 +36,15 @@ test('minimum, maximum and integer constraints are checked', () => {
   assert.match(validateJsonSchema(schema, { query: 'x', tags: ['a', 'b', 'c', 'd'] })!, /tags/);
 });
 
+test('numeric exclusive bounds work alongside inclusive constraints and reject legacy booleans', () => {
+  const range = { type: 'number', minimum: 0, maximum: 20, exclusiveMinimum: 1, exclusiveMaximum: 2 };
+  assert.equal(validateJsonSchema(range, 1.5), null);
+  assert.match(validateJsonSchema(range, 1)!, /> 1/);
+  assert.match(validateJsonSchema(range, 2)!, /< 2/);
+  assert.match(validateJsonSchema({ exclusiveMinimum: true, minimum: 1 }, 2)!, /invalid exclusiveMinimum/);
+  assert.match(validateJsonSchema({ exclusiveMaximum: false }, 1)!, /invalid exclusiveMaximum/);
+});
+
 test('const compares nested JSON structurally, including falsy values', () => {
   for (const value of [null, false, 0, '']) {
     assert.equal(validateJsonSchema({ const: value }, value), null);
@@ -52,6 +61,34 @@ test('patterns use Unicode, unanchored matching and retain nested error paths', 
   assert.match(validateJsonSchema({ items: { pattern: '^SKU-' } }, ['SKU-1', '1'])!, /\$\[1\].*pattern/);
   assert.match(validateJsonSchema({ pattern: '[' }, 'abc')!, /invalid pattern/);
   assert.match(validateJsonSchema({ pattern: '.*' }, 'a'.repeat(4097))!, /length limit/);
+});
+
+test('bounded pattern evaluation preserves ordinary alternatives, ranges and Unicode syntax', () => {
+  const patterns = [
+    /^SKU-[A-Z]{2,4}\d+$/u, /^v\d+\.?\d*\.?\d*$/u, /^\p{Letter}{2,}\s+\p{Number}+$/u,
+    /(?:^|:)(red|blue)(-small)?$/u, /\bSKU\b/u, /\Bred\B/u, /(?:foo|bar)?/u,
+    /^(a|a?b|cd)?z$/u, /a*?a{0,3}?b+?/u, /[^\]\n]+$/u, /^a{0}b$/u,
+    /^(\d+[.])?\d+$/u, /^.$/u, /^\uD83C\uDF5E$/u, /\u{1F35E}/u, /a|/u,
+    /^\$\[\+\]\*\?$/u, /^[+*?]+$/u, /^(?:\x41|Z)$/u,
+  ];
+  for (const pattern of patterns) {
+    for (const item of [
+      '', 'A', 'a', 'b', 'z', 'abz', 'cdz', 'az', 'aaab', 'SKU-AB123', 'v3.3.0', 'v4', 'SKU',
+      'bread 4', 'Crème 42', '202.4', '東京 3', 'box:red-small', 'blue', 'predate', '🍞', '\n', '$[+]*?', '***',
+    ]) {
+      assert.equal(validateJsonSchema({ pattern: pattern.source }, item) === null, pattern.test(item),
+        JSON.stringify({ pattern: pattern.source, item }));
+    }
+  }
+});
+
+test('pattern work is shared across the validation, including branches, and excessive work fails closed', () => {
+  const item = { pattern: '^' + 'a'.repeat(500) + '$' };
+  assert.match(validateJsonSchema({ anyOf: [true, item, item] }, 'a'.repeat(4096))!, /pattern validation exceeds the work limit/);
+  assert.match(validateJsonSchema({ pattern: 'a'.repeat(513) }, 'a')!, /oversized pattern/);
+  for (const pattern of ['(?=b)b', '(?<=a)b', '(x)\\1', '(?i:abc)', '[a', 'ab{3,1}', '^+', 'a)))', 'a(b']) {
+    assert.match(validateJsonSchema({ pattern }, 'abc')!, /custom validator/, pattern);
+  }
 });
 
 test('quantified groups require a custom validator even in ordinary slug and alternative patterns', () => {

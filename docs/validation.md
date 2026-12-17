@@ -55,6 +55,13 @@ readable by clients that validate every `structuredContent` value.
 JSON-RPC errors and native elicitation keep their existing formats.
 Omitting `outputSchema` leaves results and notices unchanged.
 
+The built-in validator allows 500,000 validation or comparison steps per
+output check. Full and compact output each receive a separate budget.
+If validation exceeds a work budget, the gateway withholds the result,
+returns an explicit work-limit error, and logs a warning naming the tool.
+The warning omits the result data. Page large responses at the data source,
+since compact mode still checks the full result before projecting it.
+
 Validation happens after execution. It cannot undo side effects.
 Check the status of a write before retrying it.
 
@@ -91,16 +98,18 @@ const problem = validateJsonSchema(order, {
 | `properties`, `required`, `additionalProperties` | Object fields, presence and extra fields. Property schemas and the extra fields rule accept booleans or schemas. |
 | `items`, `minItems`, `maxItems`, `uniqueItems` | A single item schema (including a boolean) and array length limits. With `uniqueItems: true` each item must be structurally distinct. |
 | `minimum`, `maximum` | Inclusive number limits. |
+| `exclusiveMinimum`, `exclusiveMaximum` | Numeric limits that exclude the boundary itself. |
 | `enum`, `const` | Structural JSON equality. Array order matters. Object key order does not. |
 | `minLength`, `maxLength` | String length in Unicode code points. |
-| `pattern` | JavaScript regular expressions in Unicode mode. Use `^` and `$` to match the entire string. |
+| `pattern` | A bounded subset of JavaScript Unicode regular expressions. Use `^` and `$` to match the entire string. |
 | `format` | Known string formats use the checks below. Unknown names are annotations by default. Use `type` to require a string. |
 | `allOf`, `anyOf`, `oneOf` | All, at least one, or exactly one branch must match. Other constraints on the same node still apply. |
 | `$ref` | `#` or a JSON Pointer into the current tool schema, including `$defs` and `definitions`. The reference and sibling constraints both apply. |
 
 No remote schema is fetched. Missing or malformed references return an error.
 Nested data can refer back to its parent schema. The validator limits traversal
-to 64 nested levels and 50,000 validation or comparison steps per call.
+to 64 nested levels and 50,000 validation or comparison steps per input
+or standalone call. Structured tool outputs use the larger budget above.
 An incompatible explicit `type` rules out a branch before its other constraints
 run. A limit error or unsupported rule encountered during evaluation stops
 validation, including inside `anyOf` and `oneOf`.
@@ -129,6 +138,14 @@ requires a string at least three characters long. It treats `store-id` as
 metadata. A second parameter with `format: 'date'` still rejects invalid
 dates. Numeric formats such as `int32` do not impose bounds. Specify `minimum`
 and `maximum` to enforce a range.
+
+For [OpenAPI 3.0](https://spec.openapis.org/oas/v3.0.4.html#schema-object)
+documents the importer translates `nullable: true` on a typed field to a
+type union with `null`. Other constraints still apply, so an `enum` must
+include `null` if it is to permit it. The importer converts
+`minimum: 0, exclusiveMinimum: true` to `exclusiveMinimum: 0`, and applies
+the same rule for upper limits. A true modifier requires its numeric bound.
+OpenAPI 3.1 uses numeric exclusive bounds directly.
 
 Version 2.5.0 rejected unknown string formats. To retain that behavior, pass
 `{ strictFormats: true }` as the fourth argument to `validateJsonSchema`.
@@ -162,11 +179,19 @@ constraint such as `const` when selecting a single `oneOf` branch.
 
 ### Limits and migration
 
-Use only trusted, reviewed patterns. The built-in validator limits pattern
-sources to 512 UTF-16 code units and matched strings to 4,096. It conservatively
-rejects backreferences, lookarounds, named groups and groups followed by `*`,
-`+` or a braced quantifier. The native regular expression engine has no time
-limit. Keep input sizes small and use a dedicated validator for complex patterns.
+The built-in matcher tracks all reachable character positions in bounded
+passes. Native regular expressions classify individual characters only.
+The same matcher checks local tools, imported OpenAPI operations and
+federated schemas. It supports character classes, Unicode escapes, anchors,
+alternatives, optional groups and repetitions of a single character or class.
+Backreferences, lookarounds, named groups and groups followed by `*`,
+`+` or a braced quantifier require a custom validator.
+
+Each pattern is limited to 512 UTF-16 code units and 64 group levels.
+Each matched string is limited to 4,096 UTF-16 code units. A validation
+call can spend up to 32,768 units compiling distinct patterns (source length
+plus one each) and 4,000,000 matching units across all fields and branches.
+Each match costs `(source length + 1) × (value length + 1)` units.
 
 For example, the slug pattern `^(?:[a-z0-9]+-)*[a-z0-9]+$` and repeated
 alternatives `^(foo|bar)+$` both produce an `unsupported pattern construct

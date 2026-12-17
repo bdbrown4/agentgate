@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
+import { importMcp } from '../src/federation/mcp.ts';
 import { importOpenApiTools } from '../src/importers/openapi.ts';
 import type { StandardSchemaV1 } from '../src/types.ts';
 import { validateJsonSchema } from '../src/validate.ts';
@@ -102,6 +103,40 @@ test('MCP checks referenced and composed constraints before dispatch', async () 
   const response = await rpc(gateway, 'tools/call', { name: 'lookup', arguments: { sku: 'SKU-1', source: 'retail' } });
   assert.deepEqual(response.result.content, []);
   assert.equal(calls, 1);
+});
+
+test('imported and federated patterns are checked locally before contacting any remote handler', async () => {
+  let requests = 0;
+  const version = { type: 'string', pattern: '^v\\d+\\.?\\d*\\.?\\d*$' };
+  const peer = createAgentGateway({
+    site: { name: 'Peer', url: 'https://peer.example' },
+    mcp: { tools: [{ name: 'lookup', public: true, inputSchema: { type: 'object', properties: { version } }, handler }] },
+  });
+  const remote = await importMcp({
+    namespace: 'peer', url: 'https://peer.example/mcp', tools: { lookup: { public: true } },
+    fetch: async (url, init) => {
+      const request = new Request(String(url), init);
+      if (request.method === 'POST' && (await request.clone().json()).method === 'tools/call') requests++;
+      return peer.handle(request);
+    },
+  });
+  const api = importOpenApiTools({
+    document: { openapi: '3.0.3', servers: [{ url: 'https://api.example' }], paths: {
+      '/v': { get: { operationId: 'lookup', parameters: [{ name: 'version', in: 'query', schema: version }] } },
+    } },
+    public: () => true, fetch: async () => { requests++; return new Response('ok'); },
+  });
+  const gateway = createAgentGateway({ site, mcp: { tools: [...remote, ...api] } });
+  for (const name of ['peer__lookup', 'lookup']) {
+    const invalid = await rpc(gateway, 'tools/call', { name, arguments: { version: 'v3.3.alpha' } });
+    assert.match(invalid.error.message, /does not match pattern/);
+  }
+  assert.equal(requests, 0);
+  for (const name of ['peer__lookup', 'lookup']) {
+    const valid = await rpc(gateway, 'tools/call', { name, arguments: { version: 'v3.3.0' } });
+    assert.ok(valid.result);
+  }
+  assert.equal(requests, 2);
 });
 
 test('MCP defaults omitted or null arguments to an empty object and preserves nested nulls', async () => {

@@ -191,7 +191,8 @@ test('a 2026-07-28 request must carry matching headers and _meta', async () => {
       jsonrpc: '2.0', id: 41, method: 'tools/list', params: { _meta: meta },
     });
     assert.equal(listOk.status, 200);
-    assert.equal(listOk.headers.get('vary'), 'authorization, Accept, Origin');
+    assert.equal(listOk.headers.get('vary'), 'authorization, x-api-key, Accept, Origin');
+    assert.equal(listOk.headers.get('cache-control'), 'private, no-store');
     const listStream = await post({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/list', accept: 'text/event-stream' }, {
       jsonrpc: '2.0', id: 41, method: 'tools/list', params: { _meta: meta },
     });

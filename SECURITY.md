@@ -4,6 +4,7 @@
 
 | Version | Supported |
 |---|---|
+| 3.x | yes, update to 3.4.0 or later for the current security fixes |
 | 2.x | yes |
 | 1.x | security fixes only |
 | < 1.0 | no |
@@ -17,8 +18,16 @@ https://github.com/bdbrown4/agentgate - or email the maintainer listed in
 
 Include: the version, a description, a reproduction if you have one, and what
 you think an attacker gains. You will get an acknowledgement, an assessment,
-and credit in the advisory unless you prefer otherwise. Fixes ship as a patch
-release with an advisory; tell no one else until it is out.
+and credit in the advisory unless you prefer otherwise. We publish fixes
+with upgrade guidance. Please keep reports private during coordination.
+
+## 3.4.0 security update
+
+Upgrade before relying on mandatory custom verification or serving
+multiple users through the built-in OAuth server. Plan a coordinated
+cutover and fresh authorization for existing grants. Read the
+[migration checklist](docs/migration.md) and [release notes](CHANGELOG.md).
+Older release lines do not include these changes.
 
 ## What is in scope
 

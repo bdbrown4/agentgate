@@ -6,6 +6,41 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-17
+
+### Security and migration
+
+**Built-in OAuth requires fresh consent.** Coordinate the upgrade of all
+workers and review stored identities. See the [migration checklist](docs/migration.md)
+and [OAuth state guide](docs/oauth-state.md).
+
+- Required authentication now covers custom verifiers. Separate verified,
+  anonymous and failed-credential quotas prevent a shared address from
+  consuming a verified principal's allowance. JWKS retrieval shares a
+  bounded request and backs off after failure.
+- Built-in OAuth binds grants to the approver and client, checks current
+  authorization on renewal, caps grant lifetime and revokes a family on
+  refresh reuse. Live client registrations retain their slots. Custom
+  renewal requires an account subject and the new `onRefresh` callback.
+  Introspection distinguishes user IDs from client IDs.
+- A2A enforces principal IDs for private tasks and applies the same
+  error disclosure policy to streaming and ordinary replies.
+- MCP checks scope before tool validation. Resources and prompts accept
+  optional scopes. Caller-specific discovery varies on both credential
+  headers. Markdown and WebMCP preserve metadata as data.
+- Federated tools use host-supplied annotation hints. Imported copy is
+  bounded, timeout reporting is more precise and public destination
+  validation covers additional special-purpose addresses.
+- Doctor bounds HTML processing and restricts cross-origin requests to
+  public HTTPS destinations. The original target remains operator-selected.
+
+### Validation
+
+- The built-in pattern matcher evaluates a bounded subset without native
+  backtracking across repeated atoms. OpenAPI 3.0 imports normalize
+  nullable types and exclusive numeric bounds. Large tool results have a
+  separate validation budget with a server-side diagnostic on exhaustion.
+
 ## [3.3.0] - 2026-12-16
 
 ### Added
