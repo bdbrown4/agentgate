@@ -6,6 +6,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-16
+
+### Added
+
+- [Federation controls](docs/federation.md#control-outbound-connections)
+  apply to both MCP and A2A. An optional exact HTTPS origin list enables
+  socket-level address checks on a dedicated Node transport.
+- A live switch gates discovery and outbound exchanges. Starting with the
+  switch off leaves a local gateway. An optional monitoring hook reports
+  protocol, service namespace, operation, outcome and duration.
+- Existing 3.1 configurations keep their transport behavior until configured.
+
 ## [3.1.0] - 2026-12-16
 
 ### Added

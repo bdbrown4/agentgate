@@ -1,11 +1,13 @@
 import { ConfigurationError, createAgentGateway, type AgentGateway } from '../gateway.ts';
 import type { GatewayOptions } from '../types.ts';
 import { endpoint } from './http.ts';
+import { attachControls, canStart, compileControls } from './controls.ts';
 import { federateA2A } from './a2a.ts';
 import { importMcp } from './mcp.ts';
 import type { FederationOptions, FederationSource, FederatedAccess } from './types.ts';
 
-export type { FederationOptions, FederationSource, FederatedAccess, FederatedMcp, FederatedA2A } from './types.ts';
+export type { FederationOptions, FederationSource, FederatedAccess, FederatedMcp, FederatedA2A,
+  FederationControls, FederationEvent } from './types.ts';
 
 function requireConfig(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new ConfigurationError('Federation: ' + reason);
@@ -46,6 +48,7 @@ function checkSource(source: FederationSource, seen: Set<string>) {
  */
 export async function createFederatedGateway(options: GatewayOptions, federation: FederationOptions): Promise<AgentGateway> {
   const { mcp = [], a2a = [] } = federation;
+  const controls = compileControls(federation.controls);
   requireConfig(Array.isArray(mcp) && Array.isArray(a2a), 'expected arrays of MCP servers and A2A agents');
   requireConfig(!mcp.length || options.surfaces?.mcp !== false, 'MCP is disabled');
   requireConfig(!a2a.length || options.surfaces?.a2a !== false, 'A2A is disabled');
@@ -73,7 +76,7 @@ export async function createFederatedGateway(options: GatewayOptions, federation
         'invalid approval policy for ' + full);
       requireConfig(!access.requiresApproval || options.approvals, 'missing approval service for ' + full);
     }
-    return { ...source, tools: structuredClone(source.tools) };
+    return attachControls({ ...source, tools: structuredClone(source.tools) }, 'mcp', controls);
   });
   const peers = a2a.map(source => {
     checkSource(source, agents);
@@ -92,8 +95,9 @@ export async function createFederatedGateway(options: GatewayOptions, federation
       requireConfig(!skills.has(full), 'duplicate A2A skill ' + full);
       skills.add(full);
     }
-    return { ...source, skills: [...source.skills], scopes: source.scopes && [...source.scopes] };
+    return attachControls({ ...source, skills: [...source.skills], scopes: source.scopes && [...source.scopes] }, 'a2a', controls);
   });
+  if (!await canStart(controls, [...sources, ...peers])) return createAgentGateway(options);
   const [imported, handlers] = await Promise.all([
     Promise.all(sources.map(importMcp)),
     peers.length ? federateA2A(options.a2a, peers) : options.a2a,

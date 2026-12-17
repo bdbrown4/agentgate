@@ -1,6 +1,6 @@
 # Connect existing MCP servers and A2A agents
 
-In AgentGate 3.1, `createFederatedGateway` adds selected remote tools and
+Since AgentGate 3.1, `createFederatedGateway` adds selected remote tools and
 skills to the gateway your clients already use. For discovery alone,
 `aiCatalog.entries` can link to an external card so the client connects
 directly. Federation routes calls through your application and applies its
@@ -34,6 +34,9 @@ const gateway = await createFederatedGateway({
     }),
   },
 }, {
+  controls: {
+    allowedOrigins: ['https://inventory.example', 'https://planning.example'],
+  },
   mcp: [{
     namespace: 'stock',
     url: 'https://inventory.example/mcp',
@@ -68,6 +71,59 @@ AgentGate removes the selector before forwarding. A new message without a
 selector goes to the local `onMessage`. An unknown selector fails. Use a
 unique namespace per source within each protocol. The double underscore
 separates the namespace from the upstream name.
+
+## Control outbound connections
+
+In 3.2, set `controls` in the second argument to `createFederatedGateway`.
+Keep the policy and its live switch on the server. For example, use these
+controls with the two services above.
+
+```ts
+import type { FederationControls } from '@bdbrown4/agentgate/federation';
+
+function controlsFor(readSwitch: () => Promise<boolean>): FederationControls {
+  return {
+    allowedOrigins: ['https://inventory.example', 'https://planning.example'],
+    enabled: readSwitch,
+    onEvent: event => console.info(JSON.stringify(event)),
+  };
+}
+```
+
+- **Destinations.** List exact HTTPS origins, including any non-default port.
+  An empty list permits no destinations. AgentGate checks all sources before
+  discovery and checks the origin again at dispatch. An origin does not add a
+  service. Each source still needs a fixed URL and explicit tool or skill list.
+  An invalid configuration rejects setup even if the switch is off.
+- **Network.** Providing `allowedOrigins` selects an isolated Node HTTPS
+  connection for each exchange. The socket uses the public-address resolver.
+  Private or mixed public/private DNS answers and non-public IP literals are
+  refused. TLS verification stays on. The transport refuses redirects,
+  custom fetch functions and loopback mode. It requests uncompressed replies.
+  This policy applies to AgentGate federation traffic only. Enforce independent
+  network policy at the hosting layer if you need to restrict other code.
+  Omitting the list preserves the 3.1 transport, including service bindings.
+- **Emergency stop.** Supply a boolean or a function reading an operator-only
+  switch. Only a literal `true` allows the next exchange. False, exceptions
+  or an unavailable switch stop new requests. At startup, an off switch
+  returns a gateway with local capabilities only. The startup check waits
+  at most ten seconds or the shortest configured exchange deadline, whichever
+  is shorter. A gateway started offline needs rebuilding to discover peers.
+  With no sources configured the switch is never read.
+- **While running.** The switch is checked for discovery, tool calls, A2A
+  messages and tasks, and session cleanup. When service headers are configured
+  it is checked both before and after acquiring them. Use a low-latency,
+  shared source of truth for multiple workers. Disabling blocks new exchanges.
+  It cannot recall work already sent. Previously imported tools may still
+  appear in discovery. Rebuild to remove them. A warm gateway can resume
+  after the switch is restored. Omitting the switch permits exchanges.
+- **Monitoring.** `onEvent` receives only `protocol`, `namespace`, `operation`,
+  `outcome` and `durationMs`. Choose short, non-sensitive namespaces.
+  Outcomes are `ok`, `blocked`, `failed`, `timeout` or `cancelled`. Monitor
+  unsuccessful exchanges and unexpected volume. The event covers the HTTP
+  exchange and RPC envelope. A business tool may still decline a request
+  after a successful exchange. A suppressed startup reports `startup` per
+  configured source. The optional sink is best effort and never awaited.
 
 ## Access and credentials
 

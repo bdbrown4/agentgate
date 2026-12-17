@@ -19,7 +19,7 @@ and who can act.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.1.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.2.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
@@ -29,7 +29,10 @@ with Node, Express and Next.js adapters.
 **Already running MCP servers or A2A agents?** [Federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md)
 lets you expose selected tools and skills through the same gateway as your
 local handlers. Keep inventory with one service, delegate pickup planning
-to another and keep checkout in your application.
+to another and keep checkout in your application. In 3.2, use
+[federation controls](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md#control-outbound-connections)
+to restrict HTTPS destinations, monitor exchanges and stop new outbound
+requests while local tools keep working.
 
 **Upgrading from 2.x?** Every MCP tool now needs `public: true` or a
 nonempty `scopes` list. Review the [migration steps](https://github.com/bdbrown4/agentgate/blob/main/docs/migration.md)

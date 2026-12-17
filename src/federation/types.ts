@@ -30,7 +30,26 @@ export interface FederatedA2A extends FederationSource, FederatedAccess {
   version?: '0.3' | '1.0';
 }
 
+/** A single exchange or a suppressed startup. No URLs, headers or caller data. */
+export interface FederationEvent {
+  protocol: 'mcp' | 'a2a';
+  namespace: string;
+  operation: string;
+  outcome: 'ok' | 'failed' | 'blocked' | 'timeout' | 'cancelled';
+  durationMs: number;
+}
+
+export interface FederationControls {
+  /** Exact HTTPS origins. Supplying this selects the public-only Node transport. [] allows none. */
+  allowedOrigins?: readonly string[];
+  /** Checked before discovery and each outbound exchange. Only true permits traffic. */
+  enabled?: boolean | (() => boolean | Promise<boolean>);
+  /** Best-effort observation. The gateway never waits for the sink. */
+  onEvent?: (event: FederationEvent) => void | Promise<void>;
+}
+
 export interface FederationOptions {
   mcp?: FederatedMcp[];
   a2a?: FederatedA2A[];
+  controls?: FederationControls;
 }

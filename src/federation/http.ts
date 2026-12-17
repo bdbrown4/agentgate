@@ -1,4 +1,6 @@
-import type { FederationSource } from './types.ts';
+import type { FederationEvent, FederationSource } from './types.ts';
+import { authorizeExchange, observe } from './controls.ts';
+import { FederationDestinationError, publicFederationRequest } from './https.ts';
 
 const maxBytes = 4 * 1024 * 1024;
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -21,20 +23,27 @@ interface Exchange {
 
 async function request(source: FederationSource, url: string, init: RequestInit, signal: AbortSignal) {
   const target = endpoint(source, url);
+  // Don't consult service credentials while stopped. An asynchronous provider
+  // may take time, so re-read the switch just before opening the connection.
+  if (source.headers) await authorizeExchange(source, target, signal);
   const headers = new Headers(await source.headers?.());
   for (const field of ['host', 'connection', 'content-length', 'transfer-encoding', 'cookie', 'proxy-authorization',
     'mcp-session-id', 'mcp-protocol-version', 'mcp-method', 'mcp-name', 'a2a-version']) {
     headers.delete(field);
   }
   new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+  const restricted = await authorizeExchange(source, target, signal);
+  if (restricted) return publicFederationRequest(target, { ...init, headers, signal });
   signal.throwIfAborted();
   const fetcher = source.fetch ?? globalThis.fetch;
   return fetcher(target.href, { ...init, headers, signal, credentials: 'omit', redirect: 'error', cache: 'no-store' });
 }
 
 // Stop waiting even when an asynchronous header provider or custom transport ignores abort.
-async function timed<T>(source: FederationSource, parent: AbortSignal | undefined,
+async function timed<T>(source: FederationSource, operation: string, parent: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<T>, timeoutMs = source.timeoutMs ?? 10000): Promise<T> {
+  const start = Date.now();
+  let outcome: FederationEvent['outcome'] = 'ok';
   const controller = new AbortController();
   const cancel = () => controller.abort();
   const timer = setTimeout(cancel, timeoutMs);
@@ -45,12 +54,16 @@ async function timed<T>(source: FederationSource, parent: AbortSignal | undefine
       controller.signal.addEventListener('abort', () => reject(new Error('Remote deadline exceeded')), { once: true });
     });
     return await Promise.race([run(controller.signal), deadline]);
-  } catch {
+  } catch (error) {
+    if (parent?.aborted) outcome = parent.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled';
+    else if (controller.signal.aborted) outcome = 'timeout';
+    else outcome = error instanceof FederationDestinationError ? 'blocked' : 'failed';
     // Host headers, URLs, arbitrary upstream JSON and error details stay on the service side.
     throw new Error('Federation request failed for ' + source.namespace);
   } finally {
     clearTimeout(timer);
     parent?.removeEventListener('abort', cancel);
+    observe(source, operation, outcome, start);
   }
 }
 
@@ -113,7 +126,7 @@ async function read(response: Response, signal: AbortSignal, id?: string) {
 }
 
 export async function rpc(source: FederationSource, method: string, params: unknown, options: Exchange = {}) {
-  return timed(source, options.signal, async signal => {
+  return timed(source, method, options.signal, async signal => {
     const id = crypto.randomUUID();
     const response = await request(source, source.url, {
       method: 'POST',
@@ -130,14 +143,15 @@ export async function rpc(source: FederationSource, method: string, params: unkn
 }
 
 export async function getCard(source: FederationSource, url: string, headers: Record<string, string> = {}) {
-  return timed(source, undefined, async signal => read(await request(source, url, {
+  return timed(source, 'card', undefined, async signal => read(await request(source, url, {
     method: 'GET', headers: { accept: 'application/json', ...headers },
   }, signal), signal));
 }
 
 export async function closeSession(source: FederationSource, headers: Record<string, string>): Promise<void> {
-  await timed(source, undefined, async signal => {
+  await timed(source, 'close', undefined, async signal => {
     const response = await request(source, source.url, { method: 'DELETE', headers }, signal);
     await response.body?.cancel();
+    if (!response.ok) throw new Error('Session close rejected');
   }, Math.min(source.timeoutMs ?? 10000, 1500)).catch(() => {});
 }

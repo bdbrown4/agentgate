@@ -7,7 +7,13 @@ tested at.
 See the [support policy](support.md) for API stability, deprecation and
 upgrade commitments. The matrix below records interoperability evidence.
 
-## AgentGate 3.1 federation
+## AgentGate 3.2 federation
+
+The [controls tests](../test/federation-controls.test.ts) exercise live
+disablement, local operation and exchange events. The [HTTPS tests](../test/federation-https.test.ts)
+use simulated sockets to check transport setup, abort handling and streaming.
+The optional origin list selects the Node HTTPS transport. Deployments
+using custom service bindings can use monitoring and the switch separately.
 
 The [federation tests](../test/federation-interop.test.ts) use independent
 HTTP servers for inventory and pickup. They exercise MCP `2025-11-25` and
