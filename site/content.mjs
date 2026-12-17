@@ -8,6 +8,7 @@ import { playground } from './playground.mjs';
 const list = [
   ['Getting started', ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.']],
   ['Protocols',
+    ['protocol-adoption','Protocol adoption policy','Compare MCP, A2A, WebMCP, AI Catalog and commerce integrations. See the evidence behind each classification and how to propose a protocol.'],
     ['a2a-reply','A2A reply formats','Respond with text, structured data or both based on client preferences.'],
     ['federation','Federation','Publish selected tools and skills from external MCP and A2A services.'],
     ['guides','Discovery links','Announce endpoints through links and HTTP headers.'],
@@ -45,11 +46,12 @@ const home={
   group:'Overview',
   markdown:`# AgentGate
 
-Connect AI agents to your application. Define tools in TypeScript, choose who can call them and publish discovery information.
+Define your capabilities once. Expose them through the protocols agents already use. Choose which tools to publish in TypeScript and who can call them.
 
 `+'```sh\n'+command+'\n```\n'+`
 - [Start here](/docs/quickstart/)
 - [Understand the architecture](/docs/concepts/)
+- [Compare protocols and adoption criteria](/docs/protocol-adoption/)
 - [Publish MCP tools](/docs/mcp/)
 - [Add browser tools with WebMCP](/docs/webmcp/)
 - [Exchange messages with A2A](/docs/a2a/)

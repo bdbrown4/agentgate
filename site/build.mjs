@@ -69,6 +69,8 @@ emit('agents.md',`# Using AgentGate documentation
 
 Start with the [documentation index](${url('llms.txt')}). Use the current SDK version ${version}. Each HTML article has an index.md alternate.
 
+Choose an integration using the [protocol adoption policy](${url('docs/protocol-adoption/index.md')}) and [tested revisions](${url('docs/compatibility/index.md')}).
+
 For integration work, read the [quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). Consult [API signatures](${url('api.json')}) to resolve each export before importing it. Verify the installation with [Doctor](${url('doctor/index.md')}).
 
 In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only. The [playground](${url('playground/')}) uses an isolated example inside the browser. This site does not provide a remote MCP or A2A server.

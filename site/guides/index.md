@@ -1,6 +1,8 @@
 # AgentGate documentation
 
-AgentGate exposes functions from your application to AI clients. Choose the operations, describe their inputs and decide who can call them. The SDK serves discovery documents, routes requests and checks tool policies. Your application supplies the answer.
+**Define your capabilities once. Expose them through the protocols agents already use.**
+
+Choose the operations in your application, describe their inputs and decide who can call them. AgentGate serves discovery documents, routes requests and checks tool policies. Your application supplies the answer.
 
 ## Try one operation
 
@@ -13,6 +15,7 @@ The [quickstart](/docs/quickstart/) builds this path on localhost. You need Node
 | I want to… | Start here |
 | --- | --- |
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
+| Choose a protocol and check its test coverage | [Compare protocols and adoption criteria](/docs/protocol-adoption/) |
 | Connect an existing function | [Register a tool](/docs/quickstart/) |
 | Help an agent find the endpoint from my homepage | [Add discovery links](/docs/discovery/) |
 | Let an agent work with the page a user has open | [Add WebMCP](/docs/webmcp/) |

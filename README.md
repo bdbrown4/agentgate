@@ -10,11 +10,16 @@ found the bakery’s tools and got this quote without signing in.
 
 The quote reserved no inventory and charged nothing.
 
-**AgentGate is a TypeScript SDK that exposes your app’s functions to AI
-assistants.** You pick the functions and define their inputs. AgentGate
-publishes discovery documents, serves MCP tools and supports WebMCP in
-compatible browsers. Your app decides what’s available, what it costs
-and who can act.
+**Define your capabilities once. Expose them through the protocols agents already use.**
+
+AgentGate is a TypeScript SDK for connecting AI agents to your application.
+Keep one pricing function, whether a client asks for a quote through MCP,
+a browser tool or an A2A message. You choose which operations to expose,
+who can use them and when a person must approve. AgentGate handles discovery
+and the protocols you enable.
+
+[Compare protocol support](#protocol-adoption-policy) ·
+[How we evaluate protocols](https://bdbrown4.github.io/agentgate/docs/protocol-adoption/)
 
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
@@ -346,14 +351,34 @@ pages and data are public.
 | [OpenAPI import](https://github.com/bdbrown4/agentgate/blob/main/docs/openapi.md) | Map selected operations in an existing API to tools. |
 | [MCP and A2A federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md) | Import selected tools, delegate messages and track remote tasks through `@bdbrown4/agentgate/federation`. |
 
-## Compatibility and operations
+## Protocol adoption policy
 
-| Protocol | Supported versions or API |
-|---|---|
-| MCP | `2026-07-28` (default), `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` |
-| A2A | `1.0` and legacy card `0.3.0` |
-| AI Catalog | `0.9` by default |
-| WebMCP | `registerTool` in compatible browsers |
+AgentGate integrates existing protocols. We start with a task a developer
+needs to support and a client that can perform it. We look for a public
+specification, independent use and tests that other developers can repeat.
+
+**Stable** covers established protocols with verified interoperability for
+the listed workflows. **Experimental** covers working integrations that
+still need testing with your browser, client or provider. **Under consideration**
+means we’re evaluating a concrete use case without promising a release.
+**Unsupported** means AgentGate provides no adapter or compatibility guarantee.
+
+| Protocol or format | Adoption | What ships today |
+|---|---|---|
+| MCP | Stable | Streamable HTTP. Official client tests cover `2026-07-28` (default) and `2025-11-25`. Older clients can use `2025-06-18`, `2025-03-26` and `2024-11-05`. |
+| A2A | Stable | JSON-RPC messages, streams and tasks. Send `A2A-Version: 1.0` for 1.0. Without the header, clients get legacy 0.3. |
+| WebMCP | Experimental | Browser tool registration and form annotations in compatible browsers. |
+| AI Catalog | Experimental | Discovery index at `/.well-known/ai-catalog.json`, version `0.9` by default. |
+| ACP | Experimental | Merchant checkout sessions, revision `2026-04-17`. |
+| AP2 | Experimental | Merchant verification of checkout and payment mandates, v0.2. |
+| MPP | Experimental | One-time charges for HTTP resources and MCP tools. |
+
+The [adoption guide](https://bdbrown4.github.io/agentgate/docs/protocol-adoption/)
+explains the evidence and limits for each entry. [SDK maturity](https://bdbrown4.github.io/agentgate/docs/support/)
+describes the integration itself. A2A remains **Supported** and WebMCP remains
+**Preview**. Payment adapters require explicit configuration.
+
+## Compatibility and operations
 
 - [Configuration](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) · [Extending AgentGate](https://github.com/bdbrown4/agentgate/blob/main/docs/extending.md)
 - [Compatibility matrix](https://github.com/bdbrown4/agentgate/blob/main/docs/compatibility.md) · [Protocol upgrades](https://github.com/bdbrown4/agentgate/blob/main/docs/protocol-upgrades.md)
