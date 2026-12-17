@@ -86,16 +86,20 @@ export const auth: AuthOptions = {
 
 ## Issue delegated access with OAuth
 
-Use the built-in server when your application can authenticate the person and collect consent. The callback below accepts the application’s existing consent decision as a dependency. The application checks the current session, client, redirect URI and requested scopes before returning a grant.
+Use the built-in server when your application can authenticate the person and collect consent. The callback checks the current session, client, redirect URI and requested scopes before returning a grant.
+
+The built-in server derives its supported scopes from configured API keys. This example keeps the desk service from the previous section and adds delegated access. The staff key remains a valid server credential. Never pass it to the assistant or the browser.
 
 ```ts
 import type { AuthOptions, AuthorizeRequest } from '@bdbrown4/agentgate';
 
 type Consent = (input: AuthorizeRequest) => Promise<{ accountId: string } | false | Response>;
 
-export function delegatedAuth(review: Consent): AuthOptions {
+export function delegatedAuth(review: Consent, staffKey: string): AuthOptions {
+  if (!staffKey) throw new Error('Set LIBRARY_STAFF_KEY on the server');
   return {
     required: true,
+    keys: [{ name: 'desk-service', key: staffKey, scopes: ['desk:read'] }],
     oauth: {
       issuer: 'https://library.example',
       async onAuthorize(input) {

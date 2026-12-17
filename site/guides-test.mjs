@@ -110,7 +110,11 @@ assert.equal((await rpc(staff, 'tools/list', {}, headers)).result.tools.length, 
 assert.equal((await rpc(staff, 'tools/call', desk, headers)).result.structuredContent.waiting, 3);
 assert.equal((await run(auth.ts[1])).auth.authenticators.length, 1);
 const { delegatedAuth } = await run(auth.ts[2]);
-const oauth = delegatedAuth(async () => ({ accountId: 'member:7' })).oauth;
+const delegated = delegatedAuth(async () => ({ accountId: 'member:7' }), key);
+const { createAgentGateway } = await import(src('index'));
+const delegatedGateway = createAgentGateway({ site: { name: 'Library', url: 'https://library.example' }, auth: delegated });
+assert.deepEqual(delegatedGateway.oauth.supportedScopes(), ['desk:read']);
+const oauth = delegated.oauth;
 assert.deepEqual(await oauth.onAuthorize({ scopes: ['desk:read'] }), { subject: 'member:7', scopes: ['desk:read'] });
 assert.equal(await oauth.onAuthorize({ scopes: ['library:admin'] }), false);
 
