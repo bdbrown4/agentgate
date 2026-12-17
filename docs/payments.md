@@ -1,10 +1,11 @@
 # Payments (experimental, opt-in)
 
 ACP, AP2 and MPP track the specific revisions below. Test each provider
-against your checkout requirements and keep a human approval path. The
-[support policy](support.md) explains how protocol updates and deprecations
-are handled. The payment integrations remain a separate import in the
-AgentGate package and follow its release version.
+against your checkout requirements and keep a human approval path. See the
+[protocol adoption policy](protocol-adoption.md#commerce-and-payments) for
+the Experimental classification and the [support policy](support.md) for
+upgrade commitments. The payment integrations remain a separate import
+in the AgentGate package and follow its release version.
 
 AgentGate can front payment protocols, but it never custodies funds. It
 orchestrates: policy, authenticated approval, budget reservation, the

@@ -6,7 +6,7 @@ const cards=[
   ['rocket','Quickstart','Serve your first MCP tool and verify a request end to end.','docs/quickstart/'],
   ['braces','API reference','Look up types, options and signatures for each SDK entry point.','reference/'],
   ['square-terminal','Playground','Run a tool, inspect a reply and build a working configuration.','playground/'],
-  ['waypoints','Protocols','Connect MCP clients, browser agents and A2A services.','docs/concepts/'],
+  ['waypoints','Protocol adoption','Compare integrations, tested workflows and support levels.','docs/protocol-adoption/'],
   ['shield-check','Access control','Set scopes, authenticate callers and require human approval.','docs/permissions/'],
   ['blocks','Examples','Adapt recipes for a catalog, a user approval or a deployment check.','examples/']
 ];
@@ -38,7 +38,7 @@ export const gateway = createAgentGateway({
       <div class="intro">
         <a class="release" href="${base}changelog/"><span>v${version}</span> What’s new ${icon('arrow-right',14)}</a>
         <h1>One gateway<br>for <em>AI agents.</em></h1>
-        <p>Connect your app to AI agents with one TypeScript SDK. Expose tools through MCP, WebMCP and A2A with permissions you control.</p>
+        <p>Define your capabilities once. Expose them through the protocols agents already use. Connect MCP, WebMCP and A2A with one TypeScript SDK.</p>
         <div class="ctas">
         <a class="primary" href="${base}docs/quickstart/">Get started ${icon('arrow-right',18)}</a>
         <a class="secondary" href="${base}playground/">${icon('square-terminal',18)} Open playground</a>

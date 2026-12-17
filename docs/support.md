@@ -1,8 +1,10 @@
 # Support and compatibility
 
-Use this page to decide which parts of AgentGate to adopt and what to test
-when upgrading. The [protocol matrix](compatibility.md) names the revisions
-and clients tested. The [changelog](../CHANGELOG.md) records release changes.
+Use this page to check the SDK contracts you can rely on when upgrading.
+The [protocol adoption policy](protocol-adoption.md) explains which workflows
+we recommend and what qualifies a protocol for inclusion. The
+[protocol matrix](compatibility.md) names the revisions and clients tested.
+The [changelog](../CHANGELOG.md) records release changes.
 
 ## Maturity in 3.x
 

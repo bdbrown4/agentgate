@@ -76,6 +76,20 @@ test('HTML, Markdown and stylesheet destinations exist, including cross-page fra
   assert.equal(problems.length, 0, problems.slice(0, 25).join('\n'));
 });
 
+test('the README and published protocol guide agree on adoption for each integration', () => {
+  const guide = 'docs/protocol-adoption/';
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const adoption = source => md.lexer(source)
+    .filter(t => t.type === 'table' && t.header[1]?.text === 'Adoption')
+    .flatMap(t => t.rows.map(([name, status]) => [name.text, status.text]))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const profiles = adoption(read(guide + 'index.md'));
+  assert.ok(profiles.length > 0);
+  assert.deepEqual(adoption(readme), profiles);
+  assert.ok(linksOf(readme).includes(absolute(guide)));
+  assert.ok(html.get('index.html').includes('href="' + home.pathname + guide + '"'));
+});
+
 test('every article has a canonical URL, Markdown alternate, discovery metadata and the correct version', () => {
   assert.equal(new Set(articles.map(s => s.toLowerCase())).size, articles.length, 'Conflicting article slugs');
   for (const [file, markup] of html) {
