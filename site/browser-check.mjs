@@ -10,7 +10,7 @@ const local=live?null:await serve(), origin=local?.url??pkg.homepage;
 let browser;
 try{
   browser=await chromium.launch({
-    channel:process.platform==='win32'?'chrome':undefined,
+    channel:process.platform==='win32'||process.env.AGENTGATE_DOCS_CHROME==='1'?'chrome':undefined,
     args:process.argv.includes('--native')?['--enable-experimental-web-platform-features','--enable-blink-features=WebMCP']:[]
   });
   const context=await browser.newContext({viewport:{width:1280,height:856},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']});

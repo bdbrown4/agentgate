@@ -24,7 +24,7 @@ npm run pages:browser
 npm run showcase:test
 ```
 
-Windows uses installed Chrome. Other hosts use Playwright Chromium. The browser suite launches its own temporary HTTP server and limits network requests to static files on that origin. It verifies keyboard navigation, clipboard results, theme persistence, archived docs, Doctor inputs, all five playground tabs, the relocated storefront and WebMCP tool contracts. To exercise native WebMCP, add `-- --native` on a compatible Chrome build. To repeat the same checks on the public deployment, use `npm run pages:browser -- --live`.
+Windows uses installed Chrome. Other hosts use Playwright Chromium or installed Chrome when `AGENTGATE_DOCS_CHROME=1`. The browser suite launches its own temporary HTTP server and limits network requests to static files on that origin. It verifies keyboard navigation, clipboard results, theme persistence, archived docs, Doctor inputs, all five playground tabs, the relocated storefront and WebMCP tool contracts. To exercise native WebMCP, add `-- --native` on a compatible Chrome build. To repeat the same checks on the public deployment, use `npm run pages:browser -- --live`.
 
 To regenerate the social preview after a branding change, run `node site/browser-check.mjs --preview`. This writes `site/assets/share.png` from the local homepage. Review the image before committing it.
 

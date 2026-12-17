@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Keep Playwright's browser dependencies on its supported Ubuntu image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +29,14 @@ jobs:
       - run: npm run pages:build
       - run: npm run pages:test
       - run: npm run showcase:test
-      - run: npm exec --prefix site -- playwright install --with-deps chromium
+      - name: Use the runner's Chrome or install Chromium
+        run: |
+          if command -v google-chrome > /dev/null; then
+            google-chrome --version
+            echo "AGENTGATE_DOCS_CHROME=1" >> "$GITHUB_ENV"
+          else
+            npm exec --prefix site -- playwright install --with-deps chromium
+          fi
       - run: npm run pages:browser
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
