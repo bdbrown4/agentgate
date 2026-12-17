@@ -38,21 +38,18 @@ jobs:
             npm exec --prefix site -- playwright install --with-deps chromium
           fi
       - run: npm run pages:browser
-      # The prebuilt Pages archiver drops .well-known. Include just the
-      # public catalog alongside regular output, then verify the archive.
-      - name: Package the documentation and AI catalog
+      # Pages needs hidden files for discovery. Only publish the known outputs.
+      - name: Check public discovery files
         working-directory: site/out
         run: |
-          tar --hard-dereference -cf "$RUNNER_TEMP/artifact.tar" --exclude='*/.*' -- *
-          tar -rf "$RUNNER_TEMP/artifact.tar" .well-known/ai-catalog.json .nojekyll
-          tar -tf "$RUNNER_TEMP/artifact.tar" | grep -Fx '.well-known/ai-catalog.json'
-      - uses: actions/upload-artifact@v4
+          test -s .well-known/ai-catalog.json
+          diff -u <(printf '%s\n' ./.nojekyll ./.well-known ./.well-known/ai-catalog.json) \
+            <(find . -mindepth 1 -path '*/.*' -print | LC_ALL=C sort)
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
-          name: github-pages
-          path: ${{ runner.temp }}/artifact.tar
-          retention-days: 1
-          if-no-files-found: error
+          path: site/out
+          include-hidden-files: true
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
