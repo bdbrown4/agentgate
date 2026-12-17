@@ -70,8 +70,11 @@ try{
     await open('docs/quickstart/');
     await click('.snippet .copy');await copied('npm install '+pkg.name);
     if(await page.locator('.version option').count()>1){
-      await page.selectOption('.version select',{index:1});await page.waitForSelector('.archived');
-      await page.selectOption('.version select',{index:0});await page.waitForURL('**/docs/');
+      await page.selectOption('.version select',{index:1});
+      await page.waitForURL('**/v/*/',{waitUntil:'load'});
+      await page.waitForSelector('.archived');
+      await page.selectOption('.version select',{index:0});
+      await page.waitForURL(origin+'docs/',{waitUntil:'load'});
     }
     await open('doctor/');
     await page.fill('#target','https://docs.example');
