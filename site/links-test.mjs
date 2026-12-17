@@ -1,0 +1,195 @@
+// Inspect the actual GitHub Pages artifact. No server, network, or source writes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Marked } from 'marked';
+
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const out = fileURLToPath(new URL('./out/', import.meta.url));
+const home = new URL(pkg.homepage);
+const absolute = file => new URL(file, home).href;
+const read = file => readFileSync(join(out, file), 'utf8');
+const files = new Set(readdirSync(out, { recursive: true })
+  .filter(file => statSync(join(out, file)).isFile()).map(file => file.replaceAll('\\', '/')));
+const html = new Map([...files].filter(f => f.endsWith('.html')).map(f => [f, read(f)]));
+const articles = [...files].filter(f => /(^|\/)index\.md$/.test(f)).map(f => f.slice(0, -'index.md'.length));
+const latest = articles.filter(slug => !slug.startsWith('v/'));
+const versions = articles.flatMap(slug => slug.match(/^v\/([^/]+)\/$/)?.[1] ?? []);
+const search = JSON.parse(read('search.json'));
+const api = JSON.parse(read('api.json'));
+const catalog = JSON.parse(read('.well-known/ai-catalog.json'));
+const ids = new Map([...html].map(([file, source]) =>
+  [file, [...source.matchAll(/\sid=["']([^"']+)["']/g)].map(m => m[1])]));
+const local = /^(?:127(?:\.\d+){3}|localhost\.?|\[::1\]|0\.0\.0\.0)$/i;
+const decode = t => t.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<')
+  .replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+const md = new Marked();
+const linksOf = text => {
+  const links = [];
+  // Parsing Markdown keeps commands and literal localhost examples out of the link graph.
+  md.walkTokens(md.lexer(text), t => {
+    if (t.type === 'link' || t.type === 'image') links.push(t.href);
+  });
+  return links;
+};
+
+function target(from, href) {
+  const url = new URL(decode(href), absolute(from));
+  if (['mailto:', 'tel:', 'data:'].includes(url.protocol)) return;
+  if (local.test(url.hostname)) return 'local development host';
+  if (!/^https?:$/.test(url.protocol)) return 'unsupported protocol';
+  if (url.hostname !== home.hostname) return;
+  if (url.origin !== home.origin || !url.pathname.startsWith(home.pathname)) return 'outside the Pages base path';
+  let path = decodeURIComponent(url.pathname.slice(home.pathname.length));
+  if (!path || path.endsWith('/')) path += 'index.html';
+  // Use the artifact inventory rather than existsSync. Windows would otherwise
+  // accept mismatched casing that returns 404 on GitHub Pages.
+  if (!files.has(path)) return 'no file at ' + path;
+  if (url.hash) {
+    const rendered = path.replace(/index\.md$/, 'index.html');
+    const fragment = decodeURIComponent(url.hash.slice(1));
+    if (ids.has(rendered) && !ids.get(rendered).includes(fragment)) return 'missing ID in ' + rendered;
+  }
+}
+
+test('HTML, Markdown and stylesheet destinations exist, including cross-page fragments', () => {
+  const problems = [];
+  const check = (from, href) => {
+    const issue = target(from, href);
+    if (issue) problems.push(from + ' → ' + href + ' (' + issue + ')');
+  };
+  for (const [file, markup] of html) {
+    assert.equal(new Set(ids.get(file)).size, ids.get(file).length, 'Duplicate ID on ' + file);
+    for (const [, href] of markup.matchAll(/\s(?:src|href|action|poster|data-markdown)=["']([^"']+)["']/g)) check(file, href);
+    for (const [, path] of markup.matchAll(/<option\s+value="(\/[^"]+)"/g)) check(file, path);
+  }
+  for (const file of files) {
+    if (file.endsWith('.md') || file.endsWith('llms.txt')) {
+      for (const href of linksOf(read(file))) check(file, href);
+    }
+    if (file.endsWith('.css')) {
+      for (const [, href] of read(file).matchAll(/url\(\s*["']?([^"')\s]+)["']?\s*\)/g)) check(file, href);
+    }
+  }
+  assert.equal(problems.length, 0, problems.slice(0, 25).join('\n'));
+});
+
+test('every article has a canonical URL, Markdown alternate, discovery metadata and the correct version', () => {
+  assert.equal(new Set(articles.map(s => s.toLowerCase())).size, articles.length, 'Conflicting article slugs');
+  for (const [file, markup] of html) {
+    if (file !== '404.html' && !file.startsWith('demo/') && markup.includes('type="application/ld+json"')) {
+      assert.ok(files.has(file.replace(/index\.html$/, 'index.md')), 'Missing Markdown for ' + file);
+    }
+  }
+  const titles = new Map(search.map(item => [item.path, item]));
+  for (const slug of articles) {
+    assert.match(slug, /^(?:[a-zA-Z0-9._-]+\/)*$/);
+    const markup = html.get(slug + 'index.html');
+    assert.ok(markup, 'Missing HTML for ' + slug);
+    const archived = slug.match(/^v\/(\d+\.\d+\.\d+)\//)?.[1];
+    const version = archived ?? pkg.version;
+    const markupLinks = new Map([...markup.matchAll(/<link rel="([^"]+)"[^>]*?href="([^"]+)"/g)]
+      .map(([, relation, href]) => [relation, href]));
+    for (const [rel, path] of Object.entries({
+      canonical: slug, alternate: slug + 'index.md', 'llms-txt': 'llms.txt',
+      'ai-catalog': '.well-known/ai-catalog.json', 'service-doc': 'agents.md',
+    })) assert.equal(markupLinks.get(rel), absolute(path), slug + ' ' + rel);
+    assert.match(markup, /<link rel="alternate" type="text\/markdown"/);
+    assert.match(read(slug + 'index.md'), /^# \S/, slug + ' Markdown title');
+    const metadata = JSON.parse(markup.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+    assert.equal(metadata.url, absolute(slug));
+    assert.equal(metadata.version, version, slug);
+    if (archived) {
+      assert.ok(versions.includes(archived), 'Missing version index for ' + slug);
+      assert.match(markup, /class="archived"/, slug);
+      assert.ok(!titles.has(slug), 'Archive in current search index ' + slug);
+    } else {
+      const item = titles.get(slug);
+      assert.ok(item?.keywords?.trim() && item.group && item.title && item.description, 'Missing search metadata for ' + slug);
+      assert.equal(item.title, metadata.name, slug);
+      assert.equal(item.description, metadata.description, slug);
+      const title = decode(markup.match(/<title>([^<]+)<\/title>/)[1]);
+      if (slug) assert.equal(title, item.title + ' · AgentGate', slug);
+      else assert.ok(title.startsWith(item.title + ' · '));
+    }
+    if (slug && slug !== 'playground/') {
+      const picker = markup.match(/<select aria-label="Documentation version">([\s\S]*?)<\/select>/)?.[1];
+      assert.ok(picker, 'Missing version selector on ' + slug);
+      const options = [...picker.matchAll(/<option value="([^"]+)"\s*(selected)?>([^<]*)/g)];
+      assert.deepEqual(options.filter(m => m[2]).map(m => m[1]), [home.pathname + slug], slug);
+      assert.deepEqual(options.map(m => m[3].split(' ')[0]).sort(), [pkg.version, ...versions].map(v => 'v' + v).sort(), slug);
+      for (const [, value, , label] of options) {
+        const release = label.split(' ')[0].slice(1);
+        if (release === pkg.version) assert.ok(!value.startsWith(home.pathname + 'v/'), slug);
+        else assert.ok(value.startsWith(home.pathname + 'v/' + release + '/'), slug + ' → ' + value);
+      }
+    }
+  }
+});
+
+test('search, sitemap and full-text documentation cover current pages exactly once', () => {
+  for (const path of ['', 'docs/', 'docs/quickstart/', 'doctor/', 'examples/', 'playground/', 'changelog/', 'reference/']) {
+    assert.ok(latest.includes(path), 'Missing required destination ' + path);
+  }
+  assert.deepEqual(search.map(page => page.path).sort(), [...latest].sort());
+  const sitemap = [...read('sitemap.xml').matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => decode(m[1]));
+  assert.deepEqual(sitemap.sort(), latest.map(absolute).sort());
+  const [intro, ...chapters] = read('llms-full.txt').split('\n---\n\nSource: ');
+  assert.equal(intro.trim(), read('llms.txt').trim());
+  const sources = [];
+  for (const chapter of chapters) {
+    const [source, ...body] = chapter.split('\n');
+    sources.push(source);
+    assert.ok(source.startsWith(pkg.homepage));
+    const file = source.slice(pkg.homepage.length);
+    assert.ok(files.has(file), source);
+    assert.equal(body.join('\n').trim(), read(file).trim(), source);
+  }
+  assert.deepEqual(sources.sort(), latest.map(s => absolute(s + 'index.md')).sort());
+});
+
+test('machine-readable API matches package subpaths, exact signatures, source links, and search results', () => {
+  assert.equal(api.package, pkg.name);
+  assert.equal(api.version, pkg.version);
+  const reference = latest.filter(slug => slug.startsWith('reference/') && slug !== 'reference/');
+  assert.deepEqual(api.entries.map(e => e.url).sort(), reference.map(absolute).sort());
+  const modules = api.entries.filter(e => !e.symbol).map(e => e.module === 'core' ? '.' : './' + e.module);
+  assert.deepEqual(modules.sort(), Object.keys(pkg.exports).sort());
+  for (const entry of api.entries) {
+    const path = entry.url.slice(pkg.homepage.length);
+    assert.equal(entry.markdown, absolute(path + 'index.md'));
+    const item = search.find(result => result.path === path);
+    assert.equal(item.group, 'API reference');
+    assert.equal(item.description, entry.description);
+    if (!entry.symbol) continue;
+    assert.equal(item.title, entry.symbol);
+    assert.equal(item.kind, entry.kind);
+    assert.ok(entry.signature && entry.signature.includes(entry.symbol), path);
+    assert.ok(entry.source.startsWith('https://github.com/bdbrown4/agentgate/blob/v' + pkg.version + '/src/'), path);
+    const body = read(path + 'index.md');
+    assert.ok(body.includes(entry.signature) && body.includes(entry.source), 'Missing signature or source in ' + path);
+  }
+});
+
+test('discovery advertises only published documents and the documentation browser script', () => {
+  assert.equal(catalog.host.identifier, absolute(''));
+  assert.equal(catalog.host.documentationUrl, absolute('docs/'));
+  const advertised = ['llms.txt', 'agents.md', 'api.json', 'webmcp.js'];
+  assert.deepEqual(catalog.entries.map(e => e.url).sort(), advertised.map(absolute).sort());
+  assert.equal(new Set(catalog.entries.map(e => e.identifier)).size, catalog.entries.length);
+  for (const item of catalog.entries) assert.ok(item.type && item.description && files.has(item.url.slice(pkg.homepage.length)));
+  const symbols = new Set(api.entries.filter(e => e.symbol).map(e => e.markdown));
+  const expected = latest.map(s => absolute(s + 'index.md')).filter(u => !symbols.has(u));
+  const links = linksOf(read('llms.txt'));
+  for (const resource of ['llms-full.txt', 'agents.md', 'api.json']) assert.ok(links.includes(absolute(resource)), resource);
+  assert.deepEqual(links.filter(href => href.endsWith('/index.md')).sort(), expected.sort());
+  for (const tool of ['search_agentgate_docs', 'read_agentgate_doc']) {
+    assert.ok(read('webmcp.js').includes(tool) && read('agents.md').includes(tool), tool);
+  }
+  for (const file of ['llms.txt', 'agents.md', '.well-known/ai-catalog.json', 'demo/llms.txt']) {
+    assert.doesNotMatch(read(file), /(?:https?:\/\/(?:localhost\b|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)|localhost:\d+)/i, file);
+  }
+  assert.ok(![...files].some(file => file.startsWith('demo/.well-known/')), 'Static demo contains local server snapshots');
+});

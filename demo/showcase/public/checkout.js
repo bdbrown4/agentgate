@@ -1,17 +1,15 @@
 // Checkout demo - accessible payment states against the local sandbox.
-// No real money: the server runs the real payments engine with sandbox methods.
+// Both builds use AgentGate's payments engine with sandbox methods.
 (() => {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
 
-  // The static demo (GitHub Pages) has no backend of its own; it talks to
-  // the public deployment of this same showcase when one is configured.
-  const API_BASE = (() => {
-    const host = location.hostname;
-    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.ts.net')) return '';
-    return 'https://desktop-47ngaff-1.tailf6d0bf.ts.net';
-  })();
+  // Pages runs the sandbox in this tab. A missing module must never fall
+  // through to a real network request. Node serves its own checkout API.
+  const checkout = document.currentScript.hasAttribute('data-local-checkout')
+    ? async (path, init) => (await import('./demo/showcase/browser/checkout.js')).checkoutRequest(path, init)
+    : (path, init) => fetch(path, init);
 
   const product = $('product');
   const productImg = $('productImg');
@@ -55,22 +53,34 @@
   }
 
   function clearStatus() {
+    statusPanel.hidden = true;
     statusActions.replaceChildren();
     receiptPanel.hidden = true;
   }
 
   // ── Quote ──────────────────────────────────────────────────────
+  let quoteVersion = 0;
   async function loadQuote() {
+    const version = ++quoteVersion;
     state.quote = null;
+    consent.checked = false;
+    clearStatus();
     updatePayState();
     const ttl = scenario() === 'expired' ? 1 : 60;
-    const res = await fetch(`${API_BASE}/api/checkout/preview?product=${encodeURIComponent(product.value)}&quantity=${quantity.value}&ttl=${ttl}`);
-    if (!res.ok) {
+    try {
+      const res = await checkout(`/api/checkout/preview?product=${encodeURIComponent(product.value)}&quantity=${quantity.value}&ttl=${ttl}`);
+      if (!res.ok) throw new Error('Quote unavailable');
+      const quote = await res.json();
+      if (version !== quoteVersion) return;
+      state.quote = quote;
+    } catch {
+      if (version !== quoteVersion) return;
       quoteTotal.textContent = '-';
       quoteRevision.textContent = '-';
+      consentAmount.textContent = '-';
+      payHint.textContent = 'No quote available. Check the quantity or reload the demo.';
       return;
     }
-    state.quote = await res.json();
     state.idempotencyKey = null;
     quoteTotal.textContent = money(state.quote.total);
     quoteRevision.textContent = `#${state.quote.revision}`;
@@ -84,9 +94,13 @@
   }
 
   function updatePayState() {
-    payBtn.disabled = state.busy || !state.quote || !consent.checked;
+    const locked = state.busy || !!state.operationId;
+    for (const field of [product, quantity, cancelBtn, $('scenarioFieldset')]) field.disabled = locked;
+    consent.disabled = locked || !state.quote;
+    payBtn.disabled = consent.disabled || !consent.checked;
     if (state.busy) payHint.textContent = 'Working...';
-    else if (!state.quote) payHint.textContent = 'Loading the quote...';
+    else if (state.operationId) payHint.textContent = 'Reconcile the pending payment before continuing.';
+    else if (!state.quote) payHint.textContent = statusActions.childElementCount ? 'Review the quote again to continue.' : 'Loading the quote...';
     else if (!consent.checked) payHint.textContent = 'Tick the consent box to enable payment.';
     else payHint.textContent = 'Ready. Pay now submits the approved amount.';
   }
@@ -130,8 +144,16 @@
 
   // ── History ─────────────────────────────────────────────────
   async function loadHistory() {
-    const res = await fetch(API_BASE + '/api/checkout/history');
-    const { receipts } = await res.json();
+    let receipts;
+    try {
+      const res = await checkout('/api/checkout/history');
+      if (!res.ok) throw new Error('History unavailable');
+      receipts = (await res.json()).receipts;
+    } catch {
+      historyEmpty.textContent = 'The sandbox could not load the payment history.';
+      historyEmpty.hidden = false;
+      return;
+    }
     historyBody.replaceChildren();
     historyEmpty.hidden = receipts.length > 0;
     historyWrap.hidden = receipts.length === 0;
@@ -150,7 +172,7 @@
 
   // ── Pay ─────────────────────────────────────────────────────
   async function pay() {
-    if (!state.quote || state.busy) return;
+    if (!state.quote || state.busy || state.operationId) return;
     if (!consent.checked) {
       showStatus({
         title: 'Consent is required',
@@ -167,7 +189,7 @@
     clearStatus();
     showStatus({ title: 'Processing payment', sub: 'please wait', text: `Charging ${money(state.quote.total)} to the sandbox. Do not close this page.` });
     try {
-      const res = await fetch(API_BASE + '/api/checkout/pay', {
+      const res = await checkout('/api/checkout/pay', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -182,6 +204,8 @@
       const body = await res.json();
       if (!res.ok) {
         if (body.error === 'quote-changed' || body.error === 'quote-expired') {
+          state.quote = null;
+          consent.checked = false;
           showStatus({
             title: body.error === 'quote-expired' ? 'This quote expired' : 'The order changed',
             sub: 'nothing was charged',
@@ -196,7 +220,7 @@
       }
       handleOutcome(body);
     } catch {
-      showStatus({ title: 'The payment could not start', sub: 'nothing was charged', text: 'The server did not answer. Check that it is running, then try again.', tone: 'bad' });
+      showStatus({ title: 'The sandbox did not answer', text: 'Check the payment history before trying again.', tone: 'bad' });
     } finally {
       state.busy = false;
       form.removeAttribute('aria-busy');
@@ -234,7 +258,7 @@
         sub: 'nothing was charged',
         text: outcome.note,
         tone: 'bad',
-        actions: [actionButton('Try again', () => { clearStatus(); loadQuote(); consent.checked = false; updatePayState(); consent.focus(); })],
+        actions: [actionButton('Try again', async () => { await loadQuote(); consent.focus(); })],
       });
       return;
     }
@@ -256,9 +280,22 @@
   }
 
   async function reconcile() {
-    if (!state.operationId) return;
-    const res = await fetch(`${API_BASE}/api/checkout/reconcile/${encodeURIComponent(state.operationId)}`, { method: 'POST' });
-    const body = await res.json();
+    if (!state.operationId || state.busy) return;
+    state.busy = true;
+    let body;
+    try {
+      const res = await checkout(`/api/checkout/reconcile/${encodeURIComponent(state.operationId)}`, { method: 'POST' });
+      if (!res.ok) throw new Error('Sandbox unavailable');
+      body = await res.json();
+    } catch {
+      body = { result: 'still-unknown', note: 'The sandbox did not answer.' };
+    } finally {
+      state.busy = false;
+    }
+    if (body.result !== 'still-unknown') {
+      state.operationId = null;
+      resetAfterPayment();
+    }
     if (body.result === 'succeeded' && body.receipt) {
       showStatus({ title: 'Reconciled - the payment went through once', sub: 'receipt below', text: body.note, tone: 'good' });
       showReceipt(body.receipt);
@@ -267,7 +304,7 @@
       showStatus({
         title: body.result === 'still-unknown' ? 'Still unknown' : 'Reconciled - the payment did not go through',
         sub: 'no double charge',
-        text: `${body.note} Safe to pay again only after this answer.`,
+        text: body.result === 'still-unknown' ? `${body.note} Check again before retrying payment.` : body.note,
         tone: body.result === 'still-unknown' ? 'bad' : 'info',
         actions: body.result === 'still-unknown' ? [actionButton('Check again', reconcile, 'btn green')] : [],
       });
@@ -298,12 +335,12 @@
 
   product.addEventListener('change', () => { updateProductImage(); loadQuote(); });
   quantity.addEventListener('change', () => {
-    const value = Math.max(1, Math.min(5, Number(quantity.value) || 1));
+    const value = Math.max(1, Math.min(5, Math.trunc(Number(quantity.value)) || 1));
     quantity.value = String(value);
     loadQuote();
   });
   for (const radio of document.querySelectorAll('input[name="scenario"]')) {
-    radio.addEventListener('change', () => { clearStatus(); loadQuote(); });
+    radio.addEventListener('change', loadQuote);
   }
 
   quoteDl.setAttribute('aria-live', 'polite');

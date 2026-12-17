@@ -11,6 +11,11 @@ createAgentGateway({
   site,
   approvals: {
     require: ['send_quote'],                    // names, ['*'], or a matcher
+    authenticateApprover: async (request) => {
+      const session = await mySessionFromCookie(request);
+      if (!session?.canApproveQuotes) return undefined;
+      return { id: session.userId, tenant: session.tenant };
+    },
     onRequest: (request) => {
       // request.url  is the approval page - post it to Slack, email it, ...
       // request.tool, request.principal, request.arguments, request.expiresAt
@@ -46,8 +51,9 @@ approvals: {
 With `authenticateApprover` set, both the page and its POST require it. The
 `record` argument carries `{ id, tool, principalId, principalName, tenant?, args }`
 so you can enforce your own policy (only sales managers may approve refunds,
-the approver must be in the same tenant, ...). Without it the page is open -
-development only.
+the approver must be in the same tenant, ...). Without this callback, a
+visitor can view the page, but decisions return HTTP 401. Reserve
+`allowAnonymousDecisions: true` for isolated local development.
 
 ## Hardening checklist
 

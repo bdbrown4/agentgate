@@ -1,0 +1,13 @@
+{
+  "name": "agentgate-documentation",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "highlight.js": "11.13.0",
+    "lucide-static": "0.545.0",
+    "marked": "16.4.2",
+    "playwright": "1.56.1"
+  }
+}

@@ -143,7 +143,9 @@ async function loadStatus() {
   ];
   const list = $('discoveryList');
   list.replaceChildren();
+  const selected = new URLSearchParams(location.search).get('document');
   for (const [path, what] of docs) {
+    if (selected && '/' + selected === path) void viewDoc(path);
     list.append(el('div', { class: 'discovery-item' },
       el('span', { class: 'path' }, path),
       el('span', { class: 'what' }, what),

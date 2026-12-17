@@ -13,7 +13,7 @@ PKCE flow against the server.
 
 ```sh
 npm run showcase          # http://localhost:8789
-npm run showcase:test     # boots the server on :8799 and vets every surface (39 checks)
+npm run showcase:test     # runs the server checks against port 8799
 ```
 
 Requires Node 22+ (uses `--experimental-strip-types`). No dependencies.
@@ -26,10 +26,9 @@ back to keyword matching when it is not:
 
 - **Server:** set `SUBQ_API_KEY` (optionally `SUBQ_BASE_URL`, `SUBQ_MODEL`) and
   the server holds the key - it never reaches the browser.
-- **Static build (GitHub Pages):** there is no server to hold a key, so the chat
-  panel offers "Use my SubQ key": the visitor pastes their own key, it stays in
-  their browser (session storage, or local storage with *remember*), and the
-  artifact ships with no key at all.
+- The GitHub Pages build uses local keyword matching by default. It ships
+  without a model key or a configured chat proxy. Use the Node example
+  to try a model with a key you control.
 
 The agent gets three tools (`search_products`, `get_product`, `list_categories`)
 through the same handlers the MCP surface exposes, remembers the conversation by
@@ -72,26 +71,18 @@ npx wrangler deploy
 npx wrangler secret put SUBQ_API_KEY
 ```
 
-Then set `SIDECAR_URL` in `browser/main.ts` (or `SUBQ_SIDECAR_URL` for the Node
-server) to its URL and rebuild the pages artifact.
-
-The live demo's sidecar runs on Ben's PC (`dev-server.ts` with the key from the
-environment), published over Tailscale Funnel at
-`https://desktop-47ngaff-1.tailf6d0bf.ts.net` (`tailscale funnel --bg 8791`), with
-a cloudflared quick tunnel as the second endpoint - `SIDECAR_URLS` in
-`browser/main.ts` lists both and the page probes `/health` in order. Browsers on
-the tailnet cannot use the funnel URL (the name resolves to the private tailnet
-IP, and Chrome blocks public pages reaching private addresses), so they use the
-tunnel. When nothing answers, the page falls back to keyword replies plus the
-paste-a-key flow, so an outage degrades the demo instead of breaking it.
+For a self-hosted copy, add your own proxy to `SIDECAR_URLS` in
+`browser/main.ts` and rebuild. The browser checks the configured proxies
+in order. If none answers it falls back to keyword search.
 
 ## On GitHub Pages
 
-<https://bdbrown4.github.io/agentgate/> is the same app on static hosting, where
+<https://bdbrown4.github.io/agentgate/demo/> is the same app on static hosting, where
 there is no Node server: the gateway runs inside the browser instead
 (`browser/main.ts` installs a fetch interceptor and an EventSource shim, and the
-same gateway code answers the same requests). `npm run pages:build` produces the
-static artifact in `pages/out/`; the `pages` workflow deploys it. Open the site
+same gateway code answers the same requests). Follow the
+[site build instructions](../../site/README.md) to generate `site/out/demo/`.
+The Pages workflow publishes it with the documentation. Open the storefront
 with `?selftest` to run the in-browser checks (13 checks, results on
 `window.__selftest`).
 

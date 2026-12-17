@@ -223,7 +223,7 @@ async function refreshChatMode() {
     return { smart: false, managed: false };
   }
   const budget = status.limit ? ` - ${status.limit.max} requests/min` : '';
-  $('chatMode').textContent = status.smart ? `Smart replies - ${status.model}${budget}` : 'Keyword replies - add a model key for smart answers';
+  $('chatMode').textContent = status.smart ? `Smart replies - ${status.model}${budget}` : 'Keyword search · Try a product name or /report';
   return status;
 }
 

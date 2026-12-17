@@ -24,7 +24,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `basePath` | `string` | `''` | Prefix every route is mounted under. `/.well-known` is always served at the root too |
+| `basePath` | `string` | `''` | Route prefix. Mount or rewrite root discovery paths if clients expect the AI Catalog and cards directly under `/.well-known/`. |
 | `surfaces` | `{ llmsTxt?, aiCatalog?, a2a?, mcp? }` | all `true` | Turn individual surfaces off |
 | `auth` | `AuthOptions` | none | API keys, OAuth, custom verifiers (below) |
 | `rateLimit` | `RateLimitOptions \| false` | off | Per-identity request limit |
@@ -38,7 +38,8 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `access` | `{ requireExplicitPolicy?: boolean }` | `{ requireExplicitPolicy: true }` | Enforce tool access policies at registration |
 | `mcp` | `McpHandlers` | none | Tools, resources, prompts (below) |
 | `guides` | `{ agents?, agentsMarkdown?, llmsTxt?, facts? }` | off | Generated public guides at `/agents`, `/agents.md`, rich `/llms.txt` (see [guides.md](guides.md)) |
-| `a2a` | `A2AOptions` | none | Skills and JSON-RPC handlers |
+| `a2a` | `GatewayOptions['a2a']` | none | Skills and JSON-RPC handlers |
+| `webMcp` | `GatewayOptions['webMcp']` | same-origin credentials, raw results | Browser transport for the generated script |
 | `aiCatalog` | `{ specVersion?, entries? }` | `0.9` | Extra entries and a spec version override |
 
 ## auth
@@ -160,16 +161,28 @@ JSON Schema to publish and validate successful `structuredContent` too.
 Mark named output properties with `"x-agentgate-compact": "omit"` to
 [generate a compact response option](efficiency.md#automatic-compact-responses).
 
-A resource: `{ uri, name?, description?, mimeType?, scopes?, handler }` where
-the handler returns `{ contents: [{ uri, mimeType, text | blob }] }`.
-A prompt: `{ name, description?, arguments?, scopes?, handler }` returning
-`{ messages: [...] }`.
+A resource uses `{ uri, name, description?, mimeType?, read }`. The
+`read` callback returns `{ contents: [{ uri, mimeType?, text }] }`.
+A prompt uses `{ name, description?, arguments?, get }`. Its `get`
+callback returns `{ messages: [...] }`. The tool-level `scopes` field
+does not apply to resources or prompts.
+
+## webMcp
+
+Set `credentials: 'omit'` for public tools that should never send browser
+cookies. The default `'same-origin'` allows credentials on same-origin calls.
+With `result: 'raw'` the caller receives the MCP result. Choose
+`result: 'structured'` when every handler returns an object in
+`structuredContent`. Missing structured data or an error then rejects the call.
 
 ## a2a
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `skills` | `AgentSkill[]` | `[]` | Advertised on the Agent Card |
+| `provider` | `{ organization, url }` | omitted | Service provider and public website |
+| `documentationUrl` | `string` | omitted | Public client guide |
+| `public` | `boolean` | omitted | Advertise anonymous access on an open, unscoped card. Authorization is still enforced separately. |
 | `onMessage` | handler | none | `message/send` and `message/stream` |
 | `onGetTask` | handler | built-in store | `tasks/get` |
 | `onCancelTask` | handler | built-in store | `tasks/cancel` |

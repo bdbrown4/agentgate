@@ -74,7 +74,7 @@ for (const page of ['index.html', 'console.html', 'checkout.html']) {
   html = html.replace('<script src="/webmcp.js"></script>', '');
   html = html.replace('<script src="/app.js"></script>', '<script type="module" src="browser.js"></script>\n  <script type="module" src="app.js"></script>');
   html = html.replace('<script src="/console.js"></script>', '<script type="module" src="browser.js"></script>\n  <script type="module" src="console.js"></script>');
-  html = html.replace('<script src="/checkout.js"></script>', '<script src="checkout.js"></script>');
+  html = html.replace('<script src="/checkout.js"></script>', '<script data-local-checkout src="checkout.js"></script>');
   html = html.replace(/href="\/([^"]*)"/g, (_, path: string) => `href="${path === '' ? './' : path.startsWith('#') ? './' + path : path}"`);
   // Static hosting has no /console or /checkout route; point at the files.
   html = html.replace(/href="console"/g, 'href="console.html"');

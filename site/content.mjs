@@ -1,0 +1,132 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { root, git, version, pkg, url } from './ui.mjs';
+import { guidePages } from './guides.mjs';
+import { referencePages } from './reference.mjs';
+import { playground } from './playground.mjs';
+
+const list = [
+  ['Getting started', ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.']],
+  ['Protocols',
+    ['a2a-reply','A2A reply formats','Respond with text, structured data or both based on client preferences.'],
+    ['federation','Federation','Publish selected tools and skills from external MCP and A2A services.'],
+    ['guides','Discovery links','Announce endpoints through links and HTTP headers.'],
+    ['public-documents','Public documents','Serve Markdown, express content preferences and count requests.'],
+    ['storefront','Catalogs & forms','Publish product metadata and shopper-reviewed forms.']],
+  ['Security',
+    ['permissions','Permissions','Define what each caller can discover and execute.'],
+    ['approver-integration','Human approvals','Connect human decisions to your identity provider.'],
+    ['oauth-state','OAuth state','Share OAuth state across processes and plan for restarts.'],
+    ['data-boundaries','Data boundaries','Understand outbound requests and which data leaves the application.'],
+    ['validation','Schema validation','Check inputs and structured tool results.']],
+  ['Integrations',
+    ['payments','Payments','Explore experimental ACP, AP2 and MPP integration paths.'],
+    ['openapi','OpenAPI import','Map selected API operations to tools.'],
+    ['extending','Extensions','Connect plugins and hooks to your gateway.']],
+  ['Production',
+    ['multi-instance','State & storage','Choose between memory, Redis, PostgreSQL and SQLite.'],
+    ['deployment','Deployment','Prepare a release and plan recovery.'],
+    ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
+    ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
+    ['doctor','AgentGate Doctor','Inspect a deployed site from the perspective of an agent.'],
+    ['troubleshooting','Troubleshooting','Diagnose common configuration and runtime errors.']],
+  ['Releases',
+    ['support','Feature maturity','Review stable, supported, preview and experimental features.'],
+    ['compatibility','Compatibility','Find tested protocol revisions and supported clients.'],
+    ['migration','Migration guide','Upgrade from 2.x to the explicit access model in 3.x.'],
+    ['protocol-upgrades','Protocol upgrades','Migrate MCP and A2A clients between revisions.']],
+];
+const order=['Getting started','Frameworks','Protocols','Security','Integrations','Production','Examples','Releases'];
+const paths=slug=>slug==='doctor'?'doctor/':'docs/'+slug+'/';
+const read=f=>readFileSync(root+f,'utf8').replace(/\r\n?/g,'\n');
+const command='npm install '+pkg.name;
+const home={
+  path:'', title:'AgentGate', description:'Connect AI agents to your app with one TypeScript SDK for MCP, WebMCP, A2A and discovery.',
+  group:'Overview',
+  markdown:`# AgentGate
+
+Connect AI agents to your application. Define tools in TypeScript, choose who can call them and publish discovery information.
+
+`+'```sh\n'+command+'\n```\n'+`
+- [Start here](/docs/quickstart/)
+- [Understand the architecture](/docs/concepts/)
+- [Publish MCP tools](/docs/mcp/)
+- [Add browser tools with WebMCP](/docs/webmcp/)
+- [Exchange messages with A2A](/docs/a2a/)
+- [Search the API reference](/reference/)
+- [Try the playground](/playground/)
+- [Check a deployment with Doctor](/doctor/)
+- [Browse examples](/examples/)
+- [See changes](/changelog/)
+
+Version ${version}. MIT licensed. Zero runtime dependencies.
+`
+};
+function shell(args) {
+  return execFileSync('git',args,{cwd:root,encoding:'utf8',maxBuffer:8e6}).replace(/\r\n?/g,'\n');
+}
+function archive(v) {
+  // Read only Markdown from release tags. Never execute historical packages or scripts.
+  const ref='v'+v, dir='v/'+v+'/';
+  const available=new Set(shell(['ls-tree','-r','--name-only',ref,'docs/']).trim().split('\n'));
+  const pages=[];
+  for(const [group,...items] of list) for(const [slug,title] of items){
+    const file='docs/'+slug+'.md';
+    if(available.has(file)) pages.push({path:dir+paths(slug),source:file,group,title,archived:v,
+      description:`${title} from the AgentGate ${v} release.`,markdown:shell(['show',ref+':'+file])});
+  }
+  const links=pages.map(p=>`- [${p.title}](/${p.path})`).join('\n');
+  pages.unshift({path:dir,archived:v,group:'Getting started',title:'Release documentation',
+    description:'Documentation shipped with AgentGate '+v+'.',
+    markdown:`# AgentGate ${v}
+
+This archive preserves the guides in the [${ref} release](${git}/tree/${ref}). For the current quickstart and generated API, use the [latest documentation](/docs/).
+
+## Install this release
+
+`+'```sh\n'+command+'@'+v+'\n```\n\n## Guides\n\n'+links+'\n'});
+  return pages;
+}
+export function content(){
+  const pages=guidePages(root);
+  for(const [group,...items] of list) for(const [slug,title,description] of items){
+    const source='docs/'+slug+'.md';
+    pages.push({path:paths(slug),title,group,description,source,markdown:read(source).replaceAll('npx agentgate ','npx @bdbrown4/agentgate ')});
+  }
+  pages.push({path:'changelog/',title:'Changelog',group:'Releases',description:'Features, fixes and breaking changes by release.',source:'CHANGELOG.md',markdown:read('CHANGELOG.md')});
+  pages.sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group));
+  for(const p of pages) {
+    const slug=p.path.split('/')[1];
+    if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
+    p.maturity=({payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+  }
+  const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
+  const majors=new Set();
+  const versions=tags.filter(v=>{
+    const minor=v.split('.').slice(0,2).join('.');
+    if(majors.has(minor)||v===version||Number(v.split('.')[0])<2) return false;
+    majors.add(minor);return true;
+  }).slice(0,5);
+  const refs=referencePages(root,version);
+  return [home,...pages,...refs,{...playground,group:'Playground'},...versions.flatMap(archive)];
+}
+
+// Keep relative source links valid for readers of both HTML and raw Markdown.
+export function resolveLinks(p, pages) {
+  const snapshot=p.archived?'v'+p.archived:'main';
+  const raw=new URL(p.source||'README.md','https://repo.invalid/');
+  let inCode=false;
+  p.markdown=p.markdown.split('\n').map(line=>{
+    if(/^\s*(```|~~~)/.test(line)) inCode=!inCode;
+    if(inCode) return line;
+    return line.replace(/(!?\[[^\n]*?\]\()([^\s)]+)(?=\s|\))/g,(_,start,target)=>{
+      if(/^([a-z]+:|#|\/\/)/i.test(target)) return start+target;
+      if(target.startsWith('/')) return start+url(target);
+      const u=new URL(target,raw), file=u.pathname.slice(1);
+      const match=pages.find(page=>page.source===file&&page.archived===p.archived);
+      if(match) return start+url(match.path)+u.hash;
+      const path=file||'README.md';
+      return start+(start.startsWith('!')?'https://raw.githubusercontent.com/bdbrown4/agentgate/'+snapshot+'/':git+'/blob/'+snapshot+'/')+path+u.hash;
+    });
+  }).join('\n');
+}

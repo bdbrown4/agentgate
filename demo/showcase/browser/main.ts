@@ -20,14 +20,9 @@ const MODEL = 'subq-savant-1.4';
 // proxy holds the key and the browser needs none. If it is unreachable the
 // page falls back to keyword replies and the paste-a-key flow.
 //
-// Two endpoints, probed in order: the stable Tailscale Funnel URL, then the
-// cloudflared tunnel. Browsers on the tailnet itself cannot use the funnel -
-// the name resolves to the tailnet's private IP and Chrome blocks public pages
-// reaching private addresses - so they fall through to the tunnel.
-const SIDECAR_URLS: string[] = [
-  'https://desktop-47ngaff-1.tailf6d0bf.ts.net',
-  'https://relevance-son-peripheral-satin.trycloudflare.com',
-];
+// No automatic connection to a developer machine or tunnel on GitHub Pages.
+// A self-hosted showcase can list operator-controlled proxies in priority order.
+const SIDECAR_URLS: string[] = [];
 
 const sidecarInfer = (base: string): ReturnType<typeof subqInfer> => subqInfer({ apiKey: 'sidecar', baseUrl: `${base}/v1`, model: MODEL });
 

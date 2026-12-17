@@ -1,0 +1,97 @@
+import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync } from 'node:fs';
+import { dirname, join, resolve, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { content, resolveLinks } from './content.mjs';
+import { landing, doctorPanel } from './landing.mjs';
+import { documentPage, layout } from './render.mjs';
+import { base, pkg, version, root, url, esc, glyph } from './ui.mjs';
+
+const directory=fileURLToPath(new URL('.',import.meta.url)), out=resolve(directory,'out');
+const pages=content();
+if(out!==resolve(root,'site','out')) throw Error('Unexpected output path');
+rmSync(out,{force:true,recursive:true});
+function emit(name,value){
+  const file=join(out,name);
+  mkdirSync(dirname(file),{recursive:true});
+  writeFileSync(file,typeof value==='string'?value:JSON.stringify(value));
+}
+const assets=join(out,'assets');
+cpSync(join(directory,'assets'),assets,{recursive:true});
+cpSync(join(directory,'webmcp.js'),join(out,'webmcp.js'));
+const licenses=[];
+for(const font of ['geist','geist-mono']){
+  const dir=join(directory,'node_modules/@fontsource-variable',font);
+  cpSync(join(dir,'files/'+font+'-latin-wght-normal.woff2'),join(assets,font+'.woff2'));
+  licenses.push(font+'\n'+readFileSync(join(dir,'LICENSE'),'utf8'));
+}
+licenses.push('Lucide icons\n'+readFileSync(join(directory,'node_modules/lucide-static/LICENSE'),'utf8'));
+emit('credits.txt',licenses.join('\n\n'));
+emit('assets/icon.svg',`<svg viewBox="0 0 42 42" xmlns="http://www.w3.org/2000/svg" fill="#f55119">${glyph}</svg>`);
+emit('.nojekyll','');
+
+const latest=pages.filter(p=>!p.archived);
+const search=[], seen=new Set();
+const compact=s=>s.replace(/```[\s\S]*?```/g,' ').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/[`#|*>~]/g,' ').replace(/\s+/g,' ').trim();
+for(const p of pages){
+  if(seen.has(p.path.toLowerCase()))throw Error('Duplicate output '+p.path);
+  seen.add(p.path.toLowerCase());
+  resolveLinks(p,pages);
+  const body=p.html?`<main id="main" class="playground">${p.html}</main>`:p.path?documentPage(p,pages,p.path==='doctor/'?doctorPanel:''):landing();
+  emit(p.path+'index.html',layout(p,body));
+  emit(p.path+'index.md',p.markdown.trim()+'\n');
+  if(!p.archived)search.push({path:p.path,title:p.title,description:p.description,group:p.group,kind:p.kind,
+    keywords:[...new Set([p.module,p.keywords,p.signature,...(p.headings??[]),compact(p.markdown)]
+      .filter(Boolean).join(' ').toLowerCase().match(/[a-z0-9_.$-]{3,64}/g))].join(' ')});
+}
+const api=latest.filter(p=>p.group==='API reference');
+emit('search.json',search);
+emit('api.json',{package:pkg.name,version,entries:api.filter(p=>p.module).map(p=>({
+  module:p.module,symbol:p.symbol,kind:p.kind,maturity:p.maturity,description:p.description,
+  signature:p.signature,url:url(p.path),markdown:url(p.path+'index.md'),source:p.sourceUrl}))});
+const index=latest.filter(p=>!p.symbol).map(p=>' - ['+p.title+']('+url(p.path+'index.md')+') — '+p.description).join('\n');
+const intro=`# AgentGate ${version}
+
+> TypeScript gateway for MCP, WebMCP, A2A and agent discovery. The site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
+
+## Documentation
+
+${index}
+
+## Resources
+
+- [All current documentation](${url('llms-full.txt')})
+- [Machine-readable API reference](${url('api.json')})
+- [Guide for coding assistants](${url('agents.md')})
+`;
+emit('llms.txt',intro);
+emit('llms-full.txt',intro+'\n'+latest.map(p=>'\n---\n\nSource: '+url(p.path+'index.md')+'\n\n'+p.markdown).join('\n'));
+emit('agents.md',`# Using AgentGate documentation
+
+Start with the [documentation index](${url('llms.txt')}). Use the current SDK version ${version}. Each HTML article has an index.md alternate.
+
+For integration work, read the [quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). Consult [API signatures](${url('api.json')}) to resolve each export before importing it. Verify the installation with [Doctor](${url('doctor/index.md')}).
+
+In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only. The [playground](${url('playground/')}) uses an isolated example inside the browser. This site does not provide a remote MCP or A2A server.
+`);
+const catalog={specVersion:'0.9',host:{displayName:'AgentGate documentation',identifier:url(''),documentationUrl:url('docs/')},
+  entries:[['index','text/plain','llms.txt','Documentation index'],['guidance','text/markdown','agents.md','Integration instructions'],
+    ['exports','application/json','api.json','SDK reference with signatures'],['webmcp','text/javascript','webmcp.js','Browser tools to search and read documentation']]
+    .map(([id,type,path,description])=>({identifier:'urn:air:bdbrown4.github.io:agentgate:'+id,type,url:url(path),description}))};
+emit('.well-known/ai-catalog.json',catalog);
+emit('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+latest.map(p=>'<url><loc>'+esc(url(p.path))+'</loc></url>').join('\n')+'\n</urlset>');
+// The static demo intercepts requests in the browser. Never publish its local server snapshots.
+const demo=join(root,'demo/showcase/pages/out');
+cpSync(demo,join(out,'demo'),{recursive:true,filter:f=>!['.well-known','llms.txt','webmcp.js','robots.txt'].includes(relative(demo,f))});
+for(const file of ['index.html','checkout.html','console.html']){
+  const source=readFileSync(join(demo,file),'utf8').replace(/<link rel="ai-catalog"[^>]+>/,'')
+    .replace(/href="(\.well-known\/[\w.-]+|webmcp\.js|llms\.txt)"/g,'href="console.html?document=$1#discovery"')
+    .replace('<body>',`<body><div style="background:#152422;color:#fff;padding:9px 4%;font:14px/1.5 system-ui"><a href="${base}" style="color:#fff;font-weight:650;margin-right:16px">← AgentGate</a> Browser demo · Sample data and simulated checkout</div>`);
+  emit('demo/'+file,source);
+}
+emit('demo/llms.txt','This storefront runs locally in your browser. See '+url('agents.md')+' for the SDK documentation.\n');
+for(const [old,target] of Object.entries({'console.html':'demo/console.html','checkout.html':'demo/checkout.html','console/index.html':'demo/console.html','checkout/index.html':'demo/checkout.html','agents/index.html':'docs/'})){
+  emit(old,`<!doctype html><html lang="en"><meta charset="utf-8"><title>AgentGate</title><link rel="canonical" href="${url(target)}"><script>location.replace('${base+target}'+location.search+location.hash)</script><a href="${base+target}">Continue to AgentGate</a></html>`);
+}
+emit('404.html',layout({path:'404.html',title:'Page not found',description:'Find AgentGate documentation.'},
+  `<main id="main" class="wrap missing"><h1>Page not found</h1><a class="link" href="${base}docs/">Browse the documentation →</a></main>`).replace(/<link rel="alternate"[^>]*>/,''));
+console.log('Generated',latest.length,'current pages,',api.filter(p=>p.symbol).length,'symbols,',pages.length-latest.length,'archived articles and the browser demo.');

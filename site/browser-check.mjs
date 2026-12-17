@@ -1,0 +1,151 @@
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { base, pkg, version } from './ui.mjs';
+import { serve } from './server.mjs';
+
+const live=process.argv.includes('--live');
+const preview=process.argv.includes('--preview');
+const local=live?null:await serve(), origin=local?.url??pkg.homepage;
+let browser;
+try{
+  browser=await chromium.launch({
+    channel:process.platform==='win32'?'chrome':undefined,
+    args:process.argv.includes('--native')?['--enable-experimental-web-platform-features','--enable-blink-features=WebMCP']:[]
+  });
+  const context=await browser.newContext({viewport:{width:1280,height:856},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']});
+  const page=await context.newPage();
+  page.setDefaultTimeout(live?20000:8500);
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',r=>{if(r.status()>=400)errors.push(r.status()+' '+r.url())});
+  await page.route('**/*',r=>{
+    const {origin:host}=new URL(r.request().url());
+    if(host===new URL(origin).origin&&r.request().method()==='GET')return r.continue();
+    errors.push('Unexpected network request '+r.request().method()+' '+r.request().url().split('?')[0]);
+    return r.abort();
+  });
+  const open=async path=>{
+    const r=await page.goto(origin+path,{waitUntil:'load'});
+    assert.equal(r.status(),200,path);
+    await page.evaluate(()=>document.fonts.ready);
+  };
+  const fit=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'page overflow '+page.url());
+  const click=s=>page.locator(s).first().click();
+  const has=async(s,t)=>page.waitForFunction(([s,t])=>document.querySelector(s)?.textContent.includes(t),[s,t]);
+  const clipboard=()=>page.evaluate(()=>navigator.clipboard.readText());
+  const copied=async text=>{await page.waitForFunction(()=>document.querySelector('#toast')?.classList.contains('visible'));assert.ok((await clipboard()).includes(text),'clipboard '+text)};
+  if(preview){
+    if(live)throw Error('Preview is a local build step');
+    await page.setViewportSize({width:1200,height:630});
+    await open('');
+    await page.addStyleTag({content:`.top,.release,.ctas,.facts,.explore,.sample,.diagnosis,.foot{display:none}
+    .hero{height:630px;padding:0;width:1060px;grid-template-columns:1fr 1.1fr}
+    .intro h1{font-size:75px;margin:33px 0 25px}.intro p{font-size:20px;max-width:447px}
+    .intro .brand{font-size:33px;letter-spacing:-1.6px}.intro .brand svg{width:44px;height:44px}
+    .install{margin-top:32px;background:transparent;border:none;padding:0;font-size:17px;color:var(--warm)}
+    .copy{display:none}.diagram{margin-right:-6%}.node{font-size:15px}`});
+    await page.evaluate(()=>document.querySelector('.intro').prepend(document.querySelector('.top .brand').cloneNode(true)));
+    await page.screenshot({path:fileURLToPath(new URL('assets/share.png',import.meta.url)),animations:'disabled'});
+    console.log('Rendered 1200 × 630 link preview');
+  } else {
+    await open('');await fit();
+    await has('.release',version);
+    await click('.install .copy');await copied('npm install '+pkg.name);
+    for(const node of await page.locator('.node').all()){
+      await node.click();
+      assert.equal(await page.locator('.node-detail:visible a').count(),1);
+      await page.keyboard.press('Escape');
+    }
+    await click('.theme');
+    await page.keyboard.press('Control+k');
+    await page.fill('#query','createAgentGateway');
+    await has('#match-0 b','createAgentGateway');
+    await page.keyboard.press('Enter');
+    await page.waitForURL('**/reference/core/createAgentGateway/');
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    await click('.right [data-markdown]');await copied('# createAgentGateway');
+    await click('.theme');
+    console.log('PASS homepage, diagram, keyboard search, theme persistence and clipboard');
+    await open('docs/quickstart/');
+    await click('.snippet .copy');await copied('npm install '+pkg.name);
+    if(await page.locator('.version option').count()>1){
+      await page.selectOption('.version select',{index:1});await page.waitForSelector('.archived');
+      await page.selectOption('.version select',{index:0});await page.waitForURL('**/docs/');
+    }
+    await open('doctor/');
+    await page.fill('#target','https://docs.example');
+    await click('#json');await has('.doc-cmd','https://docs.example/ --front-door --json');
+    await page.fill('#target','https://user@example.com/?token=example');assert.ok(await page.isVisible('.invalid'));
+    assert.equal(await page.isVisible('.doc-cmd'),false);
+    console.log('PASS guides, version switching and private Doctor CLI builder');
+
+    await open('playground/');
+    await has('#pg-code','structuredContent');await click('#pg-run');await has('#pg-code','priceCents');
+    await click('#a2a');await has('#pg-code','parts');
+    await click('#discovery');await has('#pg-code','entries');
+    await click('#compare');await has('#pg-stats','bytes');
+    await click('#config');await page.fill('input[name=tool]','find_mugs');await has('#pg-code','find_mugs');
+    await click('#mcp');await has('#pg-code','structuredContent');
+    console.log('PASS local SDK execution, A2A, discovery previews, byte comparison and configuration');
+    for(const width of [320,390,768,1024,1440]){
+      await page.setViewportSize({width,height:848});
+      for(const path of ['', 'docs/mcp/','reference/core/GatewayOptions/','doctor/','playground/#compare']){
+        await open(path);await fit();
+        if(width===390&&path==='docs/mcp/'){
+          await click('.side-btn');assert.ok(await page.isVisible('.sidebar'));await click('.side-btn');
+          await click('.mobile');assert.ok(await page.isVisible('.drawer'));await click('.mobile');
+        }
+      }
+    }
+    console.log('PASS no page overflow at five viewport widths, mobile menu and sidebar');
+    await open('demo/');
+    await has('#grid','Kosher Salt');
+    await click('a[href*="document=.well-known/ai-catalog"]');
+    await has('#discoveryOut','entries');
+    await open('console.html');await page.waitForURL('**/demo/console.html');
+    await has('#stats','MCP tools');
+    await open('demo/checkout.html');
+    assert.equal(await page.locator('script[data-local-checkout]').count(),1);
+    await has('#quoteTotal','$12.99');
+    assert.equal(await page.isDisabled('#payBtn'),true);
+    if(!live){
+      await click('#consent');
+      await click('#payBtn');
+      await has('#statusTitle','Payment complete');
+      await page.waitForSelector('#historyBody tr');
+      assert.equal(await page.locator('#historyBody tr').count(),1);
+    }
+    console.log('PASS relocated storefront, discovery viewer, old console URL and isolated checkout');
+    if(process.argv.includes('--native')){
+      await open('docs/');
+      const names=await page.evaluate(async()=>[...await document.modelContext.getTools()].map(t=>t.name).sort());
+      assert.deepEqual(names,['read_agentgate_doc','search_agentgate_docs']);
+      const read=await page.evaluate(async()=>{
+        const m=document.modelContext, tools=await m.getTools();
+        const call=async (name,input)=>{
+          const result=await m.executeTool(tools.find(t=>t.name===name),input);
+          return typeof result==='string'?JSON.parse(result):result;
+        };
+        const {results}=await call('search_agentgate_docs',{query:'GatewayOptions'});
+        return call('read_agentgate_doc',{path:results[0].path});
+      });
+      assert.match(read.markdown,/^# GatewayOptions/);
+      console.log('PASS native Chrome WebMCP search and Markdown reading');
+    }else{
+      await page.addInitScript(()=>{window.tools=[];Object.defineProperty(window,'toolManager',{value:{registerTool(t){window.tools.push(t)}}})});
+      await open('docs/');
+      const answer=await page.evaluate(async()=>{
+        const [search,read]=window.tools;
+        const {results}=await search.execute({query:'GatewayOptions'});
+        const {markdown}=await read.execute({path:results[0].path});
+        const {error}=await read.execute({path:'unlisted/'});
+        return {markdown,error};
+      });
+      assert.match(answer.markdown,/^# GatewayOptions/);assert.ok(answer.error);
+      console.log('PASS WebMCP tool contracts and indexed-path limit');
+    }
+    assert.deepEqual(errors,[]);
+    console.log('Verified '+origin+' v'+version+' in '+browser.version());
+  }
+}finally{await browser?.close();local?.server.close()}

@@ -1,0 +1,43 @@
+# AgentGate documentation site
+
+The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Pages project. The repository root owns the SDK. The private `site/package.json` owns the Markdown compiler, syntax highlighting, fonts, icons and browser tests. No site dependency is installed by SDK consumers.
+
+## Preview a change
+
+Use a checkout with release tags, Git and Node 22. Run these commands from the repository root.
+
+```sh
+npm ci
+npm ci --prefix site
+npm run pages:build
+npm run pages:test
+npm run pages:serve
+```
+
+Open http://127.0.0.1:4173/agentgate/. The prefix matters because this is a project site. The local server accepts only GET and HEAD. It serves the existing output. Rebuild after editing sources. For a copy or link check on a single page, use `node site/build.mjs` after a full build has produced the SDK and browser modules.
+
+## Verify the interactive site
+
+```sh
+npm exec --prefix site -- playwright install chromium
+npm run pages:browser
+npm run showcase:test
+```
+
+Windows uses installed Chrome. Other hosts use Playwright Chromium. The browser suite launches its own temporary HTTP server and limits network requests to static files on that origin. It verifies keyboard navigation, clipboard results, theme persistence, archived docs, Doctor inputs, all five playground tabs, the relocated storefront and WebMCP tool contracts. To exercise native WebMCP, add `-- --native` on a compatible Chrome build. To repeat the same checks on the public deployment, use `npm run pages:browser -- --live`.
+
+To regenerate the social preview after a branding change, run `node site/browser-check.mjs --preview`. This writes `site/assets/share.png` from the local homepage. Review the image before committing it.
+
+## Add or update a page
+
+- Author a new guide under `site/guides/` and register its path and section in `site/guides.mjs`. Start with an H1 title. Link to site pages with a project-relative path such as `/docs/quickstart/`. The builder supplies the GitHub Pages prefix.
+- Maintain the longer guides in `docs/`. Select public files, descriptions and sidebar groups in `site/content.mjs`. Relative repository links resolve to hosted articles where available. Other source links go to GitHub.
+- The TypeScript compiler builds the reference from the package export map and declarations. When adding an SDK entry point, update the module introductions in `site/reference.mjs` and add an example. The reference tests validate import coverage and declarations.
+- The version selector uses the working tree for current docs and reads Markdown from five preceding minor release lines when the Git tags are available. The archives contain guides that shipped in those tags. Historical source is never executed. Search and the full-text export cover the current release.
+- Keep sample data local. `site/assets/playground.js` shares a browser-compiled SDK with the demo. The configuration builder serializes validated inputs to TypeScript. The page never runs code pasted by a visitor.
+
+## Release and discovery
+
+The Pages workflow validates pull requests. Each push to main rebuilds the reference, guides, archived pages and demo, runs the tests and deploys the generated `site/out/` to Pages. Only the deploy job has Pages write access. Publication to npm and GitHub Packages is separate.
+
+Every article has a sibling `index.md` and a canonical HTML URL. The site also publishes `llms.txt`, `llms-full.txt`, `agents.md`, `api.json`, `.well-known/ai-catalog.json`, a sitemap and two read-only WebMCP tools. GitHub Pages is static. The explicit Markdown paths work without negotiated HTTP headers. There is no remote RPC or hosted Doctor service here.

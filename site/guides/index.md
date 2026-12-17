@@ -1,0 +1,43 @@
+# AgentGate documentation
+
+AgentGate exposes functions from your application to AI clients. Choose the operations, describe their inputs and decide who can call them. The SDK serves discovery documents, routes requests and checks tool policies. Your application supplies the answer.
+
+## Try one operation
+
+Imagine a reader asks, “What time does the library close on Saturday?” An assistant can follow a link from the library homepage to its MCP server, read the schema for `get_hours` and request Saturday’s hours. A reader can understand the sentence it returns and a calendar app can use the structured time and time zone.
+
+The [quickstart](/docs/quickstart/) builds this path on localhost. You need Node.js 22.6 or later and npm. You can also [try the playground](/playground/) without installing anything.
+
+## Start with your goal
+
+| I want to… | Start here |
+| --- | --- |
+| See what an agent can find on my site | [Run Doctor](/doctor/) |
+| Connect an existing function | [Register a tool](/docs/quickstart/) |
+| Help an agent find the endpoint from my homepage | [Add discovery links](/docs/discovery/) |
+| Let an agent work with the page a user has open | [Add WebMCP](/docs/webmcp/) |
+| Accept a task from another agent | [Publish an A2A skill](/docs/a2a/) |
+| Reuse a remote MCP server or A2A agent | [Configure federation](/docs/federation/) |
+| Expose selected operations from an API specification | [Import OpenAPI operations](/docs/openapi/) |
+| Take a shopper from a quote to a reviewed payment | [Explore experimental payment integrations](/docs/payments/) |
+| Share rate counters, tasks or approvals across workers | [Choose a state store](/docs/multi-instance/) |
+| Reduce repeated data in a response | [Measure and shorten results](/docs/efficiency/) |
+| Move a 2.x installation to 3.x | [Follow the migration guide](/docs/migration/) |
+| Find a public type, function or import path | [Browse the API reference](/reference/) |
+
+## Fit the gateway into your application
+
+A gateway accepts a Fetch `Request` and returns a `Response`. Use the adapter for the server that already handles HTTP in your application.
+
+- [Node.js](/docs/node/) runs a dedicated server or shares an existing listener.
+- [Express](/docs/express/) passes unrelated requests to the next route.
+- [Next.js](/docs/next/) connects an App Router catch-all route to the gateway.
+- [Fetch API](/docs/fetch/) delegates requests directly from a compatible runtime.
+
+Start with a public lookup. Before offering account data or changes, establish [caller identity](/docs/authentication/), enforce ownership in your application and decide which requests require [human review](/examples/handoff/).
+
+## Verify what you publish
+
+Can a client **find** the endpoint? Can the intended caller **use** it? Does your application return **the right result**? Doctor checks discovery and advertised contracts. The [integration test recipe](/examples/verification/) exercises behavior against your own fixture.
+
+Before deploying, check the [support policy](/docs/support/), [protocol matrix](/docs/compatibility/) and [deployment checklist](/docs/deployment/). Browser capabilities and payment integrations have different maturity levels from the core gateway.

@@ -358,7 +358,10 @@ pages and data are public.
 ## Examples and development
 
 Start with the [Rustbelt Bakehouse production case study](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
-For a sandbox, try the [Mentor Kitchen Supply storefront](https://bdbrown4.github.io/agentgate/)
+Visit the [documentation](https://bdbrown4.github.io/agentgate/docs/),
+[API reference](https://bdbrown4.github.io/agentgate/reference/) and
+[interactive playground](https://bdbrown4.github.io/agentgate/playground/).
+For a sandbox, try the [Mentor Kitchen Supply storefront](https://bdbrown4.github.io/agentgate/demo/)
 or read the [showcase instructions](https://github.com/bdbrown4/agentgate/blob/main/demo/showcase/README.md).
 The static demo runs its gateway in the browser. The
 [SubQ Savant demo](https://github.com/bdbrown4/agentgate/blob/main/demo/contextmax/README.md) includes the whole-corpus
