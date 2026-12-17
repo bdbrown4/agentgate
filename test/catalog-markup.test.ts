@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { catalogMenuJsonLd, catalogProductJsonLd, serializeJsonLd } from '../src/catalog-markup.ts';
 import { bakery, loaf, storefront } from './fixtures/storefront.ts';
 
+test('product descriptions travel with their own item, including in the menu, without copying private fields', () => {
+  const description = 'A sliced loaf for two. </script> & more';
+  const detailed = { ...loaf, description, internalNotes: 'do not publish' };
+  const product = catalogProductJsonLd(bakery, detailed);
+  const menu = catalogMenuJsonLd({ ...bakery, description: 'Business bio' }, [detailed, loaf]);
+  assert.equal(product.description, description);
+  assert.equal(menu.description, 'Business bio');
+  assert.equal(menu.hasMenu!.hasMenuItem[0].description, description);
+  assert.ok(!('description' in menu.hasMenu!.hasMenuItem[1]));
+  assert.doesNotMatch(serializeJsonLd(menu), /<|internalNotes|do not publish/);
+  assert.equal(JSON.parse(serializeJsonLd(product)).description, description);
+  assert.throws(() => catalogProductJsonLd(bakery, { ...loaf, description: '  ' }), TypeError);
+});
+
 test('the initial HTML, Markdown, menu and product offer share one public snapshot', () => {
   const { html, markdown } = storefront([loaf]);
   const data = JSON.parse(html.match(/<script type="application\/ld\+json">(.+?)<\/script>/)![1]);

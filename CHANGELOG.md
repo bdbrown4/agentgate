@@ -6,6 +6,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-16
+
+### Added
+
+- [A2A reply helpers](docs/a2a-reply.md) let handlers honor requested
+  output modes and return a single structured part when clients ask for
+  JSON. Existing handlers keep their current behavior.
+- `CatalogProduct.description` carries public product copy into both menu
+  and product JSON-LD. Pass public item records only. Review any existing
+  `description` fields on wider objects before upgrading.
+
 ## [3.2.0] - 2026-12-16
 
 ### Added

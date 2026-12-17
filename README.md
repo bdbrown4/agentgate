@@ -19,7 +19,7 @@ and who can act.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.2.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.3.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 [See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
@@ -110,16 +110,25 @@ With this schema, a client requesting `responseMode: "compact"` receives
 the title and price. The handler always returns the full product.
 [See the working example](https://github.com/bdbrown4/agentgate/blob/main/examples/public-catalog/gateway.ts).
 
-Rustbelt registered **nine server tools** with `createAgentGateway` and
+Rustbelt registered **nine server tools** with AgentGate and
 mounted them with `nextHandlers`. React loads
 [`/webmcp.js`](https://rustbeltbakehouse.com/webmcp.js) on supported shopping
 pages and adds **five WebMCP actions** for the visible cart, pickup selection
-and checkout review. The shopper approves payment on Stripe.
+and checkout review. On an available product page, the browser also
+discovers the `add_current_product` form from its HTML attributes.
+An observer of JavaScript `registerTool` calls alone misses that form.
+The shopper confirms the addition and approves payment on Stripe.
 
 You can also declare an [output schema](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md#structured-tool-results)
 so a client can check that a quote includes an integer total in cents.
-An A2A handler can read `ctx.acceptedOutputModes` to send that same
-quote as structured data, text or both.
+An A2A handler can use [`a2aReplyParts(quote, ctx.acceptedOutputModes)`](https://github.com/bdbrown4/agentgate/blob/main/docs/a2a-reply.md)
+to return the requested representation. A client can set
+`configuration.acceptedOutputModes` to `["application/json"]` for one
+structured reply. MCP tools retain the text copy for compatible readers.
+
+For storefronts, pass the merchant's public `description` on each
+`CatalogProduct`. Both `catalogMenuJsonLd` and `catalogProductJsonLd`
+include it on the product. Omit missing facts and pass only public fields.
 
 [Walk through the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md)
 to see the request, the response and where the bakery’s code takes over.

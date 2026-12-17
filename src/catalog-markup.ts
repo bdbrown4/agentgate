@@ -23,6 +23,8 @@ export interface CatalogPickup {
 
 export interface CatalogProduct<HideInventory extends boolean = false> {
   name: string;
+  /** Merchant-approved public copy for this product, shared by the menu and detail page. */
+  description?: string;
   url: string;
   sku: string;
   image?: string;
@@ -98,6 +100,7 @@ function product<P extends CatalogProduct<boolean>, S extends { '@id': string }>
   ];
   return {
     '@id': publicUrl('#product', url), name: label(item.name), url, sku: label(item.sku),
+    ...(item.description !== undefined && { description: label(item.description) }),
     ...(item.image && { image: publicUrl(item.image, url) }),
     ...(additionalProperty.length > 0 && { additionalProperty }),
     offers: {

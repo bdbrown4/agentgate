@@ -12,7 +12,7 @@ and clients tested. The [changelog](../CHANGELOG.md) records release changes.
 | MCP, discovery helpers and public guides | Stable | SDK APIs and advertised contracts for the [tested revisions](compatibility.md). Draft document formats may gain fields. |
 | Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
 | Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
-| A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). Test the versions your clients use. |
+| A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |
 | [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |
 | WebMCP | Preview | Browser support and the proposal can change. Keep an ordinary browser path and test discovery in your target browsers. |
 | ACP, AP2 and MPP | Experimental | Optional [payment adapters](payments.md) implement the listed roles and snapshots. Verify provider behavior separately before accepting real transactions. |
