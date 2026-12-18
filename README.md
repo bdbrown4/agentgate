@@ -24,10 +24,10 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.4.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.5.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
-**Upgrading to 3.4** — Built-in OAuth requires fresh consent. Coordinate the
+**Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
 cutover across workers and review saved ownership before reconnecting users.
 Read the [upgrade checklist](https://bdbrown4.github.io/agentgate/docs/migration/)
 and [OAuth migration guide](https://bdbrown4.github.io/agentgate/docs/oauth-state/).
@@ -152,18 +152,30 @@ Replace the example URL with your homepage.
 npx @bdbrown4/agentgate doctor https://shop.example/
 ```
 
-Doctor reads the initial HTML, follows discovery links, compares the advertised
-cards, negotiates an MCP connection and lists tools. **It never invokes a
-business tool.** The report shows which links a client could follow and where
-it had to guess a conventional URL. Doctor compares the tool card against
+Doctor gives you [three MCP assessments](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#three-mcp-assessments)
+in the terminal and with `--json`.
+
+- **Machine-readable discovery** checks how a client can find your endpoint
+  through metadata, HTTP links or a published card.
+- **Text-only discoverability** checks whether the endpoint URL survives when
+  a reader strips the HTML tags. Add `--front-door` to check your homepage’s
+  negotiated Markdown too.
+- **Connection readiness** shows whether Doctor could complete the MCP
+  handshake and list tools with the credentials you supplied, or anonymously.
+
+For example, a client can follow a link in `<head>` and connect successfully
+while a reader that keeps only the page text misses the server entirely.
+Putting the full MCP URL in the page text or its Markdown gives that reader
+an address to show the user. The client may still require setup or approval.
+
+**Doctor never invokes a business tool.** It compares the tool card against
 `tools/list` for duplicate or missing names, schema differences and mismatched
 annotations. If a tool offers full and compact responses, Doctor also
 [warns](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#compact-response-guidance)
 when agents have to read its parameter schema to discover compact mode.
 
 Discovery makes a site eligible for consideration. An assistant can still pick
-another business. Doctor measures reachability and consistency. To measure use,
-track actual tool calls separately.
+another business. To measure use, track actual tool calls separately.
 
 ### Measure a saved response
 

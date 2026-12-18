@@ -1,4 +1,6 @@
 import { VERSION } from './version.ts';
+import { assessMcp, type DoctorAssessments, type McpEvidence } from './doctor-assessments.ts';
+import { stripInert, textPointer } from './doctor-text.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
@@ -55,6 +57,8 @@ export interface DoctorReport {
   ok: boolean;
   checks: DoctorCheck[];
   summary: DoctorSummary;
+  /** Included since v3.5. Saved schema v1 reports may predate these assessments. */
+  assessments?: DoctorAssessments;
   /** Tools the caller can list (anonymous when no credentials are sent). Names only - never arguments or results. */
   tools: { listed: string[]; count: number };
   handshake?: DoctorHandshake;
@@ -118,6 +122,7 @@ interface DoctorState {
   origin: string;
   checks: DoctorCheck[];
   tools: string[];
+  evidence: McpEvidence;
   handshake?: DoctorHandshake;
   incomplete: boolean;
   originViolation?: string;
@@ -368,6 +373,7 @@ async function rpc(state: DoctorState, endpoint: string, body: unknown, extraHea
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders },
     body: JSON.stringify(body),
   });
+  if (res.status === 401 || res.status === 403) state.evidence.denied = res.status;
   return { status: res.status, data: parseRpcBody(res.body), sessionId: res.headers.get('mcp-session-id') ?? undefined };
 }
 
@@ -407,31 +413,6 @@ function summarize(checks: DoctorCheck[]): DoctorSummary {
 
 function mediaType(value: string): string {
   return value.split(';')[0].trim().toLowerCase();
-}
-
-// Consume each opening marker and its contents once. An unclosed comment or
-// raw-text block hides the remainder, even if it contains more start tags.
-function stripInert(html: string, scripts?: string[], omitHead = false): string {
-  const open = omitHead ? /<!--|<(script|style|template|head)\b/gi : /<!--|<(script|style|template)\b/gi;
-  const close = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi, template: /<\/template\s*>/gi, head: /<\/head\s*>/gi };
-  const chunks: string[] = [];
-  let offset = 0;
-  for (let match; (match = open.exec(html));) {
-    chunks.push(html.slice(offset, match.index));
-    if (match[0] === '<!--') {
-      const end = html.indexOf('-->', open.lastIndex);
-      offset = end < 0 ? html.length : end + 3;
-    } else {
-      const name = match[1].toLowerCase() as keyof typeof close;
-      const closing = close[name];
-      closing.lastIndex = open.lastIndex;
-      offset = closing.test(html) ? closing.lastIndex : html.length;
-      if (name === 'script') scripts?.push(html.slice(match.index, offset));
-    }
-    open.lastIndex = offset;
-  }
-  chunks.push(html.slice(offset));
-  return chunks.join(' ');
 }
 
 function browserOrigin(value: string): string {
@@ -584,18 +565,24 @@ function initialLinks(visible: string): LinkEntry[] {
 
 /** A public route can be rewritten, e.g. /shop/guide.md instead of /agents.md. */
 function discoveryRoute(link: LinkEntry): DestinationKey | undefined {
-  const rel = link.rel.toLowerCase();
-  if (rel === 'llms-txt' || rel === 'ai-catalog') return rel;
-  if (rel === 'mcp') return 'mcp.endpoint';
-  if (rel === 'service-doc') {
+  const rels = link.rel.toLowerCase().split(/\s+/);
+  if (rels.includes('mcp')) return 'mcp.endpoint';
+  if (rels.includes('ai-catalog')) return 'ai-catalog';
+  if (rels.includes('llms-txt')) return 'llms-txt';
+  if (rels.includes('service-doc')) {
     const type = mediaType(link.type ?? '');
     if (type === 'text/markdown') return 'guides.agents-md';
     if (type === 'text/html') return 'guides.agents';
   }
 }
 
+function advertisesMcp(entries: LinkEntry[], base: URL, endpoint: URL) {
+  return entries.some(link => discoveryRoute(link) === 'mcp.endpoint'
+    && URL.canParse(link.url, base) && new URL(link.url, base).href === endpoint.href);
+}
+
 async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntry[],
-  found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>) {
+  found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>, endpoint?: URL) {
   const html = pageLinks(links, home.url, disabled);
   const expected = new Set(html);
   for (const [key, rel] of [
@@ -646,6 +633,9 @@ async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntr
   } catch (error) {
     results.push(describeError(error));
   }
+  // The text of a valid GET is still useful if HEAD or cache negotiation fails.
+  if (endpoint) state.evidence.markdown = md && !documentProblem(md, 'guides.agents-md')
+    ? textPointer(md.body, 'markdown', endpoint, new URL(md.url)) : 'unavailable';
   if (md && head && (!varies(md) || !varies(head))) results.push('missing Vary: Accept');
   const ok = md && head && !documentProblem(md, 'guides.agents-md') && head.status === 200 &&
     mediaType(head.contentType) === 'text/markdown' && varies(md) && varies(head);
@@ -672,7 +662,7 @@ async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntr
  * skipped checks and `incomplete` - only DoctorUsageError for an invalid URL
  * or options.
  */
-export async function probeSite(siteUrl: string, options: DoctorOptions = {}): Promise<DoctorReport> {
+export async function probeSite(siteUrl: string, options: DoctorOptions = {}): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   let url: URL;
   try {
     url = new URL(siteUrl);
@@ -696,6 +686,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     origin: url.origin,
     checks: [],
     tools: [],
+    evidence: { hasEndpoint: false, signals: [], html: 'skip', markdown: 'skip', llmsTxt: 'skip' },
     incomplete: false,
   };
   const disabled = new Set(options.disabledSurfaces ?? []);
@@ -737,17 +728,16 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     });
 
     // 2. Discovery: body link beats head metadata beats HTTP header beats a convention.
-    const parsed = htmlLinks(home.body, Boolean(options.frontDoor || origin));
+    const parsed = htmlLinks(home.body, html);
     const headerEntries = parseLinkHeader(home.headers.get('link'));
     const pageUrl = new URL(home.url);
     const routes = new Map<string, DestinationKey>();
-    if (options.frontDoor || origin) {
-      for (const link of [...parsed.head, ...headerEntries]) {
-        const key = discoveryRoute(link);
-        if (!key || !URL.canParse(link.url, pageUrl)) continue;
-        const destination = new URL(link.url, pageUrl);
-        if (destination.origin === pageUrl.origin) routes.set(destination.href, key);
-      }
+    for (const link of [...parsed.head, ...headerEntries]) {
+      const key = discoveryRoute(link);
+      if (!key || !URL.canParse(link.url, pageUrl)) continue;
+      if (!options.frontDoor && !origin && key !== 'mcp.endpoint' && key !== 'ai-catalog') continue;
+      const destination = new URL(link.url, pageUrl);
+      if (destination.origin === pageUrl.origin) routes.set(destination.href, key);
     }
     const found = new Map<DestinationKey, FoundLink>();
     const record = (href: string, source: DiscoverySource, requiresJs = false) => {
@@ -1003,6 +993,35 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     const selectedRemote = eligibleRemotes.find((remote) => remote.url === wantedEndpoint) ?? eligibleRemotes[0];
     const mcpEndpoint = selectedRemote?.url ?? wantedEndpoint;
     const mcpSource: DiscoverySource | undefined = selectedRemote ? selectedRemote.source : found.get('mcp.endpoint')?.source;
+
+    // Examine each representation independently of discovery source ranking.
+    // An anchor can win that ranking while a second, machine-readable route exists.
+    const advertised = remoteBlocked ? offOriginRemotes[0] : selectedRemote;
+    const target = advertised?.url ?? mcpEndpoint;
+    const assessmentEndpoint = !mcpDisabled && target ? new URL(target) : undefined;
+    if (assessmentEndpoint) {
+      const evidence = state.evidence;
+      evidence.hasEndpoint = true;
+      evidence.blocked = remoteBlocked;
+      if (home.status === 200) {
+        if (advertisesMcp(parsed.head, pageUrl, assessmentEndpoint)) evidence.signals.push('head-metadata');
+        if (advertisesMcp(headerEntries, pageUrl, assessmentEndpoint)) evidence.signals.push('http-header');
+        if (advertised) {
+          const viaCatalog = advertised.source === 'ai-catalog';
+          const cardLink = found.get(viaCatalog ? 'ai-catalog' : 'mcp.tool-card');
+          if (cardLink && !cardLink.requiresJs && cardLink.source !== 'conventional-fallback') {
+            evidence.signals.push(viaCatalog ? 'ai-catalog' : 'server-card');
+          }
+        }
+      }
+      evidence.html = html && home.status === 200
+        ? textPointer(home.body, 'html', assessmentEndpoint, pageUrl) : 'unavailable';
+      if (!disabled.has('llmsTxt')) {
+        const llms = fetched.get('llms-txt');
+        evidence.llmsTxt = llms?.status === 200 && ['text/plain', 'text/markdown'].includes(mediaType(llms.contentType))
+          ? textPointer(llms.body, 'markdown', assessmentEndpoint, new URL(llms.url)) : 'unavailable';
+      }
+    }
     if (!mcpDisabled && selectedRemote && !found.has('mcp.endpoint')) {
       const check = state.checks.find((candidate) => candidate.id === 'discovery.mcp.endpoint');
       if (check && check.status === 'skip') {
@@ -1119,6 +1138,8 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
 
       let listed: ReturnType<typeof readListedTools> | undefined;
       if (outcome && method) {
+        // A successful fallback handshake supersedes an earlier denial.
+        state.evidence.denied = undefined;
         state.handshake = { method, protocolVersion, serverName, session: Boolean(outcome.sessionId) };
         const modern = method === 'server/discover';
         try {
@@ -1240,7 +1261,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         });
       }
     }
-    if (options.frontDoor) await checkFrontDoor(state, home, parsed.head, found, disabled);
+    if (options.frontDoor) await checkFrontDoor(state, home, parsed.head, found, disabled, assessmentEndpoint);
     if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
   }
 
@@ -1263,6 +1284,8 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     origin: url.origin,
     incomplete: state.incomplete,
     ok: !state.incomplete && summary.fail === 0,
+    assessments: assessMcp(state.evidence, disabled.has('mcp'), state.incomplete, state.handshake,
+      state.checks.some(check => check.id === 'mcp.tools-list' && check.status === 'pass'), state.tools.length),
     checks: state.checks,
     summary,
     tools: { listed: state.tools, count: state.tools.length },
@@ -1297,6 +1320,19 @@ export function formatDoctorReport(report: DoctorReport): string {
     `origin ${report.origin} - ${report.summary.pass} passed, ${report.summary.warn} warning(s), ${report.summary.fail} failed, ${report.summary.skip} skipped (${report.durationMs} ms)`,
     '',
   ];
+  if (report.assessments) {
+    const { machineReadable, textOnly, connection, clientNote } = report.assessments;
+    lines.push('MCP assessments (advisory)');
+    for (const [title, assessment] of [
+      ['Machine-readable discovery', machineReadable],
+      ['Text-only discoverability', textOnly],
+      ['Connection readiness', connection],
+    ] as const) {
+      lines.push(`${MARK[assessment.status]} ${title} - ${assessment.summary}`);
+      if (assessment.guidance) lines.push('     ' + assessment.guidance);
+    }
+    lines.push(clientNote, '', 'Checks');
+  }
   for (const check of report.checks) {
     const bits = [
       check.observed,

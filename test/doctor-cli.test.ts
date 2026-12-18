@@ -28,6 +28,10 @@ test('agentgate doctor exits 0 on a healthy site', async () => {
     const { code, stdout } = await runCli(['doctor', site.url]);
     assert.equal(code, 0);
     assert.match(stdout, /All checks passed\./);
+    assert.match(stdout, /Machine-readable discovery/);
+    assert.match(stdout, /warn Text-only discoverability/);
+    assert.match(stdout, /Connection readiness/);
+    assert.match(stdout, /configure or approve/);
   } finally {
     await site.close();
   }
@@ -42,6 +46,8 @@ test('agentgate doctor --json prints the report alone on stdout', async () => {
     const report = JSON.parse(stdout);
     assert.equal(report.schemaVersion, 1);
     assert.equal(report.tool, 'agentgate-doctor');
+    assert.equal(report.assessments.connection.outcome, 'ready');
+    assert.equal(report.assessments.textOnly.markdown, 'skip');
     assert.equal(report.ok, true);
     assert.ok(Array.isArray(report.checks) && report.checks.length > 0);
   } finally {
@@ -79,6 +85,7 @@ test('agentgate doctor accepts --front-door and --origin before the site URL', a
     assert.equal(code, 0);
     assert.equal(report.schemaVersion, 1);
     assert.ok(report.checks.some((c: { id: string }) => c.id === 'front-door.markdown'));
+    assert.equal(report.assessments.textOnly.markdown, 'none');
     assert.ok(report.checks.some((c: { id: string }) => c.id === 'origin.llms-txt'));
     assert.equal(site.toolCalls, 0);
   } finally {
@@ -90,6 +97,7 @@ test('agentgate doctor exits 2 on an incomplete run, still printing the JSON rep
   const { code, stdout } = await runCli(['doctor', 'http://127.0.0.1:1/', '--timeout', '500', '--json']);
   assert.equal(code, 2);
   assert.equal(JSON.parse(stdout).incomplete, true);
+  assert.equal(JSON.parse(stdout).assessments.connection.outcome, 'incomplete');
 });
 
 test('agentgate doctor --header carries auth to a protected site', async () => {

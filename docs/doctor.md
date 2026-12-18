@@ -1,18 +1,91 @@
 # AgentGate Doctor
 
-`agentgate doctor <site-url>` checks a deployed site over HTTP: does it
-advertise its agent interfaces, do the advertised documents answer, do they say
-the same thing, and can an MCP client actually connect and list tools?
+Run Doctor against a site you control to see how an MCP client can find and
+connect to it. The site can use any SDK. Start with the homepage URL.
 
 ```bash
-npx agentgate doctor https://kitchen.example
-npx agentgate doctor https://kitchen.example --json
-npx agentgate doctor https://kitchen.example --header "authorization: Bearer $AGENT_KEY"
-npx agentgate doctor https://kitchen.example --front-door --origin https://reader.example --json
+npx @bdbrown4/agentgate doctor https://kitchen.example
+npx @bdbrown4/agentgate doctor https://kitchen.example --json
+npx @bdbrown4/agentgate doctor https://kitchen.example --header "authorization: Bearer $AGENT_KEY"
+npx @bdbrown4/agentgate doctor https://kitchen.example --front-door --origin https://reader.example --json
 ```
 
-The library API is `probeSite(url, options?)` from `@bdbrown4/agentgate`; the
-CLI is a thin wrapper over it, so both share every check.
+## Three MCP assessments
+
+The terminal report, `--json` and `probeSite(url, options?)` answer three
+questions about the same endpoint. Each assessment uses responses Doctor
+already collected. **Doctor never calls a business tool.**
+
+| Assessment | What to look for |
+| --- | --- |
+| **Machine-readable discovery** | Can a client follow a typed link in the initial HTML head or HTTP `Link` header, or a linked catalog or server card, to the endpoint? A plain anchor or a guess at `/mcp` provides weaker evidence. |
+| **Text-only discoverability** | Does the full endpoint URL appear in the initial HTML body text or the negotiated homepage Markdown? A reader may discard metadata and link destinations. Doctor reports `llms.txt` separately because a reader has to fetch it first. |
+| **Connection readiness** | Did the MCP handshake and the complete `tools/list` succeed for this caller? An empty list is valid. Use `--expect-tools` to check for specific tools. |
+
+### A working server that a reader could miss
+
+Suppose your homepage advertises `<link rel="mcp" href="/mcp">` and the
+server returns a valid tool list. Machine-readable discovery and connection
+readiness can both pass while text-only discoverability warns. A fetcher
+that keeps only body text loses the link.
+
+Try adding a short line to your existing connection details or near the
+start of your homepage Markdown.
+
+> To connect an MCP client, use https://kitchen.example/mcp.
+
+Run Doctor again with `--front-door` if you serve Markdown. A client may
+still require a user or administrator to add the server or approve access.
+Doctor cannot predict which site a particular assistant will choose.
+
+### Read the assessments in code
+
+```ts
+import { probeSite } from '@bdbrown4/agentgate';
+
+const { assessments } = await probeSite('https://kitchen.example/', { frontDoor: true });
+console.log(assessments.machineReadable.status, assessments.connection.status);
+console.log(assessments.textOnly.html, assessments.textOnly.markdown, assessments.textOnly.llmsTxt);
+```
+
+Each assessment has a `status` (`pass`, `warn`, `fail` or `skip`), a
+`summary` and optional `guidance`. The shared `assessments.clientNote` explains
+what depends on the client. If you read saved reports from older versions,
+check for `assessments` before accessing its fields.
+
+`machineReadable.signals` lists the discovery paths Doctor found. Look for
+`head-metadata`, `http-header`, `ai-catalog` or `server-card`.
+Doctor follows same-origin `rel="mcp"` and `rel="ai-catalog"` links even
+when you host those routes at custom paths. Discovery can pass while the
+advertised server is offline. Check readiness to see whether it answered.
+
+`textOnly` passes when either homepage representation contains the absolute
+URL. A path, a link destination or an address in `llms.txt` alone earns a
+warning. Read `html`, `markdown` and `llmsTxt` separately. Doctor estimates
+what survives text extraction without running scripts or loading stylesheets.
+Each reader can handle links, formatting and truncation differently.
+
+| Value | Evidence for the selected endpoint |
+| --- | --- |
+| `url` | The absolute URL appears in the text. |
+| `path` | A root-relative path such as `/mcp` needs the site origin. |
+| `link` | The destination appears only in a link. |
+| `none` | Doctor found no matching pointer in the text it checked. |
+| `unavailable` | Doctor could not read a usable representation. |
+| `skip` | Doctor did not inspect this source. For example, `markdown` requires `--front-door`. |
+
+Use `connection.outcome` to decide what to do next.
+
+| Outcome | Next step |
+| --- | --- |
+| `ready` | Check `report.tools.listed` for the tools this caller can see. |
+| `unauthorized`, `forbidden` | HTTP 401 or 403 blocked the handshake or listing. Verify the caller’s credentials and permissions before retrying with `--header`. |
+| `handshake-failed`, `listing-failed` | Inspect `mcp.handshake` or `mcp.tools-list` for the failing step. |
+| `disabled`, `off-origin`, `no-endpoint`, `incomplete` | Readiness is unverified. Review the enabled surfaces, origin policy and discovery results. |
+
+Assessments reuse the responses from the detailed checks. Doctor does
+not make a second set of requests or count the assessments in `summary`.
+The detailed checks still determine `ok` and the CLI exit code.
 
 ## Exit codes
 
@@ -23,19 +96,19 @@ CLI is a thin wrapper over it, so both share every check.
 | `2` | Invalid usage, or an incomplete run (the site could not be probed) |
 
 `--json` prints one versioned JSON document (`schemaVersion: 1`) and nothing
-else on stdout; problems with the invocation go to stderr.
+else on stdout. Problems with the invocation go to stderr.
 
 ## What it checks
 
 1. **Homepage** - reachable, 200, HTML.
 2. **Discovery** - for each destination (agent guide, Markdown guide, llms.txt,
    AI Catalog, MCP endpoint, MCP tool card, A2A agent card) it records *where*
-   the link came from: `body-link`, `head-metadata`, `http-header` or
-   `conventional-fallback`. Only a server-rendered `<a href>` in the body
-   passes; metadata alone is a warning ("metadata alone cannot pass a
-   body-link check"), and links that exist only inside a client-side script are
-   reported as requiring JS. Conventional fallbacks are tried when nothing is
-   advertised.
+   the link came from. Sources include `body-link`, `head-metadata`,
+   `http-header`, `ai-catalog` and `conventional-fallback`. The individual
+   homepage link checks specifically look for a server-rendered `<a href>`.
+   They can warn about metadata-only links even when machine-readable
+   discovery passes. Doctor flags links that require JavaScript and tries
+   conventional paths when nothing is advertised.
 3. **Destinations** - each discovered URL answers (protocol endpoints may
    answer 400/401/403/405/406 to GET: a POST-only endpoint is valid; 404 and
    5xx are not).
@@ -50,9 +123,9 @@ else on stdout; problems with the invocation go to stderr.
    guide names only tools that exist. The connection card advertises the
    selected endpoint and supports the negotiated protocol.
 
-**Doctor never calls a tool.** Its only MCP requests are the handshake and
-`tools/list`. The report records `toolCalls: 0` and the HTTP fixture counts
-actual handler invocations.
+Doctor sends MCP requests only for the handshake and `tools/list`. The
+report records `toolCalls: 0` and the HTTP fixture counts actual handler
+invocations.
 
 ### Reading tool mismatches
 

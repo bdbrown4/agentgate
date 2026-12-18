@@ -6,6 +6,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-18
+
+### Added
+
+- [Doctor](docs/doctor.md) reports machine-readable MCP discovery, text-only
+  discoverability and connection readiness separately. Compare the initial
+  HTML body with `llms.txt` and, with `--front-door`, the negotiated Markdown
+  homepage. See whether this caller completed the handshake and `tools/list`.
+- The CLI, JSON and `probeSite()` share these assessments. They reuse the
+  probe's responses and leave check counts, exit rules and schema version 1
+  intact. Client setup, consent and tool selection remain client decisions.
+- The default discovery probe recognizes custom same-origin routes
+  advertised with `rel="mcp"` or `rel="ai-catalog"`, including links
+  with multiple relations.
+
 ## [3.4.0] - 2026-12-17
 
 ### Security and migration
