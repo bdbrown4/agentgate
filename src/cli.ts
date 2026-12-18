@@ -25,7 +25,8 @@ Usage:
                          [--json] [--max-bytes N]
                          Exit 0 within budget, 1 over budget, 2 invalid input
   agentgate doctor <url>
-                         Check a deployed site's agent discovery end to end
+                         Assess MCP discovery, text-only visibility and connection readiness
+                         Include negotiated homepage Markdown with --front-door
                          (--json, --timeout <ms>, --header "name: value",
                           --front-door, --origin <url>, --allow-cross-origin,
                           --expect-tools a,b,

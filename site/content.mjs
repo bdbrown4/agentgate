@@ -29,7 +29,7 @@ const list = [
     ['deployment','Deployment','Prepare a release and plan recovery.'],
     ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
-    ['doctor','AgentGate Doctor','Inspect a deployed site from the perspective of an agent.'],
+    ['doctor','AgentGate Doctor','Check machine-readable discovery, text-only discoverability and MCP connection readiness on a deployed site.'],
     ['troubleshooting','Troubleshooting','Diagnose common configuration and runtime errors.']],
   ['Releases',
     ['support','Feature maturity','Review stable, supported, preview and experimental features.'],

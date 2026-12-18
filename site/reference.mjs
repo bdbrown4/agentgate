@@ -43,7 +43,7 @@ const sections = {
   'OpenAPI': ['openapi', 'importers/openapi'],
   'Validation': ['validation', 'validate'],
   'Response efficiency': ['efficiency', 'efficiency', 'response-format'],
-  Doctor: ['doctor', 'doctor'],
+  Doctor: ['doctor', 'doctor', 'doctor-assessments'],
   'HTTP adapters': ['fetch', 'adapters/node', 'adapters/express', 'adapters/next'],
   'Engine and routes': ['payments', 'payments/engine', 'payments/surface'],
   'Amounts and scopes': ['payments', 'payments/money'],
@@ -365,15 +365,16 @@ const overview = {
   CatalogPickup: 'Describe a pickup window for a product in the public catalog.',
   CatalogProduct: 'Supply public facts such as SKU, price, availability, description, and pickup details.',
   catalogMenuJsonLd: 'Build a Schema.org menu from a business profile and its public products.',
+  DoctorAssessments: 'Compare machine-readable discovery, text-only discoverability and MCP connection readiness for one endpoint.',
   DoctorCheck: 'Inspect a check ID, result, observation, and suggested remediation.',
   DoctorCheckStatus: 'Distinguish a passing check, warning, failure, or skipped check.',
   DoctorHandshake: 'Record the negotiated MCP method, protocol revision, server name, and session behavior.',
   DoctorOptions: 'Set probe limits, expected tools, discovery requirements, and redirect policies.',
-  DoctorReport: 'Review discovery checks, handshake results, tool names, and probe duration.',
+  DoctorReport: 'Review the three MCP assessments, detailed checks, handshake results, tool names and probe duration.',
   DoctorSummary: 'Count checks by status for one Doctor run.',
   DoctorSurface: 'Name a protocol or discovery surface for a Doctor configuration.',
   probeSite: 'Inspect a deployed site and compare advertised MCP contracts without calling a business tool.',
-  formatDoctorReport: 'Format a Doctor report as a readable list of check results.',
+  formatDoctorReport: 'Format the MCP assessments and detailed checks for terminal output.',
   EfficiencyOptions: 'Choose a maximum byte count for a result under review.',
   EfficiencyReport: 'Inspect byte cost, estimated tokens, repeated content, and recommendations.',
   selectResponse: 'Return the full result by default or apply a compact projection when requested.',
@@ -532,6 +533,9 @@ console.log(response.status); // 200`,
 console.log(data.offers.price); // '12.00'`,
   probeSite: `// Replace the example URL with your deployment.
 const report = await probeSite('https://shop.example', { frontDoor: true });
+const { machineReadable, textOnly, connection } = report.assessments;
+console.log(machineReadable.signals, textOnly.html, textOnly.markdown, connection.outcome);
+if (textOnly.status === 'warn') console.log(textOnly.guidance);
 console.log(report.summary, report.toolCalls);`,
   selectResponse: `const result = { id: 'A1', inStock: true, images: ['hero.jpg'] };
 const compact = selectResponse(result, 'compact', ({ id, inStock }) => ({ id, inStock }));

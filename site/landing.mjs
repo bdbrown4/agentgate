@@ -62,7 +62,7 @@ export const gateway = createAgentGateway({
       <div class="code-tabs"><div class="tablist">${files.map(([label],i)=>`<button type="button" aria-pressed="${i===0}" aria-controls="sample-${i}">${label}</button>`).join('')}</div>
       ${files.map(([,title,text],i)=>`<div id="sample-${i}" ${i?'hidden':''}>${codeBlock(text,i?'json':'ts',title)}</div>`).join('')}</div>
     </div></section>
-    <section class="wrap diagnosis"><div><span class="eyebrow">${icon('stethoscope')} AgentGate Doctor</span><h2>Can agents find your tools?</h2><p>Check discovery links, compare server cards and test the MCP handshake. Doctor never calls a business tool.</p></div><a class="secondary" href="${base}doctor/">Build a Doctor command ${icon('arrow-right',16)}</a></section>
+    <section class="wrap diagnosis"><div><span class="eyebrow">${icon('stethoscope')} AgentGate Doctor</span><h2>Can agents find your tools?</h2><p>See how clients find your MCP server, what survives a text-only fetch and whether Doctor can connect and list tools. Doctor never calls a business tool.</p></div><a class="secondary" href="${base}doctor/">Build a Doctor command ${icon('arrow-right',16)}</a></section>
   </main>`;
 }
 
@@ -70,12 +70,12 @@ export const doctorPanel=`<section class="diagnostic">
 <p>Enter your site’s public URL to generate a command. Run it in your terminal. Your URL stays in this browser.</p>
 <label for="target">Website URL</label>
 <input type="url" id="target" placeholder="https://example.com" value="https://example.com" spellcheck="false" autocomplete="off">
-<div class="switches"><label><input id="front" type="checkbox" checked> Check page discovery</label><label><input id="json" type="checkbox"> JSON report</label></div>
+<div class="switches"><label><input id="front" type="checkbox" checked> Include Markdown and header checks</label><label><input id="json" type="checkbox"> JSON report</label></div>
 <div class="doc-cmd"><code>npx ${esc(pkg.name)} doctor https://example.com/ --front-door</code>${copy('Copy Doctor command')}</div>
 <div class="invalid" role="alert" hidden>Use an HTTP or HTTPS origin without a path, credentials, query or fragment.</div>
-<details><summary>Sample findings and fixes</summary><ul>
-<li><strong>Pass</strong> · The server listed tools after the MCP handshake.</li>
-<li><strong>Warning</strong> · The catalog is only visible in metadata. Add a visible link to the initial HTML.</li>
-<li><strong>Fail</strong> · The tool card disagrees with the server. Regenerate it from the same registry and compare the caller’s permissions.</li>
+<details><summary>How a working server can be hard to find</summary><ul>
+<li><strong>Machine-readable discovery (pass)</strong> · A typed HTTP link points to the MCP endpoint.</li>
+<li><strong>Text-only discoverability (warn)</strong> · A reader that drops links loses the address. Write the full URL in the page text or its Markdown.</li>
+<li><strong>Connection readiness (pass)</strong> · Doctor completed the handshake and listed tools. A client may still require approval.</li>
 </ul></details>
 </section>`;

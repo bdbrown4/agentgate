@@ -24,7 +24,7 @@ import { validateAcp } from './fixtures/acp/schema.ts';
 const USD = moneyFormat('USD', 2);
 const MERCHANT = { id: 'merchant_acp', name: 'Mentor Kitchen Supply', website: 'https://kitchen.example' };
 
-const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOnce?: boolean; budget?: SpendBudget } = {}) => {
+const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOnce?: boolean; budget?: SpendBudget; now?: () => number } = {}) => {
   const store = new MemoryStore();
   const sandbox = new SandboxMethod();
   const receipts = new Map<string, PaymentReceipt>();
@@ -97,7 +97,7 @@ const setup = (options: { requireApproval?: boolean; ap2?: boolean; orderFailsOn
   let dispatchCalls = 0;
   const dispatch = sandbox.dispatch;
   sandbox.dispatch = (input) => { dispatchCalls += 1; return dispatch.call(sandbox, input); };
-  mountAcp(gateway, { engine, merchant, store, method: () => 'sandbox' });
+  mountAcp(gateway, { engine, merchant, store, method: () => 'sandbox', now: options.now });
   const auth = (key: string) => ({ authorization: `Bearer ${key}` });
   // Same principal id the gateway derives for an API key.
   const principalId = (key: string) => `key:${createHash('sha256').update(key).digest('hex').slice(0, 8)}`;
@@ -203,14 +203,18 @@ test('GET reads only the owner\'s session', async () => {
 });
 
 test('update recalculates totals and bumps the revision', async () => {
-  const { create, post, auth } = setup();
+  // Local requests can finish within the same millisecond on a fast runner.
+  let now = Date.UTC(2026, 11, 18);
+  const { create, post, auth } = setup({ now: () => now });
   const { body } = await create(auth('ben-key'));
+  assert.equal(body.updated_at, new Date(now).toISOString());
+  now += 1000;
   const updated = await post(`/${body.id}`, { line_items: [{ id: 'widget', quantity: 3 }] }, auth('ben-key'), 'upd-1');
   assert.equal(updated.status, 200);
   const next = await updated.json();
   assert.equal(next.totals.find((t: { type: string }) => t.type === 'total').amount, 3897);
   assert.equal(next.line_items[0].quantity, 3);
-  assert.notEqual(next.updated_at, body.updated_at);
+  assert.equal(next.updated_at, new Date(now).toISOString());
   assert.ok(next.messages.some((m: { code?: string }) => m.code === 'price_change'));
   validateAcp(next, 'CheckoutSession');
 });

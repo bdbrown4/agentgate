@@ -72,6 +72,7 @@ export type { PublicDescription, PublicDescriptionOptions, PublicGuideFact, Publ
 export { renderLlmsTxt } from './surfaces/llms-txt.ts';
 export { discoveryLinks, parseLinkHeader, mergeLinkHeader, mergeVary, agentDiscoveryHeaders, agentHeadTags, agentNotice } from './discovery.ts';
 export { probeSite, formatDoctorReport, DoctorUsageError } from './doctor.ts';
+export type { DoctorAssessments } from './doctor-assessments.ts';
 export type { DoctorOptions, DoctorReport, DoctorCheck, DoctorCheckStatus, DoctorSummary, DoctorHandshake, DoctorSurface, DiscoverySource } from './doctor.ts';
 export type { DiscoveryLinks, DiscoveryLinkOptions, DiscoveryPage, LinkEntry, AgentNoticeOptions } from './discovery.ts';
 export { estimateMarkdownTokens, markdownHeaders, markdownPage } from './markdown.ts';
