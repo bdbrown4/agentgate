@@ -7,6 +7,7 @@ import {
 } from '../surfaces/a2a.ts';
 import { messageFromV1, messageToV1, partFromV1 } from '../surfaces/a2a-v1.ts';
 import { getCard, rpc } from './http.ts';
+import { discoveryFailed, observeContract, observeVersion } from './inventory.ts';
 import type { FederatedA2A } from './types.ts';
 
 type Context = A2ARequestContext;
@@ -43,7 +44,7 @@ async function discover(source: FederatedA2A) {
   const cardUrl = new URL(source.cardUrl ?? '/.well-known/agent-card.json', source.url).href;
   const card = await getCard(source, cardUrl, { 'a2a-version': source.version ?? '0.3' });
   if (!Array.isArray(card?.skills)) throw new Error('A2A federation requires an agent card with skills.');
-  return source.skills.map(id => {
+  const selected = source.skills.map(id => {
     const matches = card.skills.filter((skill: AgentSkill) => skill?.id === id);
     const item = matches[0];
     if (matches.length !== 1 || typeof item.name !== 'string' || typeof item.description !== 'string') {
@@ -60,6 +61,12 @@ async function discover(source: FederatedA2A) {
     };
     return { skill, route: { selector, source } };
   });
+  const advertised = Array.isArray(card.supportedInterfaces) && card.supportedInterfaces.find(
+    (entry: Record<string, unknown>) => entry?.protocolBinding === 'JSONRPC' && entry.url === source.url &&
+      entry.protocolVersion === (source.version ?? '0.3'));
+  observeVersion(source, advertised?.protocolVersion ?? card.protocolVersion, card.version);
+  observeContract(source, selected.map(({ skill }) => skill));
+  return selected;
 }
 
 function key(ctx: Context, id: string) {
@@ -159,7 +166,10 @@ export async function federateA2A(local: Local, sources: FederatedA2A[]): Promis
   if (!sources.length) return local ?? {};
   const routes = new Map<string, Route>();
   const skills = [...(local?.skills ?? [])];
-  const sets = await Promise.all(sources.map(source => discover({ ...source, scopes: source.scopes?.slice() })));
+  const sets = await Promise.all(sources.map(async source => {
+    try { return await discover({ ...source, scopes: source.scopes?.slice() }); }
+    catch (error) { discoveryFailed(source); throw error; }
+  }));
   for (const { route, skill } of sets.flat()) {
     if (routes.has(skill.id) || skills.some(entry => entry.id === skill.id)) {
       throw new Error('Duplicate federated A2A skill: ' + skill.id);

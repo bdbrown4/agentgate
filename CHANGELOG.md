@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.8.0] - 2026-12-19
+
+### Added
+
+- [Doctor baselines](docs/release-review.md) compare a complete, caller-specific
+  MCP listing with a reviewed contract. Capture and comparison never invoke
+  business tools. Existing Doctor commands and JSON reports keep their format.
+- The opt-in `@bdbrown4/agentgate/governance` module reports registered access
+  and approval rules. The CLI summarizes and compares private reports offline.
+- Federation inventory records the configured plan and startup imports,
+  including disabled or failed attempts. Reading the inventory is passive.
+  It grants no access and never changes the live switch.
+
+These release review features are in preview. Keep reports in private storage.
+
 ## [3.7.0] - 2026-12-19
 
 ### Added

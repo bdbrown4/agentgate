@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { ConfigurationError } from '../gateway.ts';
 import { isPublicAddress } from '../public-https.ts';
 import { FederationDestinationError } from './https.ts';
+import { observeExchange, observeSwitch } from './inventory.ts';
 import type { FederationControls, FederationEvent, FederationSource } from './types.ts';
 
 type Policy = Pick<FederationControls, 'enabled' | 'onEvent'> & { origins?: ReadonlySet<string> };
@@ -43,6 +44,7 @@ export function attachControls<T extends FederationSource>(source: T, protocol: 
 }
 
 export function observe(source: Source, operation: string, outcome: FederationEvent['outcome'], start: number) {
+  observeExchange(source, operation, outcome, start);
   const config = source[policy];
   if (!config?.onEvent) return;
   try {
@@ -68,6 +70,7 @@ export async function canStart(controls: Policy, sources: Source[]) {
   try {
     const expired = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), limit); });
     const allow = await Promise.race([permitted(controls.enabled), expired]);
+    for (const source of sources) observeSwitch(source, allow === null ? 'timeout' : allow ? 'allowed' : 'blocked');
     if (allow) return true;
     for (const source of sources) observe(source, 'startup', allow === null ? 'timeout' : 'blocked', start);
     return false;
@@ -79,7 +82,12 @@ export async function authorizeExchange(source: Source, target: URL, signal: Abo
   signal.throwIfAborted();
   const controls = source[policy];
   const origins = controls?.origins;
-  if ((origins && !origins.has(target.origin)) || !await permitted(controls?.enabled)) {
+  if (origins && !origins.has(target.origin)) {
+    throw new FederationDestinationError('Federation disabled for this destination');
+  }
+  const allowed = await permitted(controls?.enabled);
+  if (controls?.enabled !== undefined && !signal.aborted) observeSwitch(source, allowed ? 'allowed' : 'blocked');
+  if (!allowed) {
     throw new FederationDestinationError('Federation disabled for this destination');
   }
   signal.throwIfAborted();

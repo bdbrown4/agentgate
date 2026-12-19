@@ -57,6 +57,16 @@ test('declarations track overloads, inferred return types, inherited options, an
   assert.match(byName.get('RedisLike').markdown, /Deprecated/);
 });
 
+test('release review symbols are preview features with the private workflow guide', () => {
+  for (const name of ['captureBaseline', 'compareBaseline', 'GovernanceReport', 'buildGovernanceReport',
+    'planFederation', 'createFederationInventory', 'compareFederationInventories']) {
+    const page = byName.get(name);
+    assert.equal(page.maturity, 'Preview', name);
+    assert.ok(page.markdown.includes('](/docs/release-review/)'), name);
+  }
+  assert.equal(byName.get('createFederatedGateway').maturity, 'Supported');
+});
+
 test('all imports and examples compile and match every export in every entry point', () => {
   const options = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.build.json'), {}, ts.sys).options;
   const paths = {};

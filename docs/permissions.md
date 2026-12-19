@@ -11,6 +11,9 @@ checks the caller's scopes, and `gateway.visibleTools(principal)` determines
 which tools appear in discovery. Custom handlers can use the same decision
 before invoking an operation.
 
+The private [governance report](release-review.md) compares registered scopes
+and approval rules across releases, including tools an anonymous caller cannot see.
+
 ## Principals
 
 | Caller | `id` | scopes |

@@ -135,6 +135,16 @@ interface DoctorState {
   handshake?: DoctorHandshake;
   incomplete: boolean;
   originViolation?: string;
+  observer?: ContractObserver;
+}
+
+// Private to the baseline subpath. The normal Doctor report never retains
+// contracts, header values or extra fields, and probing still takes one pass.
+interface ContractObserver {
+  useHeaders(target: URL, method: string): boolean;
+  select(endpoint: string): void;
+  redirected(): void;
+  listed(tools: ReturnType<typeof readListedTools>, serverVersion: unknown, instructions: unknown, sessionId?: string): void;
 }
 
 function add(state: DoctorState, check: DoctorCheck): DoctorCheck {
@@ -196,7 +206,8 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
       throw new Error('destination outside the site origin (use --allow-cross-origin to follow it)');
     }
     if (remote) useCallerHeaders = false;
-    const headers = new Headers(useCallerHeaders ? state.options.headers : undefined);
+    const withHeaders = useCallerHeaders && (!state.observer || state.observer.useHeaders(current, init.method ?? 'GET'));
+    const headers = new Headers(withHeaders ? state.options.headers : undefined);
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     const request = { ...init, redirect: 'manual' as const, headers, signal };
     let res: Response;
@@ -214,6 +225,10 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
     const location = res.headers.get('location');
     if (location && res.status >= 300 && res.status < 400) {
       await res.body?.cancel();
+      if (state.observer && init.method === 'POST') {
+        state.observer.redirected();
+        throw new Error('MCP redirects are disabled for baseline review');
+      }
       const next = new URL(location, current);
       if (next.origin !== current.origin && headers.has('mcp-session-id')) {
         throw new Error('refusing to redirect an MCP session to another origin');
@@ -724,6 +739,11 @@ async function storefrontMarkdown(state: DoctorState, home: Fetched, links: Link
  * or options.
  */
 export async function probeSite(siteUrl: string, options: DoctorOptions = {}): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+  return probeSiteWithContract(siteUrl, options);
+}
+
+/** @internal Only the baseline collector supplies an observer. */
+export async function probeSiteWithContract(siteUrl: string, options: DoctorOptions, observer?: ContractObserver): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   let url: URL;
   try {
     url = new URL(siteUrl);
@@ -739,6 +759,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
   const origin = options.origin === undefined ? undefined : browserOrigin(options.origin);
   const started = Date.now();
   const state: DoctorState = {
+    observer,
     options: {
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxRedirects: options.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
@@ -1073,6 +1094,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     // An anchor can win that ranking while a second, machine-readable route exists.
     const advertised = remoteBlocked ? offOriginRemotes[0] : selectedRemote;
     const target = advertised?.url ?? mcpEndpoint;
+    if (target) observer?.select(target);
     if (root) for (const check of domainChecks(root, target)) add(state, check);
     const assessmentEndpoint = !mcpDisabled && target ? new URL(target) : undefined;
     if (assessmentEndpoint) {
@@ -1242,6 +1264,11 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
 
       // 7. The advertised documents must agree with a successful tools/list.
       if (listed) {
+        if (observer) {
+          const result = outcome!.data.result;
+          const version = result.serverInfo?.version ?? result._meta?.['io.modelcontextprotocol/serverInfo']?.version;
+          observer.listed(listed, version, result.instructions, outcome!.sessionId);
+        }
         const guidance = compactGuidance(listed, outcome?.data.result.instructions);
         if (guidance) {
           add(state, {

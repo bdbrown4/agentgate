@@ -20,6 +20,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Exercise public release review imports on loopback
+        run: node examples/release-review/review.mjs
       - name: Package inspection
         run: |
           npm pack --json > pack.json

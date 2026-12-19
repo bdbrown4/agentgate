@@ -6,6 +6,8 @@ import ts from 'typescript';
 
 const modules = {
   core: ['Core SDK', 'Create a gateway, register tools, and configure authentication and discovery.', 'concepts', 'createAgentGateway'],
+  baseline: ['Doctor baselines', 'Capture an MCP contract and compare it with a reviewed snapshot for the same caller.', 'release-review', 'captureBaseline'],
+  governance: ['Governance reports', 'Inspect registered policy privately and compare releases without running application code in the reviewer.', 'release-review', 'buildGovernanceReport'],
   federation: ['Federation', 'Expose selected tools and skills from trusted upstream services.', 'federation', 'createFederatedGateway'],
   efficiency: ['Response efficiency', 'Measure result sizes and offer a compact representation of public data.', 'efficiency', 'selectResponse'],
   markdown: ['Markdown', 'Negotiate a public Markdown response and report its estimated token count.', 'storefront', 'markdownPage'],
@@ -44,6 +46,7 @@ const sections = {
   'Validation': ['validation', 'validate'],
   'Response efficiency': ['efficiency', 'efficiency', 'response-format'],
   Doctor: ['doctor', 'doctor', 'doctor-assessments'],
+  'Release review': ['release-review', 'baseline', 'governance', 'governance-format', 'federation/inventory'],
   'HTTP adapters': ['fetch', 'adapters/node', 'adapters/express', 'adapters/next'],
   'Engine and routes': ['payments', 'payments/engine', 'payments/surface'],
   'Amounts and scopes': ['payments', 'payments/money'],
@@ -56,7 +59,9 @@ const sections = {
 };
 
 const sectionOf = file => Object.keys(sections).find(s => sections[s].slice(1).includes(file));
-const maturity = file => {
+const maturity = (file, name) => {
+  if (name === 'planFederation') return 'Preview';
+  if (/^(baseline|governance|federation\/inventory)/.test(file)) return 'Preview';
   if (file === 'payments' || file.startsWith('payments/')) return 'Experimental';
   if (['forms', 'webmcp', 'surfaces/webmcp'].includes(file)) return 'Preview';
   if (file.startsWith('federation') || ['surfaces/a2a', 'a2a-reply'].includes(file)) return 'Supported';
@@ -375,6 +380,23 @@ const overview = {
   DoctorSurface: 'Name a protocol or discovery surface for a Doctor configuration.',
   probeSite: 'Inspect a deployed site and compare advertised MCP contracts without calling a business tool.',
   formatDoctorReport: 'Format the MCP assessments and detailed checks for terminal output.',
+  BaselineOptions: 'Choose a caller profile, deadline and optional credential with an exact endpoint pin.',
+  DoctorBaseline: 'Store a private MCP contract with server identity, protocol, per-field fingerprints and annotation hints.',
+  BaselineComparison: 'Inspect a comparison decision, reason and changed contract fields for the approved profile.',
+  BaselineError: 'Distinguish a blocked capture from a run with insufficient evidence.',
+  GovernanceOptions: 'Label a deployment and release, with optional business declarations and activity counts.',
+  GovernanceActivity: 'Describe the observation window, collection coverage and aggregate event counts.',
+  GovernanceDeclaration: 'Record an operator assertion about a tool’s effect, consent step and independent test reference.',
+  GovernanceReport: 'Review registered access, approval rules, consistency and optional observations for one gateway.',
+  FederationInventoryOptions: 'Label a deployment and supply optional review metadata keyed by protocol and namespace.',
+  FederationInventoryMetadata: 'Record ownership, review status, dates, data classification and provider credential status.',
+  FederationInventory: 'Read a private snapshot or aggregate counts for one federation startup attempt.',
+  FederationInventoryReport: 'Inspect a validated plan or startup record for the deployment’s configured sources.',
+  FederationInventorySource: 'Review one upstream destination fingerprint, protocol evidence, selected operations and last observations.',
+  FederationInventoryOperation: 'Identify an imported tool or skill and its local access, approval and annotation declarations.',
+  FederationInventoryDiff: 'Check comparison coverage, incomplete imports and changes by source and operation.',
+  createFederationInventory: 'Create a passive, process-local recorder for one upcoming federation startup.',
+  compareFederationInventories: 'Compare selected operations, declared policies and observed contracts for the same deployment.',
   EfficiencyOptions: 'Choose a maximum byte count for a result under review.',
   EfficiencyReport: 'Inspect byte cost, estimated tokens, repeated content, and recommendations.',
   selectResponse: 'Return the full result by default or apply a compact projection when requested.',
@@ -537,6 +559,22 @@ const { machineReadable, textOnly, connection } = report.assessments;
 console.log(machineReadable.signals, textOnly.html, textOnly.markdown, connection.outcome);
 if (textOnly.status === 'warn') console.log(textOnly.guidance);
 console.log(report.summary, report.toolCalls);`,
+  captureBaseline: `const candidate = await captureBaseline('https://shop.example/', { profile: 'public' });
+console.log(candidate.tools.length); // Review before promoting the candidate.`,
+  compareBaseline: `declare const approved: unknown; // Reviewed JSON from a trusted revision.
+const decision = await compareBaseline('https://shop.example/', approved, { profile: 'public' });
+if (decision.status !== 'pass') throw new Error(decision.reason);`,
+  buildGovernanceReport: `declare const gateway: import('@bdbrown4/agentgate').AgentGateway;
+const report = buildGovernanceReport(gateway, { deployment: 'shop', release: 'r42' });
+// Save the full report in private storage.
+console.log(report.policy.tools.length);`,
+  planFederation: `const plan = planFederation(
+  { site: { name: 'Shop', url: 'https://shop.example' } },
+  { mcp: [{ namespace: 'stock', url: 'https://supplier.example/mcp',
+    tools: { lookup: { public: true } } }] },
+  { deployment: 'shop' },
+);
+console.log(plan.status); // 'planned', no upstream request`,
   selectResponse: `const result = { id: 'A1', inStock: true, images: ['hero.jpg'] };
 const compact = selectResponse(result, 'compact', ({ id, inStock }) => ({ id, inStock }));
 // { id: 'A1', inStock: true }`,
@@ -569,7 +607,7 @@ function usageNotes(entry) {
 function symbolPage(entry, pkg, version) {
   const { name, description, imports, file } = entry;
   const slug = imports[0];
-  const section = sectionOf(file);
+  const section = name === 'planFederation' ? 'Release review' : sectionOf(file);
   const guide = entry.file.startsWith('adapters/') ? entry.file.split('/')[1]
     : section ? sections[section][0] : modules[slug][2];
   const source = 'https://github.com/bdbrown4/agentgate/blob/v' + version + '/src/' + file + '.ts#L' + entry.line;
@@ -594,7 +632,7 @@ function symbolPage(entry, pkg, version) {
   content.push('## Learn more', imports.map(moduleLink).join(' · ') + ' · [All entry points](/reference/)');
   return {
     path: entry.path, title: name, description, markdown: content.join('\n\n') + '\n',
-    group: 'API reference', module: slug, symbol: name, kind: entry.kind, maturity: maturity(file),
+    group: 'API reference', module: slug, symbol: name, kind: entry.kind, maturity: maturity(file, name),
     sidebar: false, keywords: imports.concat(section || [], entry.kind).join(' '),
     signature: entry.signature, sourceUrl: source,
   };
@@ -629,6 +667,7 @@ function indexPage({ entries, byModule }, pkg, version) {
     ['Require permission', 'AuthOptions', 'ApprovalOptions', 'ToolPolicy'],
     ['Handle messages', 'A2AHandlers', 'a2aReplyParts'],
     ['Inspect a deployment', 'probeSite', 'DoctorReport'],
+    ['Review a release', 'compareBaseline', 'buildGovernanceReport', 'planFederation'],
   ];
   const content = ['# ' + title, description,
     '## Start with a task', tasks.map(([task, ...names]) =>

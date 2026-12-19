@@ -76,6 +76,10 @@ try{
       await page.selectOption('.version select',{index:0});
       await page.waitForURL(origin+'docs/',{waitUntil:'load'});
     }
+    await open('docs/release-review/');await fit();
+    await has('main','agentgate baseline compare');
+    await has('main','governance diff');
+    await has('main','inventory.plan()');
     await open('doctor/');
     await page.fill('#target','https://docs.example');
     await click('#json');await has('.doc-cmd','https://docs.example/ --front-door --json');

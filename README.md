@@ -24,7 +24,7 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.7.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.8.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 **Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
@@ -176,6 +176,25 @@ when agents have to read its parameter schema to discover compact mode.
 
 Discovery makes a site eligible for consideration. An assistant can still pick
 another business. To measure use, track actual tool calls separately.
+
+### What changed since you approved the server?
+
+A server can update its tool card and `tools/list` together. Both might agree
+today even though a checkout tool just changed its read-only hint. Use a
+[reviewed baseline](https://bdbrown4.github.io/agentgate/docs/release-review/)
+to catch that change without calling the tool.
+
+```sh
+npx @bdbrown4/agentgate@3.8.0 baseline capture https://shop.example/ --profile public --out candidate.json
+# After independent review, keep the approved file on a protected branch.
+npx @bdbrown4/agentgate@3.8.0 baseline compare https://shop.example/ --profile public --against approved.json --json
+```
+
+Baselines work with other MCP implementations too. If you run AgentGate,
+use `@bdbrown4/agentgate/governance` to compare private tool access and
+approval rules. Use `@bdbrown4/agentgate/federation` to review selected
+upstreams before connecting and record what actually loaded at startup.
+These preview features are opt-in. Keep the reports private.
 
 ### Measure a saved response
 

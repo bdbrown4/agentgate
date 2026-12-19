@@ -10,6 +10,10 @@ npx @bdbrown4/agentgate doctor https://kitchen.example --header "authorization: 
 npx @bdbrown4/agentgate doctor https://kitchen.example --front-door --origin https://reader.example --json
 ```
 
+For comparisons across releases, [capture and compare a baseline](release-review.md).
+Ordinary Doctor JSON records tool names and counts. It cannot reconstruct a
+historical schema or verify the gateway's private policy.
+
 ## Three MCP assessments
 
 The terminal report, `--json` and `probeSite(url, options?)` answer three

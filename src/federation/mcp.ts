@@ -3,6 +3,7 @@ import { cleanMetadata } from '../metadata.ts';
 import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, type McpTool, type McpToolResult } from '../surfaces/mcp.ts';
 import { VERSION } from '../version.ts';
 import { closeSession, rpc } from './http.ts';
+import { discoveryFailed, observeContract, observeVersion } from './inventory.ts';
 import type { FederatedMcp } from './types.ts';
 
 type McpRequest = (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -19,7 +20,7 @@ function invalid(reason: string): never {
 // Never share legacy session state between callers. A page sequence uses one
 // session, and a tool call uses its own session with exactly one tools/call.
 async function withConnection<T>(
-  source: FederatedMcp, signal: AbortSignal, run: (request: McpRequest) => Promise<T>,
+  source: FederatedMcp, signal: AbortSignal, run: (request: McpRequest) => Promise<T>, startup = false,
 ): Promise<T> {
   if (source.protocolVersion === MCP_MODERN_VERSION) {
     return run(async (method, params) => {
@@ -44,6 +45,7 @@ async function withConnection<T>(
     if (!MCP_PROTOCOL_VERSIONS.includes(version) || version === MCP_MODERN_VERSION) {
       invalid('unsupported legacy protocol revision');
     }
+    if (startup) observeVersion(source, version, init.result?.serverInfo?.version, true);
     headers['mcp-protocol-version'] = version;
     await rpc(source, 'notifications/initialized', {}, { headers, signal, notification: true });
     return await run(async (method, params) => (await rpc(source, method, params, { headers, signal })).result);
@@ -86,6 +88,8 @@ async function discover(source: FederatedMcp, request: McpRequest) {
     if (!record(info) || !Array.isArray(info.supportedVersions) || !info.supportedVersions.includes(MCP_MODERN_VERSION)) {
       invalid('peer does not advertise the selected protocol revision');
     }
+    const server = record(info._meta) && info._meta['io.modelcontextprotocol/serverInfo'] || info.serverInfo;
+    observeVersion(source, MCP_MODERN_VERSION, record(server) ? server.version : undefined);
   }
   const selected = new Map<string, Descriptor>();
   const cursors = new Set<string>();
@@ -122,8 +126,19 @@ function checkedResult(result: unknown): McpToolResult {
 
 /** Import a host-selected subset in local configuration order. Discovery never calls a business tool. */
 export async function importMcp(source: FederatedMcp): Promise<McpTool[]> {
+  try {
+    const tools = await selectedTools(source);
+    observeContract(source, tools);
+    return tools;
+  } catch (error) {
+    discoveryFailed(source);
+    throw error;
+  }
+}
+
+async function selectedTools(source: FederatedMcp): Promise<McpTool[]> {
   const signal = AbortSignal.timeout(source.timeoutMs ?? 30_000);
-  const selected = await withConnection(source, signal, request => discover(source, request));
+  const selected = await withConnection(source, signal, request => discover(source, request), true);
   return Object.entries(source.tools).map(([name, policy]) => {
     const tool = selected.get(name);
     if (!tool) invalid('missing selected tool ' + source.namespace + '__' + name);
