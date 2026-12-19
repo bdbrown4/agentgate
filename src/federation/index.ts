@@ -4,10 +4,15 @@ import { endpoint } from './http.ts';
 import { attachControls, canStart, compileControls } from './controls.ts';
 import { federateA2A } from './a2a.ts';
 import { importMcp } from './mcp.ts';
+import { beginInventory, createFederationInventory, finishInventory, type FederationInventoryOptions,
+  type FederationInventoryReport } from './inventory.ts';
 import type { FederationOptions, FederationSource, FederatedAccess } from './types.ts';
 
 export type { FederationOptions, FederationSource, FederatedAccess, FederatedMcp, FederatedA2A,
   FederationControls, FederationEvent } from './types.ts';
+export { createFederationInventory, compareFederationInventories } from './inventory.ts';
+export type { FederationInventory, FederationInventoryOptions, FederationInventoryMetadata, FederationInventoryReport,
+  FederationInventoryOperation, FederationInventorySource, FederationInventoryDiff } from './inventory.ts';
 
 function requireConfig(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new ConfigurationError('Federation: ' + reason);
@@ -41,18 +46,12 @@ function checkSource(source: FederationSource, seen: Set<string>) {
   try { endpoint(source); } catch { throw new ConfigurationError('Federation: invalid URL for ' + source.namespace); }
 }
 
-/**
- * Discover selected upstream contracts before exposing the composed gateway.
- * Inputs are host configuration. No client can choose a new upstream address.
- * Recreate the gateway to refresh a snapshot when upstream schemas change.
- */
-export async function createFederatedGateway(options: GatewayOptions, federation: FederationOptions): Promise<AgentGateway> {
+function prepare(options: GatewayOptions, federation: FederationOptions) {
   const { mcp = [], a2a = [] } = federation;
   const controls = compileControls(federation.controls);
   requireConfig(Array.isArray(mcp) && Array.isArray(a2a), 'expected arrays of MCP servers and A2A agents');
   requireConfig(!mcp.length || options.surfaces?.mcp !== false, 'MCP is disabled');
   requireConfig(!a2a.length || options.surfaces?.a2a !== false, 'A2A is disabled');
-  if (!mcp.length && !a2a.length) return createAgentGateway(options);
 
   // Check every local declaration before contacting any upstream. Keep the
   // imported endpoints and permissions independent of caller-owned objects.
@@ -105,17 +104,49 @@ export async function createFederatedGateway(options: GatewayOptions, federation
     }
     return attachControls({ ...source, skills: [...source.skills], scopes: source.scopes && [...source.scopes] }, 'a2a', controls);
   });
-  if (!await canStart(controls, [...sources, ...peers])) return createAgentGateway(options);
-  const [imported, handlers] = await Promise.all([
-    Promise.all(sources.map(importMcp)),
-    peers.length ? federateA2A(options.a2a, peers) : options.a2a,
-  ]);
-  const combined = createAgentGateway({ ...options, a2a: handlers });
-  for (const [index, list] of imported.entries()) {
-    combined.use({
-      name: 'federation:' + sources[index].namespace,
-      setup(api) { for (const tool of list) api.tool(tool); },
-    });
+  return { controls, sources, peers };
+}
+
+/** Validate the selected imports offline. Never contacts a peer or reads a switch or credential provider. */
+export function planFederation(
+  options: GatewayOptions, federation: FederationOptions, review: FederationInventoryOptions,
+): FederationInventoryReport {
+  const { controls, sources, peers } = prepare(options, federation);
+  const report = beginInventory(createFederationInventory(review), options, sources, peers, controls);
+  report.status = 'planned';
+  return report;
+}
+
+/**
+ * Discover selected upstream contracts before exposing the composed gateway.
+ * Inputs are host configuration. No client can choose a new upstream address.
+ * Recreate the gateway to refresh a snapshot when upstream schemas change.
+ */
+export async function createFederatedGateway(options: GatewayOptions, federation: FederationOptions): Promise<AgentGateway> {
+  const { controls, sources, peers } = prepare(options, federation);
+  const inventory = federation.inventory && beginInventory(federation.inventory, options, sources, peers, controls);
+  try {
+    const empty = !sources.length && !peers.length;
+    if (empty || !await canStart(controls, [...sources, ...peers])) {
+      const local = createAgentGateway(options);
+      finishInventory(inventory, empty ? 'ready' : 'disabled');
+      return local;
+    }
+    const [imported, handlers] = await Promise.all([
+      Promise.all(sources.map(importMcp)),
+      peers.length ? federateA2A(options.a2a, peers) : options.a2a,
+    ]);
+    const combined = createAgentGateway({ ...options, a2a: handlers });
+    for (const [index, list] of imported.entries()) {
+      combined.use({
+        name: 'federation:' + sources[index].namespace,
+        setup(api) { for (const tool of list) api.tool(tool); },
+      });
+    }
+    finishInventory(inventory, 'ready');
+    return combined;
+  } catch (error) {
+    finishInventory(inventory, 'failed');
+    throw error;
   }
-  return combined;
 }

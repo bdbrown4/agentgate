@@ -1,4 +1,5 @@
 import type { McpToolAnnotations } from '../surfaces/mcp.ts';
+import type { FederationInventory } from './inventory.ts';
 
 /** Every upstream is operator-configured. Caller headers are never copied. */
 export interface FederationSource {
@@ -58,4 +59,6 @@ export interface FederationOptions {
   mcp?: FederatedMcp[];
   a2a?: FederatedA2A[];
   controls?: FederationControls;
+  /** Optional private recorder. Allocate a separate recorder per startup attempt. */
+  inventory?: FederationInventory;
 }

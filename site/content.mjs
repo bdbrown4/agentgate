@@ -31,6 +31,7 @@ const list = [
     ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
     ['doctor','AgentGate Doctor','Check machine-readable discovery, text-only discoverability and MCP connection readiness on a deployed site.'],
+    ['release-review','Release review','Compare MCP contracts with a reviewed baseline, inspect private access policies and inventory federated services.'],
     ['troubleshooting','Troubleshooting','Diagnose common configuration and runtime errors.']],
   ['Releases',
     ['support','Feature maturity','Review stable, supported, preview and experimental features.'],
@@ -60,6 +61,7 @@ Define your capabilities once. Expose them through the protocols agents already 
 - [Search the API reference](/reference/)
 - [Try the playground](/playground/)
 - [Check a deployment with Doctor](/doctor/)
+- [Review changes before deployment](/docs/release-review/)
 - [Browse examples](/examples/)
 - [See changes](/changelog/)
 
@@ -102,7 +104,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();

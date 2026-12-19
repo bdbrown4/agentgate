@@ -14,6 +14,7 @@ The [changelog](../CHANGELOG.md) records release changes.
 | MCP, discovery helpers and public guides | Stable | SDK APIs and advertised contracts for the [tested revisions](compatibility.md). Draft document formats may gain fields. |
 | Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
 | Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
+| [Release review](release-review.md) | Preview | Opt-in Doctor baselines, private policy reports and federation inventory. Pin the CLI and report format used for a release decision. |
 | A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |
 | [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |
 | WebMCP | Preview | Browser support and the proposal can change. Keep an ordinary browser path and test discovery in your target browsers. |

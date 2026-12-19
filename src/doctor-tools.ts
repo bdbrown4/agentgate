@@ -28,7 +28,7 @@ function childContext(context: Context, key: string): Context {
   return 'data';
 }
 
-function canonical(value: unknown, context: Context, depth = 0): string {
+export function canonical(value: unknown, context: Context, depth = 0): string {
   if (depth > 128) throw new Error('nesting exceeds 128 levels');
   if (Array.isArray(value)) {
     const child = context === 'schemaSet' || context === 'schema' ? 'schema' : 'data';

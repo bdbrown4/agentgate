@@ -6,6 +6,9 @@ skills to the gateway your clients already use. For discovery alone,
 directly. Federation routes calls through your application and applies its
 access rules.
 
+Use the [release review guide](release-review.md) to compare selected operations
+before startup and record which imports succeeded, failed or stayed disabled.
+
 ## Keep local handlers and add two services
 
 This example keeps shop hours local, imports an inventory lookup from an

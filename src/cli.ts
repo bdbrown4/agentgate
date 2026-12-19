@@ -39,6 +39,17 @@ Usage:
                          --domain-root checks discovery from the bare domain
                          --registry checks an exact name in the official MCP Registry
                          Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
+  agentgate baseline capture <url> --profile NAME --out FILE
+                         Save a new private candidate from Doctor's MCP listing
+                         With --header-env NAME, pin --endpoint URL on capture
+  agentgate baseline compare <url> --profile NAME --against FILE
+                         Compare the same caller with a reviewed baseline
+                         Both accept --json, --timeout MS and --header-env NAME
+                         Exit 0 pass, 1 review or blocked, 2 inconclusive or usage
+  agentgate governance summary <report.json>
+                         Summarize a private policy report offline
+  agentgate governance diff <approved.json> <candidate.json>
+                         Compare host policies offline, without loading app code
   agentgate operations-migrate --store sqlite|redis|postgres --to op|legacy
                          Move the operations journal across the 2.0.1 cutover
                          (dry run unless --apply; see docs/operations.md)
@@ -466,6 +477,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
   if (command === 'doctor') {
     return doctor(rest);
+  }
+  if (command === 'baseline') {
+    const { runBaseline } = await import('./baseline-cli.ts');
+    return runBaseline(rest);
+  }
+  if (command === 'governance') {
+    const { runGovernance } = await import('./governance-cli.ts');
+    return runGovernance(rest);
   }
   if (command === 'registry') {
     const { runRegistry } = await import('./registry-cli.ts');

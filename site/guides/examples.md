@@ -9,6 +9,7 @@ Pick a result you want to see. The library examples use small, predictable fixtu
 | [Interactive playground](/playground/) | Inspect requests, change inputs and compare results in the browser. |
 | [Mentor Kitchen Supply](/demo/) | Open the storefront and its Agent Console to compare what a visitor and a client can do. The gateway runs inside the page and the orders are simulated. |
 | [Library quickstart](/docs/quickstart/) | Run a local HTTP endpoint you can connect to from another process. |
+| [Release review](/docs/release-review/) | See a staff approval change and an added supplier operation while the public contract still matches. |
 | [Express project](https://github.com/bdbrown4/agentgate/tree/main/examples/express) | Follow the host homepage, middleware and discovery links through a complete project. |
 | [Next.js project](https://github.com/bdbrown4/agentgate/tree/main/examples/next) | Review a server-mounted gateway and its App Router handlers. |
 
