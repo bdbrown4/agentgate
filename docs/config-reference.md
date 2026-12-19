@@ -131,15 +131,24 @@ See [MCP requests from browsers and proxies](permissions.md#mcp-requests-from-br
   `['api.shop.example', 'preview.shop.example:8443']`. The gateway accepts the
   host of `site.url` and loopback hosts by default. Configure browser origins
   separately under `cors`.
-- `serverCardUrl` - where you publish the standard MCP connection card; the AI
-  Catalog advertises it. Absolute, or relative to the gateway root. Default:
-  the gateway's own card at `/mcp/server-card`.
+- `serverCardUrl` - the MCP connection card URL advertised by the AI Catalog.
+  The default is the gateway's own `/mcp/server-card`. An absolute URL is
+  used as supplied. A relative path such as `cards/mcp.json` keeps the
+  gateway prefix. A leading slash resolves from the origin root.
 - `protocolVersions` - extra revisions to serve, newest first, ahead of
   `MCP_PROTOCOL_VERSIONS`.
 - `jsonSchema` - convert a Standard Schema input to JSON Schema for
   `tools/list` advertisement.
 
-A tool:
+With `surfaces.mcp` and `surfaces.aiCatalog` enabled, the gateway serves
+the same public connection card at `/mcp/server-card` and
+`/.well-known/mcp/server-card.json`, even if `serverCardUrl` points to a
+hosted copy. Both paths include `basePath`. The hyphenated
+`/.well-known/mcp-server-card.json` lists the tools, resources and prompts
+visible to the caller. Keep its response private. See
+[public documents and counters](public-documents.md) for the route labels.
+
+### Example tool definition
 
 ```ts
 {

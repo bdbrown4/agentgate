@@ -419,7 +419,7 @@ export interface GatewayOptions {
   state?: StateStore;
   /** Gate tools behind a human approval before they run. */
   approvals?: ApprovalOptions;
-  /** Prefix every route is mounted under. Default ''. '/.well-known' is always served. */
+  /** Prefix for every gateway route, including /.well-known/. Default ''. */
   basePath?: string;
   /**
    * Every tool must declare public: true or at least one scope by default.

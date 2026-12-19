@@ -121,7 +121,8 @@ export interface McpHandlers {
   /**
    * Where the host publishes the standard MCP connection card (SEP-2127).
    * The AI catalog advertises this URL; the gateway serves its own card at
-   * /mcp/server-card regardless. Absolute, or relative to the gateway root
+   * /mcp/server-card and /.well-known/mcp/server-card.json regardless when
+   * the catalog is enabled. Absolute, or relative to the gateway root
    * (a leading / resolves from the origin, so include any base path).
    */
   serverCardUrl?: string;

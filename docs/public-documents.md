@@ -16,7 +16,8 @@ const gateway = createAgentGateway({
   guides: { agents: true, agentsMarkdown: true, llmsTxt: true, tokens: true },
 });
 const read = publicDocumentHandler(gateway, {
-  documents: ['llms', 'agents-md', 'catalog', 'a2a-card', 'mcp-connection-card'],
+  documents: ['llms', 'agents-md', 'catalog', 'a2a-card',
+    'mcp-connection-card', 'mcp-connection-alias'],
   origins: ['https://reader.example'],
 });
 
@@ -43,9 +44,19 @@ Only return public data there. Do not read ambient sessions or cookies.
 The handler rejects responses that set cookies, advertise credentials, issue
 authentication challenges or vary on identity headers.
 
-The caller-specific MCP tool card is never eligible. The MCP connection card
-contains public transport information. POST, checkout, tool invocation, payment
-and unrelated routes continue through the normal host checks.
+The MCP connection card contains public transport information. Select each
+path separately. If your `render` function adds branding, serve the same
+public response on both connection paths.
+
+| Path | Surface label | Eligible for anonymous rendering |
+| --- | --- | --- |
+| `/.well-known/ai-catalog.json` | `catalog` | Yes |
+| `/mcp/server-card` | `mcp-connection-card` | Yes |
+| `/.well-known/mcp/server-card.json` | `mcp-connection-alias` | Yes |
+| `/.well-known/mcp-server-card.json` | `mcp-tool-card` | No, its inventory depends on the caller |
+
+POST, checkout, tool invocation, payment and unrelated routes continue
+through the normal host checks.
 
 ## Content preferences
 
@@ -93,9 +104,31 @@ The optional callback receives a one-request delta with the same fields.
 Errors from that callback do not affect the response. Avoid logging the
 request or wrapping the event with user details.
 
-Configure `basePath` to match the gateway. Counters cover the document paths,
-the MCP tool card, MCP, A2A and explicitly marked public Markdown.
+Configure `basePath` to match the gateway. The labels in the table above
+let you compare direct reads of the slash alias with reads of the canonical
+card. Other labels include `llms`, `agents-md`, `agents`, `a2a-card`,
+`a2a-alias`, `webmcp-script`, `mcp`, `a2a` and `markdown`.
 OPTIONS is excluded. A 405 on an expected MCP GET counts as an HTTP error.
 A successful HTTP response can still carry a tool error. Aggregate deltas
 across instances in your own metrics system. Local buckets reset on restart,
-and CDN hits can bypass the application. Totals cannot identify unique visitors.
+and CDN hits can bypass the application. Totals cannot identify unique visitors
+or establish which document led a client to connect.
+
+### Compare domain-root and mounted traffic
+
+By default, regular homepage visits are excluded. To count them, use
+`createAgentCounter({ basePath: '/agent', domainRoot: true })` and call
+`record` in the host handler that sees the public requests. This adds
+`homepage` for GET and HEAD on `/`, including human visits. Passing
+`{ markdown: true }` still records only `markdown`.
+
+With a prefix like `/agent`, this option also distinguishes the three
+well-known paths in the table when clients ask for them at the origin root.
+For example, a 404 on `/.well-known/ai-catalog.json` counts as a
+`root-catalog` error while a 200 on `/agent/.well-known/ai-catalog.json`
+counts as a served `catalog`. The two root card labels are
+`root-mcp-connection-alias` and `root-mcp-tool-card`. Pass
+`{ original: outerRequest }` on rewrites so the counter sees the public
+path and method. With no prefix, the normal labels apply at the root.
+Counters only observe requests you pass in. Your host still needs to route
+each public URL.

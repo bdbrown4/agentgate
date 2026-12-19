@@ -18,11 +18,12 @@ const req = (path: string, method = 'GET', headers: Record<string, string> = {})
 
 test('public documents are selected explicitly and keep the anonymous view', async () => {
   const read = publicDocumentHandler(gateway, {
-    documents: ['llms', 'agents-md', 'agents', 'catalog', 'a2a-card', 'a2a-alias', 'webmcp-script', 'mcp-connection-card'],
+    documents: ['llms', 'agents-md', 'agents', 'catalog', 'a2a-card', 'a2a-alias', 'webmcp-script', 'mcp-connection-card',
+      'mcp-connection-alias'],
     origins: [origin], signals: { search: 'yes' },
   });
   for (const path of ['/llms.txt', '/agents.md', '/agents', '/.well-known/ai-catalog.json', '/mcp/server-card',
-      '/.well-known/agent-card.json', '/.well-known/agent.json', '/webmcp.js']) {
+      '/.well-known/mcp/server-card.json', '/.well-known/agent-card.json', '/.well-known/agent.json', '/webmcp.js']) {
     for (const method of ['GET', 'HEAD', 'OPTIONS']) {
       const result = await read(req('/v1' + path, method));
       assert.ok(result, path);
@@ -73,6 +74,17 @@ test('only fixed enabled public documents qualify, never caller-specific cards o
   disabled.route('GET','/llms.txt', () => new Response('host-only'));
   const none = publicDocumentHandler(disabled, {documents:['llms'],origins:['*']});
   assert.equal(await none(req('/llms.txt')),undefined);
+});
+
+test('the public renderer selects the slash alias and connection card independently', async () => {
+  const path = req('/v1/.well-known/mcp/server-card.json');
+  const canonical = publicDocumentHandler(gateway, { documents: ['mcp-connection-card'], origins: ['*'] });
+  assert.equal(await canonical(path), undefined);
+  const alias = publicDocumentHandler(gateway, { documents: ['mcp-connection-alias'], origins: ['*'] });
+  assert.equal(await alias(req('/v1/mcp/server-card')), undefined);
+  assert.equal(await alias(req('/v1/.well-known/mcp-server-card.json')), undefined);
+  assert.equal(await alias(req('/v1/.well-known/mcp/server-card.json', 'POST')), undefined);
+  assert.equal((await alias(path))?.status, 200);
 });
 
 test('a custom public renderer receives just a clean GET with representation headers', async () => {
@@ -145,4 +157,54 @@ test('counter buckets expire while the sink is unavailable',async t=>{
   assert.deepEqual(counter.snapshot(),[]);
   createAgentCounter({onCount:async()=>{throw Error('offline')}}).record(req('/agents.md'),200);
   await new Promise<void>(resolve=>setImmediate(resolve));
+});
+
+test('discovery counters distinguish both connection paths, tool inventory and Markdown without request data', () => {
+  const events: AgentCount[] = [];
+  const counts = createAgentCounter({ onCount: delta => events.push(delta) });
+  const paths = ['/.well-known/ai-catalog.json', '/mcp/server-card', '/.well-known/mcp/server-card.json',
+    '/.well-known/mcp-server-card.json', '/llms.txt'];
+  for (const path of paths) {
+    counts.record(req(path + '?session=private', 'GET', { 'user-agent': 'private', cookie: 'private' }), 200);
+  }
+  counts.record(req('/'), 200);
+  counts.record(req('/.well-known/mcp/server-card.json', 'POST'), 405);
+  counts.record(req('/.well-known/other.json'), 404);
+  counts.record(req('/'), 200, { markdown: true });
+  assert.deepEqual(events.map(event => event.surface),
+    ['catalog', 'mcp-connection-card', 'mcp-connection-alias', 'mcp-tool-card', 'llms', 'markdown']);
+  assert.deepEqual(counts.snapshot(), events);
+  assert.doesNotMatch(JSON.stringify(events), /private|\.well-known|\/|cookie|user-agent/);
+});
+
+test('domain-root counts are opt-in, prefix aware and preserve external labels across rewrites', () => {
+  const catalog = '/.well-known/ai-catalog.json';
+  const alias = '/.well-known/mcp/server-card.json';
+  const tool = '/.well-known/mcp-server-card.json';
+  const normal = createAgentCounter({ basePath: '/api' });
+  for (const path of ['/', catalog, alias, tool]) normal.record(req(path), 200);
+  assert.deepEqual(normal.snapshot(), []);
+  const root = createAgentCounter({ domainRoot: true });
+  for (const path of [catalog, alias, tool]) root.record(req(path), 200);
+  assert.deepEqual(root.snapshot().map(e => e.surface), ['catalog', 'mcp-connection-alias', 'mcp-tool-card']);
+
+  const mounted = createAgentCounter({ domainRoot: true, basePath: '/api' });
+  mounted.record(req('/?q=private'), 200);
+  mounted.record(req('/'), 200, { markdown: true });
+  mounted.record(req('/', 'POST'), 405);
+  mounted.record(req('/unknown'), 404);
+  mounted.record(req(catalog), 404);
+  mounted.record(req('/api' + catalog), 200);
+  const original = req(alias, 'HEAD');
+  mounted.record(req('/api/mcp/server-card'), 200, { original });
+  mounted.record(original, 200);
+  mounted.record(req('/api' + alias), 200);
+  mounted.record(req(tool), 200);
+  mounted.record(req('/api' + tool), 200);
+  assert.deepEqual(mounted.snapshot().map(e => [e.surface, e.method, e.outcome, e.count]), [
+    ['homepage', 'GET', 'served', 1], ['markdown', 'GET', 'served', 1],
+    ['root-catalog', 'GET', 'error', 1], ['catalog', 'GET', 'served', 1],
+    ['root-mcp-connection-alias', 'HEAD', 'served', 1], ['mcp-connection-alias', 'GET', 'served', 1],
+    ['root-mcp-tool-card', 'GET', 'served', 1], ['mcp-tool-card', 'GET', 'served', 1],
+  ]);
 });

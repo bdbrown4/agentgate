@@ -75,6 +75,31 @@ test('GET /.well-known/mcp-server-card.json describes the MCP endpoint', async (
   assert.equal(card.protocolVersion, '2026-07-28');
 });
 
+test('the slash card aliases the mounted connection card even when the catalog points to a hosted copy', async () => {
+  const site = { name: 'Kitchen', url: 'https://kitchen.example' };
+  const serverCardUrl = 'https://cards.example/kitchen.json';
+  const gw = createAgentGateway({ site, basePath: '/shop/', mcp: { serverCardUrl } });
+  const read = (path: string) => gw.handle(new Request(site.url + path));
+  const alias = '/.well-known/mcp/server-card.json';
+  assert.equal(gw.matchesPath(alias), false);
+  assert.equal(gw.matchesPath('/shop' + alias), true);
+  const standard = await read('/shop/mcp/server-card');
+  const alternate = await read('/shop' + alias);
+  assert.equal(alternate.status, 200);
+  assert.deepEqual([...alternate.headers], [...standard.headers]);
+  const body = await alternate.text();
+  assert.equal(body, await standard.text());
+  assert.equal(JSON.parse(body).remotes[0].url, site.url + '/shop/mcp');
+  const catalog = await (await read('/shop/.well-known/ai-catalog.json')).json();
+  assert.deepEqual(catalog.entries.filter((e: any) => e.type === 'application/mcp-server-card+json')
+    .map((e: any) => e.url), [serverCardUrl]);
+  for (const surfaces of [{ mcp: false }, { aiCatalog: false }]) {
+    const off = createAgentGateway({ site, surfaces });
+    assert.equal(off.matchesPath(alias), false);
+    assert.equal((await off.handle(new Request(site.url + alias))).status, 404);
+  }
+});
+
 test('every response advertises the catalog with a Link rel=ai-catalog header', async () => {
   const res = await gateway().handle(new Request('http://localhost/health'));
   assert.match(res.headers.get('link') ?? '', /rel="ai-catalog"/);

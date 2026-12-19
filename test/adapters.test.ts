@@ -137,7 +137,8 @@ test('explicit and automatic Next HEAD keep document headers and count once each
   const handlers = nextHandlers(gateway);
   for (const path of [
     '/llms.txt', '/agents', '/agents.md', '/.well-known/ai-catalog.json', '/mcp/server-card',
-    '/.well-known/mcp-server-card.json', '/.well-known/agent-card.json', '/.well-known/agent.json', '/webmcp.js',
+    '/.well-known/mcp/server-card.json', '/.well-known/mcp-server-card.json', '/.well-known/agent-card.json',
+    '/.well-known/agent.json', '/webmcp.js',
   ]) {
     const url = 'https://shop.example/gateway' + path;
     const headers = { accept: 'text/markdown', 'a2a-version': '1.0' };
