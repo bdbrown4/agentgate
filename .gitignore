@@ -5,6 +5,7 @@ dist/
 .next/
 *.tsbuildinfo
 demo/showcase/pages/out/
+demo/hosted/out/
 site/out/
 site/.cache/
 demo/showcase/sidecar/bin/

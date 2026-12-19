@@ -1,0 +1,11 @@
+{
+  "name": "agentgate-mentor-catalog",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@bdbrown4/agentgate": "3.8.0"
+  }
+}
