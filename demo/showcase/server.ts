@@ -2,7 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { nodeHandler } from '../../src/index.ts';
+import { agentDiscoveryHeaders, agentHeadTags, markdownHeaders, nodeHandler, prefersMarkdown } from '../../src/index.ts';
+import { catalogMarkdown, renderShop } from './shop-page.ts';
 import { subqInfer } from './brain.ts';
 import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, streamChat, subscribeAudit, taskStore } from './gateway.ts';
 import { money, moneyFormat } from '../../src/payments/money.ts';
@@ -27,6 +28,7 @@ const port = Number(process.env.PORT ?? 8789);
 const origin = `http://localhost:${port}`;
 const publicDir = new URL('./public/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const handleGateway = nodeHandler(gateway);
+const shopDiscovery = { page: { markdownUrl: '/catalog.md' } };
 
 // ── Checkout demo: the real payments engine behind an accessible page ──
 // Scenarios select a distinctly named sandbox method so declined and
@@ -518,7 +520,22 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     }
 
     // Pages and assets.
-    const page = path === '/' ? 'index.html' : path === '/console' || path === '/console/' ? 'console.html' : path === '/checkout' || path === '/checkout/' ? 'checkout.html' : path.slice(1);
+    if (path === '/' || path === '/index.html' || path === shopDiscovery.page.markdownUrl) {
+      const { link, vary } = agentDiscoveryHeaders(gateway, shopDiscovery);
+      if (link) res.setHeader('Link', link);
+      if (vary) res.setHeader('Vary', vary);
+      if (path === shopDiscovery.page.markdownUrl || prefersMarkdown(req.headers.accept)) {
+        const text = catalogMarkdown(products, origin + '/mcp');
+        markdownHeaders(text, { tokens: true }).forEach((value, key) => res.setHeader(key, value));
+        res.end(text);
+      } else {
+        const template = await readFile(join(publicDir, 'index.html'), 'utf8');
+        res.setHeader('Content-Type', MIME['.html']);
+        res.end(renderShop(template, products, origin + '/', agentHeadTags(gateway, shopDiscovery)));
+      }
+      return;
+    }
+    const page = path === '/console' || path === '/console/' ? 'console.html' : path === '/checkout' || path === '/checkout/' ? 'checkout.html' : path.slice(1);
     if (await sendStatic(res, page)) return;
 
     res.statusCode = 404;

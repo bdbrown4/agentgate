@@ -51,6 +51,7 @@ curl -sS http://127.0.0.1:3000/
 curl -sS http://127.0.0.1:3000/agents.md
 curl -sS http://127.0.0.1:3000/mcp \
   -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 

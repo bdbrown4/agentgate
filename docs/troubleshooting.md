@@ -37,11 +37,18 @@ requires an identity source when `auth.required` is false.
 - With OAuth, check `WWW-Authenticate` - it points at the protected-resource
   metadata with the right authorization server.
 
-## An agent gets 403 or "missing scopes"
+## The MCP endpoint returns HTTP 403
 
-The tool declares scopes the caller's key does not carry. Fix the key's
-scopes or the tool's `scopes`. `tools/list` is filtered per caller, so a
-missing tool is the same problem seen from the other side.
+Check the request’s Host and Origin against the [MCP transport settings](permissions.md#mcp-requests-from-browsers-and-proxies).
+The gateway can reject a request before it reaches a tool. If a reverse proxy
+handles the request, check its routing and forwarding rules too.
+
+## A tool is missing or a call returns “Unknown tool”
+
+Check the registered name, then run `tools/list` with the same credentials.
+Compare the caller’s granted scopes with the [tool policy](permissions.md#tool-policy)
+on the server. A hidden tool and an unregistered tool both return JSON-RPC
+error `-32602` with `Unknown tool: <name>`. The error omits the required scopes.
 
 ## 429 Too Many Requests
 

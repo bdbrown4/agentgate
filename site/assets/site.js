@@ -130,8 +130,9 @@ if($('#target')){
     const cmd=$('.doc-cmd');
     try{
       const u=new URL($('#target').value);
-      if(!['http:','https:'].includes(u.protocol)||u.pathname!=='/'||u.username||u.password||u.search||u.hash||!/^[a-z0-9.:\[\]-]+$/i.test(u.host))throw Error();
-      $('code',cmd).textContent='npx @bdbrown4/agentgate doctor '+u.origin+'/'+($('#front').checked?' --front-door':'')+($('#json').checked?' --json':'');
+      if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||
+        !/^[a-z0-9.:\[\]-]+$/i.test(u.host)||!/^\/[a-z0-9._~/-]*$/i.test(u.pathname))throw Error();
+      $('code',cmd).textContent='npx @bdbrown4/agentgate doctor '+u.origin+u.pathname+($('#front').checked?' --front-door':'')+($('#storefront').checked?' --storefront':'')+($('#json').checked?' --json':'');
       $('.invalid').hidden=true;cmd.hidden=false;
     }catch{cmd.hidden=true;$('.invalid').hidden=false}
     $('#target').setAttribute('aria-invalid',String(cmd.hidden));

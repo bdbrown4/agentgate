@@ -24,7 +24,7 @@ export interface Product {
 }
 
 export const products: Product[] = [
-  { id: 'salt', name: 'Kosher Salt', category: 'Spices', price: 4.99, unit: 'box', stock: 24, blurb: 'Coarse flake salt for finishing and brining.', image: 'img/salt.jpg' },
+  { id: 'salt', name: 'Kosher Salt', category: 'Spices', price: 4.99, unit: 'box', stock: 24, blurb: 'Coarse flake salt for finishing and brining.', image: 'img/salt.png' },
   { id: 'pepper', name: 'Black Peppercorns', category: 'Spices', price: 7.49, unit: 'bag', stock: 12, blurb: 'Tellicherry-grade, whole.', image: 'img/pepper.jpg' },
   { id: 'smoked-paprika', name: 'Smoked Paprika', category: 'Spices', price: 6.25, unit: 'tin', stock: 9, blurb: 'Oak-smoked, deep red.', image: 'img/smoked-paprika.jpg' },
   { id: 'olive-oil', name: 'Extra Virgin Olive Oil', category: 'Oils & Vinegars', price: 12.99, unit: 'bottle', stock: 8, blurb: 'First cold press, single origin.', image: 'img/olive-oil.jpg' },
@@ -257,7 +257,7 @@ export const gateway = createAgentGateway(
   defineConfig({
     site: {
       name: 'Mentor Kitchen Supply',
-      url: typeof location === 'undefined' ? 'http://localhost:8789' : location.origin,
+      url: typeof location === 'undefined' ? 'http://localhost:' + Number(process.env.PORT ?? 8789) : location.origin,
       description: 'Commercial kitchen supplies for restaurants in Northeast Ohio, with an agent-ready storefront.',
     },
     auth: {

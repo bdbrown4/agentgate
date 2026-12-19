@@ -70,9 +70,9 @@ export const doctorPanel=`<section class="diagnostic">
 <p>Enter your site’s public URL to generate a command. Run it in your terminal. Your URL stays in this browser.</p>
 <label for="target">Website URL</label>
 <input type="url" id="target" placeholder="https://example.com" value="https://example.com" spellcheck="false" autocomplete="off">
-<div class="switches"><label><input id="front" type="checkbox" checked> Include Markdown and header checks</label><label><input id="json" type="checkbox"> JSON report</label></div>
+<div class="switches"><label><input id="front" type="checkbox" checked> Negotiated Markdown and headers</label><label><input id="storefront" type="checkbox"> Storefront</label><label><input id="json" type="checkbox"> JSON report</label></div>
 <div class="doc-cmd"><code>npx ${esc(pkg.name)} doctor https://example.com/ --front-door</code>${copy('Copy Doctor command')}</div>
-<div class="invalid" role="alert" hidden>Use an HTTP or HTTPS origin without a path, credentials, query or fragment.</div>
+<div class="invalid" role="alert" hidden>Use a public HTTP or HTTPS URL with a simple path. Omit credentials, query strings and fragments.</div>
 <details><summary>How a working server can be hard to find</summary><ul>
 <li><strong>Machine-readable discovery (pass)</strong> · A typed HTTP link points to the MCP endpoint.</li>
 <li><strong>Text-only discoverability (warn)</strong> · A reader that drops links loses the address. Write the full URL in the page text or its Markdown.</li>

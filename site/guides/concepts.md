@@ -6,7 +6,7 @@ A gateway combines application operations with the rules for discovering and cal
 
 1. A client learns the MCP URL from a [discovery document](/docs/discovery/) or a connection configured by the user.
 2. The gateway resolves the caller’s identity. `tools/list` returns operations visible to that caller.
-3. The client sends `tools/call` with a name and arguments. AgentGate validates the input and checks the registered policy. A configured approval can pause the action here.
+3. The client sends `tools/call` with a name and arguments. AgentGate checks access before validating the input. A configured approval can pause the action here.
 4. The handler checks application rules and performs the work. Use `ctx.principal` for ownership checks and pass `ctx.signal` to cancellable operations.
 5. The gateway checks successful structured results against any declared output schema and returns the response in the negotiated format.
 
@@ -65,7 +65,9 @@ export const gateway = createAgentGateway({
 });
 ```
 
-Use the new module’s `gateway` in the adapter. `resources/list` includes the URI and `prompts/list` includes `plan_visit`. Request `resources/read` or `prompts/get` to retrieve the content. Keep these declarations suitable for everyone who can access the endpoint. For account-specific records, use a scoped tool and enforce ownership inside its handler.
+Use the new module’s `gateway` in the adapter. `resources/list` includes the URI and `prompts/list` includes `plan_visit`. Request `resources/read` or `prompts/get` to retrieve the content.
+
+Both entries omit `scopes`, so anyone who can access the endpoint can read them. Since 3.4, you can restrict [resources and prompts](/docs/permissions/#resources-and-prompts) individually. For example, add `scopes: ['library:staff']` to a staff resource and configure an identity source. The gateway checks access when listing and reading that resource. For account-specific records, use a scoped tool and enforce ownership inside its handler.
 
 ## Make access explicit
 

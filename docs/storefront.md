@@ -12,6 +12,13 @@ Use a single snapshot for the visible page, its Markdown version and the
 JavaScript. The [tests](../test/catalog-markup.test.ts) compare the menu
 and product page and cover both an empty menu and an unavailable snapshot.
 
+Try the [sample shop](https://bdbrown4.github.io/agentgate/demo/) and
+compare its [Markdown catalog](https://bdbrown4.github.io/agentgate/demo/catalog.md)
+with the initial HTML. Run [Doctor with `--storefront`](doctor.md#check-a-storefront-before-javascript-runs)
+to check the same signals on your own pages. The
+[renderer](../demo/showcase/shop-page.ts) uses the same product data for
+the cards, offers and Markdown.
+
 ```ts
 import {
   catalogMenuJsonLd, catalogProductJsonLd, serializeJsonLd,

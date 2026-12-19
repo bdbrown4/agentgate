@@ -4,7 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.6.0] - 2026-12-19
+
+### Added
+
+- Run [Doctor](docs/doctor.md) with `--storefront` or use
+  `probeSite(url, { storefront: true })` for six opt-in checks. Doctor
+  inspects product or menu item JSON-LD, offer details, sampled product
+  names in the initial HTML and in linked Markdown, checkout instructions
+  and declarative WebMCP forms. It never submits a form or calls a business
+  tool. Default checks are unchanged.
+
+### Documentation and demo
+
+- The [Mentor Kitchen Supply demo](https://bdbrown4.github.io/agentgate/demo/)
+  shows discovery links, catalog markup, checkout prerequisites and WebMCP
+  forms before JavaScript runs. GitHub Pages serves static discovery files.
+  Run the [Node showcase](demo/showcase/README.md) locally to test the
+  MCP handshake and tool listing over HTTP.
+- The [permissions guide](docs/permissions.md) clarifies hidden tool errors
+  and optional scopes for resources and prompts. The WebMCP guide explains
+  registration order and browser support. The Express, Next.js and
+  quickstart examples now send the same JSON `Accept` header.
 
 ## [3.5.0] - 2026-12-18
 
@@ -23,11 +44,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [3.4.0] - 2026-12-17
 
-### Security and migration
+### Migration required for built-in OAuth
 
-**Built-in OAuth requires fresh consent.** Coordinate the upgrade of all
-workers and review stored identities. See the [migration checklist](docs/migration.md)
+**Existing codes and tokens stop working.** Drain the old authorization
+and resource servers together, upgrade all workers and require fresh
+consent. Review ownership before migrating stored tasks or approvals.
+Custom grants need a stable account subject and an `onRefresh` callback
+to remain renewable. See the [3.4 migration checklist](docs/migration.md#upgrade-to-34)
 and [OAuth state guide](docs/oauth-state.md).
+
+### Security
 
 - Required authentication now covers custom verifiers. Separate verified,
   anonymous and failed-credential quotas prevent a shared address from
@@ -35,8 +61,7 @@ and [OAuth state guide](docs/oauth-state.md).
   bounded request and backs off after failure.
 - Built-in OAuth binds grants to the approver and client, checks current
   authorization on renewal, caps grant lifetime and revokes a family on
-  refresh reuse. Live client registrations retain their slots. Custom
-  renewal requires an account subject and the new `onRefresh` callback.
+  refresh reuse. Live client registrations retain their slots.
   Introspection distinguishes user IDs from client IDs.
 - A2A enforces principal IDs for private tasks and applies the same
   error disclosure policy to streaming and ordinary replies.
@@ -275,10 +300,11 @@ and [OAuth state guide](docs/oauth-state.md).
 
 See [the upgrade guide](docs/compatibility.md#upgrading-from-21-to-22) for opt-in settings and rollback.
 
-## [2.1.0]
+## [2.1.0] - 2026-12-15
 
-2.1.0 - backward compatible: no existing route, option, adapter or default
-changes behavior. See docs/compatibility.md for adoption and rollback.
+Existing routes, options, adapters and defaults keep their behavior.
+See the [compatibility guide](docs/compatibility.md#adopting-21) for
+adoption and rollback.
 
 ### Added
 
@@ -290,7 +316,7 @@ changes behavior. See docs/compatibility.md for adoption and rollback.
   stable check ids with status/expected/observed/remediation, honors
   `--json`, bounds every request (timeout, redirects, response size), stays on
   the site origin unless allowed, never calls a business tool, and exits
-  0/1/2 (docs/doctor.md).
+  0/1/2. See the [Doctor guide](docs/doctor.md).
 - Public agent guides, opt-in via `guides`: `/agents` (HTML), `/agents.md`
   (Markdown) and a rich `/llms.txt`, all built from the anonymous view
   (`buildPublicDescription` + `renderAgentsPage`/`renderAgentsMarkdown`/
