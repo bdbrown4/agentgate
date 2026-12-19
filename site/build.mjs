@@ -8,6 +8,7 @@ import { base, pkg, version, root, url, esc, glyph } from './ui.mjs';
 
 const directory=fileURLToPath(new URL('.',import.meta.url)), out=resolve(directory,'out');
 const pages=content();
+const remoteCatalog=readFileSync(join(root,'demo/hosted/origin.txt'),'utf8').trim();
 if(out!==resolve(root,'site','out')) throw Error('Unexpected output path');
 rmSync(out,{force:true,recursive:true});
 function emit(name,value){
@@ -60,6 +61,7 @@ ${index}
 ## Resources
 
 - [Mentor Kitchen Supply storefront demo](${url('demo/')})
+- [Read-only MCP catalog for external clients](${remoteCatalog}/mcp)
 - [Sample catalog and checkout requirements](${url('demo/catalog.md')})
 - [All current documentation](${url('llms-full.txt')})
 - [Machine-readable API reference](${url('api.json')})
@@ -77,7 +79,9 @@ For integration work, read the [quickstart](${url('docs/quickstart/index.md')}),
 
 In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only.
 
-Try the [Mentor Kitchen Supply storefront demo](${url('demo/')}), read its [sample catalog and checkout requirements](${url('demo/catalog.md')}) or use the [playground](${url('playground/')}). Both examples run inside the browser. This site does not provide a remote MCP or A2A server.
+Try the [Mentor Kitchen Supply storefront demo](${url('demo/')}), read its [sample catalog and checkout requirements](${url('demo/catalog.md')}) or use the [playground](${url('playground/')}). Both examples run inside the browser. GitHub Pages serves static files only.
+
+Connect a client to the [separately hosted catalog](${remoteCatalog}/mcp) with Streamable HTTP. It offers three read-only tools and no checkout.
 `);
 const catalog={specVersion:'0.9',host:{displayName:'AgentGate documentation',identifier:url(''),documentationUrl:url('docs/')},
   entries:[['index','text/plain','llms.txt','Documentation index'],['guidance','text/markdown','agents.md','Integration instructions'],

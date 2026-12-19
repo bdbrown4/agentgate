@@ -281,6 +281,7 @@ code, pre, .mono { font-family: var(--mono); }
 /* ── Footer ─────────────────────────────────────────── */
 
 .footer { border-top: 1px solid var(--line); padding: 26px 0 40px; color: var(--muted); font-size: 13px; }
+.footer:has(~ .chat-fab) { padding-bottom: 92px; }
 .footer .shell { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; }
 .footer a { color: var(--muted); }
 .footer a:hover { color: var(--ink); }
@@ -297,6 +298,12 @@ code, pre, .mono { font-family: var(--mono); }
 .demo-context, .quote-review { padding: 16px 20px; border-radius: var(--radius); background: var(--green-soft); font-size: 14px; overflow-wrap: anywhere; }
 .demo-context { margin-top: 24px; }
 .demo-context strong, .quote-review > strong { color: var(--green-dark); }
+.demo-context summary { cursor: pointer; color: var(--green-dark); }
+.catalog-connection { display: grid; gap: 5px; width: 100%; margin: 10px 0 14px; color: var(--muted); font-size: 13px; }
+.catalog-connection > a { width: fit-content; font-weight: 600; color: var(--green); font-size: 15px; text-decoration: underline; text-underline-offset: 3px; }
+.catalog-connection > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.catalog-connection code { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.catalog-connection button[hidden], #catalog-copy-status:empty { display: none; }
 .demo-context p, .quote-review p { margin: 4px 0 0; }
 .demo-context code { font-size: 0.93em; }
 .sample-note { font-size: 13px; margin: 0 0 12px; overflow-wrap: anywhere; }

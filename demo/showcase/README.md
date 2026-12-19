@@ -1,12 +1,20 @@
 # Mentor Kitchen Supply, the AgentGate showcase
 
-Try the [storefront](https://bdbrown4.github.io/agentgate/demo/) and its
-[Agent Console](https://bdbrown4.github.io/agentgate/demo/console.html)
-with a fictional kitchen supply catalog. Orders and payments are simulated.
-On GitHub Pages, AgentGate handles requests inside the current tab. Its
+The shop has 12 fictional products. Choose where to try them.
+
+- **Your MCP client** can connect to `https://agentgate-mentor-catalog.vercel.app/mcp`
+  over Streamable HTTP without a key. The [hosted catalog](https://agentgate-mentor-catalog.vercel.app/)
+  offers `search_products`, `get_product` and `list_categories` with fixed inventory.
+- **The [storefront](https://bdbrown4.github.io/agentgate/demo/) and
+  [Agent Console](https://bdbrown4.github.io/agentgate/demo/console.html)**
+  run inside your browser tab. Try sample roles, quotes and simulated checkout.
+- **The [local shop](#connect-an-mcp-client-locally)** lets the browser and
+  an external client work with the same in-memory orders and inventory.
+
+The browser's
 [sample MCP card](https://bdbrown4.github.io/agentgate/demo/example-mcp-server-card.json)
-uses `shop.example.invalid` to illustrate the protocol. External clients cannot
-connect to that address or to the GitHub Pages site.
+uses `shop.example.invalid` for in-tab requests. For the public endpoint,
+see the [remote catalog guide](../hosted/README.md).
 
 ## Connect an MCP client locally
 
@@ -25,7 +33,6 @@ console and client use the same in-memory shop. Keep this demo on a trusted
 development machine because it includes sample keys and a simulated checkout.
 
 Run `npm run showcase:test` to exercise a separate test server on port 8799.
-See the [hosted MCP demo plan](hosted-mcp-plan.md) for a proposed public, read-only service.
 
 ### Smart chat
 

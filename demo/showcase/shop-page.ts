@@ -5,13 +5,13 @@ const shop = 'Mentor Kitchen Supply';
 const requirements = 'Add in-stock items to your cart, enter a sample receipt email and review the total. Choose Place order to confirm. This demo takes no real payment.';
 const productLink = (item: Product) => '?product=' + encodeURIComponent(item.id);
 
-// Both hosts render from the same sample inventory. Only the Node host has
-// real network endpoints. Pages runs its gateway inside the browser.
-export function catalogMarkdown(products: Product[], mcp?: string): string {
+// The Node shop serves its own MCP endpoint. Pages links to a separate read-only catalog.
+export function catalogMarkdown(products: Product[], target: { mcp: string } | { remoteCatalog: string }): string {
   return [
     '# ' + shop,
-    mcp ? `Connect to [MCP](${mcp}) or open the [shop](./).`
-      : 'Open the [shop](./) to try the in-browser gateway. This static demo has no remote MCP or A2A server.',
+    'mcp' in target
+      ? `Connect to [MCP](${target.mcp}) or open the [shop](./).`
+      : `Connect to the [read-only MCP catalog](${target.remoteCatalog}/mcp) over Streamable HTTP. Open the [browser shop](./) to simulate quotes and orders separately.`,
     '## Before checkout', requirements,
     '## Sample catalog (USD)',
     products.map(p => `- [${p.name}](./${productLink(p)}) — $${p.price.toFixed(2)} / ${p.unit} · ${p.stock} in stock. ${p.blurb}`).join('\n'),

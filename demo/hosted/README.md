@@ -1,8 +1,13 @@
 # Mentor Kitchen Supply remote MCP demo
 
-A standalone, read-only version of the [browser shop](../showcase/README.md)
-for clients that connect over Streamable HTTP. No account or API key is needed.
-The public service exports only three tools.
+Open the [catalog](https://agentgate-mentor-catalog.vercel.app/) and select **Copy URL**,
+or paste `https://agentgate-mentor-catalog.vercel.app/mcp` into your MCP client.
+Choose **Streamable HTTP** and connect without an account or API key.
+Use a desktop or server-side client. If your inspector runs in a browser
+on another site, choose its local proxy mode. The catalog allows direct
+browser requests only from its own origin and `https://bdbrown4.github.io`.
+
+List the tools to see these three read-only operations.
 
 | Tool | Example input | What to expect |
 | --- | --- | --- |
@@ -10,9 +15,15 @@ The public service exports only three tools.
 | `search_products` | `{"query":"olive oil"}` | One matching product |
 | `get_product` | `{"id":"olive-oil"}` | A $12.99 bottle with 8 in stock |
 
-The two demos share [catalog fixtures and tool definitions](../showcase/catalog.ts).
-The hosted snapshot is immutable and omits image paths. Quotes, orders, checkout,
-chat, account examples and the operator console stay in the browser shop.
+The [connection card](https://agentgate-mentor-catalog.vercel.app/mcp/server-card) gives
+clients the endpoint and protocol versions. The
+[tool card](https://agentgate-mentor-catalog.vercel.app/.well-known/mcp-server-card.json)
+lists the input schemas. WebMCP exposes the same three tools.
+
+The [browser shop](../showcase/README.md) shares the
+[catalog fixtures and tool definitions](../showcase/catalog.ts) but uses its own
+inventory for simulated orders. The public catalog keeps stock fixed and omits
+image paths. Use the shop to try quotes, checkout, chat and sample accounts.
 
 ## Local review
 
@@ -50,8 +61,8 @@ vercel deploy --prod
 ```
 
 Confirm the selected project and account before deploying. From the repository
-root, repeat `npm run catalog:verify -- https://YOUR-PRODUCTION-HOST` and
-test **Copy URL** in the browser before publishing a link to the catalog.
+root, run `npm run catalog:verify -- https://agentgate-mentor-catalog.vercel.app` and
+test **Copy URL** in the browser. The verifier takes the origin without `/mcp`.
 
 The [adapter](vercel.ts) accepts only configured hostnames. Each Node worker
 serves stateless HTTP requests. Legacy initialization returns a negotiated

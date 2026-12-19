@@ -136,6 +136,11 @@ try{
     await open('demo/');
     await has('#grid','Kosher Salt');
     await page.waitForSelector('#chips button');
+    const remoteUrl=await page.locator('#catalog-endpoint').innerText();
+    assert.match(remoteUrl,/^https:\/\/[a-z0-9.-]+\/mcp$/);
+    await click('#copy-catalog');
+    await has('#catalog-copy-status','copied');
+    assert.equal(await clipboard(),remoteUrl);
     assert.ok(await page.isVisible('#checkout-requirements'));
     assert.equal(await page.locator('#catalogSearch').getAttribute('toolname'),'filter_catalog');
     const photos=page.locator('#grid article.product img');
@@ -159,6 +164,9 @@ try{
     console.log('PASS demo images decode, checkout requirements are visible and search filters and clears in place');
     await page.setViewportSize({width:390,height:844});
     await fit();
+    await page.evaluate(()=>window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'}));
+    assert.ok(await page.evaluate(()=>document.querySelector('.footer .powered').getBoundingClientRect().bottom
+      < document.querySelector('#chatFab').getBoundingClientRect().top),'Chat button covers the shop footer');
     await click('#chatFab');
     const askShop=async text=>{await page.fill('#chatInput',text);await page.press('#chatInput','Enter')};
     await askShop('Do you have olive oil?');
@@ -184,6 +192,10 @@ try{
     await open('demo/console.html?document=.well-known/mcp-server-card.json#discovery');
     await has('#discoveryOut','https://shop.example.invalid/mcp');
     await has('#connect','http://localhost:8789/mcp');
+    assert.equal(await page.locator('#catalog-endpoint').innerText(),remoteUrl);
+    await click('#copy-catalog');
+    await has('#catalog-copy-status','copied');
+    assert.equal(await clipboard(),remoteUrl);
     await fit();
     await page.setViewportSize({width:1280,height:856});
     await fit();
