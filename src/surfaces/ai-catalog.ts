@@ -1,11 +1,12 @@
 import type { AgentGateway } from '../gateway.ts';
 import { anonymousPrincipal } from '../middleware.ts';
+import { documentPaths } from '../traffic.ts';
 import { json, type Principal } from '../types.ts';
 import { VERSION } from '../version.ts';
 import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, toolJsonSchema } from './mcp.ts';
-import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './media-types.ts';
+import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, SERVER_CARD_SCHEMA_URL } from './media-types.ts';
 
-export { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE };
+export { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, SERVER_CARD_SCHEMA_URL };
 
 // ── AI Catalog (https://ai-catalog.io/spec/) ─────────────────────────
 
@@ -70,9 +71,6 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
 function supportedProtocolVersions(gateway: AgentGateway): string[] {
   return [...(gateway.options.mcp?.protocolVersions ?? []), ...MCP_PROTOCOL_VERSIONS];
 }
-
-/** The Server Card schema the public connection card conforms to. */
-export const SERVER_CARD_SCHEMA_URL = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
 
 const SERVER_CARD_NAME = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
 
@@ -148,7 +146,7 @@ export function buildMcpConnectionCard(gateway: AgentGateway): Record<string, un
  */
 export function mcpServerCardUrl(gateway: AgentGateway): string {
   const configured = gateway.options.mcp?.serverCardUrl;
-  if (!configured) return gateway.absolutePath('/mcp/server-card');
+  if (!configured) return gateway.absolutePath(documentPaths['mcp-connection-card']);
   return /^[a-z][a-z0-9+.-]*:/i.test(configured) ? configured : new URL(configured, gateway.absolutePath('/')).toString();
 }
 
@@ -230,21 +228,23 @@ function cardJson(gateway: AgentGateway, principal: Principal): Response {
 export function mountAiCatalog(gateway: AgentGateway): void {
   const catalog = () => buildAiCatalog(gateway);
 
-  gateway.document(gateway.path('/.well-known/ai-catalog.json'), () =>
+  gateway.document(gateway.path(documentPaths.catalog), () =>
     json(catalog(), 200, { 'content-type': `${AI_CATALOG_TYPE}; charset=utf-8` }),
   );
 
   if (gateway.options.surfaces.mcp) {
     // Standard connection card (SEP-2127): public, identical for every caller,
     // so unlike the tool card below it is cacheable.
-    gateway.document(gateway.path('/mcp/server-card'), () =>
+    const connectionCard = () =>
       json(buildMcpConnectionCard(gateway), 200, {
         'content-type': `${MCP_SERVER_CARD_TYPE}; charset=utf-8`,
         'cache-control': 'public, max-age=300',
-      }),
-    );
+      });
+    gateway.document(gateway.path(documentPaths['mcp-connection-card']), connectionCard);
+    // Some clients look up this path directly without following the catalog.
+    gateway.document(gateway.path(documentPaths['mcp-connection-alias']), connectionCard);
 
-    gateway.document(gateway.path('/.well-known/mcp-server-card.json'), async (req, resolveAuth) => {
+    gateway.document(gateway.path(documentPaths['mcp-tool-card']), async (req, resolveAuth) => {
       // Discovery must work without credentials: no key means the anonymous
       // view. A key that was SENT but is invalid gets the real 401 instead of
       // being silently downgraded.

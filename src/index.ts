@@ -38,6 +38,8 @@ export type { RegisteredClient } from './oauth.ts';
 
 export { Registry, RegistryConflictError } from './registry.ts';
 export type { ToolProvider } from './registry.ts';
+export { buildRegistryManifest, validateRegistryManifest, REGISTRY_SCHEMA_URL } from './registry-manifest.ts';
+export type { RegistryManifest } from './registry-manifest.ts';
 
 export type { Authenticator } from './types.ts';
 export { authenticate, hasScopes, RateLimiter } from './middleware.ts';

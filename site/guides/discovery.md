@@ -13,10 +13,21 @@ The [quickstart](/docs/quickstart/) enables public guides and an MCP tool. With 
 | `/llms.txt` | A link map by default, or the richer guide when `guides.llmsTxt` is enabled |
 | `/.well-known/ai-catalog.json` | Typed links for enabled services |
 | `/mcp/server-card` | Public connection details including `remotes` and supported versions |
-| `/.well-known/mcp-server-card.json` | Tool schemas visible to this caller, plus resources and prompts |
+| `/.well-known/mcp/server-card.json` | A second path to the same public connection card |
+| `/.well-known/mcp-server-card.json` | Tool schemas, resources and prompts visible to this caller |
 | `/webmcp.js` | Browser registration script for anonymous tools |
 
 When enabled, A2A also publishes `/.well-known/agent-card.json`. Each path is relative to the configured gateway prefix. For example, a gateway mounted at `/agent` serves its catalog at `/agent/.well-known/ai-catalog.json`.
+
+## Help clients starting with a domain
+
+A client given only `library.example` may look for documents at the domain root without opening the homepage. Give it a path to the same endpoint a person can configure directly.
+
+1. Serve `https://library.example/.well-known/ai-catalog.json`. A catalog reader follows the entry with type `application/mcp-server-card+json` to the connection card.
+2. Check the URL in the card’s `remotes` array. For the quickstart, the production endpoint would be `https://library.example/mcp`. A client with a configured connection can start there.
+3. Serve `/.well-known/mcp/server-card.json` for clients that request a card directly. AgentGate 3.7 serves this compatibility alias alongside the canonical card when MCP and the AI Catalog are enabled.
+
+With a gateway under `/agent`, route the root catalog and alias to their mounted copies. Keep the advertised connection card and MCP endpoint under `/agent`. See the [Next.js routing example](/docs/next/). On shared hosting where you control only a project directory, publish direct links there and give users the full MCP URL for manual configuration.
 
 ## Publish links on your homepage
 
@@ -39,7 +50,8 @@ export async function homepage(request: Request) {
 
   const md = await markdownPage(request, {
     headers, tokens: true,
-    render: () => '# Harbor Library\n\n[Agent guide](' +
+    render: () => '# Harbor Library\n[MCP endpoint](' + gateway.absolutePath('/mcp') +
+      ')\n\n[Agent guide](' +
       gateway.absolutePath('/agents.md') + ')\n',
   });
   if (md) return md;
@@ -59,7 +71,7 @@ When adding these links to a page that already sets `Link` and `Vary`, supply th
 
 ## Choose what to cache
 
-The connection card should give everyone the same endpoint. The tool card can change with the caller’s credentials. Preserve its private, no-store policy through proxies. Keep instructions, facts, titles and provider metadata safe to publish because they can be read without signing in.
+Both connection paths serve identical public documents. A host that customizes one should apply the same changes to the other. The hyphenated tool card can change with the caller’s credentials. Preserve its private, no-store policy through proxies. Keep instructions, facts, titles and provider metadata safe to publish because they can be read without signing in.
 
 ## Check the deployed route
 
@@ -68,6 +80,8 @@ Fetch the public hostname through the same CDN a client uses. Replace the exampl
 ```sh
 curl -sSI https://library.example/
 curl -sS -i -H 'Accept: text/markdown' https://library.example/
+curl -fsS https://library.example/.well-known/ai-catalog.json
+curl -fsS https://library.example/.well-known/mcp/server-card.json
 npx @bdbrown4/agentgate doctor https://library.example/ --front-door --disable a2a
 ```
 

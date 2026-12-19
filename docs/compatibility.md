@@ -5,6 +5,24 @@ integrations. This page records the clients and revisions we test. See the
 [payment matrix](payments.md#capability-matrix) for ACP, AP2 and MPP, and
 [feature maturity](support.md) for API stability and upgrade commitments.
 
+## AgentGate 3.7 connection card alias
+
+When MCP and the AI Catalog are enabled, `/.well-known/mcp/server-card.json`
+serves the same connection card as `/mcp/server-card`. Clients can read
+either path directly. The catalog still links to `/mcp/server-card` by
+default. Both paths share the public cache policy and carry no tool names.
+The hyphenated `/.well-known/mcp-server-card.json` remains a separate
+caller-specific tool card with `private, no-store` caching.
+
+The [catalog tests](../test/ai-catalog.test.ts) check mounted paths and
+custom card URLs. The [adapter tests](../test/adapters.test.ts) cover GET
+and HEAD, and the [cache tests](../test/card-cache.test.ts) cover requests
+with and without credentials. For a gateway under a prefix, route the
+domain-root catalog and slash alias explicitly if you want clients to find
+them from a bare domain. Check for existing routes at those paths before
+upgrading. Hosts using [anonymous rendering](public-documents.md) can
+include `mcp-connection-alias` in their document allowlist.
+
 ## AgentGate 3.2 federation
 
 The [controls tests](../test/federation-controls.test.ts) exercise live

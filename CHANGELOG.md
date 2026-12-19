@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.7.0] - 2026-12-19
+
+### Added
+
+- The public connection card now also answers at
+  `/.well-known/mcp/server-card.json`. The catalog keeps pointing to
+  the canonical card. The hyphenated tool card retains its caller-specific
+  permissions and cache policy.
+- [Doctor](docs/doctor.md) supports independent `--domain-root` and
+  `--registry <namespace/name>` checks. The registry lookup is opt-in,
+  anonymous and compares a listing with the selected endpoint.
+- [Remote server listings](docs/mcp-registry.md) can be prepared offline
+  with `registry export` and `registry validate` or the TypeScript helpers
+  `buildRegistryManifest` and `validateRegistryManifest`. Publishing stays
+  under operator control.
+- [Traffic counters](docs/public-documents.md) distinguish the alias and
+  optionally count origin-root traffic for gateways mounted under a prefix.
+  The documentation command builder includes both new Doctor checks.
+
 ## [3.6.0] - 2026-12-19
 
 ### Added

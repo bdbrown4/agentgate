@@ -2,6 +2,8 @@ import { VERSION } from './version.ts';
 import { assessMcp, type DoctorAssessments, type McpEvidence } from './doctor-assessments.ts';
 import { stripInert, textPointer } from './doctor-text.ts';
 import { storefrontChecks, type StorefrontMarkdown } from './doctor-storefront.ts';
+import { domainChecks, domainDiscovery, registryCheck } from './doctor-discovery.ts';
+import { isRegistryName } from './registry-manifest.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
@@ -10,9 +12,9 @@ import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './su
  * AgentGate Doctor: probe a deployed site over HTTP and report whether its
  * agent discovery is truthful and reachable.
  *
- * Doctor is a CLIENT. It never imports the gateway, never touches the
- * registry, and never calls a business tool: it only reads discovery
- * documents and performs the MCP handshake plus tools/list.
+ * Doctor is a CLIENT. It reads discovery documents (including the public
+ * MCP Registry only by explicit request) and performs the MCP handshake
+ * plus tools/list. It never imports the gateway or calls a business tool.
  */
 
 export type DoctorCheckStatus = 'pass' | 'warn' | 'fail' | 'skip';
@@ -77,6 +79,10 @@ export interface DoctorOptions {
   frontDoor?: boolean;
   /** Inspect initial product markup, a linked Markdown catalog, forms and checkout guidance. Default false. */
   storefront?: boolean;
+  /** Check anonymous domain-root discovery independently of homepage links and the site's base path. Default false. */
+  domainRoot?: boolean;
+  /** Compare the selected endpoint with this exact server name in the official MCP Registry. Opt-in, anonymous. */
+  registry?: string;
   /** Compare anonymous public document GETs with and without this HTTP(S) Origin header. */
   origin?: string;
   /** Per-request timeout in milliseconds. Default 5000. */
@@ -168,6 +174,12 @@ async function readCapped(res: Response, max: number): Promise<string> {
   return new TextDecoder().decode(merged);
 }
 
+function requestSignal(state: DoctorState) {
+  const remaining = state.deadline - Date.now();
+  if (remaining <= 0) throw new Error('exceeded the total time budget for this run');
+  return AbortSignal.timeout(Math.min(state.options.timeoutMs, remaining));
+}
+
 /**
  * fetch with Doctor's bounds: per-request timeout, a redirect cap that stays
  * on the site's origin unless explicitly allowed, and a response size cap.
@@ -177,8 +189,7 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
   let current = new URL(target);
   let useCallerHeaders = !anonymous;
   for (let redirects = 0; ; redirects++) {
-    const remaining = state.deadline - Date.now();
-    if (remaining <= 0) throw new Error('exceeded the total time budget for this run');
+    const signal = requestSignal(state);
     const remote = current.origin !== origin;
     if (remote && !state.options.allowCrossOrigin) {
       state.originViolation = current.origin;
@@ -187,7 +198,6 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
     if (remote) useCallerHeaders = false;
     const headers = new Headers(useCallerHeaders ? state.options.headers : undefined);
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-    const signal = AbortSignal.timeout(Math.min(state.options.timeoutMs, remaining));
     const request = { ...init, redirect: 'manual' as const, headers, signal };
     let res: Response;
     if (remote) {
@@ -224,6 +234,31 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
       body: await readCapped(res, state.options.maxResponseBytes),
       redirected: redirects > 0,
     };
+  }
+}
+
+// Explicit permission for one anonymous GET at a fixed public origin. Site
+// headers, redirects and --allow-cross-origin never enter this request.
+async function checkRegistry(state: DoctorState, name: string, endpoint?: string) {
+  const url = 'https://registry.modelcontextprotocol.io/v0.1/servers/' + encodeURIComponent(name) + '/versions/latest';
+  try {
+    const { getPublicHttps } = await import('./public-https.ts');
+    const response = await getPublicHttps(url, requestSignal(state));
+    const json = mediaType(response.headers.get('content-type') ?? '') === 'application/json';
+    if (response.status !== 200 || !json) {
+      await response.body?.cancel();
+      return registryCheck(name, endpoint, undefined, response.status === 200 ? 'unexpected media type' : 'HTTP ' + response.status);
+    }
+    const body = await readCapped(response, state.options.maxResponseBytes);
+    let document: unknown;
+    try {
+      document = JSON.parse(body);
+    } catch {
+      return registryCheck(name, endpoint, undefined, 'invalid JSON');
+    }
+    return registryCheck(name, endpoint, document);
+  } catch (error) {
+    return registryCheck(name, endpoint, undefined, describeError(error));
   }
 }
 
@@ -698,6 +733,9 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new DoctorUsageError(`unsupported scheme: ${url.protocol}`);
   if (options.timeoutMs !== undefined && !(options.timeoutMs > 0)) throw new DoctorUsageError('timeoutMs must be positive');
   if (options.maxDurationMs !== undefined && !(options.maxDurationMs > 0)) throw new DoctorUsageError('maxDurationMs must be positive');
+  if (options.registry !== undefined && !isRegistryName(options.registry)) {
+    throw new DoctorUsageError('--registry needs an exact MCP server name such as com.example/storefront');
+  }
   const origin = options.origin === undefined ? undefined : browserOrigin(options.origin);
   const started = Date.now();
   const state: DoctorState = {
@@ -1010,6 +1048,17 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
       }
     }
     const wantedEndpoint = found.has('mcp.endpoint') ? new URL(found.get('mcp.endpoint')!.href, home.url).toString() : undefined;
+    const root = options.domainRoot && !mcpDisabled
+      ? await domainDiscovery(state.origin, !disabled.has('aiCatalog'), (target, accept) =>
+        boundedFetch(state, target, { headers: { accept } }, true))
+      : undefined;
+    // A domain-only route is a last resort. It must never replace an endpoint
+    // selected by normal discovery, which is the independent comparison target.
+    const rootOnly = root && !wantedEndpoint && !advertisedRemotes.length;
+    if (rootOnly) {
+      for (const url of root.catalog.remotes) advertisedRemotes.push({ url, source: 'ai-catalog' });
+      for (const url of root.alias.remotes) advertisedRemotes.push({ url, source: 'conventional-fallback' });
+    }
     const sameOriginRemotes = advertisedRemotes.filter((remote) => originOf(remote.url) === state.origin);
     const offOriginRemotes = advertisedRemotes.filter((remote) => originOf(remote.url) !== state.origin);
     // Origin restrictions: only what the site itself serves is probed, unless
@@ -1024,6 +1073,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     // An anchor can win that ranking while a second, machine-readable route exists.
     const advertised = remoteBlocked ? offOriginRemotes[0] : selectedRemote;
     const target = advertised?.url ?? mcpEndpoint;
+    if (root) for (const check of domainChecks(root, target)) add(state, check);
     const assessmentEndpoint = !mcpDisabled && target ? new URL(target) : undefined;
     if (assessmentEndpoint) {
       const evidence = state.evidence;
@@ -1032,7 +1082,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
       if (home.status === 200) {
         if (advertisesMcp(parsed.head, pageUrl, assessmentEndpoint)) evidence.signals.push('head-metadata');
         if (advertisesMcp(headerEntries, pageUrl, assessmentEndpoint)) evidence.signals.push('http-header');
-        if (advertised) {
+        if (advertised && !rootOnly) {
           const viaCatalog = advertised.source === 'ai-catalog';
           const cardLink = found.get(viaCatalog ? 'ai-catalog' : 'mcp.tool-card');
           if (cardLink && !cardLink.requiresJs && cardLink.source !== 'conventional-fallback') {
@@ -1052,9 +1102,10 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
       const check = state.checks.find((candidate) => candidate.id === 'discovery.mcp.endpoint');
       if (check && check.status === 'skip') {
         check.status = 'warn';
-        check.discoverySource = 'ai-catalog';
-        check.observed = `not linked from the homepage; the AI Catalog server card advertises ${selectedRemote.url}`;
-        check.remediation = 'Add a plain <a href> to the MCP endpoint on the homepage; the catalog alone is discoverable but less usable.';
+        check.discoverySource = selectedRemote.source;
+        const label = selectedRemote.source === 'ai-catalog' ? 'AI Catalog server card' : 'MCP card';
+        check.observed = `not linked from the homepage; the ${label} advertises ${selectedRemote.url}`;
+        check.remediation = 'Add a plain <a href> to the MCP endpoint on the homepage so people and text-only clients can find it.';
       }
     }
     // An endpoint known only from a card is probed exactly like a linked one.
@@ -1295,6 +1346,16 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
       add(state, { id: 'storefront.catalog', title: 'Initial product JSON-LD', status: 'skip', observed: 'requires an HTTP 200 HTML page' });
     }
     if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
+    if (options.registry && !mcpDisabled) add(state, await checkRegistry(state, options.registry, target));
+  }
+
+  if (!home || disabled.has('mcp')) {
+    const observed = home ? 'surface disabled (mcp)' : 'homepage unreachable';
+    if (options.domainRoot) {
+      add(state, { id: 'domain-root.mcp', title: 'MCP discovery from the domain root', status: 'skip', observed });
+      add(state, { id: 'domain-root.alias', title: 'Optional MCP connection card alias', status: 'skip', observed });
+    }
+    if (options.registry) add(state, { id: 'registry.mcp', title: 'Official MCP Registry listing', status: 'skip', observed });
   }
 
   add(state, {

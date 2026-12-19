@@ -8,11 +8,14 @@ export const documentPaths = {
   'a2a-alias': '/.well-known/agent.json',
   'mcp-tool-card': '/.well-known/mcp-server-card.json',
   'mcp-connection-card': '/mcp/server-card',
+  'mcp-connection-alias': '/.well-known/mcp/server-card.json',
   'webmcp-script': '/webmcp.js',
 } as const;
 Object.freeze(documentPaths);
 
-export type AgentSurface = keyof typeof documentPaths | 'mcp' | 'a2a' | 'markdown';
+const rootDocuments = ['catalog', 'mcp-connection-alias', 'mcp-tool-card'] as const;
+export type AgentSurface = keyof typeof documentPaths | 'mcp' | 'a2a' | 'markdown' | 'homepage'
+  | `root-${typeof rootDocuments[number]}`;
 export interface AgentCount {
   /** Start of the UTC hour, in milliseconds since the Unix epoch. */
   hour: number;
@@ -24,6 +27,12 @@ export interface AgentCount {
 }
 export interface AgentCounterOptions {
   basePath?: string;
+  /**
+   * Also count GET/HEAD on / (including human visits). With basePath set,
+   * distinguish domain-root catalog and well-known MCP card requests from
+   * the mounted documents. Supply the original request on rewrites.
+   */
+  domainRoot?: boolean;
   /** Independent one-request deltas for a host-owned sink. */
   onCount?: (delta: Readonly<AgentCount>) => unknown;
   /** Keep this many hours, including the current hour. Defaults to 24. */
@@ -44,6 +53,11 @@ export function createAgentCounter(options: AgentCounterOptions = {}) {
   const paths = new Map<string, AgentSurface>();
   const routes = { ...documentPaths, mcp: '/mcp', a2a: '/a2a' };
   for (const [key, route] of Object.entries(routes)) paths.set((prefix ? '/' + prefix : '') + route, key as AgentSurface);
+  const domainRoot = options.domainRoot === true;
+  if (domainRoot) {
+    paths.set('/', 'homepage');
+    if (prefix) for (const key of rootDocuments) paths.set(documentPaths[key], `root-${key}`);
+  }
   const seen = new WeakSet<Request>();
   const buckets = new Map<number, Map<string, AgentCount>>();
   const HOUR = 3_600_000;
@@ -55,11 +69,14 @@ export function createAgentCounter(options: AgentCounterOptions = {}) {
 
   function record(request: Request, status: number, { markdown, original }: CountOptions = {}): void {
     if (seen.has(request) || (original && seen.has(original))) return;
-    const method = request.method;
+    const incoming = domainRoot && original ? original : request;
+    const method = incoming.method;
     if (method !== 'GET' && method !== 'HEAD' && method !== 'POST') return;
-    let path: string;
-    try { path = new URL(request.url).pathname; } catch { return; }
-    const surface = markdown ? 'markdown' : paths.get(path);
+    let surface: AgentSurface | undefined;
+    try {
+      surface = markdown ? 'markdown' : paths.get(new URL(incoming.url).pathname);
+      if (!surface && incoming !== request) surface = paths.get(new URL(request.url).pathname);
+    } catch { return; }
     if (!surface || (method === 'POST' && surface !== 'mcp' && surface !== 'a2a')) return;
     seen.add(request);
     if (original) seen.add(original);

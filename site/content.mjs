@@ -21,6 +21,7 @@ const list = [
     ['data-boundaries','Data boundaries','Understand outbound requests and which data leaves the application.'],
     ['validation','Schema validation','Check inputs and structured tool results.']],
   ['Integrations',
+    ['mcp-registry','MCP Registry','Export a remote server manifest, verify the publisher and compare the listing with the live endpoint.'],
     ['payments','Payments','Explore experimental ACP, AP2 and MPP integration paths.'],
     ['openapi','OpenAPI import','Map selected API operations to tools.'],
     ['extending','Extensions','Connect plugins and hooks to your gateway.']],
@@ -53,6 +54,7 @@ Define your capabilities once. Expose them through the protocols agents already 
 - [Understand the architecture](/docs/concepts/)
 - [Compare protocols and adoption criteria](/docs/protocol-adoption/)
 - [Publish MCP tools](/docs/mcp/)
+- [List a remote server in the MCP Registry](/docs/mcp-registry/)
 - [Add browser tools with WebMCP](/docs/webmcp/)
 - [Exchange messages with A2A](/docs/a2a/)
 - [Search the API reference](/reference/)

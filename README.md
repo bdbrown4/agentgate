@@ -24,7 +24,7 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.6.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.7.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 **Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
@@ -341,6 +341,27 @@ The example disables server routes because the Pages demo runs in the
 browser. Keep those checks enabled on your own gateway.
 [Doctor reference](https://bdbrown4.github.io/agentgate/doctor/)
 
+## Can a client find your server from a domain or a directory?
+
+Test those paths independently. A client starting with a domain can read
+the public AI Catalog and follow its connection card. A directory can
+index the same server through the official MCP Registry.
+
+```sh
+npx @bdbrown4/agentgate doctor https://shop.example.com --domain-root
+curl -fsS https://shop.example.com/mcp/server-card -o card.json
+npx @bdbrown4/agentgate registry export card.json > server.json
+npx @bdbrown4/agentgate registry validate server.json
+```
+
+Replace the sample host with your deployment. Export and validation are
+offline and cover remote servers with fixed public HTTPS URLs. Follow
+the [publishing guide](https://bdbrown4.github.io/agentgate/docs/mcp-registry/)
+to verify your namespace and submit the reviewed metadata. After publication,
+add `--registry com.example.shop/storefront` to Doctor with your exact server
+name. It checks the active listing against your live MCP URL. Client setup
+and user approval still determine who can connect.
+
 ## What agents can discover
 
 | Surface | Default path | Purpose |
@@ -349,6 +370,7 @@ browser. Keep those checks enabled on your own gateway.
 | Agent guides | `/agents` and `/agents.md` | Optional HTML and Markdown guides |
 | AI Catalog | `/.well-known/ai-catalog.json` | Typed discovery index |
 | MCP connection card | `/mcp/server-card` | Public connection details (SEP-2127) |
+| Connection card alias | `/.well-known/mcp/server-card.json` | Same public connection details for domain-based clients |
 | MCP tool card | `/.well-known/mcp-server-card.json` | Tools, resources and prompts visible to this caller |
 | MCP | `POST /mcp` | Streamable HTTP with tools, resources and prompts |
 | A2A card | `/.well-known/agent-card.json` | Agent identity and skills, also available at the legacy `/.well-known/agent.json` |

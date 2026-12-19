@@ -284,6 +284,37 @@ interactions separately in a browser with sample data.
   reader. HTML discovery skips inert blocks in a forward scan. An unclosed
   script, style, template or comment hides the remaining markup.
 
+## Domain and registry discovery
+
+Test a client that starts with a domain and one that already knows a
+server name. These checks are independent of the three assessments.
+
+```sh
+npx @bdbrown4/agentgate doctor https://shop.example.com/api/ --domain-root
+npx @bdbrown4/agentgate doctor https://shop.example.com/api/ --registry com.example.shop/storefront
+```
+
+- `domain-root.mcp` compares the selected MCP URL against public
+  Streamable HTTP remotes found through `/.well-known/ai-catalog.json`
+  at the origin root. It reads inline cards and up to eight distinct
+  linked cards without caller headers. A working compatibility alias
+  alone produces a warning when catalog discovery is enabled.
+- `domain-root.alias` checks `/.well-known/mcp/server-card.json`
+  separately. A missing alias (404) is skipped. An inconsistent alias
+  warns. The hyphenated `/.well-known/mcp-server-card.json` is a
+  separate tool inventory.
+- `registry.mcp` sends the exact name to the official registry's
+  `/v0.1/servers/{encodedName}/versions/latest` endpoint. It checks
+  that the listing is active and includes the selected Streamable HTTP
+  URL. Missing or inconsistent records fail this opt-in check. The
+  lookup sends no site credentials, follows no redirects and never
+  chooses the MCP endpoint. It requires Node and works independently
+  of `--allow-cross-origin`.
+
+Combine both flags for a deployment check. Disabling MCP skips these
+checks. See [MCP Registry](mcp-registry.md) to generate and review a
+remote server listing.
+
 ## Options
 
 | CLI | `DoctorOptions` | Default | Notes |
@@ -294,6 +325,8 @@ interactions separately in a browser with sample data.
 | `--header "name: value"` | `headers` | none | Repeatable. Applies to normal requests on the site origin. |
 | `--front-door` | `frontDoor` | `false` | Verify initial discovery, Markdown and public document content |
 | `--storefront` | `storefront` | `false` | Inspect storefront markup and the linked Markdown catalog |
+| `--domain-root` | `domainRoot` | `false` | Check anonymous root discovery independently of the starting path |
+| `--registry <namespace/name>` | `registry` | none | Compare the exact official registry listing with the selected MCP URL |
 | `--origin <origin>` | `origin` | none | Compare anonymous reads using an HTTP(S) origin without paths or credentials |
 | `--allow-cross-origin` | `allowCrossOrigin` | `false` | Permit discovery and redirects to other public HTTPS origins on Node |
 | `--expect-tools a,b` | `expectedTools` | none | Names that must be in `tools/list` |

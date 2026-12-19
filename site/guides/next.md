@@ -49,7 +49,18 @@ export function AgentLinks() {
 }
 ```
 
-If you publish root-level aliases, make sure they resolve to the same documents and that the advertised paths remain reachable. The [Next.js example](https://github.com/bdbrown4/agentgate/tree/main/examples/next) also adds HTTP discovery headers to the homepage.
+The [Next.js example](https://github.com/bdbrown4/agentgate/tree/main/examples/next) also adds HTTP discovery headers to the homepage.
+
+## Publish discovery at the domain root
+
+Clients starting with a bare domain may request the catalog or connection card directly under `/.well-known/`. The catch-all above only receives requests under `/agent`. If you control the domain, map these two public documents at the host or reverse proxy. Pass the mounted path to the gateway on GET and HEAD.
+
+| Public path | Mounted path |
+| --- | --- |
+| `/.well-known/ai-catalog.json` | `/agent/.well-known/ai-catalog.json` |
+| `/.well-known/mcp/server-card.json` | `/agent/.well-known/mcp/server-card.json` |
+
+Keep the catalog’s link to `/agent/mcp/server-card` and the card’s remote URL at `/agent/mcp`. The slash alias returns the same connection details. The hyphenated `/agent/.well-known/mcp-server-card.json` has caller-specific tool data and needs its own private cache policy. If you use [anonymous document rendering](/docs/public-documents/), select both `mcp-connection-card` and `mcp-connection-alias`.
 
 ## Verify your production build
 
@@ -58,10 +69,11 @@ Run your usual Next.js build and start commands. Verify the local origin in a se
 ```sh
 curl -sSI http://localhost:3000/agent/agents.md
 curl -sS http://localhost:3000/agent/mcp/server-card
+curl -sS http://localhost:3000/agent/.well-known/mcp/server-card.json
 curl -sS http://localhost:3000/agent/mcp \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-Expect a Markdown content type, a connection card pointing to `/agent/mcp` on the correct host and a tool list containing `get_hours`. If the card includes the prefix twice, check `site.url`. A static HTML export cannot serve the POST route. Deploy a server runtime and review [shared state](/docs/multi-instance/) for horizontally scaled applications.
+Expect a Markdown content type, two identical cards pointing to `/agent/mcp` on the correct host and a tool list containing `get_hours`. If the card includes the prefix twice, check `site.url`. Test the two public paths through the production domain as well if you added root mappings. A static HTML export cannot serve the POST route. Deploy a server runtime and review [shared state](/docs/multi-instance/) for horizontally scaled applications.

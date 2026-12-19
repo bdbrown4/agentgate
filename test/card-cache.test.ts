@@ -97,3 +97,18 @@ test('the standard connection card is public and identical for every caller', as
   assert.doesNotMatch((anon.headers.get('vary') ?? '').toLowerCase(), /authorization|x-api-key/, 'nothing identity-dependent varies');
   assert.doesNotMatch(await (await fetchCard({ authorization: `Bearer ${ADMIN_KEY}` })).text(), /admin_tool/);
 });
+
+test('the public slash alias never includes scoped tools or interprets identity headers', async () => {
+  const gw = gateway();
+  const expected = await (await gw.handle(new Request('https://card.example/mcp/server-card'))).text();
+  for (const token of [ADMIN_KEY, 'unrecognized']) {
+    const res = await gw.handle(new Request('https://card.example/.well-known/mcp/server-card.json', {
+      headers: { authorization: 'Bearer ' + token, origin: ORIGIN },
+    }));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+    assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
+    assert.doesNotMatch(res.headers.get('vary') ?? '', /authorization|x-api-key/i);
+    assert.equal(await res.text(), expected);
+  }
+});

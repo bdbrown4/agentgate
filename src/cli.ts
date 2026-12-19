@@ -24,14 +24,20 @@ Usage:
                          Measure a local JSON response or stdin. No tool calls.
                          [--json] [--max-bytes N]
                          Exit 0 within budget, 1 over budget, 2 invalid input
+  agentgate registry export <card.json>
+                         Print a remote server.json from a local connection card
+  agentgate registry validate <server.json>
+                         Check the local public remote profile without uploading
   agentgate doctor <url>
                          Assess MCP discovery, text-only visibility and connection readiness
                          Include negotiated homepage Markdown with --front-door
                          (--json, --timeout <ms>, --header "name: value",
                           --front-door, --storefront, --origin <url>, --allow-cross-origin,
-                          --expect-tools a,b,
+                          --domain-root, --registry <namespace/name>, --expect-tools a,b,
                           --disable mcp,a2a,llmsTxt,aiCatalog,guides)
                          --storefront checks products, offers, forms and checkout guidance
+                         --domain-root checks discovery from the bare domain
+                         --registry checks an exact name in the official MCP Registry
                          Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
   agentgate operations-migrate --store sqlite|redis|postgres --to op|legacy
                          Move the operations journal across the 2.0.1 cutover
@@ -399,7 +405,7 @@ async function doctor(args: string[]): Promise<number> {
     }
     headers[raw.slice(0, separator).trim().toLowerCase()] = raw.slice(separator + 1).trim();
   }
-  const takesValue = ['--timeout', '--header', '--expect-tools', '--disable', '--origin'];
+  const takesValue = ['--timeout', '--header', '--expect-tools', '--disable', '--origin', '--registry'];
   const url = args.find((arg, index) => !arg.startsWith('--') && !takesValue.includes(args[index - 1]));
   const timeout = flag('timeout');
   const options: DoctorOptions = {
@@ -407,13 +413,15 @@ async function doctor(args: string[]): Promise<number> {
     ...(timeout !== undefined ? { timeoutMs: Number(timeout) } : {}),
     ...(args.includes('--front-door') ? { frontDoor: true } : {}),
     ...(args.includes('--storefront') ? { storefront: true } : {}),
+    ...(args.includes('--domain-root') ? { domainRoot: true } : {}),
+    ...(args.includes('--registry') ? { registry: flag('registry') ?? '' } : {}),
     ...(args.includes('--origin') ? { origin: flag('origin') ?? '' } : {}),
     ...(args.includes('--allow-cross-origin') ? { allowCrossOrigin: true } : {}),
     ...(flag('expect-tools') ? { expectedTools: (flag('expect-tools') ?? '').split(',').map((name) => name.trim()).filter(Boolean) } : {}),
     ...(flag('disable') ? { disabledSurfaces: (flag('disable') ?? '').split(',').map((name) => name.trim()).filter(Boolean) as DoctorSurface[] } : {}),
   };
   if (!url) {
-    process.stderr.write('agentgate doctor: usage: agentgate doctor <site-url> [--json] [--timeout <ms>] [--header "name: value"] [--front-door] [--storefront] [--origin <url>] [--allow-cross-origin] [--expect-tools a,b] [--disable mcp,a2a]\n');
+    process.stderr.write('agentgate doctor: usage: agentgate doctor <site-url> [--json] [--timeout <ms>] [--header "name: value"] [--front-door] [--storefront] [--domain-root] [--registry <namespace/name>] [--origin <url>] [--allow-cross-origin] [--expect-tools a,b] [--disable mcp,a2a]\n');
     return 2;
   }
   try {
@@ -458,6 +466,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
   if (command === 'doctor') {
     return doctor(rest);
+  }
+  if (command === 'registry') {
+    const { runRegistry } = await import('./registry-cli.ts');
+    return runRegistry(rest);
   }
   if (command === 'efficiency') {
     const { runEfficiency } = await import('./efficiency-cli.ts');

@@ -79,6 +79,13 @@ try{
     await open('doctor/');
     await page.fill('#target','https://docs.example');
     await click('#json');await has('.doc-cmd','https://docs.example/ --front-door --json');
+    await page.check('#domain-root');
+    await page.fill('#registry-name','com.example/storefront');
+    await has('.doc-cmd','https://docs.example/ --front-door --domain-root --registry com.example/storefront --json');
+    await page.fill('#registry-name','com.example/storefront --header private');
+    assert.ok(await page.isVisible('.invalid'));
+    assert.equal(await page.isVisible('.doc-cmd'),false);
+    await page.fill('#registry-name','');await page.uncheck('#domain-root');
     await page.uncheck('#front');await page.check('#storefront');
     await page.fill('#target',pkg.homepage+'demo/');
     assert.equal(await page.locator('.doc-cmd code').innerText(),'npx '+pkg.name+' doctor '+pkg.homepage+'demo/ --storefront --json');

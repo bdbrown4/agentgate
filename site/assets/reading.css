@@ -89,6 +89,8 @@
 .switches{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin:15px 0}
 .switches label,.doc-cmd{display:flex;align-items:center;gap:7px;cursor:pointer}
 .switches input{margin:0;width:16px;height:16px}
+.prose .diagnostic #registry-hint{margin:6px 0 16px;font-size:14px}
+.doc-cmd code{min-width:0;overflow-wrap:anywhere}
 .doc-cmd{justify-content:space-between;padding:10px 12px;background:var(--soft);border-radius:9px;cursor:text}
 .prose .doc-cmd code{border:0;background:none}
 .diagnostic details{margin-top:18px;border-top:1px solid var(--border);padding-top:13px;font-size:14px}

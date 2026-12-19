@@ -127,15 +127,22 @@ if(toc.length){
 }
 if($('#target')){
   const update=()=>{
-    const cmd=$('.doc-cmd');
+    const cmd=$('.doc-cmd'),name=$('#registry-name').value.trim(),error=$('.invalid');
+    const validName=!name||/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\/[a-z0-9][a-z0-9._-]*[a-z0-9]$/i.test(name);
+    $('#registry-name').setAttribute('aria-invalid',String(!validName));
+    $('#target').setAttribute('aria-invalid','false');
+    cmd.hidden=true;error.hidden=false;
     try{
       const u=new URL($('#target').value);
       if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||
         !/^[a-z0-9.:\[\]-]+$/i.test(u.host)||!/^\/[a-z0-9._~/-]*$/i.test(u.pathname))throw Error();
-      $('code',cmd).textContent='npx @bdbrown4/agentgate doctor '+u.origin+u.pathname+($('#front').checked?' --front-door':'')+($('#storefront').checked?' --storefront':'')+($('#json').checked?' --json':'');
-      $('.invalid').hidden=true;cmd.hidden=false;
-    }catch{cmd.hidden=true;$('.invalid').hidden=false}
-    $('#target').setAttribute('aria-invalid',String(cmd.hidden));
+      if(!validName){error.textContent='Enter a registry name such as com.example/storefront or leave it blank.';return}
+      $('code',cmd).textContent='npx @bdbrown4/agentgate doctor '+u.origin+u.pathname+($('#front').checked?' --front-door':'')+($('#storefront').checked?' --storefront':'')+($('#domain-root').checked?' --domain-root':'')+(name?' --registry '+name:'')+($('#json').checked?' --json':'');
+      error.hidden=true;cmd.hidden=false;
+    }catch{
+      $('#target').setAttribute('aria-invalid','true');
+      error.textContent='Use a public HTTP or HTTPS URL with a simple path. Omit credentials, query strings and fragments.';
+    }
   };
   for(const el of $$('.diagnostic input'))el.addEventListener('input',update);
   update();
