@@ -3,6 +3,12 @@
 Run Doctor against a site you control to see how an MCP client can find and
 connect to it. The site can use any SDK. Start with the homepage URL.
 
+The [command builder](https://bdbrown4.github.io/agentgate/doctor/) adds
+HTTPS to bare domains and previews the page URL, keeping project paths
+and dropping section anchors. Select **Domain root** to check root discovery
+separately. Your input stays in the browser. Run the generated command in
+your terminal to get a report for that URL.
+
 ```bash
 npx @bdbrown4/agentgate doctor https://kitchen.example
 npx @bdbrown4/agentgate doctor https://kitchen.example --json
@@ -221,6 +227,9 @@ Use `--storefront` on a catalog or product URL. Start with the
 The static site publishes a [Markdown catalog](https://bdbrown4.github.io/agentgate/demo/catalog.md),
 an AI Catalog and a short guide. Its gateway runs inside the browser.
 Skip the remote services and gateway guides for this example.
+
+Choose **Use demo shop** in the builder to reproduce the saved sample
+report with this command. Editing the URL restores your previous settings.
 
 ```sh
 npx @bdbrown4/agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides

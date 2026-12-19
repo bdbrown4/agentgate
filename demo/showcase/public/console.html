@@ -23,6 +23,7 @@
 </header>
 
 <main class="shell">
+  <!-- browser-context -->
   <div class="console-layout">
 
     <nav class="console-nav" aria-label="Console sections">
@@ -47,12 +48,12 @@
           <option value="public">shop-public - catalog:read</option>
           <option value="operator" selected>shop-operator - catalog:read, quotes:write, orders:read</option>
         </select>
-        <span class="hint">Keys are demo values, not secrets. Every call below really goes through the gateway.</span>
+        <span class="hint">Choose a sample identity to see how permissions affect each tool call.</span>
       </div>
 
       <!-- Overview -->
       <section class="panel" id="overview">
-        <div class="panel-head"><h1 class="panel-title">Agent Console</h1><span class="sub">what this deployment exposes</span></div>
+        <div class="panel-head"><h1 class="panel-title">Agent Console</h1><span class="sub">shop capabilities</span></div>
         <div class="panel-body">
           <div class="stat-row" id="stats">
             <div class="stat"><div class="k">Products</div><div class="v">-</div></div>
@@ -62,32 +63,38 @@
           <dl class="kv" id="overviewKv"></dl>
         </div>
         <div class="panel-body">
-          <div class="note">Every surface on this site is served by one <code>agentgate</code> gateway mounted beside the storefront's own routes. Nothing here is mocked: the buttons below call the live protocol endpoints.</div>
+          <div class="note">The console uses the shop’s AgentGate gateway. Orders and payments are simulated.</div>
         </div>
       </section>
 
       <!-- Discovery -->
       <section class="panel" id="discovery">
-        <div class="panel-head"><h2>Discovery</h2><span class="sub">the documents agents read first</span></div>
+        <div class="panel-head"><h2>Discovery</h2><span class="sub">inspect the gateway’s documents</span></div>
         <div class="panel-body">
           <div class="discovery-list" id="discoveryList"></div>
         </div>
         <div class="panel-body">
+          <!-- browser-discovery -->
           <pre class="out" id="discoveryOut">Pick a document to view it.</pre>
         </div>
       </section>
 
       <!-- MCP -->
       <section class="panel" id="mcp">
-        <div class="panel-head"><h2>MCP playground</h2><span class="sub">Streamable HTTP at /mcp</span></div>
+        <div class="panel-head"><h2>MCP playground</h2><span class="sub">try a tool with the selected identity</span></div>
         <div class="panel-body stack">
+          <div id="quoteReview" class="quote-review" hidden>
+            <strong>Review your quote</strong>
+            <p id="quoteItems"></p>
+            <p class="note">Edit the quantities in the arguments below, then choose <strong>Call tool</strong> as shop-operator. A quote creates no order or charge.</p>
+          </div>
           <div class="row">
             <select id="toolSelect" aria-label="MCP tool" style="min-width:220px"></select>
             <label class="note"><input type="checkbox" id="streamProgress"> stream progress (SSE + progressToken)</label>
-            <button class="btn" id="toolRun">Call tool</button>
+            <button class="btn" id="toolRun" disabled>Call tool</button>
           </div>
           <textarea class="code" id="toolArgs" spellcheck="false" aria-label="Tool arguments JSON"></textarea>
-          <pre class="out" id="toolOut">tools/call output appears here.</pre>
+          <pre class="out" id="toolOut" aria-live="polite">tools/call output appears here.</pre>
         </div>
         <div class="panel-body stack">
           <div class="row between"><strong style="font-size:13px">Resources</strong><span class="note">resources/list + resources/read</span></div>
@@ -126,7 +133,7 @@
         <div class="panel-head"><h2>OAuth 2.1</h2><span class="sub">PKCE code flow against this gateway's authorization server</span></div>
         <div class="panel-body stack">
           <div class="row between">
-            <div class="note">Runs the whole dance server-side - register, authorize, exchange, use the token, refresh, replay - and shows every step. Tokens are redacted in the output.</div>
+            <div class="note">Follow registration, authorization, token exchange, tool use and refresh in the demo gateway. Tokens are redacted in the output.</div>
             <button class="btn green" id="oauthRun">Run the flow</button>
           </div>
           <div class="steps" id="oauthSteps"></div>

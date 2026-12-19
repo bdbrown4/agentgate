@@ -84,18 +84,29 @@
 .turn a:first-child svg{float:left;margin:3px 7px 0 0}
 .prose .diagnostic{background:var(--panel);border:1px solid var(--border);padding:21px 24px;border-radius:14px;margin:25px 0 38px;box-shadow:var(--shade);font-size:15px}
 .prose .diagnostic p{margin:0 0 16px;color:var(--muted)}
-.diagnostic>label{font-weight:560;color:var(--ink);font-size:14px}
+.doctor-target,.sample-heading{display:flex;align-items:center;justify-content:space-between;gap:6px 14px;flex-wrap:wrap}
+.diagnostic>label,.doctor-target label{font-weight:560;color:var(--ink);font-size:14px}
+#demo-preset{font-size:13px;font-weight:570;border-radius:6px;background:var(--tint);color:var(--warm);padding:4px 10px}
+#demo-preset:hover{box-shadow:inset 0 0 0 1px var(--accent)}
 .diagnostic>input{border:1px solid var(--border);display:block;width:100%;font-size:16px;color:var(--ink);padding:10px 14px;margin-top:6px;background:var(--bg);border-radius:8px}
+.diagnostic>input[aria-invalid=true]{border-color:var(--warm)}
 .switches{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin:15px 0}
 .switches label,.doc-cmd{display:flex;align-items:center;gap:7px;cursor:pointer}
-.switches input{margin:0;width:16px;height:16px}
-.prose .diagnostic #registry-hint{margin:6px 0 16px;font-size:14px}
+.switches label:has(:disabled){color:var(--muted);cursor:default}
+.switches input{margin:0;width:16px;height:16px;flex:none}
+.diagnostic #registry-hint,.diagnostic #target-preview{margin:6px 0 16px;font-size:14px;line-height:1.5}
+.diagnostic #target-preview{overflow-wrap:anywhere}
+.diagnostic #demo-note{color:var(--warm);font-size:14px}
 .doc-cmd code{min-width:0;overflow-wrap:anywhere}
 .doc-cmd{justify-content:space-between;padding:10px 12px;background:var(--soft);border-radius:9px;cursor:text}
 .prose .doc-cmd code{border:0;background:none}
-.diagnostic details{margin-top:18px;border-top:1px solid var(--border);padding-top:13px;font-size:14px}
-.diagnostic summary{cursor:pointer;font-weight:540}
 .invalid{color:var(--warm)}
+#doctor-sample{margin-top:20px;border-top:1px solid var(--border);padding-top:18px;font-size:14px;line-height:1.6}
+#doctor-sample h2{font-size:18px;letter-spacing:-.02em;margin:0}
+#doctor-sample p{margin:9px 0 0}
+#doctor-sample p:first-of-type{color:var(--mid)}
+.sample-counts{display:flex;flex-wrap:wrap;gap:6px 16px;margin:13px 0;font:500 13px/1.5 var(--mono)}
+.sample-counts span:first-child{color:light-dark(#247250,#7ce8a5);display:inline-flex;align-items:center;gap:6px}
 /* Search and feedback */
 .palette{color:var(--ink);width:min(615px,92vw);padding:0;margin:12vh auto 0;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:0 22px 76px #1113;overflow:hidden;max-height:82dvh}
 .palette::backdrop{background:#0b0d1266;backdrop-filter:blur(4px)}

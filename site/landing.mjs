@@ -62,23 +62,29 @@ export const gateway = createAgentGateway({
       <div class="code-tabs"><div class="tablist">${files.map(([label],i)=>`<button type="button" aria-pressed="${i===0}" aria-controls="sample-${i}">${label}</button>`).join('')}</div>
       ${files.map(([,title,text],i)=>`<div id="sample-${i}" ${i?'hidden':''}>${codeBlock(text,i?'json':'ts',title)}</div>`).join('')}</div>
     </div></section>
-    <section class="wrap diagnosis"><div><span class="eyebrow">${icon('stethoscope')} AgentGate Doctor</span><h2>Can agents find your tools?</h2><p>See how clients find your MCP server, what survives a text-only fetch and whether Doctor can connect and list tools. Doctor never calls a business tool.</p></div><a class="secondary" href="${base}doctor/">Build a Doctor command ${icon('arrow-right',16)}</a></section>
+    <section class="wrap diagnosis"><div><span class="eyebrow">${icon('stethoscope')} AgentGate Doctor</span><h2>Can agents find your tools?</h2><p>See a sample report, then build a command to run in your terminal. Doctor checks discovery links, text-only visibility and MCP connectivity without calling a business tool.</p></div><a class="secondary" href="${base}doctor/">Build a Doctor command ${icon('arrow-right',16)}</a></section>
   </main>`;
 }
 
-export const doctorPanel=`<section class="diagnostic">
-<p>Enter your site’s public URL to generate a command. Run it in your terminal. Your URL stays in this browser.</p>
-<label for="target">Website URL</label>
-<input type="url" id="target" placeholder="https://example.com" value="https://example.com" spellcheck="false" autocomplete="off">
+export const doctorPanel=`<section class="diagnostic" aria-label="Doctor command builder">
+<p>Enter a domain or page URL. Copy the command and run it in your terminal. This page keeps your input local.</p>
+<div class="doctor-target"><label for="target">Website URL</label>
+<button type="button" id="demo-preset" data-site="${esc(new URL('demo/',pkg.homepage).href)}" hidden>Use demo shop</button></div>
+<input type="text" inputmode="url" id="target" placeholder="example.com/shop/" value="https://example.com" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="target-preview" aria-errormessage="doctor-error">
+<p id="target-preview" role="status"></p>
 <div class="switches"><label><input id="front" type="checkbox" checked> Negotiated Markdown and headers</label><label><input id="storefront" type="checkbox"> Storefront</label><label><input id="domain-root" type="checkbox"> Domain root</label><label><input id="json" type="checkbox"> JSON report</label></div>
 <label for="registry-name">MCP Registry name (optional)</label>
-<input type="text" id="registry-name" placeholder="com.example/storefront" maxlength="200" spellcheck="false" autocomplete="off" aria-describedby="registry-hint">
+<input type="text" id="registry-name" placeholder="com.example/storefront" maxlength="200" spellcheck="false" autocomplete="off" aria-describedby="registry-hint" aria-errormessage="doctor-error">
 <p id="registry-hint">When you run the command, Doctor looks up this name in the official registry. Leave it blank to skip the lookup.</p>
+<p id="demo-note" hidden>The demo command skips remote MCP, A2A and gateway guide checks. Edit the URL to return to your own settings.</p>
 <div class="doc-cmd"><code>npx ${esc(pkg.name)} doctor https://example.com/ --front-door</code>${copy('Copy Doctor command')}</div>
-<div class="invalid" role="alert" hidden></div>
-<details><summary>How a working server can be hard to find</summary><ul>
-<li><strong>Machine-readable discovery (pass)</strong> · A typed HTTP link points to the MCP endpoint.</li>
-<li><strong>Text-only discoverability (warn)</strong> · A reader that drops links loses the address. Write the full URL in the page text or its Markdown.</li>
-<li><strong>Connection readiness (pass)</strong> · Doctor completed the handshake and listed tools. A client may still require approval.</li>
-</ul></details>
+<div class="invalid" id="doctor-error" role="alert" hidden></div>
+<section id="doctor-sample" aria-labelledby="sample-title">
+<div class="sample-heading"><h2 id="sample-title">Sample report</h2><a href="${base}demo/">Mentor Kitchen Supply ${icon('arrow-up-right',14)}</a></div>
+<div class="sample-counts">
+<span>${icon('circle-check',16)} 17 passed</span><span>0 warnings</span><span>0 failures</span><span>6 skipped</span><span>0 tool calls</span>
+</div>
+<p>All <strong>6 storefront checks</strong> passed. Doctor found <strong>12/12 products</strong> in HTML and Markdown, complete offers, checkout instructions and a WebMCP form.</p>
+<p>This saved result covers the static demo shop. Its gateway runs in the browser, so the command skips checks that require a remote server.</p>
+</section>
 </section>`;

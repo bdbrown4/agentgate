@@ -1,22 +1,31 @@
-# Mentor Kitchen Supply - the agentgate showcase
+# Mentor Kitchen Supply, the AgentGate showcase
 
-A real web application built on agentgate: a working storefront for a fictional
-kitchen-supply shop, plus an Agent Console for the operator. It exists to show
-what the package does when an ordinary web app adopts it - every agent surface
-is mounted, live, and backed by the same in-memory data as the human UI.
+Try the [storefront](https://bdbrown4.github.io/agentgate/demo/) and its
+[Agent Console](https://bdbrown4.github.io/agentgate/demo/console.html)
+with a fictional kitchen supply catalog. Orders and payments are simulated.
+On GitHub Pages, AgentGate handles requests inside the current tab. Its
+[sample MCP card](https://bdbrown4.github.io/agentgate/demo/example-mcp-server-card.json)
+uses `shop.example.invalid` to illustrate the protocol. External clients cannot
+connect to that address or to the GitHub Pages site.
 
-Nothing is mocked. The console panels call the running gateway over HTTP, the
-audit trail streams real request events, and the OAuth runner performs an actual
-PKCE flow against the server.
+## Connect an MCP client locally
 
-## Run it
+Clone the repository and run these commands from its root with Node 22.6 or later.
 
 ```sh
-npm run showcase          # http://localhost:8789
-npm run showcase:test     # runs the server checks against port 8799
+npm ci
+npm run showcase
 ```
 
-Requires Node 22+ (uses `--experimental-strip-types`). No dependencies.
+Leave the server running. On the same machine, set your client's transport to
+Streamable HTTP and its URL to `http://localhost:8789/mcp`. List the public
+tools without a key and try `get_product` with `{"id":"olive-oil"}`. Compare
+the result with the [local storefront](http://localhost:8789/). The local
+console and client use the same in-memory shop. Keep this demo on a trusted
+development machine because it includes sample keys and a simulated checkout.
+
+Run `npm run showcase:test` to exercise a separate test server on port 8799.
+See the [hosted MCP demo plan](hosted-mcp-plan.md) for a proposed public, read-only service.
 
 ### Smart chat
 
@@ -112,12 +121,12 @@ and the MCP connection in one pass from a second terminal.
 node --experimental-strip-types src/cli.ts doctor http://localhost:8789/ --storefront --front-door
 ```
 
-## What's in the box
+## Local HTTP routes
 
 | Surface | Where | What it demonstrates |
 | --- | --- | --- |
 | Storefront | `/` | The human app - catalog, cart, orders, chat with the shop agent |
-| Agent Console | `/console` | Every gateway surface, exercised live |
+| Agent Console | `/console` | Exercise the gateway over local HTTP |
 | `llms.txt` | `/llms.txt` | Machine-readable map of the site's agent surfaces |
 | AI Catalog | `/.well-known/ai-catalog.json` | Discovery entrypoint, advertised with a `Link` header on every response |
 | Agent Card | `/.well-known/agent-card.json` | A2A skills, capabilities, streaming support |
@@ -130,10 +139,11 @@ node --experimental-strip-types src/cli.ts doctor http://localhost:8789/ --store
 
 ## Things to try
 
-- **Storefront chat**: ask "Do you have olive oil?" - the page talks to the A2A
-  endpoint, which answers from the catalog (with a model key, it reasons over
-  the same tools in plain English instead). Send `/report` to watch a long task
-  stream back its status updates.
+- **Storefront chat** uses keyword search by default. Ask “Do you have olive oil?”
+  and then “Can I get a quote?” Follow the review link, edit the quantity and
+  choose **Call tool** as the sample operator to run `create_quote`. For several
+  products, add them to the cart and type “quote my cart”. A quote creates no order.
+- **Restock report** runs an A2A task. Send `/report` to see status updates.
 - **Console → MCP**: call `search_products`, or tick *stream progress* and call
   `restock_forecast` to see SSE `notifications/progress` events.
 - **Console → MCP → scope demo**: switch to the public key and call
