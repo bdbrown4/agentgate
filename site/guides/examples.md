@@ -7,15 +7,24 @@ Pick a result you want to see. The library examples use small, predictable fixtu
 | Example | How to use it |
 | --- | --- |
 | [Interactive playground](/playground/) | Inspect requests, change inputs and compare results in the browser. |
-| [Mentor Kitchen Supply](/demo/) | Open the storefront and its Agent Console to compare what a visitor and a client can do. The gateway runs inside the page and the orders are simulated. |
+| [Remote MCP catalog](https://agentgate-mentor-catalog.vercel.app/) | Copy a public Streamable HTTP URL and use your own client to search 12 products. No sign-in is required. |
+| [Mentor Kitchen Supply](/demo/) | Try quotes and simulated checkout in the storefront and Agent Console. This gateway runs inside the page. |
 | [Library quickstart](/docs/quickstart/) | Run a local HTTP endpoint you can connect to from another process. |
 | [Release review](/docs/release-review/) | See a staff approval change and an added supplier operation while the public contract still matches. |
 | [Express project](https://github.com/bdbrown4/agentgate/tree/main/examples/express) | Follow the host homepage, middleware and discovery links through a complete project. |
 | [Next.js project](https://github.com/bdbrown4/agentgate/tree/main/examples/next) | Review a server-mounted gateway and its App Router handlers. |
 
-The [sample MCP card](/demo/example-mcp-server-card.json) shows the public tools in the browser demo. The address ending in `.invalid` only works inside the tab. To connect your own client, [run the shop locally](https://github.com/bdbrown4/agentgate/tree/main/demo/showcase#connect-an-mcp-client-locally) and use Streamable HTTP at `http://localhost:8789/mcp`.
+## Try the catalog from your client
+
+Use Streamable HTTP at `https://agentgate-mentor-catalog.vercel.app/mcp`. List the tools and try `get_product` with `{"id":"olive-oil"}`. Expect a $12.99 bottle with 8 in stock. The other two tools are `search_products` and `list_categories`. All three are read-only.
+
+Connect from a desktop or server-side client. If you use a browser inspector on another site, choose its local proxy mode. The catalog restricts which sites can make direct browser requests.
+
+## Try a quote in the browser
 
 Try “quote 2 olive oils” in the shop chat. Open the editable quote in the Agent Console, review the items and choose **Call tool**. The sample operator can create a quote. Switching to the public key demonstrates the scope check.
+
+The shop's [sample MCP card](/demo/example-mcp-server-card.json) uses an address ending in `.invalid` that works only inside the tab. Simulated orders leave the remote stock unchanged. To share the full shop's state with a client on the same machine, [run it locally](https://github.com/bdbrown4/agentgate/tree/main/demo/showcase#connect-an-mcp-client-locally) and connect to `http://localhost:8789/mcp`.
 
 ## Add a capability
 

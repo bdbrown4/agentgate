@@ -30,7 +30,7 @@ test('both entry guides link to the demo, which advertises static documents only
   ]);
   assert.ok(entries.every(e => e.description));
   assert.match(read('demo/llms.txt'), /catalog\.md/);
-  for (const text of [read('demo/llms.txt'), markdown]) assert.match(text, /no remote MCP or A2A server/i);
+  for (const text of [read('demo/llms.txt'), markdown]) assert.match(text, /read-only MCP catalog/i);
 });
 
 test('Pages distinguishes the sample card, in-tab previews and local MCP instructions', () => {
@@ -41,8 +41,13 @@ test('Pages distinguishes the sample card, in-tab previews and local MCP instruc
     assert.match(page, /href="\.\/example-mcp-server-card.json" type="application\/json">Sample MCP card/);
     assert.doesNotMatch(page, /nothing is mocked|bdbrown4\.github\.io\/mcp|rel="mcp"/i);
   }
-  assert.match(html, /href="console.html#connect"/);
-  assert.match(consolePage, /no remote MCP endpoint/);
+  const remote = readFileSync(new URL('../demo/hosted/origin.txt', import.meta.url), 'utf8').trim();
+  for (const source of [html, consolePage]) {
+    assert.ok(source.includes('href="' + remote + '/">Connect an external client'));
+    assert.ok(source.includes('id="catalog-endpoint">' + remote + '/mcp</code>'));
+  }
+  for (const path of ['agents.md', 'llms.txt', 'demo/llms.txt', 'demo/catalog.md']) assert.ok(read(path).includes(remote + '/mcp'));
+  assert.match(consolePage, /three read-only tools and fixed inventory/);
   assert.match(consolePage, /npm run showcase[\s\S]+http:\/\/localhost:8789\/mcp/);
   const card = JSON.parse(read('demo/example-mcp-server-card.json'));
   assert.equal(card.transport.url, 'https://shop.example.invalid/mcp');

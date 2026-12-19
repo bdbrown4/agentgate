@@ -525,7 +525,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       if (link) res.setHeader('Link', link);
       if (vary) res.setHeader('Vary', vary);
       if (path === shopDiscovery.page.markdownUrl || prefersMarkdown(req.headers.accept)) {
-        const text = catalogMarkdown(products, origin + '/mcp');
+        const text = catalogMarkdown(products, { mcp: origin + '/mcp' });
         markdownHeaders(text, { tokens: true }).forEach((value, key) => res.setHeader(key, value));
         res.end(text);
       } else {

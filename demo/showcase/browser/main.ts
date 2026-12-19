@@ -366,6 +366,23 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
 
 (window as any).EventSource = EventSourceShim;
 
+// The remote catalog is opt-in. Copy its address without contacting it.
+const copy = document.querySelector<HTMLButtonElement>('#copy-catalog');
+const address = document.getElementById('catalog-endpoint');
+const status = document.getElementById('catalog-copy-status');
+if (copy && address && status) {
+  copy.hidden = false;
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(address.textContent ?? '');
+      status.textContent = 'MCP URL copied.';
+    } catch {
+      window.getSelection()?.selectAllChildren(address);
+      status.textContent = 'Select the URL and copy it manually.';
+    }
+  });
+}
+
 // Register the shop's tools with the browser agent runtime, exactly as
 // the storefront does under Node - the generated script guards itself.
 void fetch('/webmcp.js')

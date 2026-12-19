@@ -27,15 +27,21 @@ console.log('3/5 writing static discovery documents');
 // deliberately outside discovery so clients won't try to connect to it.
 const { homepage } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
 const demoUrl = new URL('demo/', homepage).href;
+const remote = readFileSync(join(repo, 'demo/hosted/origin.txt'), 'utf8').trim();
+if (!/^https:\/\/[a-z0-9.-]+$/.test(remote) || /\.(?:invalid|tmp\.now)$/.test(remote)) {
+  throw new Error('Expected the verified production HTTPS catalog origin.');
+}
 const staticLinks = [
   '<link rel="ai-catalog" type="application/json" href="./ai-catalog.json">',
   '<link rel="alternate" type="text/markdown" href="./catalog.md">',
   '<link rel="llms-txt" type="text/plain" href="./llms.txt">',
 ].join('\n  ');
-writeFileSync(join(out, 'catalog.md'), catalogMarkdown(products));
+writeFileSync(join(out, 'catalog.md'), catalogMarkdown(products, { remoteCatalog: remote }));
 writeFileSync(join(out, 'llms.txt'), `# Mentor Kitchen Supply
 
-This sample storefront runs inside the browser. It has no remote MCP or A2A server.
+Connect to the [read-only MCP catalog](${remote}/mcp) over Streamable HTTP. Its 12 sample products have fixed stock.
+
+The [browser shop](./) runs its own gateway in the tab for simulated quotes and orders. GitHub Pages serves static files only.
 
 - [Catalog and checkout requirements](./catalog.md)
 - [AgentGate documentation](${new URL('agents.md', homepage).href})
@@ -92,7 +98,14 @@ writeFileSync(join(out, 'example-mcp-server-card.json'), JSON.stringify(sample, 
 
 console.log('5/5 adjusting the pages');
 const sampleLink = '<a href="./example-mcp-server-card.json" type="application/json">Sample MCP card (JSON)</a>';
-const shopLinks = `<div class="demo-files">
+const external = `<div class="catalog-connection">
+      <a href="${remote}/">Connect an external client ↗</a>
+      <span>Read-only catalog · Streamable HTTP · No key</span>
+      <div><code id="catalog-endpoint">${remote}/mcp</code>
+        <button type="button" id="copy-catalog" class="btn green small" hidden>Copy URL</button></div>
+      <span role="status" id="catalog-copy-status"></span>
+    </div>`;
+const shopLinks = `${external}<div class="demo-files">
       <strong>Static files</strong>
       <a href="./catalog.md">Markdown catalog</a>
       <a href="./ai-catalog.json">AI catalog</a>
@@ -105,16 +118,18 @@ const shopLinks = `<div class="demo-files">
       <a href="console.html?document=.well-known/ai-catalog.json#discovery">AI catalog</a>
       <a href="console.html?document=webmcp.js#discovery">WebMCP script</a>
     </div>`;
-const shopContext = `<div class="demo-label">Browser demo <a href="console.html#connect">Connect a local MCP client</a></div>`;
+const shopContext = `<div class="demo-label">Browser demo <a href="${remote}/">Connect an external client ↗</a></div>`;
 const consoleContext = `<aside class="demo-context" id="connect">
     <strong>Browser demo</strong>
-    <p>AgentGate runs in this tab. GitHub Pages hosts the files and has no remote MCP endpoint.</p>
-    <p>To connect your own client, clone <a href="https://github.com/bdbrown4/agentgate/tree/main/demo/showcase">the AgentGate repo</a>.
+    <p>Simulate quotes and orders in this tab. To look up products from your own MCP client, use the separate catalog below. It has three read-only tools and fixed inventory.</p>
+    ${external}
+    <details><summary>Run the full shop locally</summary>
+    <p>Clone <a href="https://github.com/bdbrown4/agentgate/tree/main/demo/showcase">the AgentGate repo</a>.
     From the repo root, run <code>npm ci</code> and <code>npm run showcase</code> with Node 22.6+.
-    Then use Streamable HTTP at <code>http://localhost:8789/mcp</code> on the same machine.</p>
+    Then use Streamable HTTP at <code>http://localhost:8789/mcp</code> on the same machine.</p></details>
   </aside>`;
 const discoveryContext = `<p class="sample-note">These previews use <code>${compiled.browserOrigin}</code> inside this tab only.
-    ${sampleLink} · <a href="#connect">Local connection instructions</a></p>`;
+    ${sampleLink} · <a href="#connect">Connection options</a> · <a href="${remote}/mcp/server-card">Remote connection card</a></p>`;
 for (const page of ['index.html', 'console.html', 'checkout.html']) {
   const file = join(out, page);
   let html = readFileSync(file, 'utf8');
