@@ -27,9 +27,43 @@ function el(tag, attrs = {}, ...children) {
 
 // ── Catalog ────────────────────────────────────────────
 
+// Reuse the initial HTML and its images when filtering or refreshing stock.
+const cards = new Map();
+for (const card of $('grid').querySelectorAll('article[data-id]')) {
+  const id = card.dataset.id;
+  cards.set(id, card);
+  card.querySelector('button').addEventListener('click', () => addToCart(id));
+  const image = card.querySelector('img');
+  const fallback = () => {
+    const name = card.querySelector('h3').textContent;
+    image.replaceWith(name.split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase());
+  };
+  if (image.complete) {
+    if (!image.naturalWidth) fallback();
+  } else {
+    image.style.visibility = 'hidden';
+    image.addEventListener('load', () => { image.style.visibility = ''; }, { once: true });
+    image.addEventListener('error', fallback, { once: true });
+  }
+}
+
 async function loadProducts() {
   const res = await fetch('/api/products');
+  const firstLoad = !state.products.length;
   state.products = (await res.json()).products;
+  if (firstLoad && !$('search').value) {
+    const params = new URLSearchParams(location.search);
+    const product = state.products.find(p => p.id === params.get('product'));
+    $('search').value = product?.name ?? params.get('query') ?? '';
+  }
+  state.query = $('search').value.trim();
+  for (const p of state.products) {
+    const card = cards.get(p.id);
+    const stock = card.querySelector('.stock');
+    stock.textContent = `${p.stock} in stock`;
+    stock.classList.toggle('low', p.stock <= 10);
+    card.querySelector('button').disabled = p.stock < 1;
+  }
   renderChips();
   renderGrid();
 }
@@ -56,34 +90,19 @@ function renderChips() {
 }
 
 function renderGrid() {
+  if (!state.products.length) return;
   const items = visible();
   $('resultCount').textContent = `${items.length} of ${state.products.length} products`;
   const grid = $('grid');
-  grid.replaceChildren();
-  for (const p of items) {
-    const monogram = p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
-    const stock = el('span', { class: 'stock' + (p.stock <= 10 ? ' low' : '') }, `${p.stock} in stock`);
-    const tile = el('div', { class: 'product-tile', 'aria-hidden': 'true' },
-      p.image ? el('img', { src: p.image, alt: '', loading: 'lazy' }) : monogram);
-    const card = el('article', { class: 'product', 'data-category': p.category },
-      tile,
-      el('div', { class: 'product-body' },
-        el('span', { class: 'product-cat' }, p.category),
-        el('h3', {}, p.name),
-        el('p', { class: 'blurb' }, p.blurb),
-        stock,
-        el('div', { class: 'product-foot' },
-          el('span', { class: 'price' }, money(p.price), el('span', {}, ` / ${p.unit}`)),
-          el('button', { class: 'btn small', onclick: () => addToCart(p.id) }, 'Add to cart'),
-        ),
-      ),
-    );
-    grid.append(card);
+  if (!items.length) grid.replaceChildren(el('div', { class: 'empty' }, 'Nothing matches that search.'));
+  else if (grid.childElementCount !== items.length || items.some((p, i) => grid.children[i] !== cards.get(p.id))) {
+    grid.replaceChildren(...items.map(p => cards.get(p.id)));
   }
-  if (!items.length) grid.append(el('div', { class: 'empty' }, 'Nothing matches that search.'));
 }
 
-$('search').addEventListener('input', (event) => { state.query = event.target.value; renderGrid(); });
+function filterCatalog() { state.query = $('search').value.trim(); renderGrid(); }
+$('search').addEventListener('input', filterCatalog);
+$('catalogSearch').addEventListener('submit', event => { event.preventDefault(); filterCatalog(); });
 document.addEventListener('keydown', (event) => {
   if (event.key === '/' && document.activeElement !== $('search')) { event.preventDefault(); $('search').focus(); }
 });

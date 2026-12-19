@@ -158,10 +158,11 @@ clears the wildcard rules; `revoke()` clears everything. Presets: `readOnly`,
 
 ## Hiding vs refusing
 
-Agents only see the tools they can call: `tools/list` is filtered per caller.
-A direct call to a hidden tool is refused with an error that names the missing
-scopes - it does not leak the tool's schema. With an empty tool list an agent
-gets no tools, not a broken server.
+`tools/list` returns the tools visible to this caller. An empty list is a
+valid result. If the caller sends `tools/call` for a hidden tool, the gateway
+returns JSON-RPC error `-32602` with `Unknown tool: <name>`, just as it would
+for an unregistered name. The response echoes the requested name without
+disclosing the required scopes or the input schema.
 
 ## Startup validation
 
@@ -207,11 +208,12 @@ createAgentGateway({
 ## Multi-tenant
 
 Set `tenant` on the principal in your verifier. Approvals, A2A tasks and rate
-limit keys can then be scoped per tenant; an approver from another tenant can
-never decide an approval (see [approver-integration.md](approver-integration.md)).
+limit keys can then be scoped per tenant. See [Human approvals](approver-integration.md)
+for how to bind decisions to the correct tenant.
 
 ## Testing your policy
 
-`test/access-matrix.test.ts` exercises caller permissions and
-`test/config-policy.test.ts` covers registration. Use
-`test/fixtures/quote-shop.ts` for a small catalog to experiment with.
+The [access matrix tests](../test/access-matrix.test.ts) exercise caller
+permissions. The [policy configuration tests](../test/config-policy.test.ts)
+cover registration. Try the [sample quote shop](../test/fixtures/quote-shop.ts)
+to experiment with a small catalog.

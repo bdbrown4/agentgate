@@ -24,7 +24,7 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.5.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.6.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 **Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
@@ -325,7 +325,21 @@ npx @bdbrown4/agentgate doctor https://shop.example/ --front-door --origin https
 and public documents. `--origin` tests public reads from the supplied reader
 origin. Exit code `0` allows warnings and skips, `1` indicates failed checks,
 and `2` means the run was incomplete or the command was invalid.
-[Doctor reference](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md)
+
+**What can a shopping assistant read before JavaScript runs?** Try the
+[sample storefront](https://bdbrown4.github.io/agentgate/demo/) with the
+same six checks you can run against your own shop.
+
+```sh
+npx @bdbrown4/agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides
+```
+
+`--storefront` looks for products and offers in JSON-LD, compares sampled
+names with the initial HTML and linked Markdown, and checks for checkout
+instructions and declarative WebMCP forms. It never submits a form.
+The example disables server routes because the Pages demo runs in the
+browser. Keep those checks enabled on your own gateway.
+[Doctor reference](https://bdbrown4.github.io/agentgate/doctor/)
 
 ## What agents can discover
 

@@ -210,6 +210,58 @@ Doctor cannot identify which layer rejected the request. This is a direct
 HTTP comparison of stable public documents. It does not run a browser,
 exercise preflights or establish whether a specific crawler has access.
 
+## Check a storefront before JavaScript runs
+
+Use `--storefront` on a catalog or product URL. Start with the
+[Mentor Kitchen Supply demo](https://bdbrown4.github.io/agentgate/demo/).
+The static site publishes a [Markdown catalog](https://bdbrown4.github.io/agentgate/demo/catalog.md),
+an AI Catalog and a short guide. Its gateway runs inside the browser.
+Skip the remote services and gateway guides for this example.
+
+```sh
+npx @bdbrown4/agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides
+```
+
+On a shop with a remote gateway and content negotiation, keep the ordinary
+discovery checks and combine both options. The six extra findings appear
+in `checks`. The three MCP assessments keep their existing meaning.
+
+```ts
+import { probeSite } from '@bdbrown4/agentgate';
+
+const report = await probeSite('https://shop.example/products/', {
+  storefront: true, frontDoor: true,
+});
+console.table(report.checks.filter(check => check.id.startsWith('storefront.')));
+```
+
+| Check ID | What a pass means |
+| --- | --- |
+| `storefront.catalog` | The initial HTML contains valid JSON-LD with named `Product` or `MenuItem` entries. Doctor follows nested objects, arrays and `@graph` inside the document. |
+| `storefront.offers` | Each item has inline `Offer` data with nonnegative price, a three-letter uppercase currency and recognized Schema.org availability. |
+| `storefront.text` | Up to the first 25 distinct names appear in the visible text of the HTML response. |
+| `storefront.markdown` | The first advertised Markdown alternate returns readable `text/markdown` containing the same sampled names. Doctor checks the HTML head first, then HTTP `Link`. |
+| `storefront.checkout` | The page includes an English checkout instruction such as “Before checkout, choose a pickup date.” |
+| `storefront.webmcp` | At least one declarative form appears. Forms have unique tool names, descriptions, named and described fields, a submit control and no `toolautosubmit`. |
+
+Malformed JSON-LD and a broken advertised Markdown document fail the
+run. Missing signals, incomplete offers, differences in sampled names and
+automatic form submission prompt a warning. Checks that need a product
+sample can be skipped. When availability is genuinely unknown, for example
+with [an empty pickup schedule](storefront.md), keep it unspecified.
+
+The storefront check reads the linked alternate without caller headers.
+It uses the same deadlines, redirect limits, response caps and origin rules
+as other checks. A static `.md` file works without `--front-door`. That
+separate option tests negotiation on the page URL itself.
+
+Treat these checks as clues. Text extraction ignores common hidden content
+and cannot evaluate CSS or client rendering. Doctor compares names, without
+verifying live prices, stock or the completeness of the inventory. It
+never resolves external JSON-LD contexts, loads images, submits a form,
+starts checkout or exercises a browser's WebMCP implementation. Test those
+interactions separately in a browser with sample data.
+
 ## Bounds and the origin policy
 
 - Every request has a timeout (`--timeout`, default 5000 ms), and the whole
@@ -241,6 +293,7 @@ exercise preflights or establish whether a specific crawler has access.
 | - | `maxDurationMs` | `30000` | Whole run (API only) |
 | `--header "name: value"` | `headers` | none | Repeatable. Applies to normal requests on the site origin. |
 | `--front-door` | `frontDoor` | `false` | Verify initial discovery, Markdown and public document content |
+| `--storefront` | `storefront` | `false` | Inspect storefront markup and the linked Markdown catalog |
 | `--origin <origin>` | `origin` | none | Compare anonymous reads using an HTTP(S) origin without paths or credentials |
 | `--allow-cross-origin` | `allowCrossOrigin` | `false` | Permit discovery and redirects to other public HTTPS origins on Node |
 | `--expect-tools a,b` | `expectedTools` | none | Names that must be in `tools/list` |

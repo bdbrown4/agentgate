@@ -641,7 +641,7 @@ function indexPage({ entries, byModule }, pkg, version) {
     '## Reading the reference',
     'Signatures come from the TypeScript compiler. A question mark marks an optional field or parameter. The same declaration can appear under several import paths and counts once toward the total.',
     'Check the [support policy](/docs/support/) and [compatibility matrix](/docs/compatibility/) before choosing a protocol revision.'];
-  return { path: 'reference/', title, description, markdown: content.join('\n\n') + '\n', group: 'API reference' };
+  return { path: 'reference/', title, description, source: 'site/reference.mjs', markdown: content.join('\n\n') + '\n', group: 'API reference' };
 }
 
 export function referencePages(root, version) {

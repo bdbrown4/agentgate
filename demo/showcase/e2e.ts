@@ -85,7 +85,36 @@ async function main(): Promise<void> {
     assert.match(res.headers.get('content-type') ?? '', /text\/html/);
     assert.ok(html.includes('Mentor Kitchen Supply'));
     assert.ok(html.includes('rel="ai-catalog"'), 'page links the AI catalog');
+    assert.match(html, /<link rel="mcp" href="\/mcp">/);
+    assert.match(html, /<link rel="alternate" type="text\/markdown" href="\/catalog\.md">/);
+    assert.match(res.headers.get('link') ?? '', /<\/mcp>; rel="mcp"/);
+    assert.match(res.headers.get('vary') ?? '', /Accept/i);
+    assert.match(html, /<form [^>]*toolname="filter_catalog"/);
+    assert.doesNotMatch(html, /toolautosubmit/);
+    assert.match(html, /Before checkout/);
+    assert.equal(html.match(/<article class="product"/g)?.length, 12);
+    const menu = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/)?.[1] ?? '{}');
+    const items = menu.hasMenu.hasMenuItem;
+    assert.equal(items.length, 12);
+    assert.equal(new Set(items.map((p: { '@id': string }) => p['@id'])).size, 12);
+    assert.equal(items[0].offers.price, '4.99');
+    assert.equal(items[0].url, base + '/?product=salt');
+    assert.equal(items[0].image, base + '/img/salt.png');
+    const image = await fetch(items[0].image);
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    await image.arrayBuffer();
     assert.ok(html.includes('/console'), 'page links the console');
+  });
+
+  await check('Markdown alternate and negotiated storefront share the catalog and checkout terms', async () => {
+    const res = await fetch(base + '/', { headers: { accept: 'text/markdown' } });
+    assert.match(res.headers.get('content-type') ?? '', /text\/markdown/);
+    assert.match(res.headers.get('vary') ?? '', /Accept/i);
+    const text = await res.text();
+    assert.ok(text.includes(base + '/mcp'));
+    assert.ok(text.includes('Before checkout') && text.includes('no real payment'));
+    assert.equal(text.match(/\?product=/g)?.length, 12);
+    assert.equal(await (await fetch(base + '/catalog.md')).text(), text);
   });
 
   await check('console page serves HTML', async () => {

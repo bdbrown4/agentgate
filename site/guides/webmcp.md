@@ -72,11 +72,21 @@ export function RoomForm({ open }: { open: boolean }) {
 
 The helper leaves submission to the visitor. The server must authorize the requester and validate the final values and capacity. When disabled or when a tool name conflicts, ordinary field names stay intact and the helper omits the WebMCP attributes.
 
+## How the loader chooses a browser API
+
+`loadWebMcp` uses the first object in this order with a callable `registerTool` method. If none qualifies, the loader skips fetching the script.
+
+1. `window.toolManager` handles registration in the [WebMCP draft](https://webmachinelearning.github.io/webmcp/). The draft uses `document.modelContext` to discover and execute tools.
+2. `document.modelContext` also supports registration in Chrome implementations that expose `registerTool` there.
+3. `navigator.modelContext` is the fallback for older implementations. [Chrome deprecated it in 150.0.7861.0 and removed it in 152.0.7943.0](https://developer.chrome.com/docs/ai/webmcp/updates).
+
+[Chrome’s early preview instructions](https://developer.chrome.com/docs/modern-web-guidance/guides/webmcp/webmcp) cover Chromium 146.0.7672.0 and later with WebMCP testing enabled. Check for the method in your target browser. A version number alone cannot tell you which API is enabled.
+
 ## Check registration and responses
 
-1. Load the page in a compatible browser. The loader checks `window.toolManager`, `document.modelContext` and `navigator.modelContext`. Without support, the managed loader skips fetching the script.
+1. Load the page in a compatible browser. Confirm the loader finds a registration method and fetches `/webmcp.js` once.
 2. Check the anonymous tool list and the current tab’s selection. Change the selection, then read it again. A fresh value confirms the handler reads live state.
 3. Inspect the actual form’s `toolname` and the input’s `toolparamdescription`. A JavaScript recorder watching only `registerTool` misses declarative forms entirely.
 4. Navigate away, then return. Each active tool should appear once. Verify the form works with browser tools disabled too.
 
-By default, calls include same-origin credentials and return the MCP result. A gateway whose browser tools all return public structured data can use `webMcp: { credentials: 'omit', result: 'structured' }`. In that mode missing structured data and tool failures throw. See the [storefront guide](/docs/storefront/) for transport limits and an editable form example.
+By default, calls include same-origin credentials and return the MCP result. A gateway whose browser tools all return public structured data can use `webMcp: { credentials: 'omit', result: 'structured' }`. In that mode missing structured data and tool failures throw. See [Catalogs & forms](/docs/storefront/) for transport limits and an editable form example.

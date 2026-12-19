@@ -60,6 +60,7 @@ curl -sSI http://localhost:3000/agent/agents.md
 curl -sS http://localhost:3000/agent/mcp/server-card
 curl -sS http://localhost:3000/agent/mcp \
   -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 

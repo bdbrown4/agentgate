@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync } from 'node:fs';
-import { dirname, join, resolve, relative } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { content, resolveLinks } from './content.mjs';
 import { landing, doctorPanel } from './landing.mjs';
@@ -59,6 +59,8 @@ ${index}
 
 ## Resources
 
+- [Mentor Kitchen Supply storefront demo](${url('demo/')})
+- [Sample catalog and checkout requirements](${url('demo/catalog.md')})
 - [All current documentation](${url('llms-full.txt')})
 - [Machine-readable API reference](${url('api.json')})
 - [Guide for coding assistants](${url('agents.md')})
@@ -73,7 +75,9 @@ Choose an integration using the [protocol adoption policy](${url('docs/protocol-
 
 For integration work, read the [quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). Consult [API signatures](${url('api.json')}) to resolve each export before importing it. Verify the installation with [Doctor](${url('doctor/index.md')}).
 
-In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only. The [playground](${url('playground/')}) uses an isolated example inside the browser. This site does not provide a remote MCP or A2A server.
+In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only.
+
+Try the [Mentor Kitchen Supply storefront demo](${url('demo/')}), read its [sample catalog and checkout requirements](${url('demo/catalog.md')}) or use the [playground](${url('playground/')}). Both examples run inside the browser. This site does not provide a remote MCP or A2A server.
 `);
 const catalog={specVersion:'0.9',host:{displayName:'AgentGate documentation',identifier:url(''),documentationUrl:url('docs/')},
   entries:[['index','text/plain','llms.txt','Documentation index'],['guidance','text/markdown','agents.md','Integration instructions'],
@@ -81,16 +85,14 @@ const catalog={specVersion:'0.9',host:{displayName:'AgentGate documentation',ide
     .map(([id,type,path,description])=>({identifier:'urn:air:bdbrown4.github.io:agentgate:'+id,type,url:url(path),description}))};
 emit('.well-known/ai-catalog.json',catalog);
 emit('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+latest.map(p=>'<url><loc>'+esc(url(p.path))+'</loc></url>').join('\n')+'\n</urlset>');
-// The static demo intercepts requests in the browser. Never publish its local server snapshots.
+// The showcase build generates a static catalog and links to the in-browser console.
 const demo=join(root,'demo/showcase/pages/out');
-cpSync(demo,join(out,'demo'),{recursive:true,filter:f=>!['.well-known','llms.txt','webmcp.js','robots.txt'].includes(relative(demo,f))});
+cpSync(demo,join(out,'demo'),{recursive:true});
 for(const file of ['index.html','checkout.html','console.html']){
-  const source=readFileSync(join(demo,file),'utf8').replace(/<link rel="ai-catalog"[^>]+>/,'')
-    .replace(/href="(\.well-known\/[\w.-]+|webmcp\.js|llms\.txt)"/g,'href="console.html?document=$1#discovery"')
+  const source=readFileSync(join(demo,file),'utf8')
     .replace('<body>',`<body><div style="background:#152422;color:#fff;padding:9px 4%;font:14px/1.5 system-ui"><a href="${base}" style="color:#fff;font-weight:650;margin-right:16px">← AgentGate</a> Browser demo · Sample data and simulated checkout</div>`);
   emit('demo/'+file,source);
 }
-emit('demo/llms.txt','This storefront runs locally in your browser. See '+url('agents.md')+' for the SDK documentation.\n');
 for(const [old,target] of Object.entries({'console.html':'demo/console.html','checkout.html':'demo/checkout.html','console/index.html':'demo/console.html','checkout/index.html':'demo/checkout.html','agents/index.html':'docs/'})){
   emit(old,`<!doctype html><html lang="en"><meta charset="utf-8"><title>AgentGate</title><link rel="canonical" href="${url(target)}"><script>location.replace('${base+target}'+location.search+location.hash)</script><a href="${base+target}">Continue to AgentGate</a></html>`);
 }

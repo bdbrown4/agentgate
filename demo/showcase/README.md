@@ -91,6 +91,27 @@ and Web Crypto randomness. The static demo disables approval signing and
 remote OAuth client metadata retrieval. Build verification loads the compiled
 gateway and lists public MCP tools without contacting a server.
 
+### Inspect the storefront
+
+[shop-page.ts](shop-page.ts) builds the initial product cards, prices and
+checkout requirements from the same inventory as the shop API. It uses
+`catalogMenuJsonLd` and `serializeJsonLd` for the offers. `webMcpForm`
+describes the search form. You can review the query and press Search
+without touching the cart.
+
+On Pages, read the [sample catalog](https://bdbrown4.github.io/agentgate/demo/catalog.md)
+or the [static AI catalog](https://bdbrown4.github.io/agentgate/demo/ai-catalog.json).
+The Agent Console shows the browser gateway's own discovery documents.
+Run the Node demo locally for a network MCP endpoint, HTTP discovery
+headers and a Markdown response to `Accept: text/markdown` on the homepage.
+
+With the Node demo running, check the initial HTML, the linked catalog
+and the MCP connection in one pass from a second terminal.
+
+```sh
+node --experimental-strip-types src/cli.ts doctor http://localhost:8789/ --storefront --front-door
+```
+
 ## What's in the box
 
 | Surface | Where | What it demonstrates |

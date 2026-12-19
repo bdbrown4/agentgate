@@ -1,6 +1,7 @@
 import { VERSION } from './version.ts';
 import { assessMcp, type DoctorAssessments, type McpEvidence } from './doctor-assessments.ts';
 import { stripInert, textPointer } from './doctor-text.ts';
+import { storefrontChecks, type StorefrontMarkdown } from './doctor-storefront.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
@@ -74,6 +75,8 @@ export interface DoctorOptions {
   headers?: Record<string, string>;
   /** Check initial head links, HEAD, negotiated Markdown and document contents. Default false. */
   frontDoor?: boolean;
+  /** Inspect initial product markup, a linked Markdown catalog, forms and checkout guidance. Default false. */
+  storefront?: boolean;
   /** Compare anonymous public document GETs with and without this HTTP(S) Origin header. */
   origin?: string;
   /** Per-request timeout in milliseconds. Default 5000. */
@@ -254,7 +257,7 @@ function htmlLinks(html: string, inspectHead: boolean) {
     const href = attr(tag, 'href');
     if (href) metadata.push(href);
   }
-  return { anchors, metadata, scripts: scripts.join('\n'), head: inspectHead ? initialLinks(visible) : [] };
+  return { anchors, metadata, scripts, head: inspectHead ? initialLinks(visible) : [] };
 }
 
 type DestinationKey =
@@ -645,7 +648,7 @@ async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntr
     observed: results.join(', '),
     ...(!ok && { remediation: 'Handle Accept: text/markdown for public GET and HEAD and vary both representations by Accept.' }),
   });
-  if (!ok || !md || !head) return;
+  if (!ok || !md || !head) return md;
   const tokens = md.headers.get('x-markdown-tokens');
   const headTokens = head.headers.get('x-markdown-tokens');
   const valid = !!tokens && /^[1-9]\d*$/.test(tokens) && Number.isSafeInteger(Number(tokens)) && tokens === headTokens;
@@ -655,6 +658,29 @@ async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntr
     observed: 'GET ' + (tokens ?? 'missing') + ', HEAD ' + (headTokens ?? 'missing'),
     ...(!valid && { remediation: 'Estimate tokens from the final Markdown and use the same headers on HEAD.' }),
   });
+  return md;
+}
+
+// Only follow an explicitly advertised document. Never guess an action URL,
+// submit a form or fetch product images, product links or JSON-LD contexts.
+async function storefrontMarkdown(state: DoctorState, home: Fetched, links: LinkEntry[],
+  negotiated?: Fetched): Promise<StorefrontMarkdown | undefined> {
+  const alternate = links.find(link => link.rel.toLowerCase().split(/\s+/).includes('alternate') &&
+    mediaType(link.type ?? '') === 'text/markdown');
+  if (!alternate) return;
+  try {
+    const target = new URL(alternate.url, home.url);
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+      return { problem: 'invalid Markdown URL' };
+    }
+    target.hash = '';
+    const md = negotiated && target.href === home.url && !state.options.headers ? negotiated :
+      await boundedFetch(state, target.href, { headers: { accept: 'text/markdown' } }, true);
+    const problem = documentProblem(md, 'guides.agents-md');
+    return problem ? { problem } : { body: md.body };
+  } catch {
+    return { problem: 'could not retrieve the advertised Markdown catalog' };
+  }
 }
 
 /**
@@ -756,7 +782,7 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
     // without running JS: remember them, but never as a body link.
     for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
       if (found.has(key)) continue;
-      const path = destination.conventional(url).map((candidate) => new URL(candidate).pathname).find((candidate) => parsed.scripts.includes(candidate));
+      const path = destination.conventional(url).map((candidate) => new URL(candidate).pathname).find((candidate) => parsed.scripts.some(s => s.includes(candidate)));
       if (path) found.set(key, { href: path, source: 'head-metadata', requiresJs: true });
     }
 
@@ -1261,7 +1287,13 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
         });
       }
     }
-    if (options.frontDoor) await checkFrontDoor(state, home, parsed.head, found, disabled, assessmentEndpoint);
+    const negotiated = options.frontDoor ? await checkFrontDoor(state, home, parsed.head, found, disabled, assessmentEndpoint) : undefined;
+    if (options.storefront && html && home.status === 200) {
+      const markdown = await storefrontMarkdown(state, home, [...parsed.head, ...headerEntries], negotiated);
+      for (const check of storefrontChecks(home.body, parsed.scripts, markdown)) add(state, check);
+    } else if (options.storefront) {
+      add(state, { id: 'storefront.catalog', title: 'Initial product JSON-LD', status: 'skip', observed: 'requires an HTTP 200 HTML page' });
+    }
     if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
   }
 

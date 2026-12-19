@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mentor Kitchen Supply</title>
-  <meta name="description" content="Commercial kitchen supplies for restaurants in Northeast Ohio, with an agent-ready storefront.">
-  <link rel="ai-catalog" href="/.well-known/ai-catalog.json">
+  <meta name="description" content="Try AgentGate with sample kitchen supplies, a searchable catalog and simulated checkout.">
+  <!-- shop-head -->
   <link rel="stylesheet" href="/styles.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e5b45'/%3E%3Ctext x='16' y='22' font-family='Georgia' font-size='16' fill='%23f6f2e9' text-anchor='middle'%3EM%3C/text%3E%3C/svg%3E">
 </head>
@@ -32,11 +32,12 @@
       <p>Commercial supplies for restaurants in Northeast Ohio. Browse the catalog below - or open the chat and ask the shop's agent in plain English.</p>
     </div>
     <div class="intro-side">
-      <div class="search">
+      <form class="search" id="catalogSearch" role="search" data-search-form>
         <span aria-hidden="true">&#9906;</span>
-        <input id="search" type="search" placeholder="Search products, categories..." aria-label="Search products">
+        <input id="search" type="search" data-search-field placeholder="Search products, categories..." aria-label="Search products">
         <kbd>/</kbd>
-      </div>
+        <button type="submit" class="btn small green">Search</button>
+      </form>
       <div class="chips" id="chips"></div>
     </div>
   </section>
@@ -45,7 +46,9 @@
     <h2>Catalog</h2>
     <span class="count" id="resultCount"></span>
   </div>
-  <div class="grid" id="grid" aria-live="polite"></div>
+  <p id="checkout-requirements"><strong>Before checkout</strong> <!-- requirements --></p>
+  <noscript>Enable JavaScript to search, use the cart or try a simulated checkout.</noscript>
+  <div class="grid" id="grid" aria-live="polite"><!-- products --></div>
 
   <section class="orders-band" id="orders">
     <div>

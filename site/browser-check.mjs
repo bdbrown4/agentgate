@@ -79,6 +79,9 @@ try{
     await open('doctor/');
     await page.fill('#target','https://docs.example');
     await click('#json');await has('.doc-cmd','https://docs.example/ --front-door --json');
+    await page.uncheck('#front');await page.check('#storefront');
+    await page.fill('#target',pkg.homepage+'demo/');
+    assert.equal(await page.locator('.doc-cmd code').innerText(),'npx '+pkg.name+' doctor '+pkg.homepage+'demo/ --storefront --json');
     await page.fill('#target','https://user@example.com/?token=example');assert.ok(await page.isVisible('.invalid'));
     assert.equal(await page.isVisible('.doc-cmd'),false);
     console.log('PASS guides, version switching and private Doctor CLI builder');
@@ -104,6 +107,28 @@ try{
     console.log('PASS no page overflow at five viewport widths, mobile menu and sidebar');
     await open('demo/');
     await has('#grid','Kosher Salt');
+    await page.waitForSelector('#chips button');
+    assert.ok(await page.isVisible('#checkout-requirements'));
+    assert.equal(await page.locator('#catalogSearch').getAttribute('toolname'),'filter_catalog');
+    const photos=page.locator('#grid article.product img');
+    assert.equal(await photos.count(),12);
+    await photos.last().scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>[...document.querySelectorAll('#grid article.product img')].every(img=>img.complete));
+    const decoded=await photos.evaluateAll(images=>Promise.all(images.map(async img=>{
+      await img.decode();
+      return img.naturalWidth>0&&img.naturalHeight>0&&img.width>0&&img.height>0;
+    })));
+    assert.equal(decoded.filter(Boolean).length,12);
+    await page.fill('#search','Smoked Paprika');
+    await click('#catalogSearch button[type=submit]');
+    await has('#grid','Smoked Paprika');
+    assert.equal(await page.locator('#grid article.product').count(),1);
+    await page.fill('#search','');
+    await has('#grid','Kosher Salt');
+    assert.equal(await page.locator('#grid article.product').count(),12);
+    assert.equal(await page.locator('#cartCount').innerText(),'0');
+    assert.equal(page.url(),origin+'demo/');
+    console.log('PASS demo images decode, checkout requirements are visible and search filters and clears in place');
     await click('a[href*="document=.well-known/ai-catalog"]');
     await has('#discoveryOut','entries');
     await open('console.html');await page.waitForURL('**/demo/console.html');

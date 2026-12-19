@@ -44,7 +44,8 @@ function decode(value: string): string {
 
 // A static estimate of what survives a text extraction. Consume each tag
 // once, including quoted values, and never run JS or load a stylesheet.
-function visibleText(body: string, onLink: (href: string) => void): string {
+export function visibleText(body: string, onLink?: (href: string) => void,
+  onTag?: (name: string, attributes: ReadonlyMap<string, string>) => void): string {
   const html = stripInert(body, undefined, true);
   const tags = /<(\/?)([a-z][\w-]*)(?=[\s/>])(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)/gi;
   const chunks: string[] = [];
@@ -58,35 +59,37 @@ function visibleText(body: string, onLink: (href: string) => void): string {
       if (!depth) hidden = '';
       continue;
     }
-    if (tag[1] || voidElements.has(name)) continue;
+    if (tag[1]) {
+      if (onTag && name === 'form') onTag('/form', new Map());
+      continue;
+    }
+    if (!onTag && voidElements.has(name)) continue;
 
     let href: string | undefined;
+    const fields = onTag ? new Map<string, string>() : undefined;
     let omit = name === 'title';
     const attrs = /([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
     attrs.lastIndex = name.length + 1;
     for (let attr; (attr = attrs.exec(tag[0]));) {
       const key = attr[1].toLowerCase();
       const value = attr[2] ?? attr[3] ?? attr[4] ?? '';
+      if (fields && !fields.has(key)) fields.set(key, decode(value));
       if (key === 'href') href ??= value;
       if (key === 'hidden' || key === 'inert' || (key === 'aria-hidden' && /^true$/i.test(value)) ||
           (key === 'style' && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(value))) omit = true;
     }
     if (omit) {
-      hidden = name;
-      depth = 1;
-    } else if (name === 'a' && href) onLink(decode(href));
+      if (!voidElements.has(name)) { hidden = name; depth = 1; }
+    } else {
+      if (name === 'a' && href) onLink?.(decode(href));
+      if (fields) onTag?.(name, fields);
+    }
   }
   if (!hidden) chunks.push(html.slice(offset));
   return decode(chunks.join(' '));
 }
 
-/** Only classify evidence for the chosen remote. Never return page text or a URL. */
-export function textPointer(body: string, format: 'html' | 'markdown', endpoint: URL, pageUrl = new URL('/', endpoint)):
-  'url' | 'path' | 'link' | 'none' {
-  let linked = false;
-  const link = (href: string) => {
-    if (!linked && URL.canParse(href, pageUrl)) linked = new URL(href, pageUrl).href === endpoint.href;
-  };
+export function readableText(body: string, format: 'html' | 'markdown', link?: (href: string) => void): string {
   // A Markdown destination such as </mcp> can look like an HTML closing tag.
   if (format === 'markdown') body = body.replace(/(\][(:][ \t]*)<(\/[^\s<>]+)>/g, '$1$2');
   let text = visibleText(body, link);
@@ -102,7 +105,7 @@ export function textPointer(body: string, format: 'html' | 'markdown', endpoint:
     // Keep the label as text. A fetcher can discard the link destination.
     text = text.replace(/(!?)\[([^\[\]\r\n]*)\]\(\s*<?([^\s()<>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
       (_, image, label, href) => {
-        if (!image) link(href);
+        if (!image) link?.(href);
         return ' ' + label + ' ';
       });
     if (references.size) {
@@ -110,12 +113,22 @@ export function textPointer(body: string, format: 'html' | 'markdown', endpoint:
         (original, image, label, id) => {
           const href = references.get(key(id || label));
           if (!href) return original;
-          if (!image) link(href);
+          if (!image) link?.(href);
           return ' ' + label + ' ';
         });
     }
   }
 
+  return text;
+}
+
+/** Only classify evidence for the chosen remote. Never return page text or a URL. */
+export function textPointer(body: string, format: 'html' | 'markdown', endpoint: URL, pageUrl = new URL('/', endpoint)):
+  'url' | 'path' | 'link' | 'none' {
+  let linked = false;
+  const text = readableText(body, format, href => {
+    if (!linked && URL.canParse(href, pageUrl)) linked = new URL(href, pageUrl).href === endpoint.href;
+  });
   // Match whole tokens so that a path in someone else's URL or /mcp/docs
   // cannot be mistaken for an endpoint. A root path alone is ambiguous.
   const path = endpoint.pathname + endpoint.search + endpoint.hash;
