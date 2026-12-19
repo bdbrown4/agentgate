@@ -23,8 +23,8 @@ console.log('2/5 copying the storefront');
 cpSync(publicDir, out, { recursive: true });
 
 console.log('3/5 writing static discovery documents');
-// Only advertise files served over HTTP. The console can still show the
-// in-browser gateway's cards, which would be misleading as public files.
+// Advertise the static documents only. A downloadable example card is
+// deliberately outside discovery so clients won't try to connect to it.
 const { homepage } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
 const demoUrl = new URL('demo/', homepage).href;
 const staticLinks = [
@@ -72,16 +72,49 @@ console.log(`    rewrote ${rewritten} files`);
 // Check the actual emitted imports. Compiling the TypeScript alone cannot
 // detect a missing export after the Node-to-browser substitutions above.
 const compiled = await import(pathToFileURL(join(out, 'demo/showcase/gateway.js')).href);
-const listing = await compiled.gateway.handle(new Request(new URL('/mcp', compiled.gateway.options.site.url), {
+const browserGateway = compiled.createShopGateway(compiled.browserOrigin);
+const listing = await browserGateway.handle(new Request(new URL('/mcp', compiled.browserOrigin), {
   method: 'POST',
   headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
 }));
-if (!listing.ok || !(await listing.json()).result?.tools?.length) {
+const tools = (await listing.json()).result?.tools;
+if (!listing.ok || !tools?.length) {
   throw new Error('The compiled showcase could not list public MCP tools.');
 }
+const response = await browserGateway.handle(new Request(new URL('/.well-known/mcp-server-card.json', compiled.browserOrigin)));
+const sample = await response.json();
+if (!response.ok || sample.transport?.url !== compiled.browserOrigin + '/mcp' ||
+    sample.tools?.length !== tools.length || !tools.every(({ name }: { name: string }) => sample.tools.some((t: { name: string }) => t.name === name))) {
+  throw new Error('The example card must match the browser gateway and its public tools.');
+}
+writeFileSync(join(out, 'example-mcp-server-card.json'), JSON.stringify(sample, null, 2) + '\n');
 
 console.log('5/5 adjusting the pages');
+const sampleLink = '<a href="./example-mcp-server-card.json" type="application/json">Sample MCP card (JSON)</a>';
+const shopLinks = `<div class="demo-files">
+      <strong>Static files</strong>
+      <a href="./catalog.md">Markdown catalog</a>
+      <a href="./ai-catalog.json">AI catalog</a>
+      <a href="./llms.txt">llms.txt</a>
+      ${sampleLink}
+    </div>
+    <div class="demo-files">
+      <strong>Console previews</strong>
+      <a href="console.html?document=.well-known/agent-card.json#discovery">A2A card</a>
+      <a href="console.html?document=.well-known/ai-catalog.json#discovery">AI catalog</a>
+      <a href="console.html?document=webmcp.js#discovery">WebMCP script</a>
+    </div>`;
+const shopContext = `<div class="demo-label">Browser demo <a href="console.html#connect">Connect a local MCP client</a></div>`;
+const consoleContext = `<aside class="demo-context" id="connect">
+    <strong>Browser demo</strong>
+    <p>AgentGate runs in this tab. GitHub Pages hosts the files and has no remote MCP endpoint.</p>
+    <p>To connect your own client, clone <a href="https://github.com/bdbrown4/agentgate/tree/main/demo/showcase">the AgentGate repo</a>.
+    From the repo root, run <code>npm ci</code> and <code>npm run showcase</code> with Node 22.6+.
+    Then use Streamable HTTP at <code>http://localhost:8789/mcp</code> on the same machine.</p>
+  </aside>`;
+const discoveryContext = `<p class="sample-note">These previews use <code>${compiled.browserOrigin}</code> inside this tab only.
+    ${sampleLink} · <a href="#connect">Local connection instructions</a></p>`;
 for (const page of ['index.html', 'console.html', 'checkout.html']) {
   const file = join(out, page);
   let html = readFileSync(file, 'utf8');
@@ -94,9 +127,11 @@ for (const page of ['index.html', 'console.html', 'checkout.html']) {
   html = html.replace(/href="console"/g, 'href="console.html"');
   html = html.replace(/href="checkout"/g, 'href="checkout.html"');
   html = html.replace('<link rel="ai-catalog" href=".well-known/ai-catalog.json">', '')
-    .replace(/href="(\.well-known\/[\w.-]+|webmcp\.js)"/g, 'href="console.html?document=$1#discovery"')
-    .replace('>AI catalog</a>', '>In-browser AI catalog</a>')
-    .replace('<a href="llms.txt">', '<a href="./catalog.md">Markdown catalog</a>\n    <a href="./ai-catalog.json">Static AI catalog</a>\n    <a href="llms.txt">');
+    .replace(/href="(\.well-known\/[\w.-]+)"/g, 'href="console.html?document=$1#discovery"')
+    .replace('<body>', '<body data-browser-demo>')
+    .replace('<!-- browser-context -->', page === 'index.html' ? shopContext : consoleContext)
+    .replace('<!-- browser-discovery -->', discoveryContext)
+    .replace(/<!-- shop-documents -->[\s\S]*?<!-- \/shop-documents -->/, shopLinks);
   if (page === 'index.html') html = renderShop(html, products, demoUrl, staticLinks);
   writeFileSync(file, html);
 }

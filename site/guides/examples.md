@@ -13,7 +13,9 @@ Pick a result you want to see. The library examples use small, predictable fixtu
 | [Express project](https://github.com/bdbrown4/agentgate/tree/main/examples/express) | Follow the host homepage, middleware and discovery links through a complete project. |
 | [Next.js project](https://github.com/bdbrown4/agentgate/tree/main/examples/next) | Review a server-mounted gateway and its App Router handlers. |
 
-Use the local server for protocol clients that require a remote URL. The static browser demo keeps its gateway inside the tab. Copying its page URL into a remote MCP client will not establish a connection.
+The [sample MCP card](/demo/example-mcp-server-card.json) shows the public tools in the browser demo. The address ending in `.invalid` only works inside the tab. To connect your own client, [run the shop locally](https://github.com/bdbrown4/agentgate/tree/main/demo/showcase#connect-an-mcp-client-locally) and use Streamable HTTP at `http://localhost:8789/mcp`.
+
+Try “quote 2 olive oils” in the shop chat. Open the editable quote in the Agent Console, review the items and choose **Call tool**. The sample operator can create a quote. Switching to the public key demonstrates the scope check.
 
 ## Add a capability
 

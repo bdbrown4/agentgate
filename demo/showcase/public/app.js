@@ -1,5 +1,5 @@
 // Storefront logic for the agentgate showcase.
-// The agent chat talks to the same A2A endpoint an outside agent would.
+// Catalog chat streams replies. Restock reports use A2A and quotes open the MCP playground.
 
 // Same-origin requests reach the Node server or the Pages in-browser gateway.
 
@@ -104,7 +104,7 @@ function filterCatalog() { state.query = $('search').value.trim(); renderGrid();
 $('search').addEventListener('input', filterCatalog);
 $('catalogSearch').addEventListener('submit', event => { event.preventDefault(); filterCatalog(); });
 document.addEventListener('keydown', (event) => {
-  if (event.key === '/' && document.activeElement !== $('search')) { event.preventDefault(); $('search').focus(); }
+  if (event.key === '/' && !event.target.closest?.('input, textarea, [contenteditable]')) { event.preventDefault(); $('search').focus(); }
 });
 
 // ── Cart ──────────────────────────────────────────────
@@ -197,7 +197,9 @@ $('orderEmail').addEventListener('keydown', (event) => { if (event.key === 'Ente
 
 // ── Agent chat (A2A) ─────────────────────────────────
 
-$('chatFab').addEventListener('click', () => $('chat').classList.toggle('open'));
+$('chatFab').addEventListener('click', () => {
+  if ($('chat').classList.toggle('open')) $('chatInput').focus();
+});
 $('closeChat').addEventListener('click', () => $('chat').classList.remove('open'));
 
 function chatLine(kind, text) {
@@ -205,6 +207,52 @@ function chatLine(kind, text) {
   $('chatLog').append(node);
   $('chatLog').scrollTop = $('chatLog').scrollHeight;
   return node;
+}
+
+// Only pass catalog IDs and quantities to the console. Creating the quote
+// still requires the operator's explicit tools/call with quotes:write.
+function quoteLines(text, previous) {
+  const request = text.toLowerCase().replace(/[?!.]+$/, '')
+    .replace(/\b(can(?!\s+of\b)|could|may|i|you|please|get|give|me|have|a|the|quotes?|for|my)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if (request === 'cart' || (!request && Object.keys(state.cart).length)) {
+    return Object.entries(state.cart).map(([id, qty]) => ({ product: state.products.find(p => p.id === id), qty }));
+  }
+  if (!request) {
+    // Only use the last catalog reply. A quote preview may have its own
+    // quantities, so never reinterpret it as a lookup for one unit.
+    if (!previous?.classList.contains('agent') || previous.querySelector('.quote-link')) return [];
+    const matches = state.products.filter(p => previous.textContent.includes(p.name));
+    return matches.length === 1 ? [{ product: matches[0], qty: 1 }] : [];
+  }
+  // Accept one explicit product and an optional quantity. Use the cart for lists.
+  const match = /^(?:(\d{1,4}) )?(?:([a-z]+) of )?([a-z][a-z -]*)$/.exec(request);
+  if (!match) return [];
+  const [, quantity, unit, item] = match;
+  const term = item.replaceAll('-', ' ');
+  const products = state.products.filter(p => {
+    if (unit && unit !== p.unit && unit !== p.unit + (p.unit === 'box' ? 'es' : 's')) return false;
+    if (p.id === item) return true;
+    const name = ' ' + p.name.toLowerCase().replace(/[^a-z]+/g, ' ') + ' ';
+    return name.includes(' ' + term + ' ') || (term.endsWith('s') && name.includes(' ' + term.slice(0, -1) + ' '));
+  });
+  return products.length === 1 ? [{ product: products[0], qty: Number(quantity ?? 1) }] : [];
+}
+
+function reviewQuote(text, previous) {
+  const lines = quoteLines(text, previous);
+  const params = new URLSearchParams({ tool: 'create_quote' });
+  let message = 'Which items should I include? Try “quote 2 olive oils” or add items to the cart and type “quote my cart”.';
+  if (lines.length && lines.every(({ product, qty }) => product && Number.isInteger(qty) && qty > 0 && qty <= 9999)) {
+    params.set('items', lines.map(({ product, qty }) => product.id + ':' + qty).join(','));
+    const summary = lines.map(({ product, qty }) => qty + ' × ' + product.name).join('\n');
+    const total = lines.reduce((sum, { product, qty }) => sum + product.price * qty, 0);
+    message = summary + '\nEstimated total ' + money(total) + '\n\nReview the quantities in the Agent Console and run the tool to create a quote. No order is placed.';
+  }
+  const node = chatLine('agent', message);
+  node.append(el('a', { class: 'quote-link', href: 'console.html?' + params + '#mcp' },
+    params.has('items') ? 'Review in Agent Console' : 'Enter items in Agent Console'));
+  $('chatLog').scrollTop = $('chatLog').scrollHeight;
 }
 
 async function a2a(method, params) {
@@ -291,7 +339,13 @@ $('chatForm').addEventListener('submit', async (event) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
+  const previous = $('chatLog').lastElementChild;
   chatLine('user', text);
+  if (/\bquotes?\b/i.test(text)) {
+    await catalogReady;
+    reviewQuote(text, previous);
+    return;
+  }
   if (!/^\/report(\s|$)/i.test(text) && await streamChatText(text)) return;
   const pending = chatLine('sys', 'thinking...');
   const body = await a2a('message/send', { message: { role: 'user', messageId: crypto.randomUUID(), contextId: chatContextId, parts: [{ kind: 'text', text }] } });
@@ -324,5 +378,5 @@ $('chatForm').addEventListener('submit', async (event) => {
 
 // ── Boot ─────────────────────────────────────────────
 
-loadProducts().then(renderCart);
+const catalogReady = loadProducts().then(renderCart);
 refreshChatMode();

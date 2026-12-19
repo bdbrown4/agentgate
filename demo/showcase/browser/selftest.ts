@@ -58,7 +58,7 @@ export async function run(): Promise<void> {
   await check('agent card advertises skills and streaming', async () => {
     const card = await (await fetch('/.well-known/agent-card.json')).json();
     expect(card.capabilities?.streaming === true, 'streaming capability');
-    expect(card.skills?.length >= 3, 'skills');
+    expect(card.skills?.map((s: { id: string }) => s.id).sort().join(',') === 'catalog-lookup,restock-report', 'skills');
   });
 
   await check('MCP initialize and tools/list', async () => {

@@ -33,6 +33,23 @@ test('both entry guides link to the demo, which advertises static documents only
   for (const text of [read('demo/llms.txt'), markdown]) assert.match(text, /no remote MCP or A2A server/i);
 });
 
+test('Pages distinguishes the sample card, in-tab previews and local MCP instructions', () => {
+  const consolePage = read('demo/console.html');
+  for (const page of [html, consolePage]) {
+    assert.match(page, /<body data-browser-demo>/);
+    assert.match(page, /Browser demo/);
+    assert.match(page, /href="\.\/example-mcp-server-card.json" type="application\/json">Sample MCP card/);
+    assert.doesNotMatch(page, /nothing is mocked|bdbrown4\.github\.io\/mcp|rel="mcp"/i);
+  }
+  assert.match(html, /href="console.html#connect"/);
+  assert.match(consolePage, /no remote MCP endpoint/);
+  assert.match(consolePage, /npm run showcase[\s\S]+http:\/\/localhost:8789\/mcp/);
+  const card = JSON.parse(read('demo/example-mcp-server-card.json'));
+  assert.equal(card.transport.url, 'https://shop.example.invalid/mcp');
+  assert.deepEqual(card.tools.map(t => t.name).sort(),
+    ['get_product', 'list_categories', 'restock_forecast', 'search_products']);
+});
+
 test('the static product grid, JSON-LD offers and Markdown agree on all 12 products', () => {
   const data = JSON.parse(html.match(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/)[1]);
   assert.equal(data.hasMenu['@type'], 'Menu');

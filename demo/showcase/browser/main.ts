@@ -2,8 +2,7 @@
 // (GitHub Pages). It installs a fetch interceptor that routes the
 // agentgate paths and the shop API to the real gateway and the real
 // shop data, plus an EventSource shim backed by the SSE endpoint.
-// Nothing is mocked: the same gateway code that runs under Node runs
-// here on Fetch primitives.
+// The gateway runs in this tab. Its example origin has no network service.
 
 import { subqInfer } from '../brain.ts';
 import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, streamChat, subscribeAudit, taskStore } from '../gateway.ts';
@@ -77,7 +76,7 @@ function useKey(key: string): void {
 
 useKey(currentKey());
 
-const origin = location.origin;
+const origin = gateway.options.site.url;
 
 // ── Small helpers ───────────────────────────────────────────────────
 
@@ -348,12 +347,19 @@ const AGENT_PATHS = ['/llms.txt', '/.well-known', '/mcp', '/a2a', '/webmcp.js', 
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const request = new Request(input, init);
   const url = new URL(request.url);
-  if (url.origin === origin) {
+  if (url.origin === location.origin || url.origin === origin) {
     if (AGENT_PATHS.some((prefix) => url.pathname === prefix || url.pathname.startsWith(prefix + '/') || url.pathname.startsWith(prefix + '.'))) {
-      return gateway.handle(request);
+      // Both relative storefront calls and absolute links in the sample
+      // documents use the same in-memory gateway, never a Pages endpoint.
+      if (url.origin === origin) return gateway.handle(request);
+      return gateway.handle(new Request(origin + url.pathname + url.search, {
+        method: request.method, headers: request.headers, signal: request.signal,
+        body: request.body ? await request.arrayBuffer() : undefined,
+      }));
     }
     const shop = await shopApi(request, url);
     if (shop) return shop;
+    if (url.origin === origin) return json(404, { error: 'Unknown demo route' });
   }
   return realFetch(request);
 }) as typeof fetch;

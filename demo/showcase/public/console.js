@@ -1,11 +1,10 @@
 // Agent Console for the agentgate showcase.
-// Every panel talks to the real gateway endpoints - no mocks.
-
-// Use the same gateway as the storefront, including the in-browser Pages build.
+// The Node showcase sends HTTP requests. Pages runs the gateway in this tab.
 
 const KEYS = { none: null, public: 'shop-public-key', operator: 'shop-operator-key' };
 const $ = (id) => document.getElementById(id);
 const key = () => KEYS[$('keySelect').value];
+const browserDemo = document.body.hasAttribute('data-browser-demo');
 
 const pretty = (value) => {
   if (typeof value === 'string') return value;
@@ -105,7 +104,7 @@ async function loadStatus() {
   kv.replaceChildren();
   const rows = [
     ['Site', status.site.name],
-    ['Public URL', status.site.url],
+    browserDemo ? ['Gateway', 'In this browser tab'] : ['MCP endpoint', new URL('/mcp', status.site.url).href],
     ['basePath', status.basePath],
     ['Surfaces', Object.entries(status.surfaces).map(([k, on]) => `${k}:${on ? 'on' : 'off'}`).join('  ')],
     ['API keys', status.keys.map((k) => `${k.name} [${(k.scopes ?? []).join(' ')}]`).join('  |  ')],
@@ -117,8 +116,11 @@ async function loadStatus() {
   const select = $('toolSelect');
   select.replaceChildren();
   for (const tool of status.tools) select.append(el('option', { value: tool.name }, `${tool.name}${tool.scopes.length ? ` (needs ${tool.scopes.join(' ')})` : ''}`));
+  const params = new URLSearchParams(location.search);
+  if (params.get('tool') === 'create_quote' && status.tools.some(tool => tool.name === 'create_quote')) {
+    await prepareQuote(params.get('items'));
+  } else fillToolArgs();
   select.addEventListener('change', fillToolArgs);
-  fillToolArgs();
 
   const resourceRow = $('resourceRow');
   resourceRow.replaceChildren();
@@ -143,7 +145,7 @@ async function loadStatus() {
   ];
   const list = $('discoveryList');
   list.replaceChildren();
-  const selected = new URLSearchParams(location.search).get('document');
+  const selected = params.get('document');
   for (const [path, what] of docs) {
     if (selected && '/' + selected === path) void viewDoc(path);
     list.append(el('div', { class: 'discovery-item' },
@@ -151,6 +153,12 @@ async function loadStatus() {
       el('span', { class: 'what' }, what),
       el('button', { class: 'btn ghost small', onclick: () => viewDoc(path) }, 'View'),
     ));
+  }
+  if (location.hash === '#mcp' || location.hash === '#discovery') {
+    const target = document.querySelector('.console-nav a[href="' + location.hash + '"]');
+    document.querySelector('.console-nav .active')?.classList.remove('active');
+    target.classList.add('active');
+    $(location.hash.slice(1)).scrollIntoView({ behavior: 'instant' });
   }
 }
 
@@ -175,7 +183,61 @@ const ARG_EXAMPLES = {
 };
 
 function fillToolArgs() {
+  $('toolRun').disabled = false;
+  $('quoteReview').hidden = true;
   $('toolArgs').value = JSON.stringify(ARG_EXAMPLES[$('toolSelect').value] ?? {}, null, 2);
+  $('toolArgs').rows = 3;
+  show('toolOut', 'tools/call output appears here.');
+}
+
+// A shop link can prefill an editable quote. It never selects an identity
+// or runs a tool. Discard the whole draft if any entry is unrecognized.
+async function prepareQuote(raw) {
+  const select = $('toolSelect');
+  const args = $('toolArgs');
+  select.value = 'create_quote';
+  select.disabled = $('toolRun').disabled = true;
+  $('quoteReview').hidden = false;
+  const summary = $('quoteItems');
+  summary.textContent = 'Loading the catalog…';
+  try {
+    const { products } = await (await fetch('/api/products')).json();
+    const catalog = new Map(products.map(product => [product.id, product.name]));
+    function describe(items) {
+      if (!Array.isArray(items) || !items.length || items.length > catalog.size) return '';
+      const seen = new Set();
+      const lines = [];
+      for (const item of items) {
+        if (!item || !catalog.has(item.id) || seen.has(item.id) ||
+            !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 9999) return '';
+        seen.add(item.id);
+        lines.push(item.qty + ' × ' + catalog.get(item.id));
+      }
+      return lines.join(' · ');
+    }
+    const draft = raw && raw.length <= 1000 ? raw.split(',').map(line => {
+      const match = /^([a-z0-9-]+):([1-9][0-9]{0,3})$/.exec(line);
+      return match && { id: match[1], qty: Number(match[2]) };
+    }) : [];
+    const items = describe(draft) ? draft : [];
+    args.value = JSON.stringify({ items }, null, 2);
+    args.rows = Math.min(14, Math.max(4, args.value.split('\n').length));
+    function update() {
+      if ($('quoteReview').hidden) return;
+      let description = '';
+      try { description = describe(JSON.parse(args.value).items); } catch { /* mid-edit */ }
+      summary.textContent = description || 'Add a catalog item to the list, for example {"id":"olive-oil","qty":2}. Use each ID once and whole quantities from 1 to 9999.';
+      $('toolRun').disabled = !description;
+    }
+    args.addEventListener('input', update);
+    update();
+    show('toolOut', 'Waiting for you to call create_quote.');
+  } catch {
+    args.value = '';
+    summary.textContent = 'The catalog could not load. Return to the shop and try again.';
+  } finally {
+    select.disabled = false;
+  }
 }
 
 $('toolRun').addEventListener('click', async () => {
@@ -191,7 +253,7 @@ $('toolRun').addEventListener('click', async () => {
         : pretty(event.result ?? event.error)).join('\n\n'), result.events.some((e) => e.result));
     } else {
       const payload = result.body?.result ?? result.body;
-      show('toolOut', payload, !result.body?.error && result.status === 200);
+      show('toolOut', payload, !result.body?.error && !payload?.isError && result.status === 200);
     }
   } catch (err) { show('toolOut', String(err), false); }
 });

@@ -227,13 +227,19 @@ export function chatLimit(): ReturnType<ShopBrain['limit']> | null {
   return chatBrain?.limit() ?? null;
 }
 
-/** The no-model fallback: match catalog words in the question. */
+const quoteRequest = /\bquotes?\b/i;
+const quoteGuidance = 'Review your items in the Agent Console, then run the quote tool with the demo operator role. This chat cannot create a quote or place an order.';
+
+/** The no-model fallback: prefer product names, then try category keywords. */
 export function keywordReply(text: string): string {
-  const words = text.toLowerCase().split(/[^a-z0-9.]+/).filter((w) => w.length > 2);
-  const hits = products.filter((p) => words.some((w) => p.name.toLowerCase().includes(w) || p.category.toLowerCase().includes(w)));
+  if (quoteRequest.test(text)) return quoteGuidance;
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && w !== 'can');
+  const matches = (value: string) => value.toLowerCase().split(/[^a-z0-9]+/).some(part => words.some(w => part.startsWith(w)));
+  const named = products.filter(p => matches(p.name));
+  const hits = named.length ? named : products.filter(p => matches(p.category));
   return hits.length
-    ? `Yes - we carry ${hits.map((p) => `${p.name} (${money(p.price)}/${p.unit}, ${p.stock} in stock)`).join('; ')}. Ask for a quote if you want one.`
-    : 'I could not find that in the catalog. I can look up products or prepare a quote - try "Do you have olive oil?" or send /report for a restock report.';
+    ? hits.map((p) => `${p.name} · ${money(p.price)}/${p.unit} · ${p.stock} in stock`).join('\n')
+    : 'No catalog match. Try a product name like “olive oil”, a category like “spices” or /report for a restock report.';
 }
 
 /**
@@ -242,7 +248,7 @@ export function keywordReply(text: string): string {
  * whole reply is reported in one call. Returns the final text.
  */
 export async function streamChat(contextId: string, text: string, onToken?: (token: string) => void): Promise<string> {
-  if (chatBrain) {
+  if (chatBrain && !quoteRequest.test(text)) {
     const reply = await chatBrain.reply(contextId, text, onToken);
     return reply.text;
   }
@@ -253,11 +259,13 @@ export async function streamChat(contextId: string, text: string, onToken?: (tok
 
 // ── The gateway ─────────────────────────────────────────────────────
 
-export const gateway = createAgentGateway(
+export const browserOrigin = 'https://shop.example.invalid';
+
+export const createShopGateway = (url: string) => createAgentGateway(
   defineConfig({
     site: {
       name: 'Mentor Kitchen Supply',
-      url: typeof location === 'undefined' ? 'http://localhost:' + Number(process.env.PORT ?? 8789) : location.origin,
+      url,
       description: 'Commercial kitchen supplies for restaurants in Northeast Ohio, with an agent-ready storefront.',
     },
     auth: {
@@ -426,9 +434,8 @@ export const gateway = createAgentGateway(
     a2a: {
       store: taskStore,
       skills: [
-        { id: 'catalog-lookup', name: 'Catalog lookup', description: 'Answer questions about products, stock and pricing.', tags: ['products', 'inventory'], examples: ['Do you have olive oil?', 'What spices are under $7?'] },
+        { id: 'catalog-lookup', name: 'Catalog lookup', description: 'Look up prices and stock by product or category keyword.', tags: ['products', 'inventory'], examples: ['Do you have olive oil?', 'Spices'] },
         { id: 'restock-report', name: 'Restock report', description: 'Stream or persist a restock report task that reads the live catalog.', tags: ['inventory', 'tasks'], examples: ['/report', '/report 20'] },
-        { id: 'quote', name: 'Request a quote', description: 'Prepare a quote for a list of items.', tags: ['sales'] },
       ],
       onMessage: async (message) => {
         const text = message.parts.filter((p) => p.kind === 'text').map((p) => p.text ?? '').join(' ').trim();
@@ -459,4 +466,8 @@ export const gateway = createAgentGateway(
       },
     },
   }),
+);
+
+export const gateway = createShopGateway(
+  typeof location === 'undefined' ? 'http://localhost:' + Number(process.env.PORT ?? 8789) : browserOrigin,
 );

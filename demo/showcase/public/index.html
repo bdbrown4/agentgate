@@ -28,8 +28,9 @@
 
   <section class="intro">
     <div>
-      <h1>Everything the kitchen needs, and an agent that knows the shelves.</h1>
-      <p>Commercial supplies for restaurants in Northeast Ohio. Browse the catalog below - or open the chat and ask the shop's agent in plain English.</p>
+      <!-- browser-context -->
+      <h1>Commercial kitchen supplies for Northeast Ohio.</h1>
+      <p>Browse the shelves or use keyword search in chat to check prices and stock. For a quote, add items to your cart and type “quote my cart”.</p>
     </div>
     <div class="intro-side">
       <form class="search" id="catalogSearch" role="search" data-search-form>
@@ -70,11 +71,13 @@
 <footer class="footer">
   <div class="shell">
     <span>Mentor Kitchen Supply &middot; Mentor, Ohio</span>
+    <!-- shop-documents -->
     <a href="/llms.txt">llms.txt</a>
     <a href="/.well-known/agent-card.json">agent card</a>
     <a href="/.well-known/mcp-server-card.json">MCP server card</a>
     <a href="/.well-known/ai-catalog.json">AI catalog</a>
     <a href="/webmcp.js">webmcp.js</a>
+    <!-- /shop-documents -->
     <span class="powered">agent surfaces by agentgate</span>
   </div>
 </footer>
@@ -103,19 +106,18 @@
     <span class="dot"></span>
     <div>
       <h3>Kitchen Agent</h3>
-      <div class="sub">A2A &middot; answers from the live catalog</div>
+      <div class="sub">Catalog search &middot; A2A restock reports</div>
     </div>
     <button class="icon-btn" id="closeChat" aria-label="Close chat" style="margin-left:auto">&#10005;</button>
   </div>
   <div class="chat-config">
     <span class="chat-mode" id="chatMode">Checking model...</span>
   </div>
-  <div class="chat-log" id="chatLog">
-    <div class="msg sys">Ask about stock, prices or a restock report.</div>
-    <div class="msg agent">Hi! I'm the shop agent. Ask me things like "Do you have olive oil?" - or send /report for a restock report task.</div>
+  <div class="chat-log" id="chatLog" role="log" aria-label="Shop conversation">
+    <div class="msg agent">Try “olive oil” for price and stock or /report for low inventory. Type “quote 2 olive oils” or “quote my cart” to review a quote in the Agent Console.</div>
   </div>
   <form class="chat-form" id="chatForm">
-    <input id="chatInput" placeholder="Ask the shop agent..." autocomplete="off">
+    <input id="chatInput" placeholder="Product, quote or /report" aria-label="Shop message" maxlength="2000" autocomplete="off">
     <button class="btn green" type="submit">Send</button>
   </form>
 </section>

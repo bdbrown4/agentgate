@@ -125,24 +125,66 @@ if(toc.length){
   };
   window.addEventListener('scroll',follow,{passive:true});follow();
 }
+// Only put a simple HTTP(S) address into a command someone will paste into a
+// shell. Discard page anchors in the browser and never copy a query or userinfo.
+function doctorSite(input){
+  const [address]=input.trim().split('#',1);
+  const explicit=/^https?:\/\//i.test(address);
+  const hostAndPath=address.replace(/^https?:\/\//i,'');
+  if(!/^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::\d+)?(?:\/[a-z0-9._~/-]*)?$/i.test(hostAndPath))return;
+  try{
+    const site=new URL(explicit?address:'https://'+address);
+    if(!explicit&&site.hostname!=='localhost'&&!/[.:]/.test(site.hostname))return;
+    return site;
+  }catch{return}
+}
 if($('#target')){
-  const update=()=>{
-    const cmd=$('.doc-cmd'),name=$('#registry-name').value.trim(),error=$('.invalid');
+  const target=$('#target'),preview=$('#target-preview'),registry=$('#registry-name');
+  const front=$('#front'),shop=$('#storefront'),domain=$('#domain-root'),json=$('#json');
+  const preset=$('#demo-preset'),cmd=$('.doc-cmd'),error=$('#doctor-error');
+  let saved;
+  function restore(address){
+    target.value=address;
+    front.checked=saved.front;shop.checked=saved.shop;domain.checked=saved.domain;
+    json.checked=saved.json;registry.value=saved.registry;
+    saved=undefined;
+  }
+  function update(){
+    // The exclusions belong to the preset only, never to the next site.
+    if(saved&&target.value!==preset.dataset.site)restore(target.value);
+    const demo=!!saved;
+    preset.textContent=demo?'Restore settings':'Use demo shop';
+    $('#demo-note').hidden=!demo;
+    for(const field of [registry,registry.labels[0],$('#registry-hint')])field.hidden=demo;
+    for(const field of [front,shop,domain,registry])field.disabled=demo;
+    const site=doctorSite(target.value),name=registry.value.trim();
     const validName=!name||/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\/[a-z0-9][a-z0-9._-]*[a-z0-9]$/i.test(name);
-    $('#registry-name').setAttribute('aria-invalid',String(!validName));
-    $('#target').setAttribute('aria-invalid','false');
-    cmd.hidden=true;error.hidden=false;
-    try{
-      const u=new URL($('#target').value);
-      if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||
-        !/^[a-z0-9.:\[\]-]+$/i.test(u.host)||!/^\/[a-z0-9._~/-]*$/i.test(u.pathname))throw Error();
-      if(!validName){error.textContent='Enter a registry name such as com.example/storefront or leave it blank.';return}
-      $('code',cmd).textContent='npx @bdbrown4/agentgate doctor '+u.origin+u.pathname+($('#front').checked?' --front-door':'')+($('#storefront').checked?' --storefront':'')+($('#domain-root').checked?' --domain-root':'')+(name?' --registry '+name:'')+($('#json').checked?' --json':'');
-      error.hidden=true;cmd.hidden=false;
-    }catch{
-      $('#target').setAttribute('aria-invalid','true');
-      error.textContent='Use a public HTTP or HTTPS URL with a simple path. Omit credentials, query strings and fragments.';
+    registry.setAttribute('aria-invalid',String(!validName));
+    target.setAttribute('aria-invalid',String(!site));
+    preview.textContent=site?'Page · '+site.href+(domain.checked?'   |   Domain root · '+site.origin+'/':'')+
+      (target.value.includes('#')?'   |   Section anchor omitted':''):'';
+    cmd.hidden=!site||!validName;
+    error.hidden=!cmd.hidden;
+    if(cmd.hidden){
+      $('code',cmd).textContent='';
+      error.textContent=site?'Enter a registry name such as com.example/storefront or leave it blank.':
+        'Enter a domain or an HTTP(S) URL with a simple path. Omit credentials and query strings.';
+      return;
     }
+    $('code',cmd).textContent=['npx @bdbrown4/agentgate doctor',site.href,front.checked&&'--front-door',
+      shop.checked&&'--storefront',domain.checked&&'--domain-root',name&&'--registry '+name,
+      demo&&'--disable mcp,a2a,guides',json.checked&&'--json'].filter(Boolean).join(' ');
+  }
+  preset.hidden=false;
+  preset.onclick=()=>{
+    if(saved)restore(saved.address);
+    else{
+      saved={address:target.value,front:front.checked,shop:shop.checked,domain:domain.checked,
+        json:json.checked,registry:registry.value};
+      target.value=preset.dataset.site;
+      front.checked=false;shop.checked=true;domain.checked=false;json.checked=false;registry.value='';
+    }
+    update();
   };
   for(const el of $$('.diagnostic input'))el.addEventListener('input',update);
   update();

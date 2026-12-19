@@ -11,7 +11,8 @@ const OPERATOR = 'shop-operator-key';
 const PUBLIC = 'shop-public-key';
 
 const server = spawn(process.execPath, ['--experimental-strip-types', 'demo/showcase/server.ts'], {
-  env: { ...process.env, PORT: String(PORT) },
+  // Test the same offline keyword mode as Pages even on a developer's machine.
+  env: { ...process.env, PORT: String(PORT), SUBQ_API_KEY: '', SUBQ_SIDECAR_URL: '', SUBQ_MODEL: '' },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
 // If the port is already taken the server exits at once - without this the
@@ -161,7 +162,7 @@ async function main(): Promise<void> {
     const card = await json(await fetch(base + '/.well-known/agent-card.json'));
     assert.equal(card.name, 'Mentor Kitchen Supply');
     assert.equal(card.capabilities.streaming, true);
-    assert.ok(card.skills.length >= 3);
+    assert.deepEqual(card.skills.map((skill: { id: string }) => skill.id).sort(), ['catalog-lookup', 'restock-report']);
     assert.ok(card.url.includes('/a2a'));
   });
 
@@ -242,6 +243,20 @@ async function main(): Promise<void> {
     assert.equal(last.done, true);
     assert.equal(tokens, last.text);
     assert.match(last.text, /olive oil|Olive/i);
+    assert.doesNotMatch(last.text, /Vinegar/);
+  });
+
+  await check('quote intent takes precedence over lookup in chat and A2A', async () => {
+    const text = 'Can I get a quote?';
+    const frames = await sseEvents(await post('/api/chat', { contextId: 'e2e', text }));
+    const body = await json(await a2a('message/send', { message: { role: 'user', parts: [{ kind: 'text', text }] } }));
+    const reply = body.result.parts[0].text;
+    assert.equal(frames.at(-1)?.text, reply);
+    assert.match(reply, /Agent Console/);
+    assert.doesNotMatch(reply, /Crushed Tomatoes|Black Beans/);
+    const consolePage = await fetch(base + '/console.html?tool=create_quote&items=olive-oil%3A2');
+    assert.equal(consolePage.status, 200);
+    assert.match(await consolePage.text(), /MCP playground/);
   });
 
   // ── MCP ─────────────────────────────────────────
