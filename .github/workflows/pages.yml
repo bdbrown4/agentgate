@@ -29,6 +29,16 @@ jobs:
       - run: npm run pages:build
       - run: npm run pages:test
       - run: npm run showcase:test
+      - name: Exercise the read-only catalog with Doctor and both MCP clients
+        run: |
+          npm run catalog:build
+          npm ci --prefix demo/hosted/out/catalog --ignore-scripts
+          node demo/hosted/check-build.mjs
+          node --experimental-strip-types demo/hosted/server.ts &
+          catalog_pid=$!
+          trap 'kill "$catalog_pid" || true' EXIT
+          curl --silent --show-error --fail --retry 8 --retry-delay 1 --retry-connrefused http://127.0.0.1:8791/health
+          npm run catalog:verify -- http://127.0.0.1:8791
       - name: Use the runner's Chrome or install Chromium
         run: |
           if command -v google-chrome > /dev/null; then
