@@ -1,10 +1,11 @@
 // Exercise the deployment artifact with its own installed SDK, not the checkout.
 import assert from 'node:assert/strict';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const project = realpathSync(fileURLToPath(new URL('out/catalog/', import.meta.url)));
+assert.ok(!existsSync(join(project, 'vercel.js')), 'vercel.js conflicts with the deployment config in vercel.json');
 const sdk = join(project, 'node_modules', '@bdbrown4', 'agentgate');
 assert.equal(realpathSync(sdk), sdk, 'Use npm ci in the output project to install the published SDK');
 process.env.CATALOG_HOST = 'catalog.example';

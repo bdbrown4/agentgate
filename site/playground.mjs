@@ -88,8 +88,11 @@ const markdown = `# ${title}
 ${description}
 
 [Open the playground](/playground/) in a browser with JavaScript enabled. Calls run
-against a local AgentGate instance with a read-only catalog. No external
-API, credentials, checkout or language model is involved.
+against a local AgentGate instance with a read-only catalog. Inputs and
+results stay in the tab. On the published site, a successful run you start
+sends only the event name \`playground_run\` to our counter. We keep daily
+totals for up to 90 days and honor Do Not Track and Global Privacy Control.
+Hosting providers may keep separate request logs.
 
 ## MCP
 

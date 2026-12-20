@@ -205,8 +205,8 @@ export async function execute(gateway, mode, input) {
 
 export async function compare(sdk, gateway, name, query) {
   return Promise.all(['full', 'compact'].map(async mode => {
-    const { json } = await execute(gateway, 'mcp', call(name, query, mode));
-    if (!json?.result || json.result.isError) throw Error('The gateway did not return catalog data.');
+    const { response, json } = await execute(gateway, 'mcp', call(name, query, mode));
+    if (!response.ok || !json?.result || json.error || json.result.isError) throw Error('The gateway did not return catalog data.');
     return { mode, result: json.result, ...sdk.analyzeToolResult(json.result) };
   }));
 }
@@ -307,7 +307,7 @@ function mount(root, sdk) {
     byId('right-foot').textContent = footer;
   };
 
-  async function run() {
+  async function run(explicit = false) {
     const ticket = ++sequence;
     const { gateway, source } = buildGateway(sdk, config);
     showHeaders(false);
@@ -318,6 +318,7 @@ function mount(root, sdk) {
       if (mode === 'config') {
         output(source, 'Public, read-only tools and sample data');
         status('TypeScript', 'ok');
+        return;
       } else if (mode === 'compare') {
         const results = await compare(sdk, gateway, config.tool, example()[1]);
         if (ticket !== sequence) return;
@@ -339,7 +340,11 @@ function mount(root, sdk) {
         byId('request-headers').textContent = headers(request);
         byId('response-headers').textContent = headers(response);
         toggle.hidden = false;
+        if (error || !raw || (isRPC() && !json?.result)) return;
       }
+      // Initial examples, preset changes and resets also call run(). A comparison
+      // counts as a single deliberate action, even though it executes twice.
+      if (explicit) root.dispatchEvent(new Event('agentgate:playground-run'));
     } catch (err) {
       if (ticket !== sequence) return;
       status(err instanceof SyntaxError ? 'Invalid JSON' : 'Check request', 'error');
@@ -428,7 +433,7 @@ function mount(root, sdk) {
       activate(tabs[index]);
     });
   }
-  byId('run').addEventListener('click', run);
+  byId('run').addEventListener('click', event => run(event.isTrusted));
   byId('reset').addEventListener('click', () => {
     if (mode === 'config') {
       config = defaults;
@@ -454,7 +459,7 @@ function mount(root, sdk) {
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
-      run();
+      if (!event.repeat && !byId('run').disabled) run(event.isTrusted);
     }
   });
   form.addEventListener('input', () => {

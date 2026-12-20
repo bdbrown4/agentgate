@@ -75,7 +75,7 @@ worker. They reset on restart. The body read has a 10-second deadline and
 the platform function has a 15-second maximum.
 
 The application uses Vercel's client address header only for in-memory
-rate limits. It adds no request logging or analytics. Use the platform's
+rate limits. It adds no request logging. Use the platform's
 aggregate traffic, latency, error and usage views for monitoring and check
 `/health` for liveness. Platform request logs have their own retention.
 Keep payloads fictional. Do not enable log drains containing request details,
@@ -87,3 +87,70 @@ again. On first deployment, withhold the Pages links until verification
 succeeds. Remove the links and pause the project if the service needs to
 stay offline. The browser shop works independently. Publishing a registry
 entry is a separate decision.
+
+## Private adoption counts
+
+Only the published Pages site and the production catalog participate. The
+SDK has no telemetry. Attach a **private** Vercel Blob store to the catalog's
+production environment only. Use the Hobby allowance and keep paid upgrades
+disabled. Without a managed store, the catalog and playground still work.
+Removing the store connection and redeploying disables writes.
+
+| Field | What increments it |
+| --- | --- |
+| `docs_view` | A visible load of the homepage or a current guide, example, reference or changelog page |
+| `playground_run` | A successful run the visitor explicitly starts in the playground |
+| `demo_discovery` | Successful MCP `initialize` or `server/discover` |
+| `demo_list` | Successful MCP `tools/list`, a proxy for connections |
+| `demo_tool` | Successful MCP `tools/call` without a tool error |
+
+One client can generate several events. Counts include repeats and may
+include bots. Never add the three MCP counts together to estimate users.
+The [Pages script](../../site/assets/counts.js) sends only the first two
+event names to `/count`, without credentials or a referrer. It skips
+WebDriver and honors Do Not Track and Global Privacy Control. Both routes
+ignore requests marked `DNT: 1`, `Sec-GPC: 1` or `X-AgentGate-Check: 1`.
+The verifier marks its requests. Recognized AgentGate Doctor user agents
+are also excluded. Unmarked checks can still contribute to these totals.
+
+[The writer](counts.ts) stores one private JSON object per UTC day with
+the date, write count and five integers. It retains no visitor or session
+identifiers, addresses, URLs, arguments or results. Objects expire within
+90 days. Workers combine nearby events for 2.4 seconds and use conditional
+writes. Recording happens in the background. A 204 only acknowledges the
+request. Storage errors never block the demo.
+
+Treat all counts as partial. The shared limit is 18 successful batches
+per UTC day across the five fields. At three advanced operations per
+expiring write, 31 days of successful batches use up to 1,674 of the
+[Hobby allowance](https://vercel.com/docs/vercel-blob/usage-and-pricing).
+Conflicts, other projects and platform limits can reduce coverage. The
+report labels a day at the cap `limited` and a missing day `unavailable`.
+An observed day can still have gaps.
+
+### Run a private report
+
+After building and installing the catalog dependencies, run the
+[report](report.mjs) locally with the linked project's managed environment.
+From `demo/hosted/out/catalog`, use the following command.
+
+```sh
+vercel env run -e production -- node ../../report.mjs --days 7
+```
+
+Add `--json` for daily rows, or use `--input <file>` with an offline JSON
+array of daily rows instead of live storage. No public reporting route exists.
+
+Use `--ledger <private-file>` to count independent integrations. Keep this
+optional JSON array outside the repository and deployment. Add one opaque
+project code after a maintainer confirms a working integration or you
+verify one in public source. For example, a fictional confirmation looks
+like this.
+
+```json
+[{"project":"example-01","confirmed":"2026-12-01","independent":true,"evidence":"maintainer"}]
+```
+
+Use `public-source` for source verification. The report counts each project
+on its first confirmed date. Exclude your own deployments, outreach,
+downloads and sample runs. An absent ledger means unknown.
