@@ -1,0 +1,8 @@
+{
+  "name": "agentgate-doctor",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  }
+}

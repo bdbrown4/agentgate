@@ -96,6 +96,7 @@ ${p.archived?'<meta name="robots" content="noindex,follow">':''}
 <link rel="preload" href="${base}assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('agentgate-theme')==='dark'?'dark':'light'}catch{}</script>
 <link rel="stylesheet" href="${base}assets/site.css">
+${p.path==='doctor/'?`<link rel="stylesheet" href="${base}assets/doctor.css"><script type="module" src="${base}assets/doctor.js"></script>`:''}
 ${play?`<link rel="stylesheet" href="${base}assets/playground.css"><script type="module" src="${base}assets/playground.js"></script>`:''}
 <script type="application/ld+json">${JSON.stringify(json).replaceAll('<','\\u003c')}</script>
 <script type="module" src="${base}assets/site.js"></script>

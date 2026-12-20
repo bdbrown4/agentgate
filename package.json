@@ -142,6 +142,7 @@
     "catalog:serve": "node --experimental-strip-types demo/hosted/server.ts",
     "catalog:verify": "node --experimental-strip-types demo/hosted/verify.ts",
     "catalog:build": "node demo/hosted/build.mjs",
+    "doctor:build": "npm run build && node demo/doctor/build.mjs",
     "pages:build": "npm run build && npm run showcase:build && node site/build.mjs",
     "pages:test": "node --experimental-strip-types --test \"site/*-test.mjs\"",
     "pages:serve": "node site/server.mjs",

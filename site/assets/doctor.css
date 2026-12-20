@@ -1,0 +1,59 @@
+#live-doctor{margin-bottom:18px;line-height:1.5;container-type:inline-size}
+#live-doctor .dr-lead{font-size:17px;line-height:1.55;max-width:59ch;margin:0 0 23px}
+#dr-form{padding:20px 22px;background:var(--soft);border:1px solid var(--border);border-radius:14px}
+.dr-line,.dr-field,.dr-entry,.dr-actions,#dr-demo,.dr-actions button,#dr-privacy{display:flex;align-items:center;gap:9px}
+.dr-line{justify-content:space-between;flex-wrap:wrap;font-size:15px;line-height:1.45;gap:4px 10px;color:var(--ink)}
+.dr-line label{font-weight:600;font-size:14px}
+#dr-demo{font-size:13px;font-weight:580;gap:6px;color:var(--warm)}
+#dr-demo:hover{text-decoration:underline;text-underline-offset:3px}
+#dr-demo:disabled{color:var(--muted);cursor:wait}
+.dr-entry{margin-top:10px;gap:10px}
+.dr-field{min-width:0;flex:1;background:var(--panel);color:var(--muted);border:1px solid color-mix(in srgb,var(--mid) 26%,transparent);box-shadow:var(--shade);border-radius:9px;padding:0 12px}
+.dr-field:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+#dr-url{border:0;outline:0;min-width:0;width:100%;padding:0;height:45px;background:transparent;color:var(--ink);font:450 16px var(--sans)}
+#dr-url::placeholder{color:var(--muted)}
+#dr-form .primary{background:var(--warm);border-color:var(--warm);color:var(--bg);font-weight:615}
+#dr-form .primary:hover{filter:brightness(1.08)}
+#dr-privacy,#dr-note,#dr-feedback,#dr-error{font-size:13px;line-height:1.52;color:var(--muted);margin:12px 0 0}
+#dr-privacy{align-items:flex-start;gap:7px;color:var(--mid)}
+#dr-privacy svg{margin-top:2px}
+#dr-error{color:var(--warm);font-weight:560}
+.dr-results{margin:25px 0 20px}
+#dr-progress,#dr-meta{font:500 12px/1.6 var(--mono);letter-spacing:0;color:var(--muted)}
+#dr-progress{margin-bottom:8px}
+#dr-form[aria-busy=true]+.dr-results #dr-progress{color:var(--warm)}
+#dr-form[aria-busy=true]+.dr-results #dr-progress:before{content:"";display:inline-block;width:10px;height:10px;border:2px solid var(--tint);border-top-color:var(--warm);border-right-color:var(--warm);border-radius:50%;margin:0 8px -2px 0;animation:dr-spin .85s linear infinite}
+@keyframes dr-spin{to{transform:rotate(360deg)}}
+.dr-row{border-top:1px solid var(--border);display:grid;grid-template-columns:auto minmax(0,1fr);gap:13px;padding:15px 0}
+.dr-symbol{width:36px;height:36px;border-radius:10px;background:var(--soft);color:var(--mid);display:grid;place-items:center}
+.dr-body,.dr-fix{font-size:14px;line-height:1.5;margin-top:3px;color:var(--mid)}
+.dr-fix:not(:empty){margin-top:8px;font-weight:520;color:var(--ink)}
+#live-doctor [data-status=pass]{--tag:light-dark(#126045,#85e7bc)}
+#live-doctor [data-status=warn]{--tag:light-dark(#8a5009,#f8c777)}
+#live-doctor [data-status=fail]{--tag:light-dark(#b02b27,#ffa49b)}
+#live-doctor [data-status=skip]{--tag:var(--muted)}
+.dr-row[data-status] .dr-symbol,.dr-badge{color:var(--tag);background:color-mix(in srgb,var(--tag) 9%,var(--bg))}
+.dr-badge{font:580 12px/1.45 var(--sans);padding:3px 9px;border-radius:6px}
+.dr-badge:empty,#dr-feedback:empty{display:none}
+#dr-meta{margin:3px 0 12px}
+#dr-next{font-size:14px}
+#dr-extra details,#dr-cli{border:1px solid var(--border);border-radius:10px;background:var(--panel)}
+#dr-extra summary,#dr-cli>summary{padding:12px 15px;cursor:pointer;font-size:14px;font-weight:560;color:var(--ink)}
+#dr-cli>summary svg{margin:0 5px 2px 3px;color:var(--warm)}
+#dr-cli>.diagnostic{margin:0;border:0;border-top:1px solid var(--border);border-radius:0 0 10px 10px;box-shadow:none}
+#dr-cli{margin-bottom:28px}
+#dr-checks>div{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 12px;font-size:14px;border-top:1px solid var(--border);padding:11px 15px}
+#dr-checks small{grid-column:1/-1;color:var(--mid);font-size:13px}
+.dr-actions{margin-top:16px;flex-wrap:wrap}
+.dr-actions button{border:1px solid var(--border);box-shadow:var(--shade);padding:8px 12px;border-radius:8px;color:var(--ink);font-size:13px;font-weight:530}
+.dr-actions button:hover{background:var(--soft)}
+@container (max-width:480px){
+  #dr-form{padding:16px}
+  .dr-entry{align-items:stretch;flex-direction:column}
+  .dr-field{flex:auto}
+  .dr-row{gap:10px}
+  .dr-symbol{width:29px;height:29px;border-radius:7px}
+  .dr-line{font-size:14px}
+  .dr-badge{padding:2px 7px}
+  .dr-actions button{padding:7px 9px}
+}
