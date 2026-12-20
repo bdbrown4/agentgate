@@ -14,7 +14,7 @@ for (const file of ['package.json', 'package-lock.json', 'vercel.json']) {
   copyFileSync(join(here, 'deploy', file), join(out, file));
 }
 copyFileSync(join(here, 'deploy/entry.js'), join(out, 'api/index.js'));
-for (const [source, file] of [['vercel', 'vercel'], ['counts', 'counts'], ['service', 'service'], ['home', 'home'], ['../showcase/catalog', 'catalog']]) {
+for (const [source, file] of [['vercel', 'adapter'], ['counts', 'counts'], ['service', 'service'], ['home', 'home'], ['../showcase/catalog', 'catalog']]) {
   const input = readFileSync(join(here, source + '.ts'), 'utf8')
     .replaceAll("'../../src/index.ts'", "'" + sdk + "'")
     .replaceAll("'../showcase/catalog.ts'", "'./catalog.js'")
