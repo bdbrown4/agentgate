@@ -1,6 +1,7 @@
 import { base, icon, esc, copy, pkg, version, git } from './ui.mjs';
 import { codeBlock } from './render.mjs';
 import { architecture } from './architecture.mjs';
+import { liveDoctor } from './doctor.mjs';
 
 const cards=[
   ['rocket','Quickstart','Serve your first MCP tool and verify a request end to end.','docs/quickstart/'],
@@ -62,11 +63,12 @@ export const gateway = createAgentGateway({
       <div class="code-tabs"><div class="tablist">${files.map(([label],i)=>`<button type="button" aria-pressed="${i===0}" aria-controls="sample-${i}">${label}</button>`).join('')}</div>
       ${files.map(([,title,text],i)=>`<div id="sample-${i}" ${i?'hidden':''}>${codeBlock(text,i?'json':'ts',title)}</div>`).join('')}</div>
     </div></section>
-    <section class="wrap diagnosis"><div><span class="eyebrow">${icon('stethoscope')} AgentGate Doctor</span><h2>Can agents find your tools?</h2><p>See a sample report, then build a command to run in your terminal. Doctor checks discovery links, text-only visibility and MCP connectivity without calling a business tool.</p></div><a class="secondary" href="${base}doctor/">Build a Doctor command ${icon('arrow-right',16)}</a></section>
+    <section class="wrap diagnosis"><div><span class="eyebrow">${icon('stethoscope')} AgentGate Doctor</span><h2>Can agents find your tools?</h2><p>Check a public page for discovery links, text-only visibility and MCP connectivity. Get a report in your browser without installing the SDK.</p></div><a class="secondary" href="${base}doctor/">Check your site ${icon('arrow-right',16)}</a></section>
   </main>`;
 }
 
-export const doctorPanel=`<section class="diagnostic" aria-label="Doctor command builder">
+export const doctorPanel=liveDoctor+`<details id="dr-cli"><summary>${icon('terminal',17)} Build a private CLI command</summary>
+<section class="diagnostic" aria-label="Doctor command builder">
 <p>Enter a domain or page URL. Copy the command and run it in your terminal. This page keeps your input local.</p>
 <div class="doctor-target"><label for="target">Website URL</label>
 <button type="button" id="demo-preset" data-site="${esc(new URL('demo/',pkg.homepage).href)}" hidden>Use demo shop</button></div>
@@ -87,4 +89,4 @@ export const doctorPanel=`<section class="diagnostic" aria-label="Doctor command
 <p>All <strong>6 storefront checks</strong> passed. Doctor found <strong>12/12 products</strong> in HTML and Markdown, complete offers, checkout instructions and a WebMCP form.</p>
 <p>This saved result covers the static demo shop. Its gateway runs in the browser, so the command skips checks that require a remote server.</p>
 </section>
-</section>`;
+</section></details>`;

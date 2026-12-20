@@ -1,13 +1,39 @@
 # AgentGate Doctor
 
-Run Doctor against a site you control to see how an MCP client can find and
-connect to it. The site can use any SDK. Start with the homepage URL.
+## Run a hosted check
 
-The [command builder](https://bdbrown4.github.io/agentgate/doctor/) adds
-HTTPS to bare domains and previews the page URL, keeping project paths
-and dropping section anchors. Select **Domain root** to check root discovery
-separately. Your input stays in the browser. Run the generated command in
-your terminal to get a report for that URL.
+[Open Doctor](https://bdbrown4.github.io/agentgate/doctor/) and choose **Run live
+example** to check the Mentor Kitchen Supply catalog. You should see three
+assessments pass, three tools listed and zero tool calls. To check a site you
+manage or have permission to test, enter its public homepage and select
+**Run check**. The site can use any SDK.
+
+Use a domain or the final HTTPS page URL, including any project path.
+Doctor adds HTTPS to bare domains and removes section anchors. Use the
+HTML page where a visitor would start. Leave out query strings, sign-in
+details and private addresses.
+
+The hosted service checks the page, its negotiated Markdown and the
+same-origin discovery links it publishes. It can list public tools on an
+advertised MCP server. It skips guessed routes, redirects and servers on
+other origins. A skipped connection means Doctor couldn't verify it.
+An anonymous request may be refused by design.
+
+Open **Technical checks** for supporting evidence. **Copy summary**
+and **Save JSON** include the checked URL. Review it before sharing. This
+short report is separate from the CLI's full JSON format.
+
+Only running a check sends the URL to the hosted service. It keeps
+short-lived traffic counters in memory and saves no reports. The hosting
+provider and the site you check may keep request logs. The service accepts
+no credentials. Use the CLI for private pages or authenticated checks.
+
+## Run Doctor locally
+
+Select **Build a private CLI command** to keep the input in your browser.
+Select **Domain root** to check root discovery separately. The CLI can also
+look at conventional paths, storefront markup and the registry. Copy the
+command and run it in your terminal.
 
 ```bash
 npx @bdbrown4/agentgate doctor https://kitchen.example

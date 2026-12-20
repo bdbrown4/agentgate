@@ -40,4 +40,6 @@ To regenerate the social preview after a branding change, run `node site/browser
 
 The Pages workflow validates pull requests. Each push to main rebuilds the reference, guides, archived pages and demo, runs the tests and deploys the generated `site/out/` to Pages. Only the deploy job has Pages write access. Publication to npm and GitHub Packages is separate.
 
-Every article has a sibling `index.md` and a canonical HTML URL. The site also publishes `llms.txt`, `llms-full.txt`, `agents.md`, `api.json`, `.well-known/ai-catalog.json`, a sitemap and two read-only WebMCP tools. GitHub Pages is static. The explicit Markdown paths work without negotiated HTTP headers. There is no remote RPC or hosted Doctor service here.
+Every article has a sibling `index.md` and a canonical HTML URL. The site also publishes `llms.txt`, `llms-full.txt`, `agents.md`, `api.json`, `.well-known/ai-catalog.json`, a sitemap and two read-only WebMCP tools. GitHub Pages is static. The explicit Markdown paths work without negotiated HTTP headers.
+
+The current Doctor page contacts the [separate service](../demo/doctor/README.md) only when a visitor runs a check. Typing and building a CLI command stay local. The browser suite intercepts the exact check URL with fixtures. Run the live example on the published Pages origin to verify the full delivery path.

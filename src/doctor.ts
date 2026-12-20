@@ -124,6 +124,8 @@ interface Fetched {
   redirected: boolean;
 }
 
+type PublishedTransport = (url: URL, init: RequestInit & { headers: Headers; signal: AbortSignal }) => Promise<Response>;
+
 interface DoctorState {
   options: Required<Pick<DoctorOptions, 'timeoutMs' | 'maxRedirects' | 'maxResponseBytes' | 'allowCrossOrigin'>> & DoctorOptions;
   /** Epoch ms after which no new request starts (the run's total time budget). */
@@ -136,6 +138,7 @@ interface DoctorState {
   incomplete: boolean;
   originViolation?: string;
   observer?: ContractObserver;
+  publishedTransport?: PublishedTransport;
 }
 
 // Private to the baseline subpath. The normal Doctor report never retains
@@ -211,7 +214,12 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     const request = { ...init, redirect: 'manual' as const, headers, signal };
     let res: Response;
-    if (remote) {
+    if (state.publishedTransport) {
+      if (current.protocol !== 'https:' || current.username || current.password || current.search || current.hash) {
+        throw new Error('Expected a public HTTPS link without credentials, a query or a fragment');
+      }
+      res = await state.publishedTransport(current, request);
+    } else if (remote) {
       // Socket-bound validation covers literal IPs and every DNS answer. Never
       // fall back to unrestricted fetch when the Node transport is unavailable.
       const { publicHttpsRequest, PublicDestinationError } = await import('./public-https.ts');
@@ -744,6 +752,22 @@ export async function probeSite(siteUrl: string, options: DoctorOptions = {}): P
 
 /** @internal Only the baseline collector supplies an observer. */
 export async function probeSiteWithContract(siteUrl: string, options: DoctorOptions, observer?: ContractObserver): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+  return runDoctor(siteUrl, options, observer);
+}
+
+/** @internal Hosted compatibility check for an authorized public page. Only
+ * follow published links. The service enforces public destinations and its
+ * aggregate budget in the required per-run transport, including request one. */
+export async function probePublishedSite(siteUrl: string, transport: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+  if (typeof transport !== 'function') throw new DoctorUsageError('A published-site transport is required');
+  return runDoctor(siteUrl, {
+    frontDoor: true, disabledSurfaces: ['a2a', 'guides'],
+    maxDurationMs: 11_000, timeoutMs: 3_000, maxResponseBytes: DEFAULT_MAX_BYTES, maxRedirects: 0,
+  }, undefined, transport);
+}
+
+async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: ContractObserver,
+  publishedTransport?: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   let url: URL;
   try {
     url = new URL(siteUrl);
@@ -760,6 +784,7 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
   const started = Date.now();
   const state: DoctorState = {
     observer,
+    publishedTransport,
     options: {
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxRedirects: options.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
@@ -793,6 +818,8 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
       remediation: 'Check the URL, the timeout (--timeout) and that the site is running.',
     });
   }
+  const pageType = mediaType(home?.contentType ?? '');
+  const html = publishedTransport ? ['text/html', 'application/xhtml+xml'].includes(pageType) : pageType.includes('html');
   if (home) {
     add(state, {
       id: 'home.status',
@@ -802,7 +829,6 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
       observed: String(home.status),
       ...(home.status === 200 ? {} : { remediation: 'Serve the homepage at the URL you pass to Doctor.' }),
     });
-    const html = mediaType(home.contentType).includes('html');
     add(state, {
       id: 'home.content-type',
       title: 'Homepage is HTML',
@@ -811,23 +837,35 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
       observed: home.contentType || '(none)',
       ...(html ? {} : { remediation: 'Pass the HTML homepage URL so Doctor can read its links.' }),
     });
-
+    if (publishedTransport && (home.status !== 200 || !html)) state.incomplete = true;
+  }
+  if (home && !state.incomplete) {
     // 2. Discovery: body link beats head metadata beats HTTP header beats a convention.
     const parsed = htmlLinks(home.body, html);
     const headerEntries = parseLinkHeader(home.headers.get('link'));
     const pageUrl = new URL(home.url);
     const routes = new Map<string, DestinationKey>();
+    let externalEndpoint: string | undefined;
     for (const link of [...parsed.head, ...headerEntries]) {
       const key = discoveryRoute(link);
       if (!key || !URL.canParse(link.url, pageUrl)) continue;
       if (!options.frontDoor && !origin && key !== 'mcp.endpoint' && key !== 'ai-catalog') continue;
       const destination = new URL(link.url, pageUrl);
       if (destination.origin === pageUrl.origin) routes.set(destination.href, key);
+      else if (publishedTransport && key === 'mcp.endpoint') externalEndpoint ??= destination.href;
     }
     const found = new Map<DestinationKey, FoundLink>();
+    const pageEndpoint = new URL('mcp', directory(pageUrl)).pathname;
     const record = (href: string, source: DiscoverySource, requiresJs = false) => {
-      const key = classify(href, pageUrl) ?? (routes.size && URL.canParse(href, pageUrl) ? routes.get(new URL(href, pageUrl).href) : undefined);
+      const route = routes.size && URL.canParse(href, pageUrl) ? routes.get(new URL(href, pageUrl).href) : undefined;
+      const key = publishedTransport ? route ?? classify(href, pageUrl) : classify(href, pageUrl) ?? route;
       if (!key) return;
+      // A link to a guide such as /docs/mcp/ does not advertise an RPC route.
+      // Custom endpoints need a typed link or connection card in hosted mode.
+      if (publishedTransport && !route && key === 'mcp.endpoint') {
+        const path = new URL(href, pageUrl).pathname.replace(/\/$/, '');
+        if (source !== 'body-link' || (path !== '/mcp' && path !== pageEndpoint)) return;
+      }
       const existing = found.get(key);
       const rank: Record<DiscoverySource, number> = { 'body-link': 0, 'head-metadata': 1, 'http-header': 2, 'conventional-fallback': 3, 'ai-catalog': 4 };
       if (existing && !requiresJs && rank[existing.source] <= rank[source]) return;
@@ -840,7 +878,7 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
     // Links that only exist inside client-side script are not discoverable
     // without running JS: remember them, but never as a body link.
     for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
-      if (found.has(key)) continue;
+      if (publishedTransport || found.has(key)) continue;
       const path = destination.conventional(url).map((candidate) => new URL(candidate).pathname).find((candidate) => parsed.scripts.some(s => s.includes(candidate)));
       if (path) found.set(key, { href: path, source: 'head-metadata', requiresJs: true });
     }
@@ -866,6 +904,13 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
           ...(link.source === 'body-link' && !link.requiresJs
             ? {}
             : { remediation: 'Add a plain <a href> in the homepage HTML; metadata alone cannot pass a body-link check.' }),
+        });
+        continue;
+      }
+      if (publishedTransport) {
+        add(state, {
+          id: `discovery.${key}`, title: `Discover ${destination.title}`,
+          status: 'skip', observed: 'not advertised on the submitted page',
         });
         continue;
       }
@@ -955,6 +1000,17 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
       });
       for (const entry of entries) {
         if (!entry?.type) continue;
+        // Hosted Doctor reads connection cards once in the resolution step
+        // below. A catalog is not permission to crawl unrelated entries.
+        if (publishedTransport) {
+          if (mcpCardEntries.length >= 8) break;
+          if (typeof entry.type !== 'string' || mediaType(entry.type) !== MCP_SERVER_CARD_TYPE) continue;
+          if (entry.data !== undefined) mcpCardEntries.push({ data: entry.data });
+          else if (typeof entry.url === 'string' && entry.url && URL.canParse(entry.url, catalog.url)) {
+            mcpCardEntries.push({ url: new URL(entry.url, catalog.url).href });
+          }
+          continue;
+        }
         const declared = mediaType(String(entry.type));
         const route = entry.url ? classify(String(entry.url), new URL(catalog.url)) : undefined;
         if (route && disabled.has(SURFACE_OF[route])) continue;
@@ -1011,7 +1067,8 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
     };
     const readCard = (document: any, cardUrl: string | undefined, source: DiscoverySource): void => {
       if (Array.isArray(document?.remotes)) {
-        for (const remote of document.remotes) {
+        const remotes = publishedTransport ? document.remotes.slice(0, 8) : document.remotes;
+        for (const remote of remotes) {
           if (!remote || typeof remote.url !== 'string') continue;
           const transport = typeof remote.transport === 'string' ? remote.transport : remote.transport?.type ?? remote.type;
           advertisedRemotes.push({
@@ -1021,6 +1078,7 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
             ...(transport ? { transport: String(transport) } : {}),
           });
         }
+        if (publishedTransport && document.remotes.length >= 8) return;
       }
       if (typeof document?.transport?.url === 'string') {
         advertisedRemotes.push({
@@ -1033,6 +1091,8 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
     };
     const mcpDisabled = disabled.has('mcp');
     if (!mcpDisabled) {
+      const seenCards = new Set<string>();
+      const linkedCard = fetched.get('mcp.tool-card');
       for (const entry of mcpCardEntries) {
         if (entry.data && typeof entry.data === 'object') {
           try {
@@ -1043,8 +1103,14 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
           continue;
         }
         if (!entry.url) continue;
+        if (publishedTransport) {
+          if (seenCards.has(entry.url)) continue;
+          seenCards.add(entry.url);
+        }
         try {
-          const res = await boundedFetch(state, entry.url, { headers: { accept: 'application/mcp-server-card+json, application/json' } });
+          const res = publishedTransport && linkedCard?.url === entry.url ? linkedCard :
+            await boundedFetch(state, entry.url, { headers: { accept: 'application/mcp-server-card+json, application/json' } });
+          if (publishedTransport) documents.push({ key: 'mcp.connection-card', target: entry.url, response: res });
           if (res.status !== 200) {
             cardProblems.push(`${entry.url} answers HTTP ${res.status}`);
             continue;
@@ -1059,7 +1125,6 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
         }
       }
       // A homepage-linked tool card is the fallback when the catalog has none.
-      const linkedCard = fetched.get('mcp.tool-card');
       if (!advertisedRemotes.length && linkedCard && linkedCard.status === 200) {
         try {
           readCard(JSON.parse(linkedCard.body), linkedCard.url, found.get('mcp.tool-card')?.source ?? 'body-link');
@@ -1085,15 +1150,16 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
     // Origin restrictions: only what the site itself serves is probed, unless
     // the caller allowed cross-origin discovery.
     const eligibleRemotes = sameOriginRemotes.length ? sameOriginRemotes : state.options.allowCrossOrigin ? offOriginRemotes : [];
-    const remoteBlocked = advertisedRemotes.length > 0 && eligibleRemotes.length === 0;
+    const cardBlocked = advertisedRemotes.length > 0 && eligibleRemotes.length === 0;
+    const remoteBlocked = cardBlocked || (!wantedEndpoint && !advertisedRemotes.length && !!externalEndpoint);
     const selectedRemote = eligibleRemotes.find((remote) => remote.url === wantedEndpoint) ?? eligibleRemotes[0];
     const mcpEndpoint = selectedRemote?.url ?? wantedEndpoint;
     const mcpSource: DiscoverySource | undefined = selectedRemote ? selectedRemote.source : found.get('mcp.endpoint')?.source;
 
     // Examine each representation independently of discovery source ranking.
     // An anchor can win that ranking while a second, machine-readable route exists.
-    const advertised = remoteBlocked ? offOriginRemotes[0] : selectedRemote;
-    const target = advertised?.url ?? mcpEndpoint;
+    const advertised = cardBlocked ? offOriginRemotes[0] : selectedRemote;
+    const target = advertised?.url ?? mcpEndpoint ?? externalEndpoint;
     if (target) observer?.select(target);
     if (root) for (const check of domainChecks(root, target)) add(state, check);
     const assessmentEndpoint = !mcpDisabled && target ? new URL(target) : undefined;
@@ -1157,7 +1223,7 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
 
     // A blocked remote is a finding of its own: the card was read, but what it
     // advertises cannot be validated while origin restrictions exclude it.
-    if (!mcpDisabled && remoteBlocked) {
+    if (!mcpDisabled && cardBlocked) {
       add(state, {
         id: 'mcp.connection-card',
         title: 'MCP connection card is consistent',
@@ -1175,7 +1241,8 @@ export async function probeSiteWithContract(siteUrl: string, options: DoctorOpti
         id: 'mcp.handshake',
         title: 'MCP handshake',
         status: 'skip',
-        observed: `advertised MCP server is off-origin (${offOriginRemotes.map((remote) => remote.url).join(', ')}); pass --allow-cross-origin to probe it`,
+        observed: publishedTransport ? 'advertised MCP server is off-origin' :
+          `advertised MCP server is off-origin (${offOriginRemotes.map((remote) => remote.url).join(', ')}); pass --allow-cross-origin to probe it`,
       });
     } else if (!mcpEndpoint) {
       add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'no MCP endpoint advertised or found' });

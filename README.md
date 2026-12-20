@@ -145,8 +145,13 @@ to see the request, the response and where the bakery’s code takes over.
 
 ## Check a site before installing
 
-Run Doctor against your site from any directory with Node.js 22.6+ and npm.
-Replace the example URL with your homepage.
+[Run AgentGate Doctor in your browser](https://bdbrown4.github.io/agentgate/doctor/).
+Enter a public HTTPS page you manage or select **Run live example** to try
+the hosted catalog. See which discovery links a client can follow, what a
+text reader sees and whether a client can list tools. No installation required.
+
+For a private check, run the CLI with Node.js 22.6+ and npm. Replace the
+example URL with your homepage.
 
 ```sh
 npx @bdbrown4/agentgate doctor https://shop.example/

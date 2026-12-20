@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { base, pkg, version } from './ui.mjs';
 import { serve } from './server.mjs';
+import { doctorBrowser } from './doctor-browser.mjs';
 
 const live=process.argv.includes('--live');
 const preview=process.argv.includes('--preview');
@@ -18,7 +19,10 @@ try{
   page.setDefaultTimeout(live?20000:8500);
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
-  page.on('response',r=>{if(r.status()>=400)errors.push(r.status()+' '+r.url())});
+  page.on('response',r=>{
+    if(r.status()===429 && r.headers()['x-agentgate-test']==='mock-busy')return;
+    if(r.status()>=400)errors.push(r.status()+' '+r.url());
+  });
   await page.route('**/*',r=>{
     const {origin:host}=new URL(r.request().url());
     if(host===new URL(origin).origin&&r.request().method()==='GET')return r.continue();
@@ -81,6 +85,8 @@ try{
     await has('main','governance diff');
     await has('main','inventory.plan()');
     await open('doctor/');
+    await doctorBrowser(page);
+    await click('#dr-cli summary');
     const command=()=>page.locator('.doc-cmd code').innerText();
     const doctor='npx '+pkg.name+' doctor ';
     assert.ok(await page.isVisible('#doctor-sample'));

@@ -6,6 +6,7 @@ dist/
 *.tsbuildinfo
 demo/showcase/pages/out/
 demo/hosted/out/
+demo/doctor/out/
 site/out/
 site/.cache/
 demo/showcase/sidecar/bin/
