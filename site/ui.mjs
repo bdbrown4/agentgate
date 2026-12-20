@@ -43,7 +43,7 @@ export function header(p){
   <div class="hints"><span>↑ ↓ Navigate</span><span>↵ Open</span><span>Esc Close</span></div>
   </dialog>`;
 }
-export function footer(){
+export function footer(counts){
   const columns=[
     ['Learn',['Quickstart','docs/quickstart/'],['Frameworks','docs/node/'],['Examples','examples/'],['Storefront demo','demo/']],
     ['Develop',['API reference','reference/'],['Playground','playground/'],['Doctor','doctor/'],['Changelog','changelog/']],
@@ -51,5 +51,7 @@ export function footer(){
   ];
   return `<footer class="foot"><div class="wrap foot-in"><div>${brand}<p>Open-source TypeScript SDK<br>for AI agent integrations.</p></div>
   ${columns.map(([title,...links])=>`<div><strong>${title}</strong>${links.map(([text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${text}</a>`).join('')}</div>`).join('')}</div>
+  ${counts?`<details class="wrap foot-privacy"><summary>Usage counts and privacy</summary>
+  <p>We count visits to the homepage and current docs, plus successful runs you start in the playground. Each request body contains only an event name. We send no cookies, visitor IDs, page URLs or playground inputs. We keep daily totals for up to 90 days and honor Do Not Track and Global Privacy Control. Hosting providers may keep separate request logs.</p></details>`:''}
   <div class="wrap foot-end"><span>AgentGate · v${version}</span><a href="${git}/blob/main/LICENSE">MIT License</a><a href="${base}credits.txt">Credits</a></div></footer>`;
 }

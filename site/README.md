@@ -43,3 +43,12 @@ The Pages workflow validates pull requests. Each push to main rebuilds the refer
 Every article has a sibling `index.md` and a canonical HTML URL. The site also publishes `llms.txt`, `llms-full.txt`, `agents.md`, `api.json`, `.well-known/ai-catalog.json`, a sitemap and two read-only WebMCP tools. GitHub Pages is static. The explicit Markdown paths work without negotiated HTTP headers.
 
 The current Doctor page contacts the [separate service](../demo/doctor/README.md) only when a visitor runs a check. Typing and building a CLI command stay local. The browser suite intercepts the exact check URL with fixtures. Run the live example on the published Pages origin to verify the full delivery path.
+
+## Usage counts
+
+On the published [Pages site](https://bdbrown4.github.io/agentgate/), [counts.js](assets/counts.js) sends a plain-text event name to the [catalog service](../demo/hosted/README.md) at `/count`. The service keeps daily totals for up to 90 days. Hosting providers may retain separate request logs. Each page that participates includes a **Usage counts and privacy** disclosure in the footer.
+
+- `docs_view` counts each visible load of the homepage, current guides, examples, reference or changelog once. The demo, Doctor, playground, archives and error pages are excluded from page counts.
+- `playground_run` counts a successful Run request, Compare, Refresh or keyboard run. Comparing two responses counts once. Automatic examples, tab changes, edits, configuration previews, resets and errors are excluded.
+
+The counter omits credentials and referrers and uses no cookies, storage or visitor IDs. Page paths, searches, settings, inputs and results stay out of the request body. Do Not Track, Global Privacy Control and WebDriver sessions suppress counts. Hidden or prerendered pages wait until visible. Delivery is best effort with no retries. These totals measure activity, so repeated visits count again and blockers can reduce coverage.

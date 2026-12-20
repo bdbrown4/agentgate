@@ -14,6 +14,8 @@ const example = hostedProducts.find(product => product.id === 'olive-oil');
 if (!example) throw new Error('Missing hosted catalog example');
 const { name, stock, unit } = example;
 const price = money(example.price);
+const counts = 'We count successful MCP discovery, tool listings and tool calls by UTC day for up to 90 days. ' +
+  'Counters contain no identifiers, arguments or results. Send DNT: 1 or Sec-GPC: 1 to opt out. Hosting logs are separate.';
 
 function markdown(gateway: AgentGateway): string {
   return [
@@ -28,6 +30,8 @@ function markdown(gateway: AgentGateway): string {
     ...tools.map(([tool, summary, args]) => '- `' + tool + '` ' + summary + ' Try `' + args + '`.'),
     '',
     'The olive-oil lookup returns ' + name + ' at ' + price + ' per ' + unit + ' with ' + stock + ' in stock.',
+    '',
+    counts,
     '',
     '- [Connection card](' + gateway.absolutePath('/mcp/server-card') + ')',
     '- [Tool definitions](' + gateway.absolutePath('/.well-known/mcp-server-card.json') + ')',
@@ -179,6 +183,7 @@ ${agentHeadTags(gateway, page)}
   </section>
 </main>
 <footer>
+  <p>${counts}</p>
   <a href="https://bdbrown4.github.io/agentgate/">AgentGate documentation</a>
   <nav aria-label="Discovery">
     <a href="/mcp">MCP endpoint</a>

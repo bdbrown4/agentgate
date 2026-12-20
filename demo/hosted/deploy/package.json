@@ -6,6 +6,8 @@
     "node": "22.x"
   },
   "dependencies": {
-    "@bdbrown4/agentgate": "3.8.0"
+    "@bdbrown4/agentgate": "3.8.0",
+    "@vercel/blob": "3.0.0",
+    "@vercel/functions": "4.0.5"
   }
 }

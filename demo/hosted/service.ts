@@ -12,11 +12,44 @@ function stop(status: number, message: string) {
   return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
 }
 
+type CatalogEvent = 'demo_discovery' | 'demo_list' | 'demo_tool';
+type Recorder = (event: CatalogEvent) => void;
+
+// The catalog is stateless. Count successful protocol operations, never people
+// or sessions. Discard the method immediately after mapping it to a fixed key.
+function eventFor(body: string, headers: Headers): CatalogEvent | undefined {
+  if (headers.get('dnt') === '1' || headers.get('sec-gpc') === '1' ||
+      headers.get('x-agentgate-check') === '1' || /\bagentgate-doctor\b/i.test(headers.get('user-agent') ?? '')) return;
+  try {
+    switch (JSON.parse(body)?.method) {
+      case 'initialize':
+      case 'server/discover': return 'demo_discovery';
+      case 'tools/list': return 'demo_list';
+      case 'tools/call': return 'demo_tool';
+    }
+  } catch { /* Let the gateway return its normal JSON-RPC parse error. */ }
+}
+
+async function countSuccess(response: Response, event: CatalogEvent, record: Recorder) {
+  if (response.status !== 200 || !response.body) return;
+  // Only inspect this catalog's finite POST replies. AgentGate writes a single
+  // data line per frame, with the final reply after any progress notifications.
+  const type = response.headers.get('content-type')?.split(';')[0];
+  if (type !== 'application/json' && type !== 'text/event-stream') return;
+  const text = await response.clone().text();
+  const data = type === 'application/json' ? text :
+    text.split(/\r\n?|\n/).filter(line => line.startsWith('data:')).at(-1)?.slice(5);
+  const rpc = data && JSON.parse(data);
+  if (rpc?.jsonrpc !== '2.0' || rpc.error || !rpc.result || rpc.result.error || rpc.result.isError) return;
+  return record(event);
+}
+
 // Bound chunked input as well as requests with a Content-Length. A lookup
 // requires a single small JSON-RPC message. Never fan a batch out into calls.
-async function bounded(request: Request, signal: AbortSignal): Promise<Request | Response> {
+async function bounded(request: Request, signal: AbortSignal, measure: boolean):
+  Promise<{ request: Request; event?: CatalogEvent } | Response> {
   if (Number(request.headers.get('content-length')) > maxBytes) return stop(413, 'Request too large');
-  if (!request.body) return request;
+  if (!request.body) return { request };
   const reader = request.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', cancel, { once: true });
@@ -35,15 +68,20 @@ async function bounded(request: Request, signal: AbortSignal): Promise<Request |
       length += value.length;
     }
     const body = bytes.subarray(0, length);
-    if (new TextDecoder().decode(body).trimStart().startsWith('[')) return stop(400, 'Send one MCP request at a time');
-    return new Request(request.url, { method: request.method, headers: request.headers, body, signal });
+    const text = new TextDecoder().decode(body).trimStart();
+    if (text.startsWith('[')) return stop(400, 'Send one MCP request at a time');
+    return {
+      request: new Request(request.url, { method: request.method, headers: request.headers, body, signal }),
+      event: measure ? eventFor(text, request.headers) : undefined,
+    };
   } finally {
     signal.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
 }
 
-export function createCatalogService(origin: string) {
+export function createCatalogService(origin: string, record?: Recorder,
+  background: (task: Promise<void>) => void = () => {}) {
   const site = new URL(origin);
   if (site.origin !== origin || (site.protocol !== 'https:' && !(site.protocol === 'http:' &&
       ['127.0.0.1', '[::1]', 'localhost'].includes(site.hostname)))) throw new Error('Expected a bare HTTPS origin or loopback HTTP');
@@ -82,11 +120,13 @@ export function createCatalogService(origin: string) {
       // Dispatch only the explicitly mounted HTTP gateway. No static-file or
       // shop API fallback. Requests never select a destination or a gateway.
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(deadlineMs)]);
-      const incoming = await bounded(request, signal);
+      const incoming = await bounded(request, signal, !!record && path === '/mcp' && request.method === 'POST');
       if (incoming instanceof Response) return incoming;
-      if (path === '/mcp' && incoming.headers.has('mcp-session-id')) return stop(404, 'This catalog is stateless. Reconnect without a session.');
-      const response = await gateway.handle(incoming, { remoteAddress });
+      if (path === '/mcp' && incoming.request.headers.has('mcp-session-id')) return stop(404, 'This catalog is stateless. Reconnect without a session.');
+      const response = await gateway.handle(incoming.request, { remoteAddress });
       if (path !== '/mcp') return response;
+      // A failed or pending counter must never delay or change the wire reply.
+      if (record && incoming.event) background(countSuccess(response, incoming.event, record).catch(() => {}));
       if (request.method === 'OPTIONS' && response.ok) {
         response.headers.set('access-control-allow-methods', 'POST, OPTIONS');
         response.headers.set('allow', 'POST, OPTIONS');

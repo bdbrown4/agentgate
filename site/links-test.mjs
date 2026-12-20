@@ -76,6 +76,18 @@ test('HTML, Markdown and stylesheet destinations exist, including cross-page fra
   assert.equal(problems.length, 0, problems.slice(0, 25).join('\n'));
 });
 
+test('only the current docs and playground load the counter and explain retention', () => {
+  const eligible = new Set(latest.filter(path => path !== 'doctor/').map(path => path + 'index.html'));
+  for (const [file, markup] of html) {
+    assert.equal(markup.includes('src="' + home.pathname + 'assets/counts.js"'), eligible.has(file), file);
+    if (eligible.has(file)) {
+      assert.match(markup, /Usage counts and privacy/);
+      assert.match(markup, /daily totals for up to 90 days/);
+      assert.match(markup, /separate request logs/);
+    }
+  }
+});
+
 test('the README and published protocol guide agree on adoption for each integration', () => {
   const guide = 'docs/protocol-adoption/';
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');

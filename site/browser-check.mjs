@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { base, pkg, version } from './ui.mjs';
 import { serve } from './server.mjs';
 import { doctorBrowser } from './doctor-browser.mjs';
+import { countsBrowser } from './counts-browser.mjs';
 
 const live=process.argv.includes('--live');
 const preview=process.argv.includes('--preview');
@@ -121,6 +122,7 @@ try{
     console.log('PASS guides, version switching and private Doctor CLI builder');
 
     await open('playground/');
+    if (!live) await countsBrowser(page);
     await has('#pg-code','structuredContent');await click('#pg-run');await has('#pg-code','priceCents');
     await click('#a2a');await has('#pg-code','parts');
     await click('#discovery');await has('#pg-code','entries');

@@ -75,6 +75,7 @@ export function documentPage(p,all,extras=''){
 }
 export function layout(p,body) {
   const play=p.path==='playground/',canonical=url(p.path),title=p.path?esc(p.title)+' · AgentGate':'AgentGate · TypeScript SDK for AI agents';
+  const counts=!p.archived && p.path!=='doctor/' && p.path!=='404.html';
   const json={'@context':'https://schema.org','@type':p.path?'TechArticle':'SoftwareSourceCode',name:p.title,headline:p.title,url:canonical,description:p.description,version:p.archived||version,inLanguage:'en',
     ...(p.path?{isPartOf:{'@type':'WebSite',name:'AgentGate',url:url('')}}:{codeRepository:git,programmingLanguage:'TypeScript',license:git+'/blob/main/LICENSE'})};
   return `<!doctype html>
@@ -96,10 +97,11 @@ ${p.archived?'<meta name="robots" content="noindex,follow">':''}
 <link rel="preload" href="${base}assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('agentgate-theme')==='dark'?'dark':'light'}catch{}</script>
 <link rel="stylesheet" href="${base}assets/site.css">
+${counts?`<script type="module" src="${base}assets/counts.js"></script>`:''}
 ${p.path==='doctor/'?`<link rel="stylesheet" href="${base}assets/doctor.css"><script type="module" src="${base}assets/doctor.js"></script>`:''}
 ${play?`<link rel="stylesheet" href="${base}assets/playground.css"><script type="module" src="${base}assets/playground.js"></script>`:''}
 <script type="application/ld+json">${JSON.stringify(json).replaceAll('<','\\u003c')}</script>
 <script type="module" src="${base}assets/site.js"></script>
 <script type="module" src="${base}webmcp.js"></script>
-</head><body>${header(p)}${body}${footer()}<div role="status" id="toast"></div></body></html>`;
+</head><body>${header(p)}${body}${footer(counts)}<div role="status" id="toast"></div></body></html>`;
 }

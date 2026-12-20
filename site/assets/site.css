@@ -121,6 +121,9 @@ code,pre,kbd{font-family:var(--mono)}
 .foot-in{padding:48px 0;display:grid;grid-template-columns:2fr repeat(3,1fr);gap:28px}
 .foot-in>div{display:flex;align-items:flex-start;flex-direction:column;gap:8px;color:var(--muted);font-size:14px}
 .foot .brand,.foot strong{margin-bottom:9px;color:var(--ink)}
+.foot-privacy{padding-bottom:20px;color:var(--mid);font-size:14px}
+.foot-privacy summary{width:fit-content;cursor:pointer}
+.foot-privacy p{max-width:80ch;margin-top:10px;font-size:14px}
 .foot strong{font-weight:600}
 .foot-end{display:flex;gap:17px;padding:22px 0;border-top:1px solid var(--border);font-size:13px;color:var(--muted)}
 .foot-end span{margin-right:auto}

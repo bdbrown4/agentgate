@@ -15,6 +15,7 @@ assert.equal(target.href, target.origin + '/', 'Supply only the origin, without 
 const endpoint = new URL('/mcp', target);
 const expected = ['get_product', 'list_categories', 'search_products'];
 const info = { name: 'agentgate-demo-verifier', version: '1.0.0' };
+const checkHeaders = { 'x-agentgate-check': '1' };
 
 type Tool = { name: string; annotations?: { readOnlyHint?: boolean } };
 function checkTools(source: string, tools: Tool[]) {
@@ -25,6 +26,7 @@ function checkTools(source: string, tools: Tool[]) {
 async function checkDoctor() {
   const report = await probeSite(target.href, {
     frontDoor: true, domainRoot: true, disabledSurfaces: ['a2a'], expectedTools: expected,
+    headers: checkHeaders,
   });
   for (const check of report.checks) {
     if (check.status === 'fail' || check.status === 'warn') console.error(check.id, check.observed, check.remediation);
@@ -41,7 +43,7 @@ async function checkDoctor() {
 }
 
 async function get(path: string) {
-  const response = await fetch(new URL(path, target), { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  const response = await fetch(new URL(path, target), { headers: checkHeaders, redirect: 'error', signal: AbortSignal.timeout(10_000) });
   assert.equal(response.status, 200, path);
   return response;
 }
@@ -97,7 +99,7 @@ await checkDoctor();
 await checkDiscovery();
 
 const legacy = new LegacyClient(info);
-const transport = new LegacyTransport(endpoint);
+const transport = new LegacyTransport(endpoint, { requestInit: { headers: checkHeaders } });
 try {
   await legacy.connect(transport);
   assert.equal(transport.sessionId, undefined, 'The legacy connection must be stateless');
@@ -109,7 +111,7 @@ try {
 
 const modern = new Client(info, { versionNegotiation: { mode: 'auto' } });
 try {
-  await modern.connect(new StreamableHTTPClientTransport(endpoint));
+  await modern.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: checkHeaders } }));
   assert.equal(modern.getProtocolEra(), 'modern');
   assert.equal(modern.getNegotiatedProtocolVersion(), '2026-07-28');
   const discovery = await modern.discover();
