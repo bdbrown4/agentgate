@@ -77,8 +77,12 @@ const unit = {
   properties: { unit: { const: 'C62' }, scale: { const: 0 } },
 };
 const instrument = {
-  type: 'object', required: ['handler_id', 'type'],
-  properties: { handler_id: text, type: text, credential: object },
+  type: 'object', required: ['id', 'handler_id', 'type'],
+  properties: {
+    id: text, handler_id: text, type: text, selected: { type: 'boolean' },
+    billing_address: object, display: object,
+    credential: { type: 'object', required: ['type'], properties: { type: text } },
+  },
 };
 const metadata = { signals: object, attribution: object };
 const empty: JsonSchema = { type: 'object', additionalProperties: false, properties: {} };

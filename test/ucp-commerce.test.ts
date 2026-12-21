@@ -21,7 +21,7 @@ const checkout = {
   links: [{ type: 'terms_of_service', url: 'https://shop.example/terms' }],
 };
 const order = { id: 'order_1', permalink_url: 'https://shop.example/orders/1' };
-const payment = { instruments: [{ handler_id: 'wallet', type: 'card', credential: { token: 'sensitive' } }] };
+const payment = { instruments: [{ id: 'card1', handler_id: 'wallet', type: 'card', credential: { type: 'token', token: 'sensitive' } }] };
 const orderRecord = {
   ...order, checkout_id: checkout.id, currency: 'USD', totals: priced.totals,
   line_items: [{ ...priced, quantity: { total: 2, fulfilled: 2 }, status: 'fulfilled' }],
@@ -187,7 +187,11 @@ test('UCP completion refuses expired, unready, unapproved or malformed sessions'
   }
   const operationDenied = operation({ ...checkoutHost, checkout: host, approveCompletion: () => false }, 'complete_checkout');
   await assert.rejects(operationDenied.run(args), { code: 'approval_required' });
-  for (const fields of [{}, { payment: {} }, { payment, line_items: [line] }, { payment, status: 'completed' }]) {
+  for (const fields of [{}, { payment: {} }, { payment, line_items: [line] }, { payment, status: 'completed' },
+    { payment: { instruments: [{ handler_id: 'wallet', type: 'card' }] } },
+    { payment: { instruments: [{ ...payment.instruments[0], credential: {} }] } },
+    { payment: { instruments: [{ ...payment.instruments[0], selected: 'true' }] } },
+  ]) {
     await assert.rejects(operationDenied.run(input(fields, checkout.id)), { status: 400 });
   }
   assert.equal(completed, 0);
@@ -263,7 +267,7 @@ test('UCP REST and MCP share verified cart creation, replay, checkout approval a
   assert.equal((await send('orders/unowned')).status, 403);
   assert.equal((await (await send('orders/' + order.id)).json()).id, order.id);
   const untrusted = await send('checkout-sessions/' + checkout.id + '/complete',
-    { payment: { instruments: [{ handler_id: 'peer', type: 'card' }] } });
+    { payment: { instruments: [{ id: 'card1', handler_id: 'peer', type: 'card' }] } });
   assert.equal(untrusted.status, 400);
   assert.equal((await untrusted.json()).messages[0].code, 'payment_handler_unsupported');
   const denied = await send('checkout-sessions/' + checkout.id + '/complete', { payment });
