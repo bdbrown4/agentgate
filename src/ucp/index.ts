@@ -1,7 +1,8 @@
 import { createAgentGateway } from '../gateway.ts';
 import type { McpTool } from '../surfaces/mcp.ts';
 import type { AuthOptions } from '../types.ts';
-import type { JsonSchema } from '../validate.ts';
+import { validateJsonSchema, type JsonSchema } from '../validate.ts';
+import { bad, bytes, jsonBody } from './wire.ts';
 import { catalogSchemas, runCatalog, UcpCatalogError, type UcpCatalog } from './catalog.ts';
 import { commerceOperations, type UcpCommerce } from './commerce.ts';
 import { UcpError, type Operation, type OperationInput } from './operations.ts';
@@ -27,44 +28,7 @@ export interface UcpOptions {
 }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const empty = new Uint8Array();
-const maxBytes = 256 * 1024;
-const bad = () => new UcpError(400, 'invalid_request', 'Invalid UCP request');
-
-async function bytes(request: Request) {
-  if (!request.body) return empty;
-  const tooLarge = new UcpError(413, 'request_too_large', 'UCP body exceeds 256 KiB');
-  if (Number(request.headers.get('content-length')) > maxBytes) throw tooLarge;
-  const reader = request.body.getReader();
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > maxBytes) {
-        void reader.cancel().catch(() => {});
-        throw tooLarge;
-      }
-      if (value.length) parts.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const data = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) { data.set(part, offset); offset += part.length; }
-  return data;
-}
-
-function jsonBody(data: Uint8Array) {
-  try {
-    const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
-    if (record(body)) return body;
-  } catch { /* do not reflect invalid input */ }
-  throw bad();
-}
+const platformHeader = (headers: Headers) => /^profile="([^"\\\s]+)"$/.exec(headers.get('UCP-Agent') ?? '')?.[1];
 
 function failure(error: unknown) {
   const e = error instanceof UcpError || error instanceof UcpCatalogError
@@ -110,7 +74,7 @@ export function createUcpGateway(options: UcpOptions) {
   const site = siteOrigin(options.site);
   if (options.paymentHandlers && !options.commerce?.checkout) throw new TypeError('Payment handlers require checkout');
   const handlers = publicHandlers(options.paymentHandlers ?? {});
-  const negotiate = pinPlatforms(options.platforms, handlers);
+  const negotiate = pinPlatforms(options.platforms, handlers, site);
   const operations = [
     ...(options.catalog ? catalogOperations(options.catalog) : []),
     ...(options.commerce ? commerceOperations(options.commerce) : []),
@@ -120,10 +84,10 @@ export function createUcpGateway(options: UcpOptions) {
   business.ucp.payment_handlers = handlers;
   const document = JSON.stringify(business);
   const raw = new WeakMap<Request, Uint8Array>();
-  async function execute(op: Operation, input: OperationInput) {
-    const ucp = negotiate(input.platform, input.transport, op);
+  async function execute(op: Operation, input: OperationInput, ucp: ReturnType<typeof negotiate>) {
+    const allowed = new Set(Object.values(ucp.payment_handlers ?? {}).flat().map(h => h.id));
+    if (op.capability === 'checkout') input.paymentHandlerIds = allowed;
     if (op.capability === 'checkout' && record(input.body.payment) && Array.isArray(input.body.payment.instruments)) {
-      const allowed = new Set(Object.values(ucp.payment_handlers ?? {}).flat().map(h => h.id));
       for (const instrument of input.body.payment.instruments) {
         if (!record(instrument) || typeof instrument.handler_id !== 'string' || !allowed.has(instrument.handler_id)) {
           throw new UcpError(400, 'payment_handler_unsupported', 'No matching payment handler');
@@ -146,11 +110,15 @@ export function createUcpGateway(options: UcpOptions) {
         const body = op.body ? args[op.body] : {};
         const rawBody = raw.get(ctx.request);
         if (!rawBody || !record(body) || !record(meta) || !record(meta['ucp-agent']) || typeof meta['ucp-agent'].profile !== 'string') throw bad();
+        const platform = meta['ucp-agent'].profile;
+        const idempotencyKey = typeof meta['idempotency-key'] === 'string' ? meta['idempotency-key'] : undefined;
+        const headers = ctx.request.headers;
+        if ((headers.has('ucp-agent') && platformHeader(headers) !== platform) ||
+            (headers.has('idempotency-key') && headers.get('idempotency-key') !== idempotencyKey)) throw bad();
         const data = await execute(op, {
-          transport: 'mcp', platform: meta['ucp-agent'].profile, request: ctx.request, rawBody,
-          signal: ctx.signal, body, id: typeof args.id === 'string' ? args.id : undefined,
-          idempotencyKey: typeof meta['idempotency-key'] === 'string' ? meta['idempotency-key'] : undefined,
-        });
+          transport: 'mcp', platform, request: ctx.request, rawBody,
+          signal: ctx.signal, body, id: typeof args.id === 'string' ? args.id : undefined, idempotencyKey,
+        }, negotiate(platform, 'mcp', op));
         return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
       } catch (error) {
         const { status, data, message } = failure(error);
@@ -162,6 +130,7 @@ export function createUcpGateway(options: UcpOptions) {
   const mcp = createAgentGateway({
     site: { url: site, name: 'UCP shopping' }, basePath: '/ucp', auth: options.mcpAuth,
     surfaces: { aiCatalog: false, a2a: false, llmsTxt: false },
+    validator: (schema, value) => validateJsonSchema(schema, value) ? 'Invalid UCP arguments' : null,
     mcp: { tools, instructions: 'Use the pinned UCP version ' + UCP_VERSION + '. See ' + site + '/.well-known/ucp.' },
   });
   const routes = operations.map(op => ({ op, pattern: new RegExp('^/ucp' + op.path.replace('{id}', '([^/]+)') + '$') }));
@@ -177,14 +146,16 @@ export function createUcpGateway(options: UcpOptions) {
           'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff',
         } });
       }
+      if (request.headers.has('authorization') && request.headers.has('x-api-key')) throw bad();
       const origin = request.headers.get('origin');
       if (origin !== null && origin !== site) return reply({ error: 'forbidden' }, 403);
       if (url.pathname === '/ucp/mcp') {
         if (request.method === 'OPTIONS') return await mcp.handle(request);
         if (request.method !== 'POST') return reply({ error: 'method_not_allowed' }, 405, 'POST, OPTIONS');
-        const data = await bytes(request);
-        // One operation per signed request. Never reuse a signature across a JSON-RPC batch.
-        jsonBody(data);
+        const data = await bytes(request, true);
+        // One operation per signed request. Never dispatch tools as notifications.
+        const envelope = jsonBody(data);
+        if (envelope.method === 'tools/call' && typeof envelope.id !== 'string' && !Number.isSafeInteger(envelope.id)) throw bad();
         const clone = new Request(request.url, { method: 'POST', headers: request.headers, signal: request.signal, body: data });
         raw.set(clone, data);
         const response = await mcp.handle(clone);
@@ -202,17 +173,17 @@ export function createUcpGateway(options: UcpOptions) {
       const route = matches.find(r => r.op.method === request.method);
       if (!route) return reply({ error: 'method_not_allowed' }, 405, matches.map(r => r.op.method).join(', '));
       const { op, pattern } = route;
-      const platform = /^profile="([^"\\\s]+)"$/.exec(request.headers.get('UCP-Agent') ?? '')?.[1];
+      const platform = platformHeader(request.headers);
       if (!platform || !uuid.test(request.headers.get('Request-Id') ?? '')) throw bad();
-      if (op.body && request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-        throw new UcpError(415, 'invalid_request', 'Expected application/json');
-      }
-      const rawBody = await bytes(request);
+      const ucp = negotiate(platform, 'rest', op);
+      const idempotencyKey = request.headers.get('Idempotency-Key') ?? undefined;
+      if (op.mutation && !uuid.test(idempotencyKey ?? '')) throw bad();
+      const rawBody = await bytes(request, !!op.body);
       if (!op.body && rawBody.length) throw bad();
       const result = await execute(op, {
         transport: 'rest', platform, request, signal: request.signal, rawBody, body: op.body ? jsonBody(rawBody) : {},
-        id: pattern.exec(url.pathname)?.[1], idempotencyKey: request.headers.get('Idempotency-Key') ?? undefined,
-      });
+        id: pattern.exec(url.pathname)?.[1], idempotencyKey,
+      }, ucp);
       return reply(result, op.name.startsWith('create_') ? 201 : 200);
     } catch (error) {
       const { status, data } = failure(error);

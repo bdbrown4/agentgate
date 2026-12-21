@@ -155,6 +155,8 @@ test('UCP malformed inputs, oversized batches and pre-cancelled requests never i
 test('UCP rejects invalid price, ID, inventory, links or option data from hosts as server faults', async () => {
   for (const product of [
     { ...loaf, title: '' }, { ...loaf, image: 'javascript:alert(1)' }, { ...loaf, url: 'https://user:pass@shop.example' },
+    { ...loaf, image: 'https:shop.example/image' }, { ...loaf, url: 'https://@shop.example/loaf' },
+    { ...loaf, url: 'https://shop.example/\nloaf' },
     { ...loaf, variants: [] }, { ...loaf, variants: [plain, plain] },
     { ...loaf, variants: [plain, { ...plain, id: 'other', currency: 'GBP' }] },
     ...[
@@ -164,4 +166,44 @@ test('UCP rejects invalid price, ID, inventory, links or option data from hosts 
   ]) {
     await assert.rejects(runCatalog(() => [product as UcpCatalogProduct], 'search_catalog', { query: 'bread' }), TypeError);
   }
+});
+
+test('UCP catalog errors leave unrecognized request keys out of public diagnostics', async () => {
+  await assert.rejects(runCatalog(catalog, 'search_catalog', {
+    query: 'bread', filters: { categories: ['Bread'], 'private client field': true },
+  }), { status: 400, code: 'invalid_request', message: 'Unexpected catalog field.' });
+});
+
+test('UCP limits distinct option axes across the whole product, independent of variant count', async () => {
+  const variants = Array.from({ length: 17 }, (_, i) => ({
+    ...plain, id: 'option:' + i, options: [{ name: 'Axis ' + i, label: 'First' }],
+  }));
+  const host = () => [{ ...loaf, variants }];
+  await assert.rejects(runCatalog(host, 'get_product', { id: 'loaf' }), TypeError);
+  variants[16].options = [{ name: 'Axis 0', label: 'Second' }];
+  const { product } = await runCatalog(host, 'get_product', { id: 'loaf' });
+  assert.equal((product as Detail).options.length, 16);
+});
+
+test('UCP budgets projected UTF-8 bytes, resumes search without gaps and never truncates lookup or detail', async () => {
+  const description = '食'.repeat(16_384);
+  const rows = Array.from({ length: 44 }, (_, i) => ({
+    id: 'bread:' + i, title: 'Bread', description, variants: [{ ...plain, id: 'variant:' + i }],
+  }));
+  const browse = (cursor?: string) => runCatalog(() => rows, 'search_catalog', {
+    query: 'bread', pagination: { limit: 50, ...(cursor && { cursor }) },
+  });
+  const first = await browse();
+  const firstPage = first.products as UcpCatalogProduct[];
+  assert.ok(firstPage.length > 0 && firstPage.length < rows.length);
+  assert.ok(new TextEncoder().encode(JSON.stringify(firstPage)).length <= 4 * 1024 * 1024);
+  const cursor = 'p' + firstPage.length;
+  assert.deepEqual(first.pagination, { cursor, has_next_page: true, total_count: rows.length });
+  const next = await browse(cursor);
+  const ids = rows.map(p => p.id);
+  assert.deepEqual([...firstPage, ...next.products as UcpCatalogProduct[]].map(p => p.id), ids);
+  assert.deepEqual(next.pagination, { has_next_page: false, total_count: rows.length });
+  await assert.rejects(runCatalog(() => rows, 'lookup_catalog', { ids }), { code: 'request_too_large' });
+  const variants = Array.from({ length: 90 }, (_, i) => ({ ...plain, id: 'size:' + i }));
+  await assert.rejects(runCatalog(() => [{ ...loaf, description, variants }], 'get_product', { id: 'loaf' }), TypeError);
 });

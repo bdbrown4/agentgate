@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { hashArguments } from '../approval.ts';
 import { type JsonSchema, validateJsonSchema } from '../validate.ts';
+import { https } from './authority.ts';
 import { type Operation, type OperationInput, UcpError } from './operations.ts';
 import { record } from './profiles.ts';
 
@@ -9,7 +11,7 @@ type Action = 'create' | 'get' | 'update' | 'complete' | 'cancel';
 type Resource = 'cart' | 'checkout' | 'order';
 
 /** Provide the host with the operation, signed bytes and resource to authorize. */
-export interface UcpCommerceRequest extends OperationInput {
+export interface UcpCommerceRequest extends Omit<OperationInput, 'paymentHandlerIds'> {
   operation: string;
 }
 
@@ -187,7 +189,11 @@ function outputSchema(resource: Resource, handoff: boolean): JsonSchema {
         links: { type: 'array', items: { type: 'object', required: ['type', 'url'], properties: { type: text, url } } },
       }),
       ...(checkout && {
-        status: { enum: statuses }, payment: object,
+        status: { enum: statuses },
+        payment: {
+          type: 'object', additionalProperties: false,
+          properties: { instruments: { type: 'array', maxItems: 16, items: instrument } },
+        },
         order: { type: 'object', required: ['id', 'permalink_url'], properties: { id: resourceId, permalink_url: url } },
       }),
     },
@@ -198,30 +204,42 @@ function invalidResponse(): never {
   throw new TypeError('Invalid merchant UCP response.');
 }
 
+const privateFields = new Set([
+  'credential', 'credentials', 'paymentcredential', 'paymentcredentials', 'signals', 'authorization',
+  'token', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'bearertoken', 'paymenttoken',
+  'paymentmethodtoken', 'cardtoken', 'networktoken', 'bankaccountnumber', 'routingnumber', 'iban',
+  'secret', 'clientsecret', 'secretkey', 'apikey', 'privatekey', 'password', 'cryptogram',
+  'pan', 'cardpan', 'cardnumber', 'creditcardnumber', 'accountnumber', 'primaryaccountnumber',
+  'cvv', 'cvv2', 'cvc', 'cvc2', 'cardcvv', 'cardcvc',
+  'securitycode', 'cardsecuritycode', 'cardverificationcode', 'cardverificationvalue', 'pin',
+]);
+
 // Reject non-public payment material and unsafe handoff/media links before
 // journaling and again on replay. The merchant owns all response data.
-function publicFields(value: unknown, depth = 0) {
+function publicFields(value: unknown, depth = 0, card = false) {
   if (depth > 48) invalidResponse();
   if (Array.isArray(value)) {
-    for (const item of value) publicFields(item, depth + 1);
+    for (const item of value) publicFields(item, depth + 1, card);
   } else if (record(value)) {
     for (const [name, field] of Object.entries(value)) {
-      if (/^(?:credential|token|pan|card_number|cvv|cvc|signals|authorization|secret)$/i.test(name)) invalidResponse();
-      if (name === 'url' || name.endsWith('_url')) {
-        if (typeof field !== 'string' || !URL.canParse(field)) invalidResponse();
-        const target = new URL(field);
-        if (target.protocol !== 'https:' || target.username || target.password) invalidResponse();
-      }
-      publicFields(field, depth + 1);
+      const key = name.toLowerCase().replace(/[\s_.-]/g, '');
+      if (privateFields.has(key) || (key === 'number' && (card || value.type === 'card'))) invalidResponse();
+      if ((/(?:^|[_-])url$/i.test(name) || /(?:Url|URL)$/.test(name)) && !https(field)) invalidResponse();
+      publicFields(field, depth + 1, key === 'card' || key === 'creditcard');
     }
   }
 }
 
-function checkResult(result: Data, schema: JsonSchema, input: OperationInput): Data {
+function checkResult(result: Data, schema: JsonSchema, input: UcpCommerceRequest, paymentHandlerIds: ReadonlySet<string>): Data {
   // Validate the actual wire representation, detaching it from mutable host state.
   const value: Data = JSON.parse(JSON.stringify(result));
   if (validateJsonSchema(schema, value) || (input.id !== undefined && value.id !== input.id)) invalidResponse();
   publicFields(value);
+  if (record(value.payment) && Array.isArray(value.payment.instruments)) {
+    for (const instrument of value.payment.instruments) {
+      if (!paymentHandlerIds.has(instrument.handler_id)) invalidResponse();
+    }
+  }
   if (typeof value.continue_url === 'string' &&
       new URL(value.continue_url).origin !== new URL(input.request.url).origin) invalidResponse();
   const lines = value.line_items as Data[];
@@ -236,6 +254,11 @@ function checkResult(result: Data, schema: JsonSchema, input: OperationInput): D
   if (total.length !== 1 || Number(total[0].amount) < 0) invalidResponse();
   if (value.status === 'requires_escalation' && !value.continue_url) invalidResponse();
   if ((value.status === 'completed') !== !!value.order) invalidResponse();
+  if (input.operation === 'cancel_checkout' && value.status !== 'canceled') invalidResponse();
+  if (input.operation === 'complete_checkout' &&
+      !['completed', 'complete_in_progress', 'requires_escalation'].includes(String(value.status))) invalidResponse();
+  if ((input.operation === 'create_checkout' || input.operation === 'update_checkout') &&
+      ['completed', 'complete_in_progress', 'canceled'].includes(String(value.status))) invalidResponse();
   if (['ready_for_complete', 'completed', 'canceled'].includes(String(value.status)) &&
       record(value.actions) && Object.keys(value.actions).length) invalidResponse();
   return value;
@@ -245,10 +268,30 @@ function required(fn: unknown, name: string) {
   if (typeof fn !== 'function') throw new TypeError('UCP commerce requires ' + name + '.');
 }
 
+// The transport has already consumed the stream. Preserve the signed bytes,
+// URL and headers independently for each phase, sharing only cancellation.
+function snapshot<T extends OperationInput>(ctx: T): T {
+  const { request } = ctx;
+  return {
+    ...ctx, body: structuredClone(ctx.body), rawBody: new Uint8Array(ctx.rawBody),
+    request: new Request(request.url, { method: request.method, headers: request.headers, signal: request.signal }),
+  };
+}
+
+function unchanged(original: UcpCommerceRequest, candidate: UcpCommerceRequest) {
+  const { request, signal, ...fields } = original;
+  const { request: other, signal: otherSignal, ...otherFields } = candidate;
+  return signal === otherSignal && request.method === other.method && request.url === other.url &&
+    isDeepStrictEqual([...request.headers], [...other.headers]) && isDeepStrictEqual(fields, otherFields);
+}
+
 export function commerceOperations(config: UcpCommerce): Operation[] {
   required(config.authorize, 'authorize');
   if (config.cart || config.checkout) required(config.executeOnce, 'durable executeOnce');
   if (config.checkout) required(config.approveCompletion, 'approveCompletion');
+  const authorize = config.authorize.bind(config);
+  const executeOnce = config.executeOnce?.bind(config);
+  const approveCompletion = config.approveCompletion?.bind(config);
   const operations: Operation[] = [];
 
   function register(resource: Resource, action: Action, handoff = false) {
@@ -262,46 +305,63 @@ export function commerceOperations(config: UcpCommerce): Operation[] {
     const handler = action === 'get' ? handlers.get : resource === 'order' ? undefined :
       action === 'complete' ? config.checkout?.complete : config[resource]![action];
     required(handler, name);
+    const get = handlers.get?.bind(handlers);
+    const complete = action === 'complete' ? config.checkout!.complete.bind(handlers) : undefined;
     operations.push({
       name, capability: resource, path, method, mutation: method !== 'GET',
       ...(schema && resource !== 'order' && { body: resource, schema }),
       async run(input) {
-        const body = bodyFor(schema, action, input.body);
-        const request = { ...input, operation: name, body };
-        const principal = await config.authorize(request);
-        if (typeof principal !== 'string' || !principal.trim()) {
+        const { paymentHandlerIds, ...source } = input;
+        const allowed = new Set(paymentHandlerIds);
+        const request = snapshot({ ...source, operation: name, body: bodyFor(schema, action, source.body) });
+        const check = (result: Data, context: UcpCommerceRequest = request) => checkResult(result, output, context, allowed);
+        const decision = snapshot(request);
+        const principal = await authorize(decision);
+        if (typeof principal !== 'string' || !principal.trim() || !unchanged(request, decision)) {
           throw new UcpError(403, 'forbidden', 'UCP operation not authorized.');
         }
         const ctx = { ...request, principal };
-        input.signal.throwIfAborted();
-        if (action === 'get') return checkResult(await handlers.get!(ctx), output, input);
-        const { id, platform, idempotencyKey } = input;
+        request.signal.throwIfAborted();
+        if (action === 'get') return check(await get!(snapshot(ctx)));
+        const { id, platform, idempotencyKey, body } = request;
         if (!idempotencyKey) throw new UcpError(400, 'invalid_request', 'Idempotency key required.');
         const mutation = { ...ctx, idempotencyKey };
         const key = { principal, platform, id, operation: name, idempotencyKey };
         const fingerprint = hashArguments({ ...key, body });
         const write = async () => {
-          input.signal.throwIfAborted();
+          request.signal.throwIfAborted();
           if (action === 'complete') {
-            const current = checkResult(await config.checkout!.get({
-              ...ctx, operation: 'get_checkout', body: {}, idempotencyKey: undefined,
-            }), output, input);
+            const read = { ...ctx, operation: 'get_checkout', body: {}, idempotencyKey: undefined };
+            const current = check(await get!(snapshot(read)), read);
+            request.signal.throwIfAborted();
             const expires = typeof current.expires_at === 'string' ? Date.parse(current.expires_at) : Infinity;
             if (current.status !== 'ready_for_complete' || !(expires > Date.now())) {
               throw new UcpError(409, 'checkout_not_ready', 'Checkout is not ready for completion.');
             }
-            if (await config.approveCompletion!(mutation, structuredClone(current)) !== true ||
-                expires <= Date.now() || hashArguments({ ...key, body: mutation.body }) !== fingerprint) {
+            const proposal = snapshot(mutation);
+            const terms = structuredClone(current);
+            if (await approveCompletion!(proposal, terms) !== true || !unchanged(mutation, proposal) ||
+                !isDeepStrictEqual(current, terms) || expires <= Date.now()) {
               throw new UcpError(403, 'approval_required', 'Buyer approval required.');
             }
-            input.signal.throwIfAborted();
-            return checkResult(await config.checkout!.complete({ ...mutation, approvedCheckout: current }), output, input);
+            request.signal.throwIfAborted();
+            return check(await complete!({ ...snapshot(mutation), approvedCheckout: current }));
           }
-          return checkResult(await (handler as Write).call(handlers, mutation), output, input);
+          return check(await (handler as Write).call(handlers, snapshot(mutation)));
         };
+        // One execution per journal invocation, even if run() is reentered.
+        // A replay must not leave a deferred write available to the host.
         let pending: Promise<Data> | undefined;
-        const result = await config.executeOnce!({ ...key, fingerprint }, () => pending ??= write());
-        return checkResult(result, output, input);
+        let active = true;
+        const run = () => {
+          if (!active) return Promise.reject(new TypeError('UCP journal invocation closed.'));
+          return pending ??= Promise.resolve().then(write);
+        };
+        try {
+          return check(await executeOnce!(Object.freeze({ ...key, fingerprint }), run));
+        } finally {
+          active = false;
+        }
       },
     });
   }

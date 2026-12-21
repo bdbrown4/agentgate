@@ -111,6 +111,84 @@ test('UCP rejects malformed, cross-origin and oversized requests without a catal
   assert.doesNotMatch(await response.text(), /secret/);
 });
 
+test('negotiation checks namespace authority and HTTPS metadata without fetching platform URLs', async () => {
+  let reads = 0;
+  for (const field of ['schema', 'spec']) {
+    const snapshot = structuredClone(platforms);
+    const { services, capabilities } = snapshot[client].ucp;
+    const entries = field === 'schema' ? services['dev.ucp.shopping'] : capabilities['dev.ucp.shopping.catalog.search'];
+    Object.assign(entries[0], { [field]: field === 'schema' ? 'https://example.org/schema' : 'https://user@ucp.dev/doc' });
+    const gateway = createUcpGateway({ site, platforms: snapshot, catalog: () => { reads++; return []; } });
+    assert.equal((await (await gateway.handle(post())).json()).messages[0].code, 'capabilities_incompatible');
+  }
+  assert.equal(reads, 0);
+  assert.throws(() => createUcpGateway({ site, platforms: { 'http://localhost/.well-known/ucp': platforms[client] }, catalog }));
+});
+
+test('MCP rejects contradictory platform and replay metadata even when both platforms are pinned', async () => {
+  let reads = 0;
+  const peer = 'https://peer.example/.well-known/ucp';
+  const gateway = createUcpGateway({ site, platforms: { ...platforms, [peer]: platforms[client] },
+    catalog: () => { reads++; return []; } });
+  const mismatch = call('search_catalog', query);
+  mismatch.headers.set('Idempotency-Key', crypto.randomUUID());
+  for (const request of [mismatch, call('search_catalog', query, peer)]) {
+    assert.equal((await (await gateway.handle(request)).json()).error.code, -32602);
+  }
+  const envelope = await call('search_catalog', query).json();
+  delete envelope.id;
+  assert.equal((await gateway.handle(post('mcp', envelope))).status, 400);
+  assert.equal(reads, 0);
+  const noHeader = call('search_catalog', query);
+  noHeader.headers.delete('ucp-agent');
+  assert.ok((await (await gateway.handle(noHeader)).json()).result.structuredContent);
+  assert.equal(reads, 1);
+});
+
+test('REST and MCP refuse ambiguous wire input before catalog dispatch', async () => {
+  let reads = 0;
+  const gateway = shop(() => { reads++; return []; });
+  for (const path of ['catalog/search', 'mcp']) {
+    for (const [body, extra, status] of [
+      ['{"query":"salt","\\u0071uery" : "pepper"}', {}, 400],
+      ['{"a":1e400}', {}, 400],
+      [JSON.stringify({ a: Array.from({ length: 49 }).reduce<unknown>(a => [a], 0) }), {}, 400],
+      [query, { 'content-length': '1' }, 400],
+      [query, { 'content-length': '20, 20' }, 400],
+      [query, { 'content-type': 'application/json; charset=utf-16' }, 415],
+      [query, { 'content-encoding': 'gzip' }, 415],
+      [query, { authorization: 'Bearer fixture', 'x-api-key': 'fixture' }, 400],
+    ] as const) assert.equal((await gateway.handle(post(path, body, extra))).status, status);
+  }
+  assert.equal(reads, 0);
+  assert.equal((await gateway.handle(post(undefined, { query: 'salt "and" \\ spices' },
+    { 'content-type': 'application/json; charset="utf-8"' }))).status, 200);
+  assert.equal(reads, 1);
+});
+
+test('a stalled reader observes deadlines and cancellation, and REST checks the profile before reading', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gateway = shop(() => { throw new Error('Unexpected catalog read'); });
+  let cancels = 0;
+  function waiting(signal?: AbortSignal) {
+    const init: RequestInit & { duplex: 'half' } = { method: 'POST', headers, duplex: 'half', signal,
+      body: new ReadableStream({ cancel() { cancels++; } }) };
+    return new Request(site + '/ucp/catalog/search', init);
+  }
+  const other = waiting();
+  other.headers.set('ucp-agent', 'profile="https://unknown.example/.well-known/ucp"');
+  assert.equal((await gateway.handle(other)).status, 403);
+  assert.equal(other.bodyUsed, false);
+  const abort = new AbortController();
+  const first = gateway.handle(waiting(abort.signal));
+  abort.abort();
+  assert.equal((await first).status, 400);
+  const second = gateway.handle(waiting());
+  t.mock.timers.tick(10_000);
+  assert.equal((await second).status, 408);
+  assert.equal(cancels, 2);
+});
+
 test('aggregate counts have fixed UCP labels and exclude client, query and resource identifiers', () => {
   const counter = createAgentCounter();
   for (const req of [new Request(site + '/.well-known/ucp'), post(), post('catalog/lookup'), post('catalog/product'),

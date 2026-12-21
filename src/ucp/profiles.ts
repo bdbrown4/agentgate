@@ -1,5 +1,6 @@
 import type { Operation } from './operations.ts';
 import { UcpError } from './operations.ts';
+import { https, version as dated } from './authority.ts';
 
 /** Revision shared by the shopping profile, platform negotiation and both transport bindings. */
 export const UCP_VERSION = '2026-08-25';
@@ -8,6 +9,8 @@ export type UcpPaymentHandlers = Readonly<Record<string, readonly {
   id: string; version: string; schema: string; spec: string;
 }[]>>;
 
+const handlerId = (id: unknown): id is string => typeof id === 'string' && /^[^\s\x00-\x1f\x7f]{1,256}$/.test(id);
+
 export function publicHandlers(input: UcpPaymentHandlers): UcpPaymentHandlers {
   const ids = new Set<string>();
   return Object.fromEntries(Object.entries(input).map(([name, entries]) => {
@@ -15,14 +18,11 @@ export function publicHandlers(input: UcpPaymentHandlers): UcpPaymentHandlers {
       throw new TypeError('Invalid payment handler name or list');
     }
     return [name, entries.map(({ id, version, schema, spec }) => {
-      if (!id || typeof id !== 'string' || ids.has(id) || !/^\d{4}-\d\d-\d\d$/.test(version)) {
+      if (!handlerId(id) || ids.has(id) || !dated(version)) {
         throw new TypeError('Expected unique merchant handler IDs and dated revisions');
       }
       for (const value of [schema, spec]) {
-        const url = new URL(value);
-        const authority = url.hostname.split('.').reverse().join('.');
-        if (url.protocol !== 'https:' || url.username || url.password || url.search ||
-            (name !== authority && !name.startsWith(authority + '.'))) throw new TypeError('Invalid payment handler authority');
+        if (!https(value, name) || /[?#]/.test(value)) throw new TypeError('Invalid payment handler authority');
       }
       ids.add(id);
       return { id, version, schema, spec };
@@ -67,17 +67,17 @@ export function record(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-function supports(value: unknown, transport?: string): boolean {
+function supports(value: unknown, namespace: string, transport?: string): boolean {
   return Array.isArray(value) && value.some(v => record(v) && v.version === UCP_VERSION &&
-    (!transport || v.transport === transport) && typeof v.schema === 'string' && typeof v.spec === 'string' &&
-    v.schema.startsWith('https://') && v.spec.startsWith('https://'));
+    (!transport || v.transport === transport) && https(v.schema, namespace) && https(v.spec));
 }
 
 /** Operator-provided platform snapshots. A URL by itself is never an identity. */
-export function pinPlatforms(platforms: Readonly<Record<string, unknown>>, handlers: UcpPaymentHandlers) {
+export function pinPlatforms(platforms: Readonly<Record<string, unknown>>, handlers: UcpPaymentHandlers, site: string) {
   const pins = new Map<string, unknown>();
   for (const [url, value] of Object.entries(platforms)) {
     const origin = siteOrigin(new URL(url).origin);
+    if (origin.startsWith('http:') && !site.startsWith('http:')) throw new TypeError('Expected an HTTPS platform URL');
     if (url !== origin + '/.well-known/ucp') throw new TypeError('Expected a canonical platform /.well-known/ucp URL');
     if (!record(value) || !record(value.ucp) || typeof value.ucp.version !== 'string' ||
         !record(value.ucp.capabilities) || !record(value.ucp.services) || !record(value.ucp.payment_handlers)) {
@@ -91,8 +91,8 @@ export function pinPlatforms(platforms: Readonly<Record<string, unknown>>, handl
     if (!record(ucp)) throw new UcpError(403, 'platform_unsupported', 'Unrecognized UCP platform');
     if (ucp.version !== UCP_VERSION) throw new UcpError(400, 'version_unsupported', 'Unsupported UCP version');
     const capability = shopping + '.' + operation.capability;
-    if (!record(ucp.services) || !supports(ucp.services[shopping], transport) ||
-        !record(ucp.capabilities) || !supports(ucp.capabilities[capability])) {
+    if (!record(ucp.services) || !supports(ucp.services[shopping], shopping, transport) ||
+        !record(ucp.capabilities) || !supports(ucp.capabilities[capability], capability)) {
       throw new UcpError(400, 'capabilities_incompatible', 'No matching UCP binding or capability');
     }
     const payment_handlers: Record<string, UcpPaymentHandlers[string]> = {};
@@ -101,7 +101,7 @@ export function pinPlatforms(platforms: Readonly<Record<string, unknown>>, handl
         const peers = ucp.payment_handlers[name];
         if (!Array.isArray(peers)) continue;
         const matches = entries.filter(h => peers.some(p => record(p) && p.version === h.version &&
-          p.schema === h.schema && p.spec === h.spec && typeof p.id === 'string' && p.id.length));
+          p.schema === h.schema && p.spec === h.spec && handlerId(p.id)));
         if (matches.length) payment_handlers[name] = matches;
       }
     }

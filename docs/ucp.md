@@ -55,6 +55,8 @@ platform changes. AgentGate never fetches a caller-selected URL.
 Each request must match the pinned 2026-08-25 version, transport and
 capability. The adapter accepts a single quoted `profile` dictionary
 member. It rejects other versions and unrecognized platforms.
+The schema host must match the declaration's reverse-domain namespace.
+The profile declares compatibility. Authenticate commerce callers separately.
 Use HTTPS with a canonical host. Plain HTTP works for loopback development.
 Only the public discovery document allows cross-origin browser reads.
 Set your own request quota and configure any trusted proxy before dispatch.
@@ -94,6 +96,12 @@ The same response appears in the REST JSON body and MCP
 HTTP 200. A missing product can be a business error in a successful
 transport response. The endpoint accepts one operation per request,
 caps bodies at 256 KiB and issues no process-local MCP session IDs.
+Send uncompressed UTF-8 `application/json` with unique property names and
+at most 48 levels of nesting. The adapter stops reading after 10 seconds.
+REST checks the pinned profile before reading. MCP tool calls require a
+JSON-RPC request ID. If you also send `UCP-Agent` or `Idempotency-Key`
+HTTP headers, their values must agree with the corresponding MCP metadata.
+Choose a single transport credential, either Authorization or X-API-Key.
 
 The small-catalog adapter expects a complete ranked snapshot per query.
 It applies category and price filters and paginates in memory. Supply
@@ -102,6 +110,9 @@ and variant IDs, and public HTTPS media links. Search defaults to 10
 results and caps pages and batch lookups at 50. A product can have
 250 variants and 16 option axes. The host receives the search string
 and an abort signal. It should omit unpublished products and private fields.
+The projected product JSON has a 4 MiB budget before transport wrapping.
+Search can return fewer results with a continuation cursor. Split a lookup
+that exceeds this budget. Trim any single product that exceeds it.
 
 ## Add merchant operations deliberately
 
@@ -125,6 +136,8 @@ a `cart` or `checkout` object where a request body is required.
    original bytes in `rawBody` for signature verification. The request
    stream has already been read. For MCP bearer credentials also configure
    `mcpAuth` to admit those credentials through the MCP transport.
+   Each phase receives its own snapshot. Leave authorization and approval
+   inputs unchanged. A change to terms requires fresh approval.
 2. **Persist mutations.** Supply a UUID in the REST `Idempotency-Key`
    header or MCP `meta["idempotency-key"]`. Implement `executeOnce`
    with a durable, atomic journal keyed by platform, principal and key.
@@ -139,7 +152,8 @@ a `cart` or `checkout` object where a request body is required.
    keyed by provider namespace. Each entry has `id`, `version`, `spec`
    and `schema`. The pinned platform must support the same provider,
    revision and URLs. Only the merchant's handler ID is accepted. With
-   no matching handler, submitted payment instruments are refused.
+   no matching handler, submitted and returned instruments are refused.
+   Use public descriptors and keep credentials out of nested fields too.
    The host must validate credentials with the provider.
 5. **Verify buyer approval.** Checkout requires `approveCompletion`.
    Before completion the SDK loads an owner-scoped, ready checkout and

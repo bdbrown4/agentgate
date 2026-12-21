@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.9.1] - 2026-12-21
+
+### Security
+
+- The experimental [UCP adapter](docs/ucp.md) checks schema authority,
+  rejects conflicting platform and idempotency metadata, and bounds
+  JSON body reads on REST and MCP. Submit a single uncompressed UTF-8
+  JSON object with unique keys and a request ID for MCP tool calls.
+- Merchant callbacks receive isolated inputs. Re-check approval, state,
+  expiry, sensitive fields and negotiated payment handlers before returning
+  a checkout result. Authorizers and approval hooks must leave inputs intact.
+- Enforce the per-product option limit and a 4 MiB catalog projection
+  limit. Follow the search cursor or split large lookup requests.
+
 ## [3.9.0] - 2026-12-21
 
 ### Added
