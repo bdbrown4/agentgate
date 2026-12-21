@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commerceOperations, type UcpCommerce } from '../src/ucp/commerce.ts';
+import { commerceOperations, type UcpCommerce, type UcpCommerceMutation, type UcpCommerceRequest } from '../src/ucp/commerce.ts';
 import { createUcpGateway } from '../src/ucp/index.ts';
 import { profile } from '../src/ucp/profiles.ts';
 import { type OperationInput, UcpError } from '../src/ucp/operations.ts';
@@ -64,6 +64,10 @@ test('UCP cart handoff requires public HTTPS, valid prices, line items and a sin
   for (const invalid of [
     { continue_url: undefined }, { continue_url: 'javascript:alert(1)' }, { continue_url: 'https://user:pass@x.example' },
     { continue_url: 'https://shop.example.other.example/cart' }, { continue_url: 'https://shop.example:8443/' },
+    { continue_url: 'https://@shop.example/' }, { continue_url: 'https:///shop.example/cart' },
+    { continue_url: 'https://shop.example/cart%xx' }, { continue_url: 'https://shop.example/cart\n' },
+    { continue_url: 'https://shop.example/cart\\next' }, { continue_url: 'https://shop.example/a b' },
+    { messages: [{ imageUrl: 'https://user@img.example/photo' }] },
     { id: '' }, { currency: 'usd' }, { totals: [] }, { totals: [{ type: 'total', amount: -1 }] },
     { totals: [...cart.totals, cart.totals[1]] }, { line_items: [line] },
     { line_items: [{ ...priced, item: { ...priced.item, price: 10.5 } }] }, { ucp: {} },
@@ -72,6 +76,182 @@ test('UCP cart handoff requires public HTTPS, valid prices, line items and a sin
     const host = { ...cartHost, cart: { create: () => ({ ...cart, ...invalid }) } };
     await assert.rejects(operation(host, 'create_cart').run(args), /Invalid merchant/);
   }
+});
+
+test('UCP merchant hooks retain their registered implementation and receiver through checkout', async () => {
+  const calls: string[] = [];
+  const merchant = {
+    ...session,
+    get() { assert.equal(this, merchant); calls.push('read'); return checkout; },
+    complete() { assert.equal(this, merchant); calls.push('commit'); return session.complete(); },
+  };
+  const host: UcpCommerce = {
+    checkout: merchant,
+    authorize() { assert.equal(this, host); calls.push('authorize'); return 'alice'; },
+    approveCompletion() { assert.equal(this, host); calls.push('approve'); return true; },
+    executeOnce(info, run) {
+      assert.equal(this, host);
+      assert.ok(Object.isFrozen(info));
+      calls.push('journal');
+      return run();
+    },
+  };
+  const complete = operation(host, 'complete_checkout');
+  const replaced = () => assert.fail('Used a replacement hook');
+  host.authorize = host.approveCompletion = host.executeOnce = replaced;
+  merchant.get = merchant.complete = replaced;
+  assert.deepEqual(await complete.run(input({ payment }, checkout.id)), session.complete());
+  assert.deepEqual(calls, ['authorize', 'journal', 'read', 'approve', 'commit']);
+});
+
+test('UCP authorization cannot alter the operation, identity, signed request or journal binding', async () => {
+  const changes: Array<(ctx: UcpCommerceRequest) => void> = [
+    ctx => { ctx.operation = 'cancel_checkout'; },
+    ctx => { ctx.id = 'other'; },
+    ctx => { ctx.platform = 'other'; },
+    ctx => { ctx.idempotencyKey = 'other'; },
+    ctx => { ctx.transport = 'mcp'; },
+    ctx => { ctx.request.headers.set('authorization', 'other'); },
+    ctx => { ctx.rawBody.fill(0); },
+    ctx => { (ctx.body.payment as typeof payment).instruments[0].handler_id = 'other'; },
+  ];
+  const original = input({ payment: structuredClone(payment) }, checkout.id);
+  for (const change of changes) {
+    const complete = operation({
+      ...checkoutHost,
+      authorize(ctx) { change(ctx); return 'alice'; },
+      executeOnce() { assert.fail('Journal reached with modified input'); },
+    }, 'complete_checkout');
+    await assert.rejects(complete.run(original), { code: 'forbidden' });
+  }
+  assert.deepEqual(original.body, { payment });
+  assert.equal(original.request.headers.has('authorization'), false);
+  assert.deepEqual(original.rawBody, input({ payment }).rawBody);
+});
+
+test('UCP binds buyer approval to the unmodified principal, operation, checkout terms and exact payment', async () => {
+  const changes: Array<(ctx: UcpCommerceMutation, terms: Record<string, unknown>) => void> = [
+    ctx => { ctx.principal = 'other'; },
+    ctx => { ctx.operation = 'get_checkout'; },
+    ctx => { ctx.id = 'other'; },
+    ctx => { ctx.idempotencyKey = 'other'; },
+    ctx => { ctx.request.headers.set('x-buyer', 'other'); },
+    ctx => { ctx.rawBody.fill(0); },
+    ctx => { (ctx.body.payment as typeof payment).instruments[0].credential.token = 'other'; },
+    (_, terms) => { (terms.totals as typeof checkout.totals)[1].amount = 0; },
+  ];
+  for (const change of changes) {
+    const complete = operation({
+      ...checkoutHost,
+      approveCompletion(ctx, terms) { change(ctx, terms); return true; },
+      checkout: { ...session, complete() { assert.fail('Committed with changed approval'); } },
+    }, 'complete_checkout');
+    await assert.rejects(complete.run(input({ payment: structuredClone(payment) }, checkout.id)), { code: 'approval_required' });
+  }
+});
+
+test('UCP isolates retained references during journal waits and current checkout reads', async () => {
+  let retained: UcpCommerceRequest;
+  const args = input({ payment: structuredClone(payment) }, checkout.id);
+  const complete = operation({
+    ...checkoutHost,
+    authorize(ctx) { retained = ctx; return 'alice'; },
+    executeOnce(info, run) {
+      args.id = 'other';
+      args.body.payment = {};
+      retained.body.payment = {};
+      retained.rawBody.fill(0);
+      assert.equal(info.id, checkout.id);
+      return run();
+    },
+    checkout: {
+      ...session,
+      get(ctx) {
+        ctx.rawBody.fill(0);
+        ctx.request.headers.set('x-buyer', 'other');
+        return checkout;
+      },
+      complete(ctx) {
+        assert.deepEqual(ctx.body, { payment });
+        assert.deepEqual(ctx.rawBody, input({ payment }).rawBody);
+        assert.equal(ctx.request.headers.has('x-buyer'), false);
+        assert.equal(ctx.id, checkout.id);
+        return session.complete();
+      },
+    },
+  }, 'complete_checkout');
+  assert.deepEqual(await complete.run(args), session.complete());
+});
+
+test('UCP closes the journal write callback after replay and checks cancellation before consent', async () => {
+  let deferred!: () => Promise<unknown>;
+  const replay = operation({
+    ...checkoutHost,
+    async executeOnce(_, run) { deferred = run; return session.complete(); },
+    approveCompletion() { assert.fail('Replay requested a second approval'); },
+  }, 'complete_checkout');
+  const args = input({ payment }, checkout.id);
+  assert.deepEqual(await replay.run(args), session.complete());
+  await assert.rejects(deferred(), /journal invocation closed/);
+
+  const controller = new AbortController();
+  const canceled = operation({
+    ...checkoutHost,
+    checkout: { ...session, get() { controller.abort(); return checkout; } },
+    approveCompletion() { assert.fail('Canceled request reached approval'); },
+  }, 'complete_checkout');
+  await assert.rejects(canceled.run({ ...args, signal: controller.signal }), { name: 'AbortError' });
+});
+
+test('UCP validates checkout transitions before journaling and on replay', async () => {
+  for (const status of ['completed', 'complete_in_progress', 'requires_escalation']) {
+    const expected = { ...checkout, status, ...(status === 'completed' && { order }) };
+    const complete = operation({ ...checkoutHost, checkout: { ...session, complete: () => expected } }, 'complete_checkout');
+    assert.deepEqual(await complete.run(input({ payment }, checkout.id)), expected);
+  }
+  for (const [name, args, response] of [
+    ['cancel_checkout', input({}, checkout.id), session.complete()],
+    ['complete_checkout', input({ payment }, checkout.id), session.cancel()],
+    ['complete_checkout', input({ payment }, checkout.id), checkout],
+    ['complete_checkout', input({ payment }, checkout.id), { ...checkout, status: 'requires_escalation', continue_url: undefined }],
+    ['create_checkout', input({ line_items: [line] }), session.complete()],
+    ['update_checkout', input({ line_items: [line] }, checkout.id), session.complete()],
+  ] as const) {
+    const invalid = () => response;
+    const host: UcpCommerce = {
+      ...checkoutHost, checkout: { ...session, create: invalid, update: invalid, complete: invalid, cancel: invalid },
+      async executeOnce(_, run) { await run(); assert.fail('Journal received invalid result'); },
+    };
+    await assert.rejects(operation(host, name).run(args), /Invalid merchant/);
+    await assert.rejects(operation({ ...checkoutHost, executeOnce: async () => response }, name).run(args), /Invalid merchant/);
+  }
+});
+
+test('UCP permits negotiated public payment references and refuses credentials, aliases and unnegotiated handlers', async () => {
+  const card = { id: 'card1', type: 'card', handler_id: 'wallet', selected: true, display: { last_digits: '1234' } };
+  const result = (instrument: Record<string, unknown>) => ({ ...checkout, payment: { instruments: [instrument] } });
+  const read = (instrument: Record<string, unknown>) =>
+    operation({ ...checkoutHost, checkout: { ...session, get: () => result(instrument) } }, 'get_checkout');
+  const args = { ...input({}, checkout.id), paymentHandlerIds: new Set(['wallet']) };
+  assert.deepEqual(await read(card).run(args), result(card));
+  await assert.rejects(read(card).run(input({}, checkout.id)), /Invalid merchant/);
+  for (const invalid of [
+    { handler_id: 'other' }, { type: '' }, { id: undefined }, { number: 'private' },
+    { credential: { type: 'token' } }, { display: { card: { number: 'private' } } },
+    ...['cardNumber', 'client_secret', 'payment-token', 'cvv2', 'authorization', 'accessToken', 'credentials']
+      .map(name => ({ display: { nested: [{ [name]: 'private' }] } })),
+  ]) {
+    await assert.rejects(read({ ...card, ...invalid }).run(args), /Invalid merchant/);
+  }
+  const response = { ...result({ ...card, handler_id: 'other' }), status: 'completed', order };
+  const completeArgs = { ...args, ...input({ payment }, checkout.id) };
+  const complete = operation({
+    ...checkoutHost, checkout: { ...session, complete: () => response },
+    async executeOnce(_, run) { await run(); assert.fail('Journal received unnegotiated handler'); },
+  }, 'complete_checkout');
+  await assert.rejects(complete.run(completeArgs), /Invalid merchant/);
+  const replay = operation({ ...checkoutHost, executeOnce: async () => response }, 'complete_checkout');
+  await assert.rejects(replay.run(completeArgs), /Invalid merchant/);
 });
 
 test('UCP refuses client-supplied prices, IDs, non-each units, status and payment in a cart', async () => {
@@ -214,6 +394,7 @@ test('UCP REST and MCP share verified cart creation, replay, checkout approval a
   const keys = new Map<string, Promise<Record<string, unknown>>>();
   let writes = 0;
   const wallet = { id: 'wallet', version: '2026-08-25', spec: 'https://pay.example/spec', schema: 'https://pay.example/schema' };
+  const savedCard = { id: 'saved', type: 'card', handler_id: wallet.id, display: { last_digits: '1234' } };
   const peer = profile(['cart', 'checkout', 'order']);
   peer.ucp.payment_handlers = { 'example.pay': [{ ...wallet, id: 'peer' }] };
   const service = createUcpGateway({
@@ -236,6 +417,7 @@ test('UCP REST and MCP share verified cart creation, replay, checkout approval a
         return keys.get(info.fingerprint)!;
       },
       cart: { create() { writes++; return cart; } },
+      checkout: { ...session, get: () => ({ ...checkout, payment: { instruments: [savedCard] } }) },
       order: { get: () => orderRecord },
     },
   });
@@ -266,6 +448,14 @@ test('UCP REST and MCP share verified cart creation, replay, checkout approval a
   assert.equal((await send('carts', payload, '')).status, 403);
   assert.equal((await send('orders/unowned')).status, 403);
   assert.equal((await (await send('orders/' + order.id)).json()).id, order.id);
+  const current = await send('checkout-sessions/' + checkout.id);
+  assert.equal(current.status, 200);
+  assert.deepEqual((await current.json()).payment.instruments, [savedCard]);
+  savedCard.handler_id = 'peer';
+  const invalid = await send('checkout-sessions/' + checkout.id);
+  assert.equal(invalid.status, 500);
+  assert.equal((await invalid.text()).includes('last_digits'), false);
+  savedCard.handler_id = wallet.id;
   const untrusted = await send('checkout-sessions/' + checkout.id + '/complete',
     { payment: { instruments: [{ id: 'card1', handler_id: 'peer', type: 'card' }] } });
   assert.equal(untrusted.status, 400);

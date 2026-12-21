@@ -24,7 +24,7 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.9.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.9.1** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 **Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the

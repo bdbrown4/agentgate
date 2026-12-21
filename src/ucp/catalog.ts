@@ -1,4 +1,5 @@
 import { type JsonSchema, validateJsonSchema } from '../validate.ts';
+import { https } from './authority.ts';
 
 interface Option { name: string; label: string }
 
@@ -49,6 +50,8 @@ export class UcpCatalogError extends Error {
 
 const maxBatch = 50;
 const maxAxes = 16;
+const maxProductBytes = 4 * 1024 * 1024;
+const encoder = new TextEncoder();
 const text = { type: 'string', minLength: 1, maxLength: 256, pattern: '\\S' };
 const amount = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
 const common = {
@@ -123,7 +126,10 @@ function parse(operation: Operation, input: unknown): RequestFields {
     throw new UcpCatalogError('request_too_large', 'Provide at most ' + maxBatch + ' identifiers.');
   }
   const issue = validateJsonSchema(catalogSchemas[operation], input);
-  if (issue) throw new UcpCatalogError('invalid_request', issue);
+  // Unknown property names come directly from the request. Keep them out
+  // of public errors, including arbitrary text nested in a filter.
+  if (issue) throw new UcpCatalogError('invalid_request',
+    issue.endsWith(': not allowed') ? 'Unexpected catalog field.' : issue);
   const price = fields.filters?.price;
   if (price?.min !== undefined && price.max !== undefined && price.min > price.max) {
     throw new UcpCatalogError('invalid_request', 'Minimum price exceeds maximum price.');
@@ -158,14 +164,14 @@ function validateSnapshot(products: readonly UcpCatalogProduct[]) {
     for (const link of [p.url, p.image]) {
       if (link === undefined) continue;
       label(link, 8192);
-      const url = new URL(link);
-      check(url.protocol === 'https:' && !url.username && !url.password);
+      check(https(link));
     }
     if (p.categories !== undefined) {
       check(Array.isArray(p.categories) && p.categories.length <= 50);
       for (const category of p.categories) label(category);
     }
     check(Array.isArray(p.variants) && p.variants.length > 0 && p.variants.length <= 250);
+    const axes = new Set<string>();
     for (const v of p.variants) {
       identify(v.id);
       label(v.title, 1024);
@@ -179,6 +185,8 @@ function validateSnapshot(products: readonly UcpCatalogProduct[]) {
           label(option.label);
           check(!names.has(option.name));
           names.add(option.name);
+          axes.add(option.name);
+          check(axes.size <= maxAxes);
         }
       }
     }
@@ -249,6 +257,19 @@ function productData(
   };
 }
 
+// Measure only the projected public fields. Charge every copy of a shared
+// description without serializing a potentially huge variant list at once.
+function projectedBytes(product: ReturnType<typeof productData>) {
+  const size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+  let bytes = size({ ...product, variants: [] });
+  check(bytes <= maxProductBytes);
+  for (const [i, variant] of product.variants.entries()) {
+    bytes += size(variant) + (i ? 1 : 0);
+    check(bytes <= maxProductBytes);
+  }
+  return bytes;
+}
+
 function detail(p: UcpCatalogProduct, variants: UcpCatalogVariant[], input: RequestFields) {
   const exact = variants.find(v => v.id === input.id);
   const selected = [...(exact?.options ?? input.selected ?? variants[0].options ?? [])];
@@ -283,6 +304,14 @@ export async function runCatalog(
   const offset = Number(fields.pagination?.cursor?.slice(1) ?? 0);
   const limit = Math.min(fields.pagination?.limit ?? 10, 50);
   const results: ReturnType<typeof productData>[] = [];
+  let remaining = maxProductBytes;
+  function append(product: ReturnType<typeof productData>) {
+    remaining -= projectedBytes(product) + (results.length ? 1 : 0);
+    if (remaining >= 0) results.push(product);
+    else if (ids) throw new UcpCatalogError('request_too_large', 'Request fewer catalog identifiers.');
+    // Search stops at the first product that does not fit. Keep counting
+    // filtered matches so the next cursor resumes at that exact product.
+  }
   let count = 0;
   for (const p of products) {
     if (categories && !categories.some(c => p.categories?.includes(c))) continue;
@@ -293,13 +322,15 @@ export async function runCatalog(
     if (!variants.length) continue;
     if (operation === 'get_product') {
       if (fields.id === p.id || variants.some(v => v.id === fields.id)) {
-        return { product: detail(p, variants, fields) };
+        const product = detail(p, variants, fields);
+        projectedBytes(product);
+        return { product };
       }
     } else if (ids) {
       const correlated = variants.filter((v, i) => ids.has(v.id) || (i === 0 && ids.has(p.id)));
-      if (correlated.length) results.push(productData(p, correlated, undefined, ids));
+      if (correlated.length) append(productData(p, correlated, undefined, ids));
     } else {
-      if (count >= offset && results.length < limit) results.push(productData(p, [variants[0]]));
+      if (count >= offset && remaining > 0 && results.length < limit) append(productData(p, [variants[0]]));
       count++;
     }
   }

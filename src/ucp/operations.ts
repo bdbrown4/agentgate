@@ -21,6 +21,8 @@ export interface OperationInput {
   signal: AbortSignal;
   id?: string;
   idempotencyKey?: string;
+  /** Merchant handlers selected for this checkout, never supplied by the caller. */
+  paymentHandlerIds?: ReadonlySet<string>;
   body: Record<string, unknown>;
 }
 

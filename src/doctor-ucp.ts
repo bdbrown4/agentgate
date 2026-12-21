@@ -1,5 +1,6 @@
 import type { DoctorCheck } from './doctor.ts';
 import { isRecord } from './doctor-tools.ts';
+import { https, version } from './ucp/authority.ts';
 
 export const UCP_PROFILE_PATH = '/.well-known/ucp';
 
@@ -8,25 +9,6 @@ const transports = new Set(['rest', 'mcp', 'a2a', 'embedded']);
 const reverseDomain = /^[a-z](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]*[a-z0-9_])?)+$/;
 const named = (value: unknown): value is string => typeof value === 'string' && reverseDomain.test(value);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
-
-function version(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value)) return false;
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-// Schema authority is derived from the reverse-domain name. The endpoint
-// itself can be operated by a third party. No URL here is ever dereferenced.
-function https(value: unknown, namespace?: string): boolean {
-  if (typeof value !== 'string' || !/^https:\/\//i.test(value) || /[\s\\]/.test(value) || !URL.canParse(value)) return false;
-  const url = new URL(value);
-  if (url.username || url.password) return false;
-  if (!namespace) return true;
-  const host = url.hostname.replace(/\.$/, '');
-  if (!host.includes('.') || /^[\d.]+$/.test(host)) return false;
-  const authority = host.split('.').reverse().join('.');
-  return namespace === authority || namespace.startsWith(authority + '.');
-}
 
 function endpoint(value: unknown, profileUrl?: string): boolean {
   if (https(value)) return true;
