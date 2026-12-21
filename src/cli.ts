@@ -30,11 +30,11 @@ Usage:
                          Check the local public remote profile without uploading
   agentgate doctor <url>
                          Assess MCP discovery, text-only visibility and connection readiness
-                         Include negotiated homepage Markdown with --front-door
+                         Include negotiated homepage Markdown and optional UCP discovery with --front-door
                          (--json, --timeout <ms>, --header "name: value",
                           --front-door, --storefront, --origin <url>, --allow-cross-origin,
                           --domain-root, --registry <namespace/name>, --expect-tools a,b,
-                          --disable mcp,a2a,llmsTxt,aiCatalog,guides)
+                          --disable mcp,a2a,llmsTxt,aiCatalog,guides,ucp)
                          --storefront checks products, offers, forms and checkout guidance
                          --domain-root checks discovery from the bare domain
                          --registry checks an exact name in the official MCP Registry

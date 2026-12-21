@@ -1,6 +1,6 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "3.8.0",
+  "version": "3.9.0",
   "description": "The agent-consumer surface for your web app: llms.txt, ai-catalog.json, A2A, MCP/WebMCP, auth and rate limits in one install.",
   "type": "module",
   "license": "MIT",
@@ -62,6 +62,11 @@
       "types": "./dist/forms.d.ts",
       "import": "./dist/forms.js",
       "default": "./dist/forms.js"
+    },
+    "./ucp": {
+      "types": "./dist/ucp/index.d.ts",
+      "import": "./dist/ucp/index.js",
+      "default": "./dist/ucp/index.js"
     },
     "./catalog-markup": {
       "types": "./dist/catalog-markup.d.ts",

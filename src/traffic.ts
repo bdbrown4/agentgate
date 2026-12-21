@@ -15,6 +15,7 @@ Object.freeze(documentPaths);
 
 const rootDocuments = ['catalog', 'mcp-connection-alias', 'mcp-tool-card'] as const;
 export type AgentSurface = keyof typeof documentPaths | 'mcp' | 'a2a' | 'markdown' | 'homepage'
+  | 'ucp-profile' | 'ucp-mcp' | 'ucp-search' | 'ucp-lookup' | 'ucp-product'
   | `root-${typeof rootDocuments[number]}`;
 export interface AgentCount {
   /** Start of the UTC hour, in milliseconds since the Unix epoch. */
@@ -54,6 +55,11 @@ export function createAgentCounter(options: AgentCounterOptions = {}) {
   const routes = { ...documentPaths, mcp: '/mcp', a2a: '/a2a' };
   for (const [key, route] of Object.entries(routes)) paths.set((prefix ? '/' + prefix : '') + route, key as AgentSurface);
   const domainRoot = options.domainRoot === true;
+  paths.set('/.well-known/ucp', 'ucp-profile');
+  paths.set('/ucp/mcp', 'ucp-mcp');
+  paths.set('/ucp/catalog/search', 'ucp-search');
+  paths.set('/ucp/catalog/lookup', 'ucp-lookup');
+  paths.set('/ucp/catalog/product', 'ucp-product');
   if (domainRoot) {
     paths.set('/', 'homepage');
     if (prefix) for (const key of rootDocuments) paths.set(documentPaths[key], `root-${key}`);
@@ -77,7 +83,8 @@ export function createAgentCounter(options: AgentCounterOptions = {}) {
       surface = markdown ? 'markdown' : paths.get(new URL(incoming.url).pathname);
       if (!surface && incoming !== request) surface = paths.get(new URL(request.url).pathname);
     } catch { return; }
-    if (!surface || (method === 'POST' && surface !== 'mcp' && surface !== 'a2a')) return;
+    if (!surface || (method === 'POST' && surface !== 'mcp' && surface !== 'a2a'
+        && (!surface.startsWith('ucp-') || surface === 'ucp-profile'))) return;
     seen.add(request);
     if (original) seen.add(original);
     const hour = prune();

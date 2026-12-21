@@ -5,6 +5,7 @@ import path from 'node:path';
 import ts from 'typescript';
 
 const modules = {
+  ucp: ['Universal Commerce Protocol', 'Serve the shopping profile, catalog and optional merchant operations on dedicated routes.', 'ucp', 'createUcpGateway'],
   core: ['Core SDK', 'Create a gateway, register tools, and configure authentication and discovery.', 'concepts', 'createAgentGateway'],
   baseline: ['Doctor baselines', 'Capture an MCP contract and compare it with a reviewed snapshot for the same caller.', 'release-review', 'captureBaseline'],
   governance: ['Governance reports', 'Inspect registered policy privately and compare releases without running application code in the reviewer.', 'release-review', 'buildGovernanceReport'],
@@ -38,6 +39,7 @@ const sections = {
   'Public guides': ['guides', 'surfaces/guides', 'surfaces/llms-txt'],
   'Public documents': ['public-documents', 'public-documents'],
   'Storefronts and content': ['storefront', 'markdown', 'catalog-markup', 'signals', 'traffic'],
+  'Universal Commerce Protocol': ['ucp', 'ucp/index', 'ucp/operations', 'ucp/profiles', 'ucp/commerce', 'ucp/catalog'],
   'Authentication and rate limits': ['authentication', 'oauth', 'middleware', 'auth/jwt', 'auth/introspection'],
   'Approvals and tool policy': ['permissions', 'approval', 'policy'],
   'Operations': ['operations', 'operations'],
@@ -61,6 +63,7 @@ const sections = {
 const sectionOf = file => Object.keys(sections).find(s => sections[s].slice(1).includes(file));
 const maturity = (file, name) => {
   if (name === 'planFederation') return 'Preview';
+  if (file === 'ucp' || file.startsWith('ucp/')) return 'Experimental';
   if (/^(baseline|governance|federation\/inventory)/.test(file)) return 'Preview';
   if (file === 'payments' || file.startsWith('payments/')) return 'Experimental';
   if (['forms', 'webmcp', 'surfaces/webmcp'].includes(file)) return 'Preview';

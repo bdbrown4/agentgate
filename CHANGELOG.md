@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.9.0] - 2026-12-21
+
+### Added
+
+- The experimental [UCP shopping adapter](docs/ucp.md) serves a business
+  profile and a catalog through REST and stateless MCP. Platform profiles
+  are pinned locally. Cart transfer, checkout and order reads require
+  merchant handlers and explicit authorization. No routes activate on upgrade.
+- Local Doctor checks the domain-root business profile with `--front-door`.
+  Sites without UCP can skip this optional check with `--disable ucp`.
+  Existing traffic counters recognize five fixed UCP labels.
+
 ## [3.8.0] - 2026-12-19
 
 ### Added

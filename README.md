@@ -24,7 +24,7 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.8.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.9.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 **Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
@@ -441,6 +441,7 @@ means we’re evaluating a concrete use case without promising a release.
 | A2A | Stable | JSON-RPC messages, streams and tasks. Send `A2A-Version: 1.0` for 1.0. Without the header, clients get legacy 0.3. |
 | WebMCP | Experimental | Browser tool registration and form annotations in compatible browsers. |
 | AI Catalog | Experimental | Discovery index at `/.well-known/ai-catalog.json`, version `0.9` by default. |
+| UCP | Experimental | [Shopping subset](https://bdbrown4.github.io/agentgate/docs/ucp/) of `2026-08-25`. Serve a catalog over REST and MCP, then opt into merchant-owned cart, checkout and order handlers. |
 | ACP | Experimental | Merchant checkout sessions, revision `2026-04-17`. |
 | AP2 | Experimental | Merchant verification of checkout and payment mandates, v0.2. |
 | MPP | Experimental | One-time charges for HTTP resources and MCP tools. |
