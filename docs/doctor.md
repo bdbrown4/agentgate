@@ -246,6 +246,35 @@ Doctor cannot identify which layer rejected the request. This is a direct
 HTTP comparison of stable public documents. It does not run a browser,
 exercise preflights or establish whether a specific crawler has access.
 
+## Inspect a UCP business profile
+
+Local `--front-door` checks include `front-door.ucp`. Doctor makes one
+anonymous GET to `/.well-known/ucp` at the supplied site's origin, even
+when the page lives under a subpath. Run
+`npx @bdbrown4/agentgate doctor https://shop.example --front-door --json`
+and look for the check ID in `checks`. Use `--disable ucp` to omit this
+request. Hosted Doctor only follows published discovery links and skips
+this probe.
+
+| Result | How to read it |
+| --- | --- |
+| `skip` | Doctor found no public profile. An unadvertised 404 or HTML fallback is normal on a site without UCP. |
+| `pass` | The business profile passed structural checks. The report lists its revision, capability declaration count and transport types. |
+| `warn` | Doctor found a dated revision outside the two it knows how to inspect. |
+| `fail` | An advertised profile was unavailable, or the response had an invalid media type, JSON or declaration. |
+
+Doctor checks the service bindings, payment handler IDs, capability
+declarations, schema URL authorities, older profile links and basic
+public-key fields. The [August 2026 business profile](https://ucp.dev/2026-08-25/specification/overview/)
+requires a schema URL for each capability. The
+[April 2026 profile](https://ucp.dev/2026-04-08/specification/overview/)
+allows it to be omitted. Individual components can carry their own versions.
+
+The probe ignores caller headers and refuses redirects, even with
+`--allow-cross-origin`. It never fetches referenced profiles, schemas or
+service endpoints. A pass leaves signature verification, full schema
+validation, merchant eligibility and live transactions untested.
+
 ## Check a storefront before JavaScript runs
 
 Use `--storefront` on a catalog or product URL. Start with the

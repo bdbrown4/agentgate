@@ -5,6 +5,13 @@ integrations. This page records the clients and revisions we test. See the
 [payment matrix](payments.md#capability-matrix) for ACP, AP2 and MPP, and
 [feature maturity](support.md) for API stability and upgrade commitments.
 
+## AgentGate 3.9 shopping
+
+The experimental [UCP integration](ucp.md) targets the 2026-08-25
+shopping schemas and offers REST and MCP bindings. Local tests compare
+catalog results across both. Merchant callbacks run against fixtures.
+Google Merchant Center eligibility and provider acceptance are separate.
+
 ## AgentGate 3.7 connection card alias
 
 When MCP and the AI Catalog are enabled, `/.well-known/mcp/server-card.json`

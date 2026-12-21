@@ -2,6 +2,7 @@ import { VERSION } from './version.ts';
 import { assessMcp, type DoctorAssessments, type McpEvidence } from './doctor-assessments.ts';
 import { stripInert, textPointer } from './doctor-text.ts';
 import { storefrontChecks, type StorefrontMarkdown } from './doctor-storefront.ts';
+import { ucpProfileCheck, UCP_PROFILE_PATH } from './doctor-ucp.ts';
 import { domainChecks, domainDiscovery, registryCheck } from './doctor-discovery.ts';
 import { isRegistryName } from './registry-manifest.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
@@ -70,12 +71,12 @@ export interface DoctorReport {
   durationMs: number;
 }
 
-export type DoctorSurface = 'mcp' | 'a2a' | 'llmsTxt' | 'aiCatalog' | 'guides';
+export type DoctorSurface = 'mcp' | 'a2a' | 'llmsTxt' | 'aiCatalog' | 'guides' | 'ucp';
 
 export interface DoctorOptions {
   /** Headers for normal site requests. Anonymous Origin comparisons never use these. */
   headers?: Record<string, string>;
-  /** Check initial head links, HEAD, negotiated Markdown and document contents. Default false. */
+  /** Check initial head links, HEAD, negotiated Markdown, documents and optional UCP discovery. Default false. */
   frontDoor?: boolean;
   /** Inspect initial product markup, a linked Markdown catalog, forms and checkout guidance. Default false. */
   storefront?: boolean;
@@ -231,7 +232,7 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
       }
     } else res = await fetch(current, request);
     const location = res.headers.get('location');
-    if (location && res.status >= 300 && res.status < 400) {
+    if (location && res.status >= 300 && res.status < 400 && init.redirect !== 'manual') {
       await res.body?.cancel();
       if (state.observer && init.method === 'POST') {
         state.observer.redirected();
@@ -844,6 +845,11 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     const parsed = htmlLinks(home.body, html);
     const headerEntries = parseLinkHeader(home.headers.get('link'));
     const pageUrl = new URL(home.url);
+    const ucpTarget = new URL(UCP_PROFILE_PATH, state.origin).href;
+    // Preserve a homepage-only check when every document surface is disabled.
+    const checkUcp = options.frontDoor && !publishedTransport && !disabled.has('ucp') &&
+      Object.values(SURFACE_OF).some(surface => !disabled.has(surface));
+    let ucpAdvertised = false;
     const routes = new Map<string, DestinationKey>();
     let externalEndpoint: string | undefined;
     for (const link of [...parsed.head, ...headerEntries]) {
@@ -857,7 +863,12 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     const found = new Map<DestinationKey, FoundLink>();
     const pageEndpoint = new URL('mcp', directory(pageUrl)).pathname;
     const record = (href: string, source: DiscoverySource, requiresJs = false) => {
-      const route = routes.size && URL.canParse(href, pageUrl) ? routes.get(new URL(href, pageUrl).href) : undefined;
+      const resolved = (routes.size || checkUcp) && URL.canParse(href, pageUrl) ? new URL(href, pageUrl) : undefined;
+      if (resolved?.pathname === UCP_PROFILE_PATH) {
+        if (resolved.href === ucpTarget) ucpAdvertised = true;
+        return;
+      }
+      const route = resolved ? routes.get(resolved.href) : undefined;
       const key = publishedTransport ? route ?? classify(href, pageUrl) : classify(href, pageUrl) ?? route;
       if (!key) return;
       // A link to a guide such as /docs/mcp/ does not advertise an RPC route.
@@ -1016,8 +1027,15 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
         if (route && disabled.has(SURFACE_OF[route])) continue;
         if (declared === A2A_AGENT_CARD_TYPE && disabled.has('a2a')) continue;
         const connectionCard = declared === MCP_SERVER_CARD_TYPE;
-        let target = entry.url ? String(entry.url) : '';
-        if (target && URL.canParse(target, catalog.url)) target = new URL(target, catalog.url).href;
+        const href = entry.url ? String(entry.url) : '';
+        const resolved = href && URL.canParse(href, catalog.url) ? new URL(href, catalog.url) : undefined;
+        const target = resolved?.href ?? href;
+        if (resolved?.pathname === UCP_PROFILE_PATH) {
+          // A profile is always read anonymously at this site's root, even
+          // when the catalog points elsewhere or the user supplied headers.
+          if (target === ucpTarget) ucpAdvertised = true;
+          continue;
+        }
         if (connectionCard) {
           if (disabled.has('mcp')) continue;
           mcpCardEntries.push({ ...(target ? { url: target } : {}), ...(entry.data !== undefined ? { data: entry.data } : {}) });
@@ -1440,6 +1458,12 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
       add(state, { id: 'storefront.catalog', title: 'Initial product JSON-LD', status: 'skip', observed: 'requires an HTTP 200 HTML page' });
     }
     if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
+    if (checkUcp) {
+      const response = await boundedFetch(state, ucpTarget, {
+        headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'manual',
+      }, true).catch(() => undefined);
+      add(state, ucpProfileCheck(response, ucpAdvertised));
+    }
     if (options.registry && !mcpDisabled) add(state, await checkRegistry(state, options.registry, target));
   }
 

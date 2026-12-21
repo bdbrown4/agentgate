@@ -19,6 +19,7 @@ The [changelog](../CHANGELOG.md) records release changes.
 | [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |
 | WebMCP | Preview | Browser support and the proposal can change. Keep an ordinary browser path and test discovery in your target browsers. |
 | [MCP Registry](mcp-registry.md) | Preview | Remote-only manifest generation, local validation and opt-in Doctor lookup for the official registry. The upstream service is in preview. |
+| [Universal Commerce Protocol](ucp.md) | Experimental | Optional shopping routes on REST and MCP. Pin platform profiles and test the merchant callbacks independently. |
 | ACP, AP2 and MPP | Experimental | Optional [payment adapters](payments.md) implement the listed roles and snapshots. Verify provider behavior separately before accepting real transactions. |
 
 Stable describes the SDK contract. It cannot guarantee a third party's

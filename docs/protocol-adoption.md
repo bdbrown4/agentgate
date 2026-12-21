@@ -84,6 +84,7 @@ tests use simulations. Your payment provider handles settlement.
 
 | Protocol or format | Adoption | Scope and evidence |
 | --- | --- | --- |
+| UCP | Experimental | [Universal Commerce Protocol](https://ucp.dev/2026-08-25/specification/overview/), shopping subset. [Catalog and transport tests](../test/ucp.test.ts), [merchant controls](../test/ucp-commerce.test.ts) and [limits](ucp.md). |
 | ACP | Experimental | [Agentic Commerce Protocol](https://www.agenticcommerce.dev/) merchant checkout sessions, revision `2026-04-17`. [Session tests](../test/payments-acp.test.ts) |
 | AP2 | Experimental | [Agent Payments Protocol](https://github.com/google-agentic-commerce/AP2) v0.2 merchant verification of checkout and payment mandates, plus receipts. [Mandate tests](../test/payments-ap2.test.ts) |
 | MPP | Experimental | [Machine Payments Protocol](https://mpp.dev/protocol) one-time charges for HTTP resources or MCP tools. Recurring charges and wallets are outside this integration. [Charge tests](../test/payments-mpp.test.ts) |
