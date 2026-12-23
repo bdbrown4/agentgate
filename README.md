@@ -7,68 +7,38 @@
   </picture>
 </a>
 
-**$20 for two loaves of sourdough, both sliced.** On December 16, 2026,
-an assistant started at the [Rustbelt Bakehouse homepage](https://rustbeltbakehouse.com/),
-found the bakery’s tools and got this quote without signing in.
+**“How much for two loaves, both sliced?”**
 
-> **Original Sourdough Batard**, sliced · 2 × $10.00 · **$20.00 total**
->
-> Pickup in Mentor, Ohio · Friday, January 8, 2027 · 3:30–6:30 p.m. ET
+An AI assistant got a **$20.00 quote** and a pickup window from
+[Rustbelt Bakehouse](https://rustbeltbakehouse.com/). The bakery’s
+`quoteCart` function calculated the total without reserving stock or
+charging the shopper.
 
-The quote reserved no inventory and charged nothing.
+**AgentGate** is a TypeScript SDK with zero runtime dependencies. It lets
+AI agents use your existing functions through MCP tools, WebMCP browser
+actions and A2A messages.
+You decide what to expose, who can call it and when a person must approve.
 
-**Define your capabilities once. Expose them through the protocols agents already use.**
-
-AgentGate is a TypeScript SDK for connecting AI agents to your application.
-Keep one pricing function, whether a client asks for a quote through MCP,
-a browser tool or an A2A message. You choose which operations to expose,
-who can use them and when a person must approve. AgentGate handles discovery
-and the protocols you enable.
-
-[Compare protocol support](#protocol-adoption-policy) ·
-[How we evaluate protocols](https://bdbrown4.github.io/agentgate/docs/protocol-adoption/)
-
-[![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
-[Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
-
-**v3.10.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
-with Node, Express and Next.js adapters.
-
-**Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
-cutover across workers and review saved ownership before reconnecting users.
-Read the [upgrade checklist](https://bdbrown4.github.io/agentgate/docs/migration/)
-and [OAuth migration guide](https://bdbrown4.github.io/agentgate/docs/oauth-state/).
-
-[See the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md) ·
+[Try the playground](https://bdbrown4.github.io/agentgate/playground/) ·
 [Check your site](#check-a-site-before-installing) ·
-[Install AgentGate](#1-install-and-try-a-local-gateway)
-
-**Already running MCP servers or A2A agents?** [Federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md)
-lets you expose selected tools and skills through the same gateway as your
-local handlers. Keep inventory with one service, delegate pickup planning
-to another and keep checkout in your application. In 3.2, use
-[federation controls](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md#control-outbound-connections)
-to restrict HTTPS destinations, monitor exchanges and stop new outbound
-requests while local tools keep working.
-
-**Upgrading from 2.x?** Every MCP tool now needs `public: true` or a
-nonempty `scopes` list. Review the [migration steps](https://github.com/bdbrown4/agentgate/blob/main/docs/migration.md)
-before upgrading. The [support policy](https://github.com/bdbrown4/agentgate/blob/main/docs/support.md)
-lists stable APIs, supported protocol revisions and experimental integrations.
+[Install AgentGate](#1-install-and-try-a-local-gateway) ·
+[Upgrading?](#upgrading-agentgate)
 
 ## Rustbelt Bakehouse in production
 
-After connecting to the bakery’s MCP server, the assistant made three
-read-only tool calls.
+On December 16, 2026, the assistant followed discovery links from the bakery’s
+homepage to its MCP server. It made three read-only calls without signing in.
 
 | Tool | What the assistant asked | What Rustbelt returned |
 |---|---|---|
 | `search_products` | Find the Original Sourdough Batard | A product ID, the $10 price and the option to slice it |
 | `get_pickup_options` | When can I pick it up? | Available dates and local pickup windows |
-| `quote_cart` | Price two loaves with `sliced: true` for January 8 | `totalCents: 2000`, `currency: "USD"` and a pickup window |
+| `quote_cart` | Price two loaves with `sliced: true` | `totalCents: 2000`, `currency: "USD"` and a pickup window |
+
+The pickup window was January 8, 2027, from 3:30 to 6:30 p.m. ET in Mentor, Ohio.
 
 **Try a fresh quote.** Connect a Streamable HTTP MCP client to
-`https://rustbeltbakehouse.com/mcp` and try this prompt.
+`https://rustbeltbakehouse.com/mcp` and ask for the next available pickup.
 
 > Can I get two Original Sourdough Batards, both sliced? Tell me the next
 > available pickup time and the total. Stop at the quote.
@@ -77,9 +47,16 @@ Prices and dates can change. [Browse the bakery’s tools and ordering guide](ht
 
 ### What the bakery wired up
 
-Rustbelt wrote a small `tool()` helper to turn a handler and an input schema
-into a public MCP tool. Here’s the quote registration from its Next.js app,
-with line breaks adjusted for readability.
+Rustbelt mounted **nine server tools** in Next.js using `nextHandlers`.
+AgentGate validates each basket against the bakery’s `quoteInput` schema.
+Rustbelt checks for expired holds, then `quoteCart` reads Firestore to check stock,
+slicing, prices and pickup rules. The A2A pickup skill calls the same function.
+
+<details>
+<summary>See how Rustbelt registers <code>quote_cart</code></summary>
+
+The bakery’s `tool()` helper turns a handler and an input schema into a
+public MCP tool.
 
 ```ts
 const quoteModeGuidance =
@@ -98,67 +75,26 @@ tool(
 );
 ```
 
-`quoteInput` is Rustbelt’s JSON Schema. AgentGate validates the input. Rustbelt
-checks for expired holds, then `quoteCart` reads Firestore to check stock,
-slicing eligibility, prices and pickup rules. The bakery’s A2A pickup
-skill calls the same function.
-
 AgentGate’s `selectResponse` keeps the full quote by default. When a client
 asks for `responseMode: "compact"`, Rustbelt’s `compactQuote` lists each item
 once under its pickup date and leaves out photos. Both modes use the same
 prices, discounts and pickup windows.
 
-For simpler results, mark fields in `outputSchema` and AgentGate generates
-the input option, both result schemas and guidance for agents.
+</details>
 
-```ts
-const outputSchema = {
-  type: 'object',
-  properties: {
-    title: { type: 'string' },
-    priceCents: { type: 'integer' },
-    image: { type: 'string', 'x-agentgate-compact': 'omit' },
-  },
-  required: ['title', 'priceCents', 'image'],
-} as const;
-```
+In supported browsers, React loads [`/webmcp.js`](https://rustbeltbakehouse.com/webmcp.js)
+and adds **five WebMCP actions** for the cart, pickup and checkout review.
+The `add_current_product` form lets the shopper confirm a selection.
+The shopper approves payment on Stripe.
 
-With this schema, a client requesting `responseMode: "compact"` receives
-the title and price. The handler always returns the full product.
-[See the working example](https://github.com/bdbrown4/agentgate/blob/main/examples/public-catalog/gateway.ts).
-
-Rustbelt registered **nine server tools** with AgentGate and
-mounted them with `nextHandlers`. React loads
-[`/webmcp.js`](https://rustbeltbakehouse.com/webmcp.js) on supported shopping
-pages and adds **five WebMCP actions** for the visible cart, pickup selection
-and checkout review. On an available product page, the browser also
-discovers the `add_current_product` form from its HTML attributes.
-An observer of JavaScript `registerTool` calls alone misses that form.
-The shopper confirms the addition and approves payment on Stripe.
-
-You can also declare an [output schema](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md#structured-tool-results)
-so a client can check that a quote includes an integer total in cents.
-An A2A handler can use [`a2aReplyParts(quote, ctx.acceptedOutputModes)`](https://github.com/bdbrown4/agentgate/blob/main/docs/a2a-reply.md)
-to return the requested representation. A client can set
-`configuration.acceptedOutputModes` to `["application/json"]` for one
-structured reply. MCP tools retain the text copy for compatible readers.
-
-For storefronts, pass the merchant's public `description` on each
-`CatalogProduct`. Both `catalogMenuJsonLd` and `catalogProductJsonLd`
-include it on the product. Omit missing facts and pass only public fields.
-
-[Walk through the integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md)
-to see the request, the response and where the bakery’s code takes over.
+[See the requests, responses and Next.js integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
 
 ## Check a site before installing
 
-[Run AgentGate Doctor in your browser](https://bdbrown4.github.io/agentgate/doctor/).
-Enter a public HTTPS page you manage or select **Run live example** to try
-the hosted catalog. See which discovery links a client can follow, what a
-text reader sees and whether a client can list tools. No installation required.
-
-For a private check, run the CLI with Node.js 22.6+ and npm. Replace the
-example URL with your homepage.
+[Run AgentGate Doctor in your browser](https://bdbrown4.github.io/agentgate/doctor/)
+on a public HTTPS page you manage, or select **Run live example** to try
+the hosted catalog. To run it locally with Node.js 22.6+ and npm, replace
+the example URL with your homepage.
 
 ```sh
 npx @bdbrown4/agentgate doctor https://shop.example/
@@ -175,10 +111,9 @@ in the terminal and with `--json`.
 - **Connection readiness** shows whether Doctor could complete the MCP
   handshake and list tools with the credentials you supplied, or anonymously.
 
-For example, a client can follow a link in `<head>` and connect successfully
-while a reader that keeps only the page text misses the server entirely.
-Putting the full MCP URL in the page text or its Markdown gives that reader
-an address to show the user. The client may still require setup or approval.
+A client can follow a link in `<head>` even when a text reader misses it.
+Put the full MCP URL in the page text or Markdown so the reader can show it
+to the user. The client may still require setup or approval.
 
 **Doctor never invokes a business tool.** It compares the tool card against
 `tools/list` for duplicate or missing names, schema differences and mismatched
@@ -186,8 +121,7 @@ annotations. If a tool offers full and compact responses, Doctor also
 [warns](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#compact-response-guidance)
 when agents have to read its parameter schema to discover compact mode.
 
-Discovery makes a site eligible for consideration. An assistant can still pick
-another business. To measure use, track actual tool calls separately.
+Discovery does not guarantee use. Measure actual tool calls separately.
 
 ### Does your MCP server start from a command?
 
@@ -237,11 +171,17 @@ whether MCP text mirrors the structured result.
 npx @bdbrown4/agentgate efficiency ./quote.json --max-bytes 4096 --json
 ```
 
-The optional budget fails a CI check when the response exceeds it. The
-[efficiency guide](https://github.com/bdbrown4/agentgate/blob/main/docs/efficiency.md)
-shows how to offer a smaller response while preserving the default.
+The optional budget fails a CI check when the response exceeds it.
+For [automatic compact responses](https://github.com/bdbrown4/agentgate/blob/main/docs/efficiency.md#automatic-compact-responses),
+mark optional details such as product images with `"x-agentgate-compact": "omit"`
+in the output schema. Clients can request `responseMode: "compact"` while
+the default stays full. [See the catalog example](https://github.com/bdbrown4/agentgate/blob/main/examples/public-catalog/gateway.ts).
 
 ## 1. Install and try a local gateway
+
+[![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
+[GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages) ·
+Node.js 22.6+ · MIT
 
 For interactive setup, replace `init` below with `init --guided`. Both versions
 preserve an existing config file.
@@ -295,8 +235,9 @@ export const gateway = createAgentGateway({
 });
 ```
 
-Use the adapter for your framework. A Fetch-based application can pass the
-request to `gateway.handle(request)` and return the resulting `Response`.
+For a Fetch API app, pass a `Request` to `gateway.handle(request)` and
+return the resulting `Response`. For Express, Next.js or Node HTTP, use
+the matching adapter below.
 
 ### Express or Connect
 
@@ -377,7 +318,7 @@ origin. Exit code `0` allows warnings and skips, `1` indicates failed checks,
 and `2` means the run was incomplete or the command was invalid.
 
 **What can a shopping assistant read before JavaScript runs?** Try the
-[sample storefront](https://bdbrown4.github.io/agentgate/demo/) with the
+[Mentor Kitchen Supply demo](https://bdbrown4.github.io/agentgate/demo/) with the
 same six checks you can run against your own shop.
 
 ```sh
@@ -435,7 +376,7 @@ use `agentHeadTags` and `agentDiscoveryHeaders` with the same page-specific
 pages and data are public.
 
 - [Guides and host-page discovery](https://github.com/bdbrown4/agentgate/blob/main/docs/guides.md) covers HTML, HTTP headers, Markdown negotiation and token estimates.
-- [Storefront integration](https://github.com/bdbrown4/agentgate/blob/main/docs/storefront.md) shows catalog JSON-LD, optional inventory counts and an editable WebMCP form.
+- [Storefront integration](https://github.com/bdbrown4/agentgate/blob/main/docs/storefront.md) shows catalog JSON-LD, optional inventory counts and an editable WebMCP form. Use only public product descriptions and omit unknown details.
 - [Public documents](https://github.com/bdbrown4/agentgate/blob/main/docs/public-documents.md) explains cross-origin reads, content preferences and request counts.
 
 ## Optional integrations
@@ -443,11 +384,12 @@ pages and data are public.
 | Capability | When to use it |
 |---|---|
 | [OAuth and custom identity](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) | Connect your identity system. Use [shared OAuth storage](https://github.com/bdbrown4/agentgate/blob/main/docs/oauth-state.md) to register and redeem grants across instances. |
-| [Tool validation](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md) | Check tool inputs and structured outputs, review the built-in JSON Schema subset or supply a validator. |
+| [Tool validation](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md) | Check tool inputs and [structured outputs](https://github.com/bdbrown4/agentgate/blob/main/docs/validation.md#structured-tool-results) with the built-in JSON Schema subset or supply a validator. |
+| [A2A reply formats](https://github.com/bdbrown4/agentgate/blob/main/docs/a2a-reply.md) | Use `a2aReplyParts` to return a single structured reply when a client requests JSON. |
 | [State stores](https://github.com/bdbrown4/agentgate/blob/main/docs/multi-instance.md) | Start with in-memory state. Select `/state/redis`, `/state/postgres` or `/state/sqlite` when you need an adapter. |
 | [Payments (experimental)](https://github.com/bdbrown4/agentgate/blob/main/docs/payments.md) | Import `@bdbrown4/agentgate/payments` only when you need payment orchestration. Your provider handles settlement. The guide lists supported roles and limits for AP2, ACP and MPP. |
 | [OpenAPI import](https://github.com/bdbrown4/agentgate/blob/main/docs/openapi.md) | Map selected operations in an existing API to tools. |
-| [MCP and A2A federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md) | Import selected tools, delegate messages and track remote tasks through `@bdbrown4/agentgate/federation`. |
+| [MCP and A2A federation](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md) | Import selected tools and delegate messages to existing servers. [Restrict destinations or pause outbound calls](https://github.com/bdbrown4/agentgate/blob/main/docs/federation.md#control-outbound-connections) while local tools keep working. |
 
 ## Protocol adoption policy
 
@@ -477,24 +419,33 @@ explains the evidence and limits for each entry. [SDK maturity](https://bdbrown4
 describes the integration itself. A2A remains **Supported** and WebMCP remains
 **Preview**. Payment adapters require explicit configuration.
 
+## Upgrading AgentGate
+
+Review the [upgrade checklist](https://bdbrown4.github.io/agentgate/docs/migration/)
+before moving traffic. Both changes apply if you upgrade from 2.x and use
+the built-in OAuth server.
+
+- **From 2.x** — Give each MCP tool `public: true` or a nonempty `scopes`
+  list. AgentGate 3 rejects tools without an explicit access policy by default.
+- **Built-in OAuth before 3.4** — Users must grant fresh consent. Coordinate
+  the cutover across workers and verify ownership of saved tasks and
+  approvals before reconnecting users. Follow the
+  [OAuth migration guide](https://bdbrown4.github.io/agentgate/docs/oauth-state/).
+
 ## Compatibility and operations
 
 - [Configuration](https://github.com/bdbrown4/agentgate/blob/main/docs/config-reference.md) · [Extending AgentGate](https://github.com/bdbrown4/agentgate/blob/main/docs/extending.md)
 - [Compatibility matrix](https://github.com/bdbrown4/agentgate/blob/main/docs/compatibility.md) · [Protocol upgrades](https://github.com/bdbrown4/agentgate/blob/main/docs/protocol-upgrades.md)
-- [Deployment and recovery](https://github.com/bdbrown4/agentgate/blob/main/docs/deployment.md) · [Operations and reconciliation](https://github.com/bdbrown4/agentgate/blob/main/docs/operations.md) · [Migration notes](https://github.com/bdbrown4/agentgate/blob/main/docs/migration.md)
+- [Deployment and recovery](https://github.com/bdbrown4/agentgate/blob/main/docs/deployment.md) · [Operations and reconciliation](https://github.com/bdbrown4/agentgate/blob/main/docs/operations.md) · [Support policy](https://github.com/bdbrown4/agentgate/blob/main/docs/support.md)
 - [Troubleshooting](https://github.com/bdbrown4/agentgate/blob/main/docs/troubleshooting.md) · [Security reporting](https://github.com/bdbrown4/agentgate/blob/main/SECURITY.md)
 
 ## Examples and development
 
-Start with the [Rustbelt Bakehouse production case study](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
 Visit the [documentation](https://bdbrown4.github.io/agentgate/docs/),
-[API reference](https://bdbrown4.github.io/agentgate/reference/) and
-[interactive playground](https://bdbrown4.github.io/agentgate/playground/).
-For a sandbox, try the [Mentor Kitchen Supply storefront](https://bdbrown4.github.io/agentgate/demo/)
-or read the [showcase instructions](https://github.com/bdbrown4/agentgate/blob/main/demo/showcase/README.md).
-The static demo runs its gateway in the browser. The
-[SubQ Savant demo](https://github.com/bdbrown4/agentgate/blob/main/demo/contextmax/README.md) includes the whole-corpus
-workflow, offline replay, recorded results and project credits.
+[API reference](https://bdbrown4.github.io/agentgate/reference/) or
+[showcase instructions](https://github.com/bdbrown4/agentgate/blob/main/demo/showcase/README.md).
+The [SubQ Savant demo](https://github.com/bdbrown4/agentgate/blob/main/demo/contextmax/README.md)
+includes the whole-corpus workflow, offline replay, recorded results and project credits.
 
 Run these commands from a source checkout.
 
