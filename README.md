@@ -1,5 +1,12 @@
 # AgentGate
 
+<a href="https://bdbrown4.github.io/agentgate/playground/">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/agentgate-poster.png">
+    <img src="assets/agentgate-demo.webp" width="1440" alt="AgentGate connects one bakery pricing function to MCP, WebMCP and A2A. Two sliced loaves cost $20. Open the playground.">
+  </picture>
+</a>
+
 **$20 for two loaves of sourdough, both sliced.** On December 16, 2026,
 an assistant started at the [Rustbelt Bakehouse homepage](https://rustbeltbakehouse.com/),
 found the bakery’s tools and got this quote without signing in.
