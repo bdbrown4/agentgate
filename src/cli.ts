@@ -39,6 +39,11 @@ Usage:
                          --domain-root checks discovery from the bare domain
                          --registry checks an exact name in the official MCP Registry
                          Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
+  agentgate doctor --stdio [--json] [--timeout <ms>] [--legacy]
+                         [--env NAME] [--expect-tools a,b] -- <command> [args...]
+                         Start a trusted local MCP process and inspect its tools.
+                         Runs code with your account permissions. No tools/call.
+                         Use --legacy to skip the server/discover probe.
   agentgate baseline capture <url> --profile NAME --out FILE
                          Save a new private candidate from Doctor's MCP listing
                          With --header-env NAME, pin --endpoint URL on capture
@@ -476,6 +481,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return simulate(target);
   }
   if (command === 'doctor') {
+    if (rest[0] === '--stdio') {
+      const { runStdioDoctor } = await import('./doctor-stdio.ts');
+      return runStdioDoctor(rest.slice(1));
+    }
+    if (rest.includes('--stdio')) {
+      process.stderr.write('agentgate doctor: use --stdio first and omit the site URL.\n');
+      return 2;
+    }
     return doctor(rest);
   }
   if (command === 'baseline') {

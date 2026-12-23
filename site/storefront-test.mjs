@@ -1,7 +1,7 @@
 // Inspect the shipped Pages artifact before any of the demo's browser modules run.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { url } from './ui.mjs';
 
 const read = path => readFileSync(new URL('./out/' + path, import.meta.url), 'utf8');
@@ -10,6 +10,13 @@ const markdown = read('demo/catalog.md');
 const demo = url('demo/');
 const resolve = path => new URL(path, demo).href;
 const attrs = tag => Object.fromEntries([...tag.matchAll(/\s([\w-]+)=["']([^"']*)["']/g)].map(([, k, v]) => [k, v]));
+
+test('local Doctor instructions are available without bundling the CLI into the browser demo', () => {
+  assert.match(read('doctor/index.md'), /doctor --stdio -- node/);
+  assert.match(read('doctor/index.html'), /check-a-local-stdio-server/);
+  const modules = readdirSync(new URL('./out/demo/src/', import.meta.url));
+  assert.ok(!modules.some(file => file === 'cli.js' || file.startsWith('doctor-stdio')));
+});
 
 test('both entry guides link to the demo, which advertises static documents only', () => {
   for (const path of ['llms.txt', 'agents.md']) {

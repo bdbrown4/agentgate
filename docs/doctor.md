@@ -1,5 +1,13 @@
 # AgentGate Doctor
 
+Choose the check that matches how your client connects.
+
+| What you have | Where to start |
+| --- | --- |
+| A public HTTPS page | [Run a hosted check](#run-a-hosted-check) |
+| A local HTTP endpoint or private website | [Run Doctor locally](#run-doctor-locally) with the site URL |
+| A command and arguments in your MCP client | [Check a local stdio server](#check-a-local-stdio-server) with the CLI |
+
 ## Run a hosted check
 
 [Open Doctor](https://bdbrown4.github.io/agentgate/doctor/) and choose **Run live
@@ -46,9 +54,82 @@ For comparisons across releases, [capture and compare a baseline](release-review
 Ordinary Doctor JSON records tool names and counts. It cannot reconstruct a
 historical schema or verify the gateway's private policy.
 
+## Check a local stdio server
+
+Available in the Node CLI starting with 3.10.0. A desktop client can start
+an MCP server as a subprocess and exchange JSON-RPC over its standard
+input and output. Its project website may have no remote MCP endpoint.
+Checking the website tells you about that page. To inspect the local
+server, use its startup command.
+
+**Only run a program you trust.** This starts real code under your OS
+account, in your current directory. A package runner may download software,
+and the server itself may open a browser, access files or contact a network
+on startup. Doctor sends no `tools/call`. It cannot isolate the executable.
+Use an installed copy and a disposable environment for first-time checks.
+Never paste an unreviewed command from a website or a server response.
+
+For a client configured with `"command": "node"` and
+`"args": ["./server.mjs", "--profile", "demo"]`, run
+
+```sh
+npx @bdbrown4/agentgate@3.10.0 doctor --stdio -- node ./server.mjs --profile demo
+```
+
+Put Doctor flags **before** the separator. Every argument **after** it
+belongs to the server. The following check requires two tools and prints a
+machine-readable report.
+
+```sh
+agentgate doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
+```
+
+| Option | Effect |
+| --- | --- |
+| `--legacy` | Start with `initialize` when older servers close on an unknown first request. |
+| `--timeout 10000` | Set a per-request timeout in milliseconds, including startup on the first request. The default is 5000. Allowed values are 1 through 120000. |
+| `--env NAME` | Pass an existing environment variable by name. Repeat for each extra variable. Keep secrets out of command arguments. |
+| `--expect-tools a,b` | Fail if any required name is absent from the complete list. |
+| `--json` | Return a local report with `transport` set to `stdio`, checks, counts, tool names and `toolCalls` set to zero. |
+
+Doctor launches the command directly without a shell. Pass literal arguments
+individually. On Windows, bare `npx` and `npx.cmd` use the npm JavaScript
+entry beside Node. For custom installations, call `node` with the full
+path to the server's JavaScript entry point. By default the child gets a
+small set of platform variables including the executable path and home
+directory. It can still read files in that directory. Doctor never takes
+a command from a URL, imports your MCP client configuration or sends the
+command to the hosted service.
+
+### Read the local result
+
+1. Doctor probes `server/discover` using MCP 2026-07-28. A legacy error or
+   silent probe triggers `initialize` in the **same** process, followed by
+   `notifications/initialized` on success. `--legacy` skips the probe.
+2. If the server advertises tools, Doctor follows listing cursors and checks
+   names, input and output schema structure, descriptions, annotation
+   types and compact-response guidance. Missing optional hints are advisory.
+   An absent tools capability skips listing and fails an explicit expectation.
+3. A pass confirms what the server advertises to this caller. Doctor does
+   no website discovery in this mode. It cannot establish that a tool works,
+   that its declared hints are accurate or that its outputs match its
+   schema. Structural checks leave schema references and patterns unevaluated.
+
+Local reports omit command arguments, environment values, stderr, raw error
+messages and schema bodies. Tool names can still be sensitive. Review them
+before sharing. Exit codes are `0` for success including warnings, `1` for
+failed checks, and `2` for invalid arguments or an incomplete run.
+
+Keep stdout to one UTF-8 JSON-RPC message per line. Direct logs to stderr.
+Doctor caps each line at 1 MiB and stdout at 8 MiB and 2048 messages per
+run. Listings are bounded to 20 pages and 4096 tools. The overall request
+budget is the greater of 30 seconds and twice the per-request timeout.
+Doctor closes stdin and gives the process a short grace period before
+attempting termination. A server can start independent background programs.
+
 ## Three MCP assessments
 
-The terminal report, `--json` and `probeSite(url, options?)` answer three
+For website checks, the terminal report, `--json` and `probeSite(url, options?)` answer three
 questions about the same endpoint. Each assessment uses responses Doctor
 already collected. **Doctor never calls a business tool.**
 
@@ -384,6 +465,9 @@ checks. See [MCP Registry](mcp-registry.md) to generate and review a
 remote server listing.
 
 ## Options
+
+These options apply to URL checks. The [stdio options](#check-a-local-stdio-server)
+are separate.
 
 | CLI | `DoctorOptions` | Default | Notes |
 | --- | --- | --- | --- |
