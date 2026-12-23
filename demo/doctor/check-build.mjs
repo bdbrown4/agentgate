@@ -18,4 +18,6 @@ const preflight = await app.fetch(new Request(origin + '/check', {
 assert.equal(preflight.status, 204);
 assert.equal(preflight.headers.get('access-control-allow-origin'), pages);
 assert.deepEqual(readdirSync(new URL('out/doctor/public/', import.meta.url)), ['robots.txt']);
+const service = readdirSync(new URL('out/doctor/src/', import.meta.url));
+assert.ok(!service.some(file => file === 'cli.js' || file.startsWith('doctor-stdio')));
 console.log('PASS hosted Doctor deployment entry, health check, Pages preflight and static file isolation.');

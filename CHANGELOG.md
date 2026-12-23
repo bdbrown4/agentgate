@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.0] - 2026-12-23
+
+### Added
+
+- [Doctor for local MCP servers](docs/doctor.md#check-a-local-stdio-server).
+  Run `agentgate doctor --stdio -- node ./server.mjs` with a trusted
+  command. Check negotiation, paginated listings, schema structure,
+  annotations and expected tool names without invoking a tool.
+- The CLI supports modern discovery and legacy initialization, explicit
+  environment forwarding, bounded messages, and text or JSON reports.
+  Local processes run with your permissions. The hosted checker and
+  `probeSite` continue to accept web URLs only.
+
 ## [3.9.1] - 2026-12-21
 
 ### Security

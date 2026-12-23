@@ -6,6 +6,7 @@
     "outDir": "demo/showcase/pages/out",
     "rootDir": "."
   },
+  "exclude": ["src/cli.ts", "src/doctor-stdio*.ts"],
   "include": [
     "src/**/*.ts",
     "demo/showcase/gateway.ts",

@@ -24,7 +24,7 @@ and the protocols you enable.
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [Get AgentGate on npm](https://www.npmjs.com/package/@bdbrown4/agentgate) · [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages)
 
-**v3.9.1** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
+**v3.10.0** · MIT · Zero runtime dependencies · Fetch API (`Request` → `Response`)
 with Node, Express and Next.js adapters.
 
 **Upgrading from before 3.4** — Built-in OAuth requires fresh consent. Coordinate the
@@ -181,6 +181,25 @@ when agents have to read its parameter schema to discover compact mode.
 
 Discovery makes a site eligible for consideration. An assistant can still pick
 another business. To measure use, track actual tool calls separately.
+
+### Does your MCP server start from a command?
+
+If your client config has a `command` and `args`, you can check that server
+directly on your machine. Put the executable and its arguments after `--`.
+For example, to check that a local server advertises `search`, run
+
+```sh
+npx @bdbrown4/agentgate@3.10.0 doctor --stdio --expect-tools search -- node ./server.mjs
+```
+
+Doctor negotiates MCP, follows every page of `tools/list` within its limits
+and checks tool names, schema structure, descriptions and annotations.
+Use `--json` before `--` for CI. A local server needs no public URL.
+
+**Only start a command you trust.** The server runs with your permissions.
+Startup can download software or change files even though Doctor sends
+zero `tools/call` requests. See [local stdio checks](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#check-a-local-stdio-server)
+for environment variables, limits and older servers.
 
 ### What changed since you approved the server?
 
