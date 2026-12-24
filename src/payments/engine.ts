@@ -311,7 +311,7 @@ export class PaymentsEngine {
       try {
         const checkout = await this.ap2.verifyCheckoutMandate(mandates.checkout, {
           checkoutJwt: mandates.checkoutJwt,
-          expected: { merchantId: this.ap2.options.merchant.id, total },
+          expected: { merchantId: this.ap2.options.merchant.id, total, lineItems: input.items },
           openMandates: mandates.openCheckout,
         });
         const payment = await this.ap2.verifyPaymentMandate(mandates.payment, {

@@ -542,6 +542,37 @@ async function acpTest(c) {
   return {...answer,dispatches:sandbox.dispatches.length,captures:sandbox.captures};
 }
 
+async function ap2Test(c) {
+  try {
+    if (c.action === 'read') return pm.readCheckoutTotal(c.value);
+    if (c.action === 'payload') return pm.checkoutPayload(c.value);
+    const provider = c.provider ? {
+      name:'fixture', supports:{modes:c.providerModes??['direct','delegated'], algorithms:['ES256','EdDSA','RS256']},
+      async verifyPaymentMandate(input) {
+        return c.provider === 'yes' && input.payee.id===c.merchant.id && input.checkoutHash === input.mandate.transaction_id ?
+          {ok:true,reference:'approved'}:{ok:false,error:'denied'};
+      }
+    } : undefined;
+    const ap2 = new pm.Ap2Verifier({
+      merchant:c.merchant,trustedCheckoutKeys:c.checkoutKeys,trustedPaymentKeys:c.paymentKeys,receiptKey:c.receiptKey,
+      now:()=>c.clock,clockSkewSeconds:0,credentialProvider:provider,
+    });
+    switch(c.action) {
+      case 'checkout':return await ap2.verifyCheckoutMandate(c.value,c.options);
+      case 'payment':return await ap2.verifyPaymentMandate(c.value,c.options);
+      case 'issue':return ap2.issueReceipt(c.kind,c.value);
+      case 'receipt':return ap2.verifyReceipt(c.value,c.options);
+      case 'engine': {
+        const sandbox=new pm.SandboxMethod();
+        const engine=new pm.PaymentsEngine({store,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox]},ap2});
+        const out=await engine.pay({...c.value,principal:principal('owner')});
+        return {result:out.result,captures:sandbox.captures};
+      }
+      default: throw Error('unknown scenario');
+    }
+  } catch (err) { return {refused:true,code:err.code??'invalid'}; }
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -566,6 +597,7 @@ async function command(call) {
     case 'money': return moneyTest(call);
     case 'payments': return paymentTest(call);
     case 'acp': return acpTest(call);
+    case 'ap2': return ap2Test(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

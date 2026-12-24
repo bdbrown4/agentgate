@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The experimental AP2 verifier now checks the requested line items,
+  revision, precision and holder proof. Delegation constraints must be
+  fully disclosed. Receipt verification checks its issuer and purpose.
+  The engine compares the signed basket to the requested payment.
+  Reviewers can use the shared [payment checks](connect/ap2-conformance.py)
+  with locally generated test keys. No processor account is needed.
+
 - Experimental ACP checks the current scope on retries and binds each
   idempotency key to its principal, action and checkout. Mutations share a
   session lock across workers. Merchant pricing receives only item IDs
