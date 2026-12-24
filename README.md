@@ -127,14 +127,16 @@ Discovery does not guarantee use. Measure actual tool calls separately.
 
 If your client config has a `command` and `args`, you can check that server
 directly on your machine. Put the executable and its arguments after `--`.
-For example, to check that a local server advertises `search`, run
+For example, to check that a local server advertises `lookup`, run
 
 ```sh
-npx @bdbrown4/agentgate@3.10.0 doctor --stdio --expect-tools search -- node ./server.mjs
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
 ```
 
 Doctor negotiates MCP, follows every page of `tools/list` within its limits
 and checks tool names, schema structure, descriptions and annotations.
+Missing optional hints count as MCP defaults. Contradictory read-only and
+destructive hints raise a warning. Malformed hints fail the check.
 Use `--json` before `--` for CI. A local server needs no public URL.
 
 **Only start a command you trust.** The server runs with your permissions.
@@ -142,12 +144,17 @@ Startup can download software or change files even though the default
 check sends zero `tools/call` requests. See [local stdio checks](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#check-a-local-stdio-server)
 for environment variables, limits and older servers.
 
-**Development build.** To test a real result, pass a
-[reviewed case file](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#run-functional-cases-over-stdio)
-with `--cases` and authorize its exact set of tools with `--allow-tools`.
-Each case can have side effects.
-Use a disposable test account. Website checks and the hosted service
-cannot run cases.
+**Does the lookup return the right record?** Starting in 3.11.0, you can
+[try a local test server and case file](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#run-functional-cases-over-stdio)
+that check for `Sample found`. Review the inputs first. These calls can have
+side effects, so use a disposable test environment.
+
+```sh
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
+```
+
+The allowlist must match the exact set of tools in the file. Doctor stops
+at the first failure. Website checks and the hosted service cannot run cases.
 
 ### What changed since you approved the server?
 

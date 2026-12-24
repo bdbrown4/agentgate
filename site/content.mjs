@@ -31,7 +31,7 @@ const list = [
     ['deployment','Deployment','Prepare a release and plan recovery.'],
     ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
-    ['doctor','AgentGate Doctor','Check discovery and MCP connections on a website or inspect a local stdio server with the CLI.'],
+    ['doctor','AgentGate Doctor','Check website discovery and MCP connections. Use the CLI to inspect local stdio servers or run explicitly authorized tool tests.'],
     ['release-review','Release review','Compare MCP contracts with a reviewed baseline, inspect private access policies and inventory federated services.'],
     ['troubleshooting','Troubleshooting','Diagnose common configuration and runtime errors.']],
   ['Releases',

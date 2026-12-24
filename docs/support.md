@@ -67,7 +67,14 @@ from a checkout with release tags for a read-only check of the source archives.
 Run `agentgate check` on the trusted local configuration, test public and
 scoped tools using your own fixtures, and run [Doctor](doctor.md) on the
 deployed site. This URL check inspects discovery and contracts without executing
-business tools. For stateful integrations, test restarts and multiple
+business tools.
+
+For local MCP servers, CLI 3.10.0 introduced [stdio metadata checks](doctor.md#check-a-local-stdio-server).
+Starting in 3.11.0, omitted optional hints count as defaults and
+[functional cases](doctor.md#run-functional-cases-over-stdio) require both
+`--cases` and `--allow-tools`. Existing metadata commands still make zero tool calls.
+
+For stateful integrations, test restarts and multiple
 workers against the selected adapter. For payments, verify consent,
 provider responses and reconciliation in a sandbox.
 

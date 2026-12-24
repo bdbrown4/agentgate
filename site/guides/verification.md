@@ -64,7 +64,7 @@ npx @bdbrown4/agentgate doctor https://library.example/ --front-door --disable a
 
 For a website, Doctor reads published documents, connects to MCP and lists tools without running business operations. Exit code 0 can include warnings or skips, 1 signals failed checks and 2 indicates usage errors or an incomplete run. Parse the named checks you care about.
 
-To check a local MCP server's behavior, the development CLI can [run functional cases over stdio](/doctor/#run-functional-cases-over-stdio). Use a disposable environment and review both the inputs and the exact tool allowlist before authorizing calls.
+For local servers, `doctor --stdio` checks metadata by default. CLI 3.11.0 and later can [run functional cases over stdio](/doctor/#run-functional-cases-over-stdio) to check a text fragment or an exact structured result. Use a disposable environment. Review the inputs in `--cases` and authorize the exact set of tools with `--allow-tools`.
 
 ## Expand coverage before a write
 

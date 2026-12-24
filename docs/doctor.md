@@ -7,7 +7,7 @@ Choose the check that matches how your client connects.
 | A public HTTPS page | [Run a hosted check](#run-a-hosted-check) |
 | A local HTTP endpoint or private website | [Run Doctor locally](#run-doctor-locally) with the site URL |
 | A command and arguments in your MCP client | [Check a local stdio server](#check-a-local-stdio-server) with the CLI |
-| An expected result from a local tool | [Run functional cases over stdio](#run-functional-cases-over-stdio) in the development CLI |
+| An expected result from a local tool | [Run functional cases over stdio](#run-functional-cases-over-stdio) with CLI 3.11.0 or later |
 
 Website checks, the hosted browser form and `probeSite` only inspect
 discovery and metadata. The local stdio CLI also defaults to zero tool calls.
@@ -61,7 +61,7 @@ historical schema or verify the gateway's private policy.
 
 ## Check a local stdio server
 
-Available in the Node CLI starting with 3.10.0. A desktop client can start
+The Node CLI has supported local metadata checks since 3.10.0. A desktop client can start
 an MCP server as a subprocess and exchange JSON-RPC over its standard
 input and output. Its project website may have no remote MCP endpoint.
 Checking the website tells you about that page. To inspect the local
@@ -78,7 +78,7 @@ For a client configured with `"command": "node"` and
 `"args": ["./server.mjs", "--profile", "demo"]`, run
 
 ```sh
-npx @bdbrown4/agentgate@3.10.0 doctor --stdio -- node ./server.mjs --profile demo
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio -- node ./server.mjs --profile demo
 ```
 
 Put Doctor flags **before** the separator. Every argument **after** it
@@ -86,7 +86,7 @@ belongs to the server. The following check requires two tools and prints a
 machine-readable report.
 
 ```sh
-agentgate doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
 ```
 
 | Option | Effect |
@@ -95,8 +95,8 @@ agentgate doctor --stdio --json --expect-tools search,lookup -- node ./server.mj
 | `--timeout 10000` | Set a per-request timeout in milliseconds, including startup on the first request. The default is 5000. Allowed values are 1 through 120000. |
 | `--env NAME` | Pass an existing environment variable by name. Repeat for each extra variable. Keep secrets out of command arguments. |
 | `--expect-tools a,b` | Require those names in the complete listing. This grants no permission to call them. |
-| `--cases ./cases.json` | Load [functional cases](#run-functional-cases-over-stdio) from a local file. Requires `--allow-tools` in the development CLI. |
-| `--allow-tools a,b` | Authorize only the exact set of names in the case file. Requires `--cases` in the development CLI. |
+| `--cases ./cases.json` | Load [functional cases](#run-functional-cases-over-stdio) from a local file. Requires `--allow-tools` and CLI 3.11.0 or later. |
+| `--allow-tools a,b` | Authorize only the exact set of names in the case file. Requires `--cases` and CLI 3.11.0 or later. |
 | `--json` | Return a local report with `transport` set to `stdio`, checks, tool names and the number of `tools/call` requests sent in `toolCalls`. |
 
 Doctor launches the command directly without a shell. Pass literal arguments
@@ -122,7 +122,7 @@ command to the hosted service.
    or that its outputs match its schema. Structural checks leave schema
    references and patterns unevaluated.
 
-The development CLI groups tools by their declared hints. For example,
+Starting in 3.11.0, Doctor groups local tools by their declared hints. For example,
 `7 marked read-only, 0 with other hints, 25 using MCP defaults` passes.
 Omitting optional hints uses MCP's conservative defaults. Explicitly
 setting both `readOnlyHint` and `destructiveHint` to true raises a warning.
@@ -142,9 +142,9 @@ attempting termination. A server can start independent background programs.
 
 ## Run functional cases over stdio
 
-**Development build only.** The 3.10.0 release supports metadata checks.
-The following example uses the CLI built from this checkout. It makes a
-real `tools/call` request to a local test server.
+**Requires AgentGate CLI 3.11.0 or later.** Version 3.10.0 checks the
+handshake and tool listing only. A functional case supplies the arguments
+for a real `tools/call` request and the result you expect.
 
 **Review the command, case file and arguments before running.** Use a
 disposable profile and test account. A tool can change files, send data
@@ -153,9 +153,15 @@ the outcome unknown. Check the target before running the case again.
 
 ### Try a local lookup
 
-From the root of the AgentGate checkout, run `npm ci` and `npm run build`.
-Save this example as `server.mjs` there. It uses the MCP SDK installed
-with the development dependencies and a single in-memory record.
+In an empty directory, install the two dependencies for the sample server.
+The Doctor commands below use the published CLI through `npx`.
+
+```sh
+npm init -y
+npm install --save-dev --save-exact @modelcontextprotocol/sdk@1.32.2 zod@4.6.7
+```
+
+Save this as `server.mjs`. It looks up a single in-memory record.
 
 ```js
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -187,16 +193,19 @@ Save this as `cases.json` alongside the server.
 }
 ```
 
-Run the built CLI. The first command checks the listing. The second
+Run both commands in that directory. The first checks the listing. The second
 authorizes one lookup and checks its result.
 
 ```sh
-node ./bin/agentgate.js doctor --stdio --expect-tools lookup -- node ./server.mjs
-node ./bin/agentgate.js doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
 ```
 
 The first report should show zero business tool calls. The second should
 show one call and `pass mcp.case.1  lookup · expectations matched`.
+To see a failure, change only `textIncludes` to `Different record` and run
+the second command again. Doctor reports a text mismatch and exits with
+code 1.
 
 ### Authorize and check the results
 
