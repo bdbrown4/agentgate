@@ -89,6 +89,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.oauth(ctx, call)
 	case "tasks":
 		return c.tasks(ctx, call)
+	case "markup":
+		return c.markup(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

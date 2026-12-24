@@ -1,6 +1,7 @@
 mod approval;
 mod auth;
 mod journal;
+mod markup;
 mod oauth;
 mod policy;
 mod rate;
@@ -57,6 +58,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "auth" => auth::run(store, c).await?,
         "oauth" => oauth::run(store, c).await?,
         "tasks" => tasks::run(store, c).await?,
+        "markup" => markup::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

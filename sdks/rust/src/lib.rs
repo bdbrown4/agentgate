@@ -7,6 +7,7 @@ pub mod gateway;
 pub mod operations;
 pub mod policy;
 pub mod state;
+pub mod storefront;
 pub use gateway::AgentGateway;
 mod public_https;
 pub use doctor::Doctor;

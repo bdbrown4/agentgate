@@ -80,6 +80,7 @@ sealed partial class Consumer : IDisposable
             case "auth": return await Identity(c);
             case "oauth": return await OAuth(c);
             case "tasks": return await Tasks(c);
+            case "markup": return Markup(c);
             case "open": return await Open((string)c["store"]!, (string)c["namespace"]!);
             case "race":
                 var commands = Enumerable.Range(0, (int)c["count"]!).Select(_ => c["request"]!.DeepClone().AsObject()).ToArray();

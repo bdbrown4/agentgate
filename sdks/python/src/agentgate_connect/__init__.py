@@ -43,7 +43,13 @@ from .efficiency import (
     analyze_tool_result, pick_fields, select_response
 )
 
+from .storefront import (
+    CatalogBusiness, CatalogPickup, CatalogProperty, CatalogProduct, catalog_product_json_ld, catalog_menu_json_ld, serialize_json_ld, WebMcpForm, content_signal, content_signal_headers
+)
+
 __all__ = [
+    "CatalogBusiness", "CatalogPickup", "CatalogProperty", "CatalogProduct", "catalog_product_json_ld", "catalog_menu_json_ld", "serialize_json_ld", "WebMcpForm", "content_signal", "content_signal_headers",
+
     "analyze_tool_result", "pick_fields", "select_response",
 
     "a2a_reply_modes", "a2a_reply_parts", "StateTaskStore",

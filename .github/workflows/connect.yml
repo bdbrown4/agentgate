@@ -132,6 +132,8 @@ jobs:
         run: python connect/tasks-conformance.py --external
       - name: Compare all five efficiency commands including privacy and byte limits
         run: python connect/efficiency-conformance.py
+      - name: Compare public catalog projection, declarative forms and manual response mode
+        run: python connect/markup-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

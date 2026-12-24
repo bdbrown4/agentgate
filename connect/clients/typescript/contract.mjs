@@ -176,6 +176,29 @@ async function tasks(c) {
   return exchange(g,c);
 }
 
+function markup(c) {
+  try {
+    switch(c.action) {
+    case 'product': case 'menu': {
+      const result=c.action==='product'?sdk.catalogProductJsonLd(c.business,c.item):sdk.catalogMenuJsonLd(c.business,c.items,c.menuName);
+      const raw=sdk.serializeJsonLd(result);
+      return {result:JSON.parse(raw), safe:!raw.includes('<')};
+    }
+    case 'form': {
+      const f=sdk.webMcpForm(c.form);
+      return {form:f.form, fields:c.fields.map(v=>f.field(v.name,v))};
+    }
+    case 'signals': return Object.fromEntries(sdk.contentSignalHeaders(c.signals,c.headers));
+    case 'format': {
+      let calls=0;
+      const value=sdk.selectResponse(c.value,c.mode,record=>{calls++;return sdk.pickFields(record,c.fields)});
+      return {calls,value};
+    }
+    }
+  } catch {return {invalid:true}}
+  throw Error('unknown markup operation');
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -187,6 +210,7 @@ async function command(call) {
     case 'auth': return auth(call);
     case 'oauth': return oauth(call);
     case 'tasks': return tasks(call);
+    case 'markup': return markup(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);
