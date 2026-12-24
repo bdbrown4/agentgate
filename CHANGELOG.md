@@ -8,6 +8,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A delayed operation claim now preserves records created while it waited.
+  Conditional updates accept equivalent JSON across SDKs even when object
+  fields or Unicode escapes are serialized differently. Array order and
+  primitive types still matter.
+
 - The Redis adapter now uses millisecond expiry for fixed counter windows
   with both node-redis and ioredis. A conditional update at the expiry
   boundary can no longer turn an expiring record into a permanent one.

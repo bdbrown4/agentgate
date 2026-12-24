@@ -56,6 +56,10 @@ def interop(clients, backend, namespace):
             writer("set", key="transfer", value=row)
             for c in clients:
                 assert c("get", key="transfer") == row, (writer.name, c.name)
+            # Object property order and serializer-specific escaping must not
+            # prevent an update. Recheck exact stored bytes when committing.
+            for c in clients:
+                assert c("compare", key="transfer", expected={"a": row["a"], "z": row["z"]}, value=row), (writer.name, c.name)
             # An approval may be issued in one process and taken in another.
             first("set", key="approval", value="approved", ttlMs=20000)
             values = race(clients, {"op": "take", "key": "approval"})

@@ -165,3 +165,13 @@ test('postgres: every value goes through query parameters, never into the SQL st
   const setCall = calls.find((c) => /insert into/i.test(c.sql));
   assert.ok(setCall?.params?.some((p) => String(p).includes('DROP TABLE')));
 });
+
+test('conditional updates compare JSON values without coercing types or reordering arrays', async () => {
+  const store = new MemoryStore();
+  const input = {a: [1, true], b: {text: 'bread & 🥖'}};
+  await store.set('k', input);
+  assert.equal(await store.compareAndSet<unknown>('k', {b:input.b, a:[true, 1]}, 5), false);
+  assert.equal(await store.compareAndSet<unknown>('k', {b:input.b, a:[1, 1]}, 5), false);
+  assert.equal(await store.compareAndSet<unknown>('k', {b:input.b, a:input.a}, 5), true);
+  assert.equal(await store.get('k'), 5);
+});

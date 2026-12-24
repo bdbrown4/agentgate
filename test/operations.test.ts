@@ -346,3 +346,23 @@ test('JOURNAL: concurrent forced retries after cancellation restart once', async
   assert.equal(results.filter((r) => r.status === 'fulfilled' && r.value.allowed).length, 1);
   assert.equal((await j.get('op-1'))?.attempt, 2);
 });
+
+test('begin does not replace a completed operation when the original read was delayed', async () => {
+  const store = new MemoryStore();
+  const gateway = new OperationJournal({store});
+  const input = {id:'interleaved', tool:'quote', principal:alice, args:{count:2}};
+  const read = store.get.bind(store);
+  let delayed = true;
+  store.get = async <T>(key: string) => {
+    const value = await read<T>(key);
+    if (delayed && key === 'operations:op:interleaved') {
+      delayed = false;
+      await gateway.begin(input);
+      await gateway.succeed(input.id);
+    }
+    return value;
+  };
+  const resumed = await gateway.begin(input);
+  assert.equal(resumed.created, false);
+  assert.equal(resumed.record.status, 'succeeded');
+});

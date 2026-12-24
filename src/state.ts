@@ -1,3 +1,5 @@
+import { sameStateJson } from './state/json.ts';
+
 /**
  * One small state interface for what the gateway keeps between requests in a
  * SHARED store: OAuth clients, codes, access and refresh tokens, approval
@@ -44,9 +46,8 @@ export interface StateStore {
   /**
    * Compare-and-set: replace `expected` with `next` only when the current
    * value equals `expected` (by JSON value), returning whether it replaced.
-   * Optional so existing stores keep working; the approval gate falls back to
-   * get+set without it, which is NOT atomic across workers - production
-   * adapters should implement it.
+   * Optional for older custom stores. Decisions that need atomicity,
+   * including human approval, require this method.
    */
   compareAndSet?<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean>;
   /** Live keys, optionally filtered by prefix, sorted. */
@@ -233,7 +234,7 @@ export class MemoryStore implements StateStore {
 
   async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
     const entry = this.live(key);
-    if (!entry || JSON.stringify(entry.value) !== JSON.stringify(expected)) return false;
+    if (!entry || !sameStateJson(JSON.stringify(entry.value), JSON.stringify(expected))) return false;
     const expiresAt = ttlSeconds !== undefined ? this.now() + ttlSeconds * 1000 : entry.expiresAt;
     this.entries.set(key, { value: next, expiresAt });
     if (expiresAt !== entry.expiresAt) this.arm(key, expiresAt);

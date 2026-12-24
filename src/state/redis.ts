@@ -8,6 +8,7 @@
  *   const store = createRedisStore(await createClient().connect());
  */
 import type { StateStore } from '../state.ts';
+import { sameStateJson } from './json.ts';
 
 const SCAN_COUNT = 128;
 type ScanPage = { cursor: string | number; keys: string[] } | [string | number, string[]];
@@ -177,8 +178,13 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
       ? {
           async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
             const ttl = ttlSeconds !== undefined ? String(Math.max(1, Math.round(ttlSeconds * 1000))) : '';
-            const done = await runEval(CAS_SCRIPT, [k(key)], [JSON.stringify(expected) ?? 'null', JSON.stringify(next) ?? 'null', ttl]);
-            return Number(done) === 1;
+            const before = JSON.stringify(expected);
+            if (before === undefined) return false;
+            const write = async (raw: string) =>
+              Number(await runEval(CAS_SCRIPT, [k(key)], [raw, JSON.stringify(next) ?? 'null', ttl])) === 1;
+            if (await write(before)) return true;
+            const raw = await client.get(k(key));
+            return raw !== null && raw !== before && sameStateJson(raw, before) && write(raw);
           },
         }
       : {}),

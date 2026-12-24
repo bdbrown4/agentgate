@@ -163,6 +163,10 @@ export class OperationJournal {
     // Shape check: a 2.0.1 lock (a number) or an unrelated value under the
     // colliding key must never be adopted as a record.
     if (!legacy || typeof legacy !== 'object' || legacy.id !== id || typeof legacy.status !== 'string') return undefined;
+    if (this.store.add) {
+      if (await this.store.add(this.key(id), legacy)) return legacy;
+      return this.store.get<OperationRecord>(this.key(id));
+    }
     await this.store.set(this.key(id), legacy);
     return legacy;
   }
@@ -255,12 +259,18 @@ export class OperationJournal {
         createdAt: at,
         updatedAt: at,
       };
-      // compareAndSet cannot create a missing key on every store, so creation
-      // is guarded by an atomic incr: exactly one caller sees 1.
+      // Claim the record itself. A reader may have paused long enough for
+      // another worker to begin, finish and release its creation lock.
+      if (this.store.add) {
+        if (await this.store.add(this.key(id), record)) return { record, created: true };
+        continue;
+      }
+      // Backwards compatibility for custom stores with only atomic incr.
       const lockKey = `${this.prefix}lock:${id}`;
       const won = (await this.store.incr(lockKey, 10)) === 1;
       if (won) {
         try {
+          if (await this.read(id)) continue;
           await this.store.set(this.key(id), record);
           return { record, created: true };
         } finally {
@@ -286,6 +296,7 @@ export class OperationJournal {
       if (!current) throw new Error(`Unknown operation ${id}`);
       if (!from.includes(current.status)) throw new OperationTransitionError(id, current.status, to);
       const next: OperationRecord = { ...current, ...patch, status: to, updatedAt: this.stamp() };
+      if (to === 'succeeded' && current.status === 'cancelled') next.lateOutcome = true;
       const wrote = this.store.compareAndSet
         ? await this.store.compareAndSet(this.key(id), current, next)
         : await this.writeWhenSame(current, next);
@@ -313,11 +324,8 @@ export class OperationJournal {
    * instead of being erased by the earlier cancel.
    */
   async succeed(id: string, resultRef?: string): Promise<OperationRecord> {
-    const current = await this.read(id);
-    const late = current?.status === 'cancelled';
     return this.transition(id, ['running', 'pending', 'cancelled'], 'succeeded', {
       ...(resultRef ? { resultRef } : {}),
-      ...(late ? { lateOutcome: true } : {}),
     });
   }
 
