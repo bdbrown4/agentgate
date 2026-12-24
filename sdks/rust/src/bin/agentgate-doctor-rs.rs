@@ -2,6 +2,10 @@
 mod baseline;
 #[path = "commands/efficiency.rs"]
 mod efficiency;
+#[path = "commands/governance.rs"]
+mod governance;
+#[path = "commands/local.rs"]
+mod local;
 #[path = "commands/registry.rs"]
 mod registry;
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
@@ -132,6 +136,12 @@ async fn main() -> ExitCode {
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "registry") {
         return registry::main();
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "governance")
+    {
+        return governance::main();
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
         return baseline::main().await;

@@ -72,7 +72,13 @@ from .plugins import (
     Registry, RegistryConflictError, GatewayPlugin, PluginApi, ToolProvider
 )
 
+from .governance import (
+    GovernanceCounter, build_governance_report, read_governance_report, summarize_governance_report, compare_governance_reports
+)
+
 __all__ = [
+    "GovernanceCounter", "build_governance_report", "read_governance_report", "summarize_governance_report", "compare_governance_reports",
+
     "Registry", "RegistryConflictError", "GatewayPlugin", "PluginApi", "ToolProvider",
 
     "OpenApiOperation", "ImportedTool", "import_openapi_tools",

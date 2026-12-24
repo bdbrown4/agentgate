@@ -212,6 +212,9 @@ fn redirects(doc: &Value) -> Option<Vec<String>> {
     Some(uris)
 }
 impl OAuthServer {
+    pub(super) fn wildcard_scope(&self) -> bool {
+        self.opts.allow_wildcard_scope
+    }
     pub fn new(store: SharedStore, opts: OAuthOptions) -> StoreResult<Self> {
         if !store.take_is_atomic() {
             return Err("OAuth requires atomic consumption".into());

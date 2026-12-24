@@ -183,6 +183,14 @@ impl RateLimiter {
 }
 #[async_trait]
 impl Quota for RateLimiter {
+    fn governance_settings(&self) -> Option<(i64, i64, bool, bool)> {
+        Some((
+            self.max,
+            self.window_ms,
+            self.trust_proxy,
+            self.store.is_some(),
+        ))
+    }
     async fn check(
         &self,
         r: &HttpRequest,

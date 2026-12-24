@@ -5,6 +5,7 @@ pub use plugins::{PluginApi, Registry, RegistryConflictError, ToolProvider};
 mod a2a;
 pub mod approval;
 pub mod auth;
+pub mod governance;
 pub mod oauth;
 pub mod openapi;
 pub use oauth::{OAuthOptions, OAuthServer};
@@ -274,6 +275,11 @@ pub type Validator = Arc<dyn Fn(&Value, &Value, bool) -> Result<(), String> + Se
 
 #[async_trait]
 pub trait Quota: Send + Sync {
+    /// Return maximum, window milliseconds, proxy trust and shared storage for offline review.
+    /// Opaque custom quotas make governance capture fail closed.
+    fn governance_settings(&self) -> Option<(i64, i64, bool, bool)> {
+        None
+    }
     async fn admit(
         &self,
         g: &AgentGateway,
@@ -297,6 +303,10 @@ pub trait Quota: Send + Sync {
 }
 #[async_trait]
 pub trait ApprovalService: Send + Sync {
+    /// Opaque services may decline local policy capture.
+    fn governance_settings(&self) -> Option<governance::ApprovalSettings> {
+        None
+    }
     fn mount(self: Arc<Self>, _gateway: &mut AgentGateway) -> GatewayResult<()> {
         Ok(())
     }
@@ -334,6 +344,7 @@ pub struct Options {
     pub disabled: Vec<String>,
     pub keys: Vec<ApiKey>,
     pub required: bool,
+    pub verify: Option<Authenticator>,
     pub authenticators: Vec<Authenticator>,
     pub oauth: Option<Arc<OAuthServer>>,
     pub audience: Vec<String>,
@@ -508,6 +519,7 @@ impl AgentGateway {
             || (opts.required || !opts.a2a.scopes.is_empty())
                 && keys.is_empty()
                 && opts.authenticators.is_empty()
+                && opts.verify.is_none()
                 && opts.oauth.is_none()
         {
             return Err(GatewayError::internal(
@@ -706,6 +718,7 @@ impl AgentGateway {
             || !scopes.is_empty()
                 && self.keys.is_empty()
                 && self.opts.authenticators.is_empty()
+                && self.opts.verify.is_none()
                 && self.opts.oauth.is_none()
         {
             return Err(GatewayError::internal(
@@ -832,7 +845,12 @@ impl AgentGateway {
                 Ok(None) => {}
             }
         }
-        for authenticate in &self.opts.authenticators {
+        for authenticate in self
+            .opts
+            .verify
+            .iter()
+            .chain(self.opts.authenticators.iter())
+        {
             match authenticate(token.to_owned(), request.clone()).await {
                 Ok(Some(p)) => return Some(p),
                 Err(_) => return None,

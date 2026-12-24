@@ -1,0 +1,633 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentGate governance report v1",
+  "$comment": "Also check unique identities, policy consistency, declaration references and chronological order.",
+  "$defs": {
+    "transport": {
+      "type": "object",
+      "properties": {
+        "mcp": {
+          "type": "boolean"
+        },
+        "a2a": {
+          "type": "boolean"
+        },
+        "a2aScopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+          },
+          "maxItems": 10000,
+          "uniqueItems": true
+        },
+        "explicitToolPolicy": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mcp",
+        "a2a",
+        "a2aScopes",
+        "explicitToolPolicy"
+      ],
+      "additionalProperties": false
+    },
+    "authentication": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "staticKeys": {
+          "type": "boolean"
+        },
+        "oauth": {
+          "type": "boolean"
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "authenticators": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "oauthWildcardScope": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "required",
+        "staticKeys",
+        "oauth",
+        "verify",
+        "authenticators",
+        "oauthWildcardScope"
+      ],
+      "additionalProperties": false
+    },
+    "browser": {
+      "type": "object",
+      "properties": {
+        "corsWildcard": {
+          "type": "boolean"
+        },
+        "allowPrivateNetwork": {
+          "type": "boolean"
+        },
+        "originSet": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{64}$"
+        },
+        "additionalMcpHosts": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "corsWildcard",
+        "allowPrivateNetwork",
+        "originSet",
+        "additionalMcpHosts"
+      ],
+      "additionalProperties": false
+    },
+    "approvals": {
+      "type": "object",
+      "properties": {
+        "require": {
+          "type": "string",
+          "enum": [
+            "none",
+            "listed",
+            "all",
+            "dynamic"
+          ]
+        },
+        "authenticateApprover": {
+          "type": "boolean"
+        },
+        "allowAnonymousDecisions": {
+          "type": "boolean"
+        },
+        "separateRequester": {
+          "type": "boolean"
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "require",
+        "authenticateApprover",
+        "allowAnonymousDecisions",
+        "separateRequester",
+        "ttlMs"
+      ],
+      "additionalProperties": false
+    },
+    "quota": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "windowMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "trustProxy": {
+          "type": "boolean"
+        },
+        "storeConfigured": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max",
+        "windowMs",
+        "trustProxy",
+        "storeConfigured"
+      ],
+      "additionalProperties": false
+    },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "audit": {
+          "type": "boolean"
+        },
+        "beforeToolCall": {
+          "type": "boolean"
+        },
+        "afterToolCall": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "audit",
+        "beforeToolCall",
+        "afterToolCall"
+      ],
+      "additionalProperties": false
+    },
+    "tools": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "titleDigest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+          },
+          "maxItems": 10000,
+          "uniqueItems": true
+        },
+        "consistent": {
+          "type": "boolean"
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "public",
+            "scoped",
+            "legacy"
+          ]
+        },
+        "requiresApproval": {
+          "type": "boolean"
+        },
+        "approval": {
+          "type": "string",
+          "enum": [
+            "required",
+            "conditional",
+            "none"
+          ]
+        },
+        "readOnlyHint": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "titleDigest",
+        "owner",
+        "scopes",
+        "consistent",
+        "access",
+        "requiresApproval",
+        "approval",
+        "readOnlyHint"
+      ],
+      "additionalProperties": false
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{64}$"
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+          },
+          "maxItems": 10000,
+          "uniqueItems": true
+        },
+        "consistent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "scopes",
+        "consistent"
+      ],
+      "additionalProperties": false
+    },
+    "prompts": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+          },
+          "maxItems": 10000,
+          "uniqueItems": true
+        },
+        "consistent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "owner",
+        "scopes",
+        "consistent"
+      ],
+      "additionalProperties": false
+    },
+    "skills": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        }
+      },
+      "required": [
+        "id",
+        "owner"
+      ],
+      "additionalProperties": false
+    },
+    "declarations": {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9_.:*-]{1,200}|#[0-9a-f]{64})$"
+        },
+        "effect": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "delete",
+            "send",
+            "execute"
+          ]
+        },
+        "consent": {
+          "type": "string",
+          "enum": [
+            "none",
+            "application",
+            "external",
+            "unknown"
+          ]
+        },
+        "testRef": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.+-]{1,128}$"
+        }
+      },
+      "required": [
+        "tool",
+        "effect",
+        "consent",
+        "testRef"
+      ],
+      "additionalProperties": false
+    },
+    "activity": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "onEvent",
+            "host"
+          ]
+        },
+        "coverage": {
+          "type": "string",
+          "enum": [
+            "single-worker",
+            "partial",
+            "fleet"
+          ]
+        },
+        "startedAt": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 24,
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "endedAt": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 24,
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "counts": {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "tool_call": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "a2a_message": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "approval": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "request",
+            "tool_call",
+            "a2a_message",
+            "approval"
+          ],
+          "additionalProperties": false
+        },
+        "saturated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "coverage",
+        "startedAt",
+        "endedAt",
+        "counts",
+        "saturated"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "agentgate-governance"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "gateway"
+      ]
+    },
+    "agentgate": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.+-]{1,128}$"
+    },
+    "deployment": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.+-]{1,128}$"
+    },
+    "release": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.+-]{1,128}$"
+    },
+    "capturedAt": {
+      "type": "string",
+      "minLength": 24,
+      "maxLength": 24,
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "transport": {
+          "$ref": "#/$defs/transport"
+        },
+        "authentication": {
+          "$ref": "#/$defs/authentication"
+        },
+        "browser": {
+          "$ref": "#/$defs/browser"
+        },
+        "approvals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/approvals"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quota": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/quota"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hooks": {
+          "$ref": "#/$defs/hooks"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tools"
+          },
+          "maxItems": 10000
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resources"
+          },
+          "maxItems": 10000
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/prompts"
+          },
+          "maxItems": 10000
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/skills"
+          },
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "transport",
+        "authentication",
+        "browser",
+        "approvals",
+        "quota",
+        "hooks",
+        "tools",
+        "resources",
+        "prompts",
+        "skills"
+      ],
+      "additionalProperties": false
+    },
+    "declarations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/declarations"
+      },
+      "maxItems": 10000
+    },
+    "activity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/activity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "limitations": {
+      "type": "object",
+      "properties": {
+        "dynamicRules": {
+          "type": "string",
+          "enum": [
+            "unevaluated"
+          ]
+        },
+        "events": {
+          "type": "string",
+          "enum": [
+            "best-effort"
+          ]
+        },
+        "businessEffects": {
+          "type": "string",
+          "enum": [
+            "unverified"
+          ]
+        }
+      },
+      "required": [
+        "dynamicRules",
+        "events",
+        "businessEffects"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "source",
+    "agentgate",
+    "deployment",
+    "release",
+    "capturedAt",
+    "policy",
+    "declarations",
+    "activity",
+    "limitations"
+  ],
+  "additionalProperties": false
+}

@@ -30,6 +30,7 @@ public sealed class ApprovalGate : IApprovalService
 {
     private readonly IStateStore store;
     private readonly ApprovalOptions options;
+    internal ApprovalOptions ReviewOptions => options;
     private readonly byte[] secret;
     private readonly TimeSpan ttl;
     private AgentGateway? gateway;

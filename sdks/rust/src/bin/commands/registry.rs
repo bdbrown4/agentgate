@@ -1,11 +1,5 @@
 use agentgate_connect::registry::{build_registry_manifest, validate_registry_manifest};
-use regex::Regex;
-use std::{
-    fs::{File, metadata},
-    io::Read,
-    process::ExitCode,
-};
-
+use std::process::ExitCode;
 fn run() -> Option<u8> {
     let args = std::env::args().skip(2).collect::<Vec<_>>();
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
@@ -17,31 +11,10 @@ fn run() -> Option<u8> {
     let [action, path] = args.as_slice() else {
         return None;
     };
-    if !matches!(action.as_str(), "export" | "validate")
-        || path.is_empty()
-        || path.starts_with('-')
-        || Regex::new(r"^(?:[\\/]{2}|[a-zA-Z][a-zA-Z0-9+.-]*:)")
-            .ok()?
-            .is_match(path)
-            && !Regex::new(r"^[a-zA-Z]:[\\/]").ok()?.is_match(path)
-    {
+    if !matches!(action.as_str(), "export" | "validate") {
         return None;
     }
-    let info = metadata(path).ok()?;
-    if !info.is_file() || info.len() > 1048576 {
-        return None;
-    }
-    let mut data = vec![];
-    File::open(path)
-        .ok()?
-        .take(1048577)
-        .read_to_end(&mut data)
-        .ok()?;
-    if data.len() > 1048576 {
-        return None;
-    }
-    let doc =
-        serde_json::from_slice(data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data)).ok()?;
+    let doc = super::local::read_document(path, 1 << 20)?;
     let issue = if action == "validate" {
         validate_registry_manifest(&doc)
             .map(|_| println!("server.json passed local validation for the remote-only profile."))

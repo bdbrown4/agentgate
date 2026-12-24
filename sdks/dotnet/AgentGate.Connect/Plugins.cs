@@ -33,6 +33,10 @@ public sealed class Registry<T>(Func<T,string> keyOf, Action<T>? validate = null
     public T? Get(string key) { lock(sync) return items.TryGetValue(key,out var v) ? v.Value : null; }
     /// <summary>Snapshot the current set in registration order.</summary>
     public T[] List() { lock(sync) return items.Values.Select(x => x.Value).ToArray(); }
+    internal (string Key, string Owner, T Entry)[] Registrations()
+    {
+        lock (sync) return items.Select(x => (x.Key, x.Value.Owner, x.Value.Value)).ToArray();
+    }
     /// <summary>Validate and add an entry under a host-specified owner.</summary>
     public T Register(T value, string owner="gateway")
     {

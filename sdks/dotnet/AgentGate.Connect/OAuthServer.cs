@@ -34,6 +34,7 @@ public sealed class OAuthServer : IAuthorizationServer
     private const long Day = 86_400_000;
     private readonly IStateStore store;
     private readonly OAuthOptions options;
+    internal bool WildcardScope => options.AllowWildcardScope;
     private readonly long familyTtl;
     private string prefix = "";
     private AgentGateway? owner;

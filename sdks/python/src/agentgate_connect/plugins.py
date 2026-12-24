@@ -54,6 +54,10 @@ class Registry(Generic[T]):
         with self._lock:
             return [item for _, item in self._items.values()]
 
+    def _registrations(self):
+        with self._lock:
+            return list(self._items.items())
+
     def register(self, item: T, owner: str="gateway") -> T:
         if self._validate:
             self._validate(item)

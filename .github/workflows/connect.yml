@@ -146,8 +146,12 @@ jobs:
         run: python connect/openapi-conformance.py
       - name: Compare dynamic plugin ownership, namespace and replacement rules
         run: python connect/plugin-conformance.py
+      - name: Check embedded governance contracts
+        run: python connect/governance-schema.py --check
       - name: Verify route precedence, HEAD, host policy and browser preflight
         run: python connect/routing-conformance.py
+      - name: Compare private governance reports, redactions and CLI exit codes
+        run: python connect/governance-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

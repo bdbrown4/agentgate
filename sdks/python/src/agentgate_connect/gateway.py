@@ -157,9 +157,10 @@ class AgentGateway:
             raise ConfigurationError("An identity source is required")
         self.origins = frozenset(o for o in origins if o and _origin(o) == o)
         self.allow_private_network = allow_private_network is True
+        self._additional_hosts = tuple(allowed_hosts)
         self.wildcard = "*" in origins
         self.authorities = {urlsplit(self.url).netloc}
-        for extra in allowed_hosts:
+        for extra in self._additional_hosts:
             normalized = _origin(urlsplit(self.url).scheme + "://" + extra)
             if not normalized or "/" in extra or "?" in extra or "#" in extra:
                 raise ConfigurationError("Invalid allowed authority")

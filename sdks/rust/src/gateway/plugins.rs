@@ -43,6 +43,15 @@ impl<T> Default for Registry<T> {
     }
 }
 impl<T> Registry<T> {
+    pub(super) fn registrations(&self) -> Vec<(String, String, Arc<T>)> {
+        self.rows
+            .read()
+            .unwrap()
+            .items
+            .iter()
+            .map(|row| (row.key.clone(), row.owner.clone(), row.item.clone()))
+            .collect()
+    }
     pub fn register(&self, key: &str, item: T, owner: &str) -> Result<(), RegistryConflictError> {
         let mut rows = self.rows.write().unwrap();
         if let Some(existing) = rows.items.iter().find(|r| r.key == key) {

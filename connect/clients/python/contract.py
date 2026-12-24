@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_governance
 import fixture_routing
 import fixture_plugin
 import fixture_openapi
@@ -102,6 +103,7 @@ class Consumer:
             case "openapi": return await fixture_openapi.run(self.store,call)
             case "plugin": return await fixture_plugin.run(call)
             case "routing": return await fixture_routing.run(call)
+            case "governance": return fixture_governance.run(self.store,call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

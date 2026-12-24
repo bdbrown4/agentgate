@@ -522,6 +522,16 @@ fn failure(s: &str) -> Value {
 
 #[async_trait]
 impl ApprovalService for ApprovalGate {
+    fn governance_settings(&self) -> Option<governance::ApprovalSettings> {
+        Some(governance::ApprovalSettings {
+            required: self.opts.require.clone(),
+            dynamic: self.opts.required.is_some(),
+            ttl_ms: self.opts.ttl.as_millis() as u64,
+            authenticate_approver: self.opts.authenticate_approver.is_some(),
+            separate_requester: self.opts.separate_requester,
+            allow_anonymous_decisions: self.opts.allow_anonymous_decisions,
+        })
+    }
     fn mount(self: Arc<Self>, g: &mut AgentGateway) -> GatewayResult<()> {
         self.mounted
             .set((g.absolute(&self.opts.path), g.opts.on_event.clone()))

@@ -24,6 +24,7 @@
     <PackageReference Include="BouncyCastle.Cryptography" Version="[2.7.0,3.0.0)" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.26.0,9.0.0)" />
     <EmbeddedResource Include="WebMcp.js" LogicalName="AgentGate.WebMcp.js" />
+    <EmbeddedResource Include="governance.schema.json" LogicalName="AgentGate.Governance.schema.json" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

@@ -327,6 +327,39 @@ async function routing(c) {
     replies:await Promise.all(c.requests.map(r=>exchange(g,r)))};
 }
 
+function governance(c){
+  const api=require('@bdbrown4/agentgate/governance');
+  if(c.action==='read'){
+    try{
+      return c.next ? api.compareGovernanceReports(c.report,c.next) : api.summarizeGovernanceReport(c.report);
+    }catch{return null}
+  }
+  const unavailable=()=>{throw Error('Host callback ran during governance capture')};
+  const site={url:fixtureUrl,name:'Policy'};
+  if(c.mode==='empty')return api.buildGovernanceReport(sdk.createAgentGateway({site,state:store}),c.labels);
+  const count=api.createGovernanceCounter();
+  for(const type of ['request','tool_call','approval','a2a_message','tool_call','unrelated'])count.onEvent({type,agent:'do-not-log-this'});
+  const rule=c.mode==='dynamic'?unavailable:c.mode==='all'?['*']:['reserve'];
+  const g=sdk.createAgentGateway({site,state:store,
+    access:{requireExplicitPolicy:c.mode!=='legacy'},rateLimit:{max:20,windowMs:30000,trustProxy:true,store},
+    cors:{origins:['*','https://reader.example','https://buyer.example'],allowPrivateNetwork:true},
+    mcp:{allowedHosts:['mirror.example','proxy.example:8443']},
+    auth:{keys:[{key:'do-not-log-this'}],required:true},a2a:{scopes:['tasks']},onEvent:count.onEvent,
+    approvals:{require:rule,ttlMs:45000,separateRequester:true},
+    hooks:{beforeToolCall:unavailable,afterToolCall:unavailable}});
+  g.use({name:"shop", setup(api){
+    const tool={inputSchema:{type:'object'},handler:unavailable};
+    api.tool({...tool,name:'reserve',scopes:['shop:write','do-not-log-this secret'],title:'do-not-log-this 🍞'});
+    api.tool({...tool,name:'quote',public:true,annotations:{readOnlyHint:true,title:'Price'}});
+    api.tool({...tool,name:'mail',public:true,requiresApproval:true});
+    if(c.mode==='legacy') api.tool({...tool,name:'old'});
+    api.resource({uri:'doc://do-not-log-this',name:'Manual',scopes:['docs'],read:unavailable});
+    api.prompt({name:'browse',get:unavailable});
+    api.skill({id:'suggest',name:'Suggest',description:'Suggest an item.'});
+  }});
+  return api.buildGovernanceReport(g,{...c.labels,activity:count.snapshot()});
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -345,6 +378,7 @@ async function command(call) {
     case 'openapi': return openapi(call);
     case 'plugin': return plugins(call);
     case 'routing': return routing(call);
+    case 'governance': return governance(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

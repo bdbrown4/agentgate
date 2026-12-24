@@ -31,6 +31,9 @@ func run(args []string) int {
 	if len(args) > 0 && args[0] == "registry" {
 		return registryCommand(args[1:])
 	}
+	if len(args) > 0 && args[0] == "governance" {
+		return governanceCommand(args[1:])
+	}
 	if len(args) > 0 && args[0] == "baseline" {
 		return baseline(args[1:])
 	}

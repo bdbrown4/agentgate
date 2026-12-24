@@ -283,6 +283,8 @@ func New(o Options) (*Gateway, error) {
 		o.Validate = Validate
 	}
 	o.Disabled = slices.Clone(o.Disabled)
+	o.AllowedHosts = slices.Clone(o.AllowedHosts)
+	o.Origins = slices.Clone(o.Origins)
 	o.Authenticators = slices.Clone(o.Authenticators)
 	o.Audience = slices.Clone(o.Audience)
 	o.AuthorizationServers = slices.Clone(o.AuthorizationServers)

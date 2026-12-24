@@ -29,6 +29,7 @@ public sealed class RateLimiter : IQuota
     private readonly long window;
     private readonly bool trustProxy;
     private readonly IStateStore? store;
+    internal (int Max, long WindowMs, bool TrustProxy, bool Shared) ReviewOptions => (limit, window, trustProxy, store != null);
 
     /// <summary>Enable trustProxy only if the nearest proxy appends its observed client address.</summary>
     public RateLimiter(int max = 120, int windowMs = 60000, IStateStore? store = null, bool trustProxy = false)

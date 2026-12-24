@@ -16,6 +16,9 @@ def main():
     if sys.argv[1:2] == ["registry"]:
         from ._registry_cli import run
         return run(sys.argv[2:])
+    if sys.argv[1:2] == ["governance"]:
+        from ._governance_cli import run
+        return run(sys.argv[2:])
     if sys.argv[1:2] == ["baseline"]:
         from ._baseline_cli import run
         return asyncio.run(run(sys.argv[2:]))

@@ -173,6 +173,7 @@ public sealed partial class AgentGateway
             Url = origin.GetLeftPart(UriPartial.Authority), BasePath = configuration.BasePath.TrimEnd('/'),
             Audience = [.. configuration.Audience ?? []], AuthorizationServers = [.. configuration.AuthorizationServers ?? []],
             Keys = null, Disabled = [.. configuration.Disabled ?? []],
+            Origins = [.. configuration.Origins ?? []], AllowedHosts = [.. configuration.AllowedHosts ?? []],
             Authenticators = [.. configuration.Authenticators ?? []], Guides = configuration.Guides ?? new(),
             A2A = agent with { Scopes = Scopes(agent.Scopes) },
         };

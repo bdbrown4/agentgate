@@ -24,24 +24,11 @@ func registryCommand(args []string) int {
 	if len(args) != 2 || args[0] != "validate" && args[0] != "export" {
 		return invalid()
 	}
-	path := args[1]
-	if path == "" || path[0] == '-' || regexp.MustCompile(`^(?:[\\/]{2}|[a-zA-Z][a-zA-Z0-9+.-]*:)`).MatchString(path) && !regexp.MustCompile(`^[a-zA-Z]:[\\/]`).MatchString(path) {
+	value, ok := localJSON(args[1], 1<<20)
+	if !ok {
 		return invalid()
 	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return invalid()
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return invalid()
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	var value any
-	if err != nil || len(raw) > 1<<20 || !utf8.Valid(raw) || json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &value) != nil {
-		return invalid()
-	}
+	var err error
 	if args[0] == "validate" {
 		err = registry.ValidateManifest(value)
 		if err == nil {
@@ -59,4 +46,25 @@ func registryCommand(args []string) int {
 	}
 	fmt.Fprintln(os.Stderr, "agentgate registry:", err)
 	return 1
+}
+
+func localJSON(path string, limit int64) (any, bool) {
+	if path == "" || path[0] == '-' || regexp.MustCompile(`^(?:[\\/]{2}|[a-zA-Z][a-zA-Z0-9+.-]*:)`).MatchString(path) && !regexp.MustCompile(`^[a-zA-Z]:[\\/]`).MatchString(path) {
+		return nil, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, (limit)+1))
+	var value any
+	if err != nil || int64(len(raw)) > limit || !utf8.Valid(raw) || json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &value) != nil {
+		return nil, false
+	}
+	return value, true
 }
