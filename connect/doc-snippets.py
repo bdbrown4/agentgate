@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
-GUIDES = ("native-identity", "native-discovery", "native-openapi")
+GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation")
 
 
 def check(folder, *args):

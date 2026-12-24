@@ -18,6 +18,7 @@ const list = [
   ['Security',
     ['permissions','Permissions','Define what each caller can discover and execute.'],
     ['native-openapi','Native OpenAPI import','Turn an existing API into selected MCP tools and export a reviewed registry listing.'],
+    ['native-federation','Native federation','Plan and import external MCP tools and A2A skills. Check drift and resume tasks on another worker.'],
     ['native-identity','Identity in native SDKs','Validate signed and opaque tokens, share quotas, and require a human decision in Python, .NET, Go and Rust.'],
     ['approver-integration','Human approvals','Connect human decisions to your identity provider.'],
     ['oauth-state','OAuth state','Share OAuth state across processes and plan for restarts.'],
@@ -115,7 +116,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();
