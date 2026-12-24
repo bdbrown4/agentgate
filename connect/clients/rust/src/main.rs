@@ -9,6 +9,7 @@ mod journal;
 mod links;
 mod markup;
 mod money;
+mod mpp;
 mod oauth;
 mod openapi;
 mod payments;
@@ -85,6 +86,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "payments" => payments::run(store, c).await?,
         "acp" => acp::run(store, c).await?,
         "ap2" => ap2::run(store, c).await?,
+        "mpp" => mpp::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

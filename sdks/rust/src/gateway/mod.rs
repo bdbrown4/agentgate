@@ -579,6 +579,9 @@ impl AgentGateway {
     pub fn absolute(&self, path: &str) -> String {
         format!("{}{}", self.opts.url, self.path(path))
     }
+    pub(crate) fn has_api_keys(&self) -> bool {
+        !self.keys.is_empty()
+    }
     fn enabled(&self, key: &str) -> bool {
         !self.opts.disabled.iter().any(|v| v == key)
     }

@@ -815,3 +815,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unknown()
 	}
 }
+
+// HasAPIKeys reports whether the host configured static credentials without exposing them.
+func (g *Gateway) HasAPIKeys() bool { return len(g.keys) > 0 }

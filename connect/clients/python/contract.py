@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_mpp
 import fixture_ap2
 import fixture_acp
 import fixture_payments
@@ -116,6 +117,7 @@ class Consumer:
             case "payments": return await fixture_payments.run(self.store,call)
             case "acp": return await fixture_acp.run(self.store,call)
             case "ap2": return await fixture_ap2.run(self.store,call)
+            case "mpp": return await fixture_mpp.run(self.store,call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

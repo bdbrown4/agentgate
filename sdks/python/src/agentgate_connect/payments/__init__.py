@@ -11,3 +11,6 @@ from .surface import PaymentsSurface, PriceResolver, CatalogPrice, catalog_price
 
 from .acp import ACP_SNAPSHOT, ACP_SUPPORTED_VERSIONS, AcpMerchantHost, SandboxAcpMerchant, AcpSurface, mount_acp
 from .ap2 import Ap2Error, Ap2Verifier, MandateVerifier, AP2_HASH_ALG, AP2_VERSIONS, checkout_payload, read_checkout_total
+from .mpp import (MPP_DRAFT, MPP_MCP_BINDING, Mpp, MppError, MppMethod, SandboxMppMethod,
+                  decode_credential, encode_credential, encode_receipt, parse_challenge, serialize_challenge)
+from .mpp_surface import MppTool, mount_mpp
