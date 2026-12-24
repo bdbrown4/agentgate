@@ -31,7 +31,13 @@ from .auth import (
     JwtAuthenticator, IntrospectionAuthenticator
 )
 
+from .oauth import (
+    OAuthServer
+)
+
 __all__ = [
+    "OAuthServer",
+
     "JwtAuthenticator", "IntrospectionAuthenticator",
 
     "RateLimiter", "RateDecision",

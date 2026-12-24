@@ -140,6 +140,28 @@ async function auth(c) {
   return out;
 }
 
+async function oauth(c) {
+  const keys = [
+    {key:'alice',scopes:['quote','stock']}, {key:'bob',scopes:['quote']}, {key:'all',scopes:['*']}
+  ].filter(x=>x.key!==c.removed);
+  const permitted = c.consent;
+  const oauth = {store,refreshTokenTtlMs:c.refreshMs,refreshFamilyTtlMs:c.familyMs,
+    accessTokenTtlMs:c.accessMs, codeTtlMs:c.codeMs, allowWildcardScope:c.wildcard,
+    allowClientMetadataDocuments:c.cimd, clientMetadataHosts:['app.example'],
+    fetch:async (url,init)=>Response.json({client_id:url,redirect_uris:['https://app.example/return']}),
+    ...(permitted ? {onAuthorize:({scopes}) => {
+      if(permitted==='deny') return false;
+      if(permitted==='login') return new Response('Login requested',{status:403});
+      if(permitted==='once') return ['quote'];
+      return {subject:'user & <A> 🥞',scopes:['quote']};
+    },onRefresh:({subject})=>permitted==='user'&&subject==='user & <A> 🥞'}:{})};
+  const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'OAuth test'},basePath:'/api',
+    state:store,rateLimit:false,auth:{keys,required:true, audience:c.resources??[fixtureUrl+'/api/mcp',fixtureUrl+'/api/a2a'],
+      ...(c.external?{authorizationServer:['https://id.example']}:{oauth})}});
+  if(c.verify) return (await g.oauth.verifyAsync(c.verify))??null;
+  return exchange(g,c);
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -149,6 +171,7 @@ async function command(call) {
     case 'approval': return approval(call);
     case 'rate': return rate(call);
     case 'auth': return auth(call);
+    case 'oauth': return oauth(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

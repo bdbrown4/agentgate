@@ -3,6 +3,8 @@
 mod a2a;
 pub mod approval;
 pub mod auth;
+pub mod oauth;
+pub use oauth::{OAuthOptions, OAuthServer};
 mod discovery;
 mod mcp;
 pub mod rate_limit;
@@ -295,6 +297,9 @@ pub struct Options {
     pub keys: Vec<ApiKey>,
     pub required: bool,
     pub authenticators: Vec<Authenticator>,
+    pub oauth: Option<Arc<OAuthServer>>,
+    pub audience: Vec<String>,
+    pub authorization_servers: Vec<String>,
     pub allow_implicit_policy: bool,
     pub expose_errors: bool,
     pub guides: Guides,
@@ -457,6 +462,7 @@ impl AgentGateway {
             || (opts.required || !opts.a2a.scopes.is_empty())
                 && keys.is_empty()
                 && opts.authenticators.is_empty()
+                && opts.oauth.is_none()
         {
             return Err(GatewayError::internal(
                 "Invalid scopes or no identity source",
@@ -488,6 +494,14 @@ impl AgentGateway {
             mcp: McpRuntime::default(),
             agent,
         };
+        if let Some(server) = gateway.opts.oauth.clone() {
+            server.mount(&mut gateway)?
+        } else if !gateway.opts.authorization_servers.is_empty() {
+            gateway.route(Method::GET,oauth::PROTECTED,false,|g,_,_|async move{
+                json_response(200,json!({"resource":g.opts.audience.first().unwrap_or(&g.opts.url),
+                    "authorization_servers":g.opts.authorization_servers,"bearer_methods_supported":["header"]}))
+            })?;
+        }
         if let Some(service) = gateway.opts.approvals.clone() {
             service.mount(&mut gateway)?
         }
@@ -549,7 +563,10 @@ impl AgentGateway {
             None => vec![],
         };
         if !valid_scopes(&scopes)
-            || !scopes.is_empty() && self.keys.is_empty() && self.opts.authenticators.is_empty()
+            || !scopes.is_empty()
+                && self.keys.is_empty()
+                && self.opts.authenticators.is_empty()
+                && self.opts.oauth.is_none()
         {
             return Err(GatewayError::internal(
                 "Invalid scopes or no identity source",
@@ -665,6 +682,13 @@ impl AgentGateway {
                 return Some(p.clone());
             }
         }
+        if let Some(server) = &self.opts.oauth {
+            match server.verify(token).await {
+                Ok(Some(caller)) => return Some(caller),
+                Err(_) => return None,
+                Ok(None) => {}
+            }
+        }
         for authenticate in &self.opts.authenticators {
             match authenticate(token.to_owned(), request.clone()).await {
                 Ok(Some(p)) => return Some(p),
@@ -727,6 +751,7 @@ impl AgentGateway {
             .strip_prefix(&self.opts.base_path)
             .filter(|v| v.starts_with('/'))
             .map(str::to_owned)
+            .or_else(|| self.oauth_metadata_path(parts.uri.path()))
         else {
             return unknown();
         };
@@ -843,7 +868,7 @@ impl AgentGateway {
             set(
                 out.headers_mut(),
                 "www-authenticate",
-                "Bearer realm=\"agentgate\"",
+                &self.bearer_challenge(),
             );
             out
         } else {

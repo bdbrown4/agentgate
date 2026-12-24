@@ -69,7 +69,8 @@ public sealed record GatewayOptions(string Name, string Url, string Description 
     Func<JsonObject, JsonNode?, bool, string?>? Validator = null,
     Func<JsonObject, CallContext, ValueTask<JsonObject?>>? BeforeToolCall = null,
     Func<JsonObject, CallContext, JsonObject, ValueTask<JsonObject?>>? AfterToolCall = null,
-    IQuota? RateLimit = null, IApprovalService? Approvals = null, IAuthorizationServer? OAuth = null);
+    IQuota? RateLimit = null, IApprovalService? Approvals = null, IAuthorizationServer? OAuth = null,
+    string[]? Audience = null, string[]? AuthorizationServers = null);
 
 /// <summary>Quota hooks can add response headers. A false result returns 429.</summary>
 public interface IQuota
@@ -104,6 +105,9 @@ public sealed partial class AgentGateway
     /// <summary>Built-in MCP revisions, newest first.</summary>
     public static IReadOnlyList<string> ProtocolVersions => [Current, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
     private readonly GatewayOptions options;
+    internal IReadOnlyList<(byte[] Hash, Principal Identity)> StaticKeys => keys;
+    internal string[] Audience => [.. options.Audience ?? []];
+    private bool HasIssuer => options.OAuth != null || options.AuthorizationServers?.Length > 0;
     private readonly Uri origin;
     private readonly HashSet<string> origins = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> hosts = new(StringComparer.OrdinalIgnoreCase);
@@ -165,6 +169,7 @@ public sealed partial class AgentGateway
         options = configuration with
         {
             Url = origin.GetLeftPart(UriPartial.Authority), BasePath = configuration.BasePath.TrimEnd('/'),
+            Audience = [.. configuration.Audience ?? []], AuthorizationServers = [.. configuration.AuthorizationServers ?? []],
             Keys = null, Disabled = [.. configuration.Disabled ?? []],
             Authenticators = [.. configuration.Authenticators ?? []], Guides = configuration.Guides ?? new(),
             A2A = agent with { Scopes = Scopes(agent.Scopes) },
@@ -182,7 +187,14 @@ public sealed partial class AgentGateway
             hosts.Add(Origin(origin.Scheme + "://" + authority)?.Authority ?? throw new ArgumentException("Invalid allowed host."));
         versions = [.. configuration.ProtocolVersions ?? [], .. ProtocolVersions];
         info = new() { ["name"] = options.ServerName ?? options.Name, ["version"] = options.Version };
-        options.OAuth?.Mount(this);
+        if (options.OAuth != null) options.OAuth.Mount(this);
+        else if (HasIssuer)
+            Route("GET", OAuthServer.ProtectedPath, (ctx, _) => JsonAsync(ctx, new JsonObject
+            {
+                ["resource"] = options.Audience.FirstOrDefault() ?? options.Url,
+                ["authorization_servers"] = JsonSerializer.SerializeToNode(options.AuthorizationServers),
+                ["bearer_methods_supported"] = new JsonArray("header")
+            }));
         options.Approvals?.Mount(this);
     }
 
@@ -330,6 +342,14 @@ public sealed partial class AgentGateway
     {
         Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.Map(endpoints,
             options.BasePath + "/{**agentgatePath}", HandleAsync);
+        if (options.BasePath.Length > 0 && HasIssuer)
+        {
+            Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.Map(endpoints,
+                OAuthServer.ProtectedPath + options.BasePath, HandleAsync);
+            if (options.OAuth != null)
+                Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions.Map(endpoints,
+                    OAuthServer.MetadataPath + options.BasePath, HandleAsync);
+        }
     }
 
     /// <summary>An ASP.NET request delegate for app.Run or an explicit endpoint.</summary>
@@ -365,6 +385,12 @@ public sealed partial class AgentGateway
         var r = c.Request;
         var path = r.Path.Value ?? "/";
         var h = c.Response.Headers;
+        if (options.BasePath.Length > 0 && HasIssuer)
+        {
+            if (path == OAuthServer.ProtectedPath + options.BasePath) path = Path(OAuthServer.ProtectedPath);
+            else if (options.OAuth != null && path == OAuthServer.MetadataPath + options.BasePath)
+                path = Path(OAuthServer.MetadataPath);
+        }
         if (!path.StartsWith(options.BasePath + "/", StringComparison.Ordinal))
         {
             await JsonAsync(c, new JsonObject { ["error"] = "not_found" }, 404);
@@ -459,7 +485,7 @@ public sealed partial class AgentGateway
         }
         if (gated && caller == null)
         {
-            h.WWWAuthenticate = "Bearer realm=\"agentgate\"" + (options.OAuth != null
+            h.WWWAuthenticate = "Bearer realm=\"agentgate\"" + (HasIssuer
                 ? $", resource_metadata=\"{Absolute("/.well-known/oauth-protected-resource")}\"" : "");
             await JsonAsync(c, new JsonObject { ["error"] = "unauthorized" }, 401);
             return;

@@ -1,6 +1,7 @@
 mod approval;
 mod auth;
 mod journal;
+mod oauth;
 mod policy;
 mod rate;
 use agentgate_connect::state::{
@@ -53,6 +54,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "approval" => approval::run(store, c).await?,
         "rate" => rate::run(store, c).await?,
         "auth" => auth::run(store, c).await?,
+        "oauth" => oauth::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

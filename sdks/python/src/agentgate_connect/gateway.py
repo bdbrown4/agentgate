@@ -110,6 +110,7 @@ class AgentGateway:
                  server_card_url: str | None = None, surfaces: Mapping[str, bool] | None = None,
                  keys: Iterable[Mapping[str, Any]] = (), verify: Callable | None = None,
                  authenticators: Iterable[Callable] = (), required: bool = False, oauth=None,
+                 audience: Sequence[str] = (), authorization_servers: Sequence[str] = (),
                  require_explicit_policy: bool = True, origins: Sequence[str] = (),
                  allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
                  ai_catalog: _JSON | None = None, web_mcp: _JSON | None = None, a2a: _JSON | None = None,
@@ -145,6 +146,9 @@ class AgentGateway:
             short_id = digest.hex()[:8]
             self.keys.append((digest, Principal("key:" + short_id, k.get("name") or "key-" + short_id,
                                                  _scopes(k.get("scopes", ("*",))))))
+        self.audience = (audience,) if isinstance(audience, str) else tuple(audience)
+        self.authorization_servers = ((authorization_servers,) if isinstance(authorization_servers, str)
+                                      else tuple(authorization_servers))
         self.oauth, self.verify, self.authenticators = oauth, verify, tuple(authenticators)
         self.has_identity = bool(self.keys or oauth or verify or self.authenticators)
         if (required or (a2a or {}).get("scopes")) and not self.has_identity:
@@ -167,6 +171,10 @@ class AgentGateway:
         self._started = False
         self.mcp = McpServer(self)
         self.a2a = A2AServer(self, a2a or {})
+        if not oauth and self.authorization_servers:
+            self.route("GET", "/.well-known/oauth-protected-resource")(lambda _: JSONResponse({
+                "resource": self.audience[0] if self.audience else self.url,
+                "authorization_servers": list(self.authorization_servers), "bearer_methods_supported": ["header"]}))
         for plugin in (oauth, approvals):
             if plugin:
                 plugin.mount(self)
@@ -318,6 +326,11 @@ class AgentGateway:
         root = req.scope.get("root_path", "")
         if root and raw.startswith(root + "/"):
             raw = raw[len(root):]
+        if self.base_path and (self.oauth or self.authorization_servers):
+            for metadata in ("/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"):
+                if raw == metadata + self.base_path:
+                    raw = self.path(metadata)
+                    break
         if not raw.startswith(self.base_path + "/"):
             return unknown
         path, verb = raw[len(self.base_path):], req.method
@@ -370,7 +383,7 @@ class AgentGateway:
             principal = anonymous()
         if needs_auth and not principal:
             challenge = 'Bearer realm="agentgate"'
-            if self.oauth:
+            if self.oauth or self.authorization_servers:
                 challenge += ', resource_metadata="' + self.absolute("/.well-known/oauth-protected-resource") + '"'
             if path == discovery.TOOLS:
                 quota.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})

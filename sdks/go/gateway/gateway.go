@@ -101,6 +101,7 @@ type Options struct {
 	Verify                                           Verify
 	Authenticators                                   []Authenticator
 	OAuth                                            SessionAuth
+	Audience, AuthorizationServers                   []string
 	Required, AllowImplicitPolicy, ExposeErrors      bool
 	Origins, AllowedHosts                            []string
 	MaxBodyBytes                                     int64
@@ -278,6 +279,8 @@ func New(o Options) (*Gateway, error) {
 	}
 	o.Disabled = slices.Clone(o.Disabled)
 	o.Authenticators = slices.Clone(o.Authenticators)
+	o.Audience = slices.Clone(o.Audience)
+	o.AuthorizationServers = slices.Clone(o.AuthorizationServers)
 	o.A2A.Scopes = slices.Clone(o.A2A.Scopes)
 	g := &Gateway{url: root, info: Object{"name": o.ServerName, "version": o.Version},
 		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{o.URL: true}, hosts: map[string]bool{root.Host: true},
@@ -329,6 +332,16 @@ func New(o Options) (*Gateway, error) {
 	g.Agent = newAgent(g)
 	if o.OAuth != nil {
 		if err := o.OAuth.Mount(g); err != nil {
+			return nil, err
+		}
+	} else if len(o.AuthorizationServers) > 0 {
+		if err := g.Route("GET", resourceMetadataPath, false, func(w http.ResponseWriter, _ *http.Request, _ Principal) {
+			resource := o.URL
+			if len(o.Audience) > 0 {
+				resource = o.Audience[0]
+			}
+			jsonResponse(w, 200, Object{"resource": resource, "authorization_servers": o.AuthorizationServers, "bearer_methods_supported": []string{"header"}})
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -543,11 +556,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.emit(Object{"type": "request", "method": r.Method, "path": r.URL.Path, "durationMs": time.Since(start).Milliseconds()})
 	}()
 	unknown := func() { jsonResponse(w, 404, Object{"error": "not_found"}) }
-	if !strings.HasPrefix(r.URL.Path, g.opts.BasePath+"/") {
+	routePath := r.URL.Path
+	if g.opts.BasePath != "" && (g.opts.OAuth != nil || len(g.opts.AuthorizationServers) > 0) {
+		for _, doc := range []string{resourceMetadataPath, authorizationMetadataPath} {
+			if routePath == doc+g.opts.BasePath {
+				routePath = g.Path(doc)
+				break
+			}
+		}
+	}
+	if !strings.HasPrefix(routePath, g.opts.BasePath+"/") {
 		unknown()
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, g.opts.BasePath)
+	path := strings.TrimPrefix(routePath, g.opts.BasePath)
 	verb := r.Method
 	h := w.Header()
 	for _, k := range []string{"Authorization", "Origin", "X-API-Key", "Mcp-Session-Id"} {
@@ -650,7 +672,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if gated && caller == nil {
 		challenge := `Bearer realm="agentgate"`
-		if g.opts.OAuth != nil {
+		if g.opts.OAuth != nil || len(g.opts.AuthorizationServers) > 0 {
 			challenge += `, resource_metadata="` + g.Absolute("/.well-known/oauth-protected-resource") + `"`
 		}
 		h.Set("WWW-Authenticate", challenge)
