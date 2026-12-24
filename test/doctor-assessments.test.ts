@@ -125,13 +125,36 @@ test('access denial, a bad handshake and an off-origin skip are distinct', async
   assert.equal(blocked.assessments.textOnly.html, 'none');
 });
 
+test('resources-only servers skip listing and fail unmet expectations without invoking a tool', async () => {
+  for (const expectTools of [false, true]) {
+    const methods: string[] = [];
+    const report = await probe({
+      onRequest(req, res) {
+        if (req.method !== 'POST') return;
+        methods.push(String(req.headers['mcp-method']));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {
+          supportedVersions: ['2026-07-28'], capabilities: { resources: {} },
+        } }));
+      },
+    }, expectTools ? { expectedTools: ['list_orders'] } : {});
+    const connection = report.assessments.connection;
+    assert.equal(connection.outcome, 'no-tools');
+    assert.equal(connection.status, expectTools ? 'fail' : 'skip');
+    assert.equal(report.ok, !expectTools);
+    assert.deepEqual(methods, ['server/discover']);
+    assert.equal(report.checks.find(c => c.id === 'mcp.tools-list')?.status, 'skip');
+    assert.equal(report.checks.find(c => c.id === 'mcp.expected-tools')?.status, expectTools ? 'fail' : undefined);
+  }
+});
+
 test('listing failure differs from a successful empty list', async () => {
   for (const [status, outcome] of [[200, 'ready'], [403, 'forbidden'], [503, 'listing-failed']] as const) {
     const { assessments, tools } = await probe({
       onRequest(req, res) {
         if (req.headers['mcp-method'] !== 'tools/list') return;
         res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: 3, result: { tools: [] } }));
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 3, result: { tools: [], cacheScope: 'private', ttlMs: 0 } }));
       },
     });
     assert.equal(tools.count, 0);

@@ -24,11 +24,12 @@ The workflow contains the exact build commands and toolchain versions. Run those
 
 ```sh
 python connect/doctor-conformance.py
+python connect/doctor-conformance.py typescript
 node connect/conformance.mjs --doctors --installed
 python connect/collect.py connect/artifacts/review
 (cd connect/artifacts/review && sha256sum --check SHA256SUMS)
 ```
 
-The first command uses a temporary executable search path without Node. The second exercises each Doctor as an anonymous user and a scoped reader against the same gateway connected to five different private services. The collector expects a new empty output directory. Use `--nuget PATH` for a separate NuGet feed or `CARGO_TARGET_DIR` for a custom Rust build directory.
+The first command checks the four native Doctors with Node off the executable path. The second invokes the installed npm CLI by absolute path against the same peers. The third checks each native Doctor as an anonymous user and a scoped reader against the same gateway connected to five different private services. Both protocol revisions must enforce the basket schema, quantity bounds and access rules. The collector expects a new empty output directory. Use `--nuget PATH` for a separate NuGet feed or `CARGO_TARGET_DIR` for a custom Rust build directory.
 
 The [npm workflow](../.github/workflows/publish.yml) stages the gateway for a separate npm approval. Neither staging nor approving that package publishes any of the native SDKs.

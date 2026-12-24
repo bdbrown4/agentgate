@@ -17,6 +17,13 @@
     }
   ],
   "invalid": [
+    { "quantity": 2, "sliced": true, "flavor": "rye" },
+    { "quantity": 0, "sliced": false },
+    { "quantity": null, "sliced": false },
+    { "sliced": true },
+    { "Quantity": 2, "sliced": false },
+    { "quantity": 2, "sliced": 1 },
+    { "quantity": 2, "sliced": null },
     { "quantity": "2", "sliced": true },
     { "quantity": 2.5, "sliced": true },
     { "quantity": 2, "sliced": "yes" },

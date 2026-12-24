@@ -40,6 +40,8 @@ From this directory, run `go test ./...`. Use `go run ./examples/bakery --source
 
 Use a struct or string-keyed map for both the input and output. Each tool requires `Public: true` or `Scopes: []string{"inventory:read"}`. Exporting `Source(port)` or creating a `Handler()` closes registration. The private service token permits all tools. Keep the listener on loopback and issue separate gateway credentials to clients. Replace the reviewed source and restart the gateway whenever policy changes.
 
+Use `AddToolWithInputSchema` when the type alone cannot describe the contract. The [bakery example](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/bakery/main.go) starts from `jsonschema.For[Basket](nil)` and adds quantity bounds. Use an object schema matching your input type. Both registration methods require an explicit policy.
+
 ## Native Doctor
 
 From this directory, run `go run ./cmd/agentgate-doctor-go https://shop.example --front-door` with an origin you operate. The `doctor` subpackage works independently of the gateway and the Node CLI.

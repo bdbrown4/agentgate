@@ -1,6 +1,6 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "3.12.1",
+  "version": "3.12.2",
   "description": "TypeScript gateway and CLI for MCP, WebMCP and A2A. Connect Python, .NET, Go and Rust tools and check agent discovery with Doctor.",
   "type": "module",
   "license": "MIT",

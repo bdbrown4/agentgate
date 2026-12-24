@@ -93,7 +93,8 @@ export async function startDoctorSite(options: DoctorSiteOptions = {}): Promise<
     const pathname = new URL(req.url ?? '/', 'http://fixture.invalid').pathname;
     const base = gateway.options.basePath;
 
-    options.onRequest?.(req, res);
+    const handling = options.onRequest?.(req, res);
+    if (handling !== undefined) await handling;
     if (res.writableEnded) return;
     if ((req.method === 'GET' || (options.frontDoor && req.method === 'HEAD')) && (pathname === at('/') || pathname === base || pathname === `${base}/`)) {
       if (options.frontDoor && prefersMarkdown(req.headers.accept ?? null)) {

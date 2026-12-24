@@ -27,13 +27,15 @@ def main():
     split = argv.index("--") if "--" in argv else len(argv)
     seen = set()
     for token in argv[:split]:
-        flag = token.partition("=")[0]
+        flag, separator, value = token.partition("=")
+        if not token or (flag.startswith("--") and separator and not value):
+            parser.error("Doctor options cannot be empty")
         if flag.startswith("--") and flag != "--env":
             if flag in seen:
                 parser.error("Only --env may be repeated")
             seen.add(flag)
     args, rest = parser.parse_known_args(argv[:split])
-    if rest:
+    if rest or split == len(argv) - 1:
         parser.error("Unknown Doctor option")
     command = argv[split+1:]
     try:

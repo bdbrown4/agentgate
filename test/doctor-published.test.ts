@@ -27,7 +27,7 @@ async function run(handler: (request: Request) => Response | Promise<Response>, 
     assert.equal(req.headers.has('cookie'), false);
   }
   assert.equal(report.toolCalls, 0);
-  assert.ok(methods.every(method => ['server/discover', 'initialize', 'tools/list'].includes(method)));
+  assert.ok(methods.every(method => ['server/discover', 'initialize', 'notifications/initialized', 'tools/list'].includes(method)));
   return { report, requests, methods, paths: requests.map(r => new URL(r.url).pathname) };
 }
 
@@ -100,14 +100,62 @@ test('same-origin catalog cards and HTTP metadata select a published endpoint wi
     if (request.method !== 'POST') return new Response(null, { status: 405 });
     const { id, method } = await request.json();
     if (method === 'server/discover') return new Response(null, { status: 400 });
-    const result = method === 'initialize' ? { protocolVersion: '2025-11-25', capabilities: {} } : { tools: [] };
-    return Response.json({ jsonrpc: '2.0', id, result });
+    if (method === 'initialize') return Response.json({ jsonrpc: '2.0', id, result: {
+      protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'shop', version: '1' },
+    } }, { headers: { 'mcp-session-id': 'local-marker' } });
+    assert.equal(request.headers.get('mcp-session-id'), 'local-marker');
+    assert.equal(request.headers.get('mcp-protocol-version'), '2025-06-18');
+    if (method === 'notifications/initialized') {
+      assert.equal(id, undefined);
+      return new Response(null, { status: 202 });
+    }
+    return Response.json({ jsonrpc: '2.0', id, result: { tools: [] } });
   });
   assert.equal(report.assessments.connection.outcome, 'ready');
   assert.deepEqual(report.assessments.machineReadable.signals, ['ai-catalog']);
   assert.equal(report.assessments.textOnly.html, 'url');
-  assert.deepEqual(methods, ['server/discover', 'initialize', 'tools/list']);
+  assert.deepEqual(methods, ['server/discover', 'initialize', 'notifications/initialized', 'tools/list']);
   assert.deepEqual(new Set(paths), new Set(['/', '/metadata', '/gateway']));
+});
+
+test('a primed SSE stream can carry notifications, split lines and stay open after the matching reply', async () => {
+  let cancelled = 0;
+  const { methods, report } = await run(async request => {
+    if (request.url === origin + '/') return html('<a href="/mcp">Connect</a>');
+    if (request.method !== 'POST') return new Response(null, { status: 405 });
+    const { id, method } = await request.json();
+    const result = method === 'server/discover' ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } }
+      : { tools: [], ttlMs: 0, cacheScope: 'private' };
+    const encode = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (const chunk of [': keep-alive\r\nid: 1\r\ndata: \r', '\n\r\n',
+          'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+          'data: {"jsonrpc":"2.0","id":99,"result":{}}\r\r',
+          'data: {"jsonrpc":"2.0",\r\ndata: "id":' + id + ',"result":' + JSON.stringify(result) + '}\r\r']) {
+          controller.enqueue(encode.encode(chunk));
+        }
+      },
+      cancel() { cancelled++; },
+    }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  });
+  assert.equal(report.assessments.connection.outcome, 'ready');
+  assert.deepEqual(methods, ['server/discover', 'tools/list']);
+  assert.equal(cancelled, 2);
+});
+
+test('a malformed successful discovery does not trigger legacy negotiation or a partial listing', async () => {
+  for (const change of [{ supportedVersions: ['2026-07-28', null] }, { supportedVersions: ['2025-11-25'] },
+    { serverInfo: null }, { _meta: null }, { capabilities: { tools: false } }, { protocolVersion: '2025-11-25' }]) {
+    const { report, methods } = await run(async request => {
+      if (request.url === origin + '/') return html('<a href="/mcp">Connect</a>');
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const { id } = await request.json();
+      return Response.json({ jsonrpc: '2.0', id, result: { supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, ...change } });
+    });
+    assert.equal(report.assessments.connection.outcome, 'handshake-failed');
+    assert.deepEqual(methods, ['server/discover']);
+  }
 });
 
 test('direct and catalog metadata can describe an off-origin endpoint without requesting it', async () => {

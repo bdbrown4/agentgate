@@ -161,6 +161,13 @@ fn valid_types(v: &Value, types: bool) -> bool {
         })
 }
 
+pub(super) fn count(value: &Value) -> Option<u64> {
+    value
+        .as_f64()
+        .filter(|n| (0.0..=9_007_199_254_740_991.0).contains(n) && n.fract() == 0.0)
+        .map(|n| n as u64)
+}
+
 pub(super) fn schema(v: &Value, nested: bool) -> bool {
     if nested && v.is_boolean() {
         return true;
@@ -195,7 +202,7 @@ pub(super) fn schema(v: &Value, nested: bool) -> bool {
         "$ref" | "format" | "pattern" | "title" | "description" => x.is_string(),
         "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => x.is_number(),
         "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => {
-            x.is_u64()
+            count(x).is_some()
         }
         "enum" => x.as_array().is_some_and(|a| !a.is_empty()),
         _ => true,
@@ -280,12 +287,8 @@ pub(super) fn accepts(s: &Value, x: &Value) -> bool {
         return false;
     }
     let size = |unit: &str, n: usize| {
-        s[format!("min{unit}")]
-            .as_u64()
-            .is_none_or(|v| v <= n as u64)
-            && s[format!("max{unit}")]
-                .as_u64()
-                .is_none_or(|v| v >= n as u64)
+        count(&s[format!("min{unit}")]).is_none_or(|v| v <= n as u64)
+            && count(&s[format!("max{unit}")]).is_none_or(|v| v >= n as u64)
     };
     match x {
         Value::Object(o) => {

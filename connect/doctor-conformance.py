@@ -1,4 +1,4 @@
-"""Exercise each native engine with a Node-free PATH and only local, disposable servers."""
+"""Exercise each engine against disposable peers. PATH stays empty even for the explicit npm reference run."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,7 +22,33 @@ PROGRAMS = {
 }
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
+CATALOG_TYPE = "application/ai-catalog+json"
+CARD_TYPE = "application/mcp-server-card+json"
 TOOL = {"name": "lookup", "description": "Read stock", "inputSchema": {"type": "object"}}
+
+
+def fixture_tool(mode, card=False):
+    """The order of schema sets is immaterial. Literal and positional arrays retain it."""
+    schema = {"type": "object"}
+    keys = ["id", "flavor"] if card else ["flavor", "id"]
+    values = [4.0, 2, 1] if card else [1, 2, 4]
+    parts = [{"required": [key]} for key in keys]
+    if mode == "numeric-card":
+        schema["maxProperties"] = 4.0 if card else 4
+    if mode == "sets":
+        schema.update(required=keys, anyOf=parts, properties={
+            "id": {"enum": values}, "flavor": {"enum": [{"name": key} for key in keys]},
+            "required": {"type": ["number", "null"] if card else ["null", "number"]}},
+            dependentRequired={"id": keys})
+    if mode == "tuple":
+        schema["properties"] = {"id": {"type": "array", "prefixItems": parts}}
+    if mode == "literal":
+        schema["const"] = {"required": keys}
+    if mode == "enum-array":
+        schema["properties"] = {"id": {"enum": [values]}}
+    if mode == "nested-bad":
+        schema["properties"] = {"id": {"type": "nonsense"}}
+    return dict(TOOL, inputSchema=schema, description="Other wording" if card and mode == "numeric-card" else TOOL["description"])
 
 
 class Peer(BaseHTTPRequestHandler):
@@ -55,13 +81,16 @@ class Peer(BaseHTTPRequestHandler):
                 return
             if mode != "static" and "text/markdown" in self.headers.get("Accept", ""):
                 tokens = "13" if mode == "bad-tokens" and self.command == "HEAD" else "12"
-                pointer = {"no-pointer": "", "hidden": "", "prefix": url + "/server-card",
+                if mode == "empty-comment":
+                    self.respond("<!-- " + url + " -->", "text/markdown", Vary="Accept")
+                    return
+                pointer = {"no-pointer": "", "hidden": "", "comment": "<!-- " + url + " -->", "prefix": url + "/server-card",
                            "link-only": "[connect](" + url + ")", "visible-link": "[" + url + "](/guide)"}.get(mode, url)
                 self.respond("Loaf " + pointer, "text/markdown", Vary="Accept", **{"X-Markdown-Tokens": tokens})
                 return
-            direct = mode != "catalog"
-            link = '</.well-known/ai-catalog.json>; rel="ai-catalog"'
-            html = '<html><head><link rel="ai-catalog" href="/.well-known/ai-catalog.json">'
+            direct = mode not in ("catalog", "other-media", "two-cards")
+            link = f'</.well-known/ai-catalog.json>; rel="ai-catalog"; type="{CATALOG_TYPE}"'
+            html = f'<html><head><link rel="ai-catalog" type="{CATALOG_TYPE}" href="/.well-known/ai-catalog.json">'
             if direct:
                 link += ', <' + url + '>; rel="mcp"'
                 html += '<link rel="mcp" href="' + url + '">'
@@ -74,8 +103,10 @@ class Peer(BaseHTTPRequestHandler):
             link += ', </index.md>; rel="alternate"; type="text/markdown"'
             if mode == "bad-head" and self.command == "HEAD":
                 link = link.replace("/rpc/custom", "/rpc/other")
-            if mode in ("no-pointer", "link-only", "visible-link"):
+            if mode in ("no-pointer", "link-only", "visible-link", "comment"):
                 html = html.replace("date. " + url, "date.")
+            if mode == "wrong-guide":
+                html = html.replace("</body>", '<a href="/agents">Guide</a></body>')
             if mode == "hidden":
                 html = html.replace("date. " + url, 'date. <div hidden><div>nested</div>' + url +
                                     '</div><span aria-hidden="true">' + url + '</span>')
@@ -90,18 +121,33 @@ class Peer(BaseHTTPRequestHandler):
                 html = html.replace('schema.org/InStock', 'schema.org/Unknown')
             self.respond(html, "text/html", Link=link, Vary="Accept")
         elif self.path == "/.well-known/ai-catalog.json":
-            self.respond({"specVersion": "0.9", "entries": [{"identifier": "urn:bakery:mcp",
-                          "type": "application/mcp-server-card+json", "url": base + "/card"}]})
+            entries = [{"identifier": "urn:bakery:mcp", "type": "application/mcp-server-card+json", "url": base + "/card"}]
+            if mode == "other-media":
+                entries.insert(0, {"identifier": "urn:bakery:webmcp", "type": "application/vnd.example.webmcp+json",
+                                   "url": base + "/unrelated"})
+            if mode == "two-cards":
+                entries.insert(0, {"identifier": "urn:bakery:local", "type": CARD_TYPE,
+                                   "data": {"name": "local", "packages": [{"identifier": "local-only"}]}})
+            self.respond({"specVersion": "0.9", "entries": None if mode == "null-entries" else entries}, CATALOG_TYPE)
+        elif self.path == "/unrelated":
+            self.respond({}, "application/vnd.example.webmcp+json")
+        elif self.path == "/rpc/custom":
+            self.respond("", "text/plain", 405, Allow="POST")
         elif self.path in ("/card", "/.well-known/mcp/server-card.json"):
             if mode == "wrong-root" and "Authorization" not in self.headers:
                 url = base + "/rpc/wrong"
-            self.respond({"remotes": [{"url": url, "type": "streamable-http",
-                                      "supportedProtocolVersions": [MODERN, LEGACY]}]})
+            versions = {"mixed-card": [MODERN, None], "scalar-card": MODERN}.get(mode, [MODERN, LEGACY])
+            remotes = [{"url": url, "type": "streamable-http", "supportedProtocolVersions": versions}]
+            if mode == "multi-remote":
+                remotes.insert(0, {"url": base + "/rpc/other", "type": "streamable-http",
+                                   "supportedProtocolVersions": [LEGACY]})
+            self.respond({"remotes": remotes}, CARD_TYPE)
         elif self.path == "/.well-known/mcp-server-card.json":
+            tool = fixture_tool(mode, card=True)
             self.respond({"transport": {"type": "streamable-http", "url": url},
-                          "tools": [dict(TOOL, name="different")] if mode == "drift" else [TOOL]})
+                          "tools": [dict(TOOL, name="different")] if mode == "drift" else [tool]}, CARD_TYPE)
         elif self.path == "/.well-known/agent-card.json":
-            self.respond({"name": "Pickup", "skills": [{"id": "plan"}]})
+            self.respond({"name": "Pickup", "skills": [{"id": "plan"}]}, "application/a2a-agent-card+json")
         elif self.path in ("/llms.txt", "/index.md", "/agents.md"):
             if mode == "header-alt" and self.path == "/index.md":
                 self.respond("", "text/plain", 404)
@@ -116,7 +162,10 @@ class Peer(BaseHTTPRequestHandler):
                 return
             self.respond("Loaf " + url, "text/markdown", **{"Access-Control-Allow-Origin": "*"})
         elif self.path == "/agents":
-            self.respond("<html>Loaf</html>", "text/html")
+            if mode == "wrong-guide":
+                self.respond({"error": "This is not an HTML guide"})
+            else:
+                self.respond("<html>Loaf</html>", "text/html")
         else:
             self.respond("", "text/plain", 404)
 
@@ -134,11 +183,16 @@ class Peer(BaseHTTPRequestHandler):
                 self.headers.get("Authorization") != "Bearer private-bearer-marker"):
             self.respond({"private": "private-rpc-marker"}, status=401)
             return
-        if self.server.mode == "legacy" and method == "server/discover":
+        legacy = self.server.mode in ("legacy", "legacy-stream")
+        if legacy and method == "server/discover":
             self.respond("", "text/plain", 400)
             return
+        if legacy and method in ("notifications/initialized", "tools/list"):
+            if self.headers.get("mcp-session-id") != "private-session-marker" or self.headers.get("mcp-protocol-version") != LEGACY:
+                self.respond({}, status=400)
+                return
         if method == "notifications/initialized":
-            self.respond("", status=202)
+            self.respond("", status=202 if "id" not in body else 400)
             return
         headers = {}
         if method == "server/discover":
@@ -146,20 +200,22 @@ class Peer(BaseHTTPRequestHandler):
                 self.respond({}, status=403)
                 return
             result = {"supportedVersions": [MODERN], "capabilities": {"tools": {}}, "resultType": "complete"}
+            if self.server.mode == "mixed-success":
+                result["supportedVersions"].append(None)
+            if self.server.mode == "no-tools":
+                result["capabilities"] = {"resources": {}}
         elif method == "initialize":
             result = {"protocolVersion": LEGACY, "capabilities": {"tools": {}}, "serverInfo": {"name": "demo", "version": "1"}}
             headers["Mcp-Session-Id"] = "private-session-marker"
         elif method == "tools/list":
-            if self.server.mode == "legacy" and self.headers.get("mcp-session-id") != "private-session-marker":
-                self.respond({}, status=401)
-                return
-            result = {"tools": [TOOL], "ttlMs": 15, "cacheScope": "private"}
+            tool = fixture_tool(self.server.mode)
+            result = {"tools": [tool], "ttlMs": 15.0, "cacheScope": "private"}
         else:
             self.respond({}, status=403)
             return
         reply = {"id": body["id"], "jsonrpc": "2.0", "result": result}
-        if self.server.mode == "sse":
-            self.respond(': event\r\n\r\ndata: {"jsonrpc":"2.0","method":"notifications/message"}\r\n\r\ndata: ' +
+        if self.server.mode == "sse" or (self.server.mode == "legacy-stream" and method == "tools/list"):
+            self.respond(': event\r\n\r\nid: 0\r\ndata: \r\n\r\ndata: {"jsonrpc":"2.0","method":"notifications/message"}\r\n\r\ndata: ' +
                          json.dumps(reply) + "\r\n\r\n", "text/event-stream")
         else:
             self.respond(reply, **headers)
@@ -183,7 +239,12 @@ def check(language):
     with TemporaryDirectory(prefix="ag-native-doctor-") as tmp:
         folder = Path(tmp)
         installed = os.environ.get("AGENTGATE_DOCTOR_" + language.upper())
-        cli = [installed] if installed else PROGRAMS[language]
+        reference = language == "typescript"
+        if reference:
+            path = ROOT / "connect/artifacts/installed/node_modules/@bdbrown4/agentgate/bin/agentgate.js"
+            cli = [shutil.which("node"), str(Path(installed) if installed else path), "doctor"]
+        else:
+            cli = [installed] if installed else PROGRAMS[language]
         assert cli[0] and Path(cli[0]).is_file(), f"Build {language} Doctor first"
         trace, cases = folder / "trace", folder / "cases.json"
         env = {k: v for k, v in os.environ.items() if k.upper() in {
@@ -192,13 +253,18 @@ def check(language):
                    DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1", PYTHONUTF8="1")
 
         def run(*flags, status=0, usage=False):
-            p = subprocess.run([*cli, "--json", *flags], cwd=tmp, env=env, timeout=15, capture_output=True)
+            args = [flags[0], "--json", *flags[1:]] if reference else ["--json", *flags]
+            p = subprocess.run([*cli, *args], cwd=tmp, env=env, timeout=15, capture_output=True)
             assert b"private-" not in p.stdout + p.stderr, "Unredacted Doctor output"
             assert p.returncode == status, (language, flags[:3], p.returncode, p.stdout[-800:], p.stderr[-300:])
             if usage:
                 return {}
             report = json.loads(p.stdout)
-            assert report["engine"] == language and report["schemaVersion"] == 1
+            assert report["schemaVersion"] == 1
+            if reference:
+                assert report["tool"] == "agentgate-doctor"
+            else:
+                assert report["engine"] == language
             assert report["ok"] == (status == 0) and sum(report["summary"].values()) == len(report["checks"])
             return report
 
@@ -221,7 +287,7 @@ def check(language):
                 assert any(c["id"] == check_id and c["status"] == "warn" for c in result["checks"])
         _, methods = stdio("legacy", "--legacy")
         assert methods[0] == "initialize"
-        for mode in ("duplicate", "loop", "bad-hint", "bad-schema"):
+        for mode in ("duplicate", "loop", "bad-hint", "bad-schema", "modern-request", "long-request", "bad-params"):
             stdio(mode, status=1)
         for mode in ("unsupported", "mixed-revisions", "invalid-revisions"):
             _, methods = stdio(mode, status=1)
@@ -236,9 +302,23 @@ def check(language):
         assert not methods
         _, methods = stdio("modern", *flags, status=0)
         assert methods.count("tools/call") == 1
-        for repeated in [flags[:2], flags[2:], ["--json"]]:
+        cases.write_text(json.dumps({"cases": [valid, dict(valid, tool="second")]}))
+        for repeated in [flags[:2], flags[2:], ["--allow-tools", "second"], ["--json"],
+                         ["--expect-tools", "lookup", "--expect-tools", "second"],
+                         ["--disable", "a2a", "--disable", "ucp"]]:
             _, methods = stdio("modern", *flags, *repeated, status=2, usage=True)
             assert not methods, "Duplicate options must be rejected before launch"
+        _, methods = stdio("two-tools", *flags[:2], "--allow-tools", "lookup,second")
+        assert methods.count("tools/call") == 2
+        for option in ("--expect-tools", "--allow-tools", "--bearer-env"):
+            _, methods = stdio("modern", option, "", status=2, usage=True)
+            assert not methods, "Empty values must be rejected before launch"
+        cases.write_text(json.dumps({"cases": [valid]}))
+        for mode in ("mixed-success", "null-info", "fractional-length"):
+            _, methods = stdio(mode, *flags, status=1)
+            assert "tools/call" not in methods
+        _, methods = stdio("integral-values", *flags)
+        assert methods.count("tools/call") == 1
         cases.write_text(json.dumps({"cases": [dict(valid, arguments={"id": 1.0})]}))
         _, methods = stdio("integer", *flags)
         assert methods.count("tools/call") == 1
@@ -265,21 +345,58 @@ def check(language):
 
         with serve() as peer, serve() as other:
             peer.foreign = other.base
+            if reference:
+                # The npm CLI has additional media and evidence checks, and
+                # different credential options. Compare the common wire contract.
+                for mode in ("modern", "legacy", "legacy-stream", "sse", "catalog", "other-media", "two-cards", "multi-remote",
+                             "numeric-card", "sets", "tuple", "literal", "enum-array", "nested-bad", "mixed-card",
+                             "scalar-card", "wrong-guide", "mixed-success", "null-entries", "drift", "comment",
+                             "empty-comment", "no-tools"):
+                    peer.mode, peer.events = mode, []
+                    fails = mode in ("tuple", "literal", "enum-array", "nested-bad", "mixed-card", "scalar-card",
+                                     "wrong-guide", "mixed-success", "null-entries", "drift", "empty-comment")
+                    flags = ["--front-door"] if mode in ("comment", "empty-comment") else []
+                    if mode != "no-tools":
+                        flags += ["--expect-tools", "lookup"]
+                    result = run(peer.base, "--disable", "ucp", *flags, status=int(fails))
+                    posts = [m for verb, m in peer.events if verb == "POST"]
+                    assert result["toolCalls"] == 0 and "tools/call" not in posts
+                    if mode == "two-cards":
+                        assert result["assessments"]["machineReadable"]["status"] == "pass"
+                    if mode == "nested-bad":
+                        assert result["assessments"]["connection"]["outcome"] == "listing-failed"
+                    if mode == "no-tools":
+                        assert result["assessments"]["connection"]["outcome"] == "no-tools"
+                        assert posts == ["server/discover"]
+                        run(peer.base, "--expect-tools", "lookup", status=1)
+                        assert ("POST", "tools/list") not in peer.events
+                    elif mode == "mixed-success":
+                        assert posts == ["server/discover"]
+                    elif mode == "comment":
+                        assert result["assessments"]["textOnly"]["status"] == "warn"
+                    elif mode.startswith("legacy"):
+                        assert posts == ["server/discover", "initialize", "notifications/initialized", "tools/list"]
+                print("PASS npm reference Doctor, local stdio and HTTP parity")
+                return
             # A credentialed check on plain HTTP must use a literal loopback address.
             run(peer.base.replace("127.0.0.1", "localhost"), "--bearer-env", "DOCTOR_KEY", status=2, usage=True)
             run(peer.base, "--origin", "https://reader.example/app", status=2, usage=True)
             run(peer.base + "?private-key", status=2, usage=True)
             assert not peer.events
-            for mode in ("modern", "legacy", "sse", "catalog"):
-                peer.mode = mode
+            for mode in ("modern", "legacy", "sse", "legacy-stream", "catalog", "other-media", "two-cards", "multi-remote", "numeric-card", "sets"):
+                peer.mode, peer.events = mode, []
                 flags = ["--domain-root", "--expect-tools", "lookup"]
-                if mode != "catalog":
+                if mode not in ("catalog", "other-media", "two-cards"):
                     flags += ["--front-door", "--storefront"]
                 result = run(peer.base, *flags)
+                assert ("GET", "/unrelated") not in peer.events
+                if mode.startswith("legacy"):
+                    assert [m for verb, m in peer.events if verb == "POST"] == [
+                        "server/discover", "initialize", "notifications/initialized", "tools/list"]
                 for name in ("machineReadable", "textOnly", "connection"):
                     assert result["assessments"][name]["status"] == "pass", (mode, name)
                 assert result["tools"]["listed"] == ["lookup"] and result["toolCalls"] == 0
-                if mode != "catalog":
+                if mode not in ("catalog", "other-media", "two-cards"):
                     for cid in ("front-door.links", "front-door.markdown", "domain-root.mcp", "storefront.catalog",
                                 "storefront.webmcp", "storefront.offers", "storefront.text", "storefront.markdown"):
                         assert any(c["id"] == cid and c["status"] == "pass" for c in result["checks"]), (mode, cid)
@@ -292,12 +409,26 @@ def check(language):
                 if mode in ("bad-form", "bad-offer"):
                     cid = "storefront.webmcp" if mode == "bad-form" else "storefront.offers"
                     assert any(c["id"] == cid and c["status"] == "warn" for c in result["checks"])
-            for mode in ("no-pointer", "prefix", "link-only", "hidden", "visible-link"):
+            for mode in ("no-pointer", "prefix", "link-only", "hidden", "comment", "visible-link"):
                 peer.mode = mode
                 result = run(peer.base, "--front-door")
                 assessment = result["assessments"]["textOnly"]
                 assert assessment["status"] == ("pass" if mode == "visible-link" else "warn"), (mode, assessment)
                 assert result["assessments"]["connection"]["status"] == "pass"
+            for expected in (False, True):
+                peer.mode, peer.events = "no-tools", []
+                result = run(peer.base, *(["--expect-tools", "lookup"] if expected else []), status=int(expected))
+                connection = result["assessments"]["connection"]
+                assert connection["outcome"] == "no-tools" and connection["status"] == ("fail" if expected else "skip")
+                assert ("POST", "tools/list") not in peer.events
+            for mode in ("mixed-card", "scalar-card", "wrong-guide", "mixed-success", "null-entries",
+                         "tuple", "literal", "enum-array", "nested-bad"):
+                peer.mode, peer.events = mode, []
+                result = run(peer.base, status=1)
+                if mode == "nested-bad":
+                    assert result["assessments"]["connection"]["outcome"] == "listing-failed"
+                if mode == "mixed-success":
+                    assert [m for verb, m in peer.events if verb == "POST"] == ["server/discover"]
             peer.mode, peer.requests = "header-alt", []
             result = run(peer.base, "--storefront", "--bearer-env", "DOCTOR_KEY", status=1)
             assert any(c["id"] == "storefront.markdown" and c["status"] == "fail" for c in result["checks"])
@@ -310,7 +441,7 @@ def check(language):
             assert any(t[3] == "https://reader.example" for t in peer.requests)
             assert not any(t[2] and t[3] for t in peer.requests), "Origin probes must be anonymous"
             assert any(t[1] == "/llms.txt" and not t[2] and not t[3] for t in peer.requests)
-            for mode, option in (("bad-head", "--front-door"), ("bad-tokens", "--front-door"),
+            for mode, option in (("bad-head", "--front-door"), ("bad-tokens", "--front-door"), ("empty-comment", "--front-door"),
                                  ("bad-alt", "--storefront"), ("wrong-root", "--domain-root")):
                 peer.mode = mode
                 run(peer.base, option, "--bearer-env", "DOCTOR_KEY", status=1)

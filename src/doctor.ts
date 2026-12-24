@@ -7,6 +7,9 @@ import { domainChecks, domainDiscovery, registryCheck } from './doctor-discovery
 import { isRegistryName } from './registry-manifest.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
+import { handshakeProblem, legacyOffered, listingProblem, MCP_LEGACY_VERSION, versionList } from './doctor-protocol.ts';
+import { MCP_MODERN_VERSION } from './mcp-versions.ts';
+import { readWebMcpResponse } from './webmcp-response.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
 
 /**
@@ -112,9 +115,6 @@ const DEFAULT_MAX_BYTES = 512 * 1024;
 
 const MCP_PROTOCOL_VERSION_META = 'io.modelcontextprotocol/protocolVersion';
 const MCP_CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';
-/** The newest revision this SDK speaks. Doctor is built by the same release. */
-const MCP_MODERN_VERSION = '2026-07-28';
-const MCP_LEGACY_VERSION = '2025-06-18';
 
 interface Fetched {
   url: string;
@@ -198,7 +198,7 @@ function requestSignal(state: DoctorState) {
  * fetch with Doctor's bounds: per-request timeout, a redirect cap that stays
  * on the site's origin unless explicitly allowed, and a response size cap.
  */
-async function boundedFetch(state: DoctorState, target: string, init: RequestInit = {}, anonymous = false): Promise<Fetched> {
+async function boundedFetch(state: DoctorState, target: string, init: RequestInit = {}, anonymous = false, rpcId?: number): Promise<Fetched> {
   const origin = state.origin;
   let current = new URL(target);
   let useCallerHeaders = !anonymous;
@@ -250,12 +250,16 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
       current = next;
       continue;
     }
+    // An SSE stream may remain open after our response. Count the entire
+    // stream against the same budget and cancel at the matching JSON-RPC ID.
+    const stream = rpcId !== undefined && res.status === 200 && mediaType(res.headers.get('content-type') ?? '') === 'text/event-stream';
     return {
       url: current.toString(),
       status: res.status,
       contentType: res.headers.get('content-type') ?? '',
       headers: res.headers,
-      body: await readCapped(res, state.options.maxResponseBytes),
+      body: stream ? JSON.stringify(await readWebMcpResponse(res, rpcId, signal, state.options.maxResponseBytes))
+        : await readCapped(res, state.options.maxResponseBytes),
       redirected: redirects > 0,
     };
   }
@@ -409,34 +413,23 @@ interface RpcOutcome {
 }
 
 function successfulRpc({ status, data }: RpcOutcome, id: number): boolean {
-  return status === 200 && data?.jsonrpc === '2.0' && data.id === id && !('error' in data) && isRecord(data.result);
+  return status === 200 && data?.jsonrpc === '2.0' && data.id === id && !('method' in data) && !('error' in data) && isRecord(data.result);
 }
 
-function parseRpcBody(text: string): any {
-  if (!text) return {};
-  if (text.startsWith('event:') || text.startsWith('data:') || text.includes('\ndata:')) {
-    const line = text.split('\n').find((candidate) => candidate.startsWith('data:'));
-    try {
-      return JSON.parse(line?.slice(5).trim() ?? '{}');
-    } catch {
-      return {};
-    }
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
-}
-
-async function rpc(state: DoctorState, endpoint: string, body: unknown, extraHeaders: Record<string, string> = {}): Promise<RpcOutcome> {
+async function rpc(state: DoctorState, endpoint: string, body: {
+  jsonrpc: '2.0'; id?: number; method: 'server/discover' | 'initialize' | 'notifications/initialized' | 'tools/list'; params: object;
+}, extraHeaders: Record<string, string> = {}): Promise<RpcOutcome> {
   const res = await boundedFetch(state, endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders },
     body: JSON.stringify(body),
-  });
+  }, false, body.id);
   if (res.status === 401 || res.status === 403) state.evidence.denied = res.status;
-  return { status: res.status, data: parseRpcBody(res.body), sessionId: res.headers.get('mcp-session-id') ?? undefined };
+  let data: unknown;
+  if (body.id !== undefined && ['application/json', 'text/event-stream'].includes(mediaType(res.contentType))) {
+    try { data = JSON.parse(res.body); } catch { /* An empty or invalid envelope cannot satisfy successfulRpc. */ }
+  }
+  return { status: res.status, data, sessionId: res.headers.get('mcp-session-id') ?? undefined };
 }
 
 // Never compare a card to an empty fallback or a partial first page.
@@ -454,11 +447,14 @@ async function listTools(state: DoctorState, endpoint: string, params: object, h
       const code = list.data?.error?.code;
       throw new Error(typeof code === 'number' ? 'tools/list RPC error ' + code : 'invalid tools/list JSON-RPC response');
     }
+    const problem = listingProblem(list.data.result, headers['mcp-protocol-version'] === MCP_MODERN_VERSION, tools.length);
+    if (problem) throw new Error(problem);
     const { tools: entries, nextCursor } = list.data.result;
-    if (!Array.isArray(entries)) throw new Error('missing or invalid tools array');
     for (const entry of entries) tools.push(entry);
-    if (nextCursor === undefined) return readListedTools(tools);
-    if (typeof nextCursor !== 'string' || cursors.has(nextCursor)) throw new Error('invalid or repeated tools/list nextCursor');
+    if (nextCursor === undefined) return readListedTools(tools, headers['mcp-protocol-version'] === MCP_MODERN_VERSION);
+    if (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 4096 || cursors.has(nextCursor)) {
+      throw new Error('invalid or repeated tools/list nextCursor');
+    }
     cursors.add(nextCursor);
     cursor = nextCursor;
   }
@@ -968,13 +964,16 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
         // 400/401/403/405/406 proves it exists. 404 and 5xx do not.
         const endpoint = key === 'mcp.endpoint';
         const endpointAnswer = endpoint && res.status >= 400 && res.status < 500 && res.status !== 404;
-        const ok = res.status === 200 || endpointAnswer;
+        const wrongGuideType = key === 'guides.agents' && res.status === 200 &&
+          !['text/html', 'application/xhtml+xml'].includes(mediaType(res.contentType));
+        const ok = (res.status === 200 && !wrongGuideType) || endpointAnswer;
         add(state, {
           id: `fetch.${key}`,
           title: `${DESTINATIONS[key].title} answers`,
           status: ok ? 'pass' : 'fail',
-          expected: endpoint ? 'HTTP 200, or a 4xx proving a POST-only endpoint' : 'HTTP 200',
-          observed: `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
+          expected: endpoint ? 'HTTP 200, or a 4xx proving a POST-only endpoint' : key === 'guides.agents' ? 'HTTP 200 with HTML' : 'HTTP 200',
+          observed: wrongGuideType ? describeResponse(res, 'wrong guide media type')
+            : `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
           ...(ok ? {} : { remediation: 'Fix the link or serve the document it points at.' }),
         });
       } catch (error) {
@@ -1071,7 +1070,7 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     interface AdvertisedRemote {
       url: string;
       source: DiscoverySource;
-      supportedProtocolVersions?: string[];
+      supportedProtocolVersions?: unknown;
       transport?: string;
     }
     const advertisedRemotes: AdvertisedRemote[] = [];
@@ -1092,7 +1091,7 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
           advertisedRemotes.push({
             url: new URL(remote.url, cardUrl ?? home!.url).toString(),
             source,
-            ...(Array.isArray(remote.supportedProtocolVersions) ? { supportedProtocolVersions: remote.supportedProtocolVersions.map(String) } : {}),
+            supportedProtocolVersions: remote.supportedProtocolVersions,
             ...(transport ? { transport: String(transport) } : {}),
           });
         }
@@ -1102,7 +1101,7 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
         advertisedRemotes.push({
           url: new URL(document.transport.url, cardUrl ?? home!.url).toString(),
           source,
-          ...(Array.isArray(document?.supportedProtocolVersions) ? { supportedProtocolVersions: document.supportedProtocolVersions.map(String) } : {}),
+          supportedProtocolVersions: document.supportedProtocolVersions,
           ...(document?.transport?.type ? { transport: String(document.transport.type) } : {}),
         });
       }
@@ -1280,19 +1279,37 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
           { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta } },
           { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'server/discover' },
         );
-        if (successfulRpc(discover, 1) && isRecord(discover.data.result.capabilities)) {
+        if (successfulRpc(discover, 1)) {
+          const problem = handshakeProblem(discover.data.result, true);
+          if (problem) throw new Error(problem);
           outcome = discover;
           method = 'server/discover';
-          protocolVersion = discover.data?.result?.protocolVersion ?? MCP_MODERN_VERSION;
+          protocolVersion = MCP_MODERN_VERSION;
           serverName = discover.data.result.serverInfo?.name ?? discover.data.result._meta?.['io.modelcontextprotocol/serverInfo']?.name;
         } else {
+          if (discover.data?.error?.code === -32022 && !legacyOffered(discover.data.error.data?.supported)) {
+            throw new Error('No compatible version in the server’s protocol rejection.');
+          }
+          if (discover.status === 200 && !discover.data?.error) throw new Error('Invalid server/discover response.');
           const init = await rpc(state, mcpEndpoint, {
             jsonrpc: '2.0',
             id: 2,
             method: 'initialize',
             params: { protocolVersion: MCP_LEGACY_VERSION, capabilities: {}, clientInfo: { name: 'agentgate-doctor', version: VERSION } },
           });
-          if (successfulRpc(init, 2) && isRecord(init.data.result.capabilities) && typeof init.data.result.protocolVersion === 'string') {
+          if (successfulRpc(init, 2)) {
+            const problem = handshakeProblem(init.data.result, false);
+            if (problem) throw new Error(problem);
+            if (init.sessionId !== undefined && !/^[!-~]{1,2048}$/.test(init.sessionId)) throw new Error('Invalid MCP session ID.');
+            const notified = await rpc(state, mcpEndpoint, {
+              jsonrpc: '2.0', method: 'notifications/initialized', params: {},
+            }, {
+              'mcp-protocol-version': init.data.result.protocolVersion,
+              ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
+            });
+            if (notified.status < 200 || notified.status >= 300) {
+              throw new Error('notifications/initialized returned HTTP ' + notified.status);
+            }
             outcome = init;
             method = 'initialize';
             protocolVersion = init.data?.result?.protocolVersion;
@@ -1325,11 +1342,22 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
         // A successful fallback handshake supersedes an earlier denial.
         state.evidence.denied = undefined;
         state.handshake = { method, protocolVersion, serverName, session: Boolean(outcome.sessionId) };
+        if (outcome.data.result.capabilities.tools === undefined) {
+          state.evidence.noTools = options.expectedTools?.length ? 'fail' : 'skip';
+          add(state, { id: 'mcp.tools-list', title: 'MCP tools/list', status: 'skip', observed: 'No tools capability declared.' });
+          if (options.expectedTools?.length) {
+            add(state, { id: 'mcp.expected-tools', title: 'Expected tools are listed', status: 'fail',
+              expected: options.expectedTools.join(', '), observed: 'No tools capability declared.' });
+          }
+        }
+      }
+      if (outcome && method && protocolVersion && !state.evidence.noTools) {
         const modern = method === 'server/discover';
         try {
           listed = await listTools(state, mcpEndpoint, modern ? { _meta: modernMeta } : {}, {
             ...(outcome.sessionId ? { 'mcp-session-id': outcome.sessionId } : {}),
-            ...(modern ? { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'tools/list' } : {}),
+            'mcp-protocol-version': protocolVersion,
+            ...(modern ? { 'mcp-method': 'tools/list' } : {}),
           });
           state.tools = [...listed.keys()];
           add(state, {
@@ -1370,7 +1398,7 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
 
         const card = fetched.get('mcp.tool-card');
         if (card?.status === 200) {
-          const differences = toolCardDifferences(card.body, listed);
+          const differences = toolCardDifferences(card.body, listed, method === 'server/discover');
           add(state, {
             id: 'mcp.tool-card-matches',
             title: 'MCP tool card matches tools/list',
@@ -1419,9 +1447,10 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
           remediation: 'Advertise the endpoint this site serves, or pass --allow-cross-origin when the remote is intentional.',
         });
       } else if (advertisedRemotes.length) {
-        const supported = selectedRemote?.supportedProtocolVersions ?? [];
+        const versions = selectedRemote?.supportedProtocolVersions;
+        const supported = versionList(versions) ? versions : undefined;
         const endpointAgrees = !selectedRemote || selectedRemote.url === mcpEndpoint;
-        const versionAgrees = !protocolVersion || !supported.length || supported.includes(protocolVersion);
+        const versionAgrees = versions === undefined || (supported && (!protocolVersion || supported.includes(protocolVersion)));
         const reachable = Boolean(outcome);
         const consistent = reachable && endpointAgrees && versionAgrees;
         add(state, {
@@ -1429,7 +1458,7 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
           title: 'MCP connection card is consistent',
           status: consistent ? 'pass' : 'fail',
           expected: `remote ${mcpEndpoint} answers; negotiated protocol among supportedProtocolVersions`,
-          observed: `remote ${selectedRemote?.url ?? '(none)'}${selectedRemote?.transport ? ` (${selectedRemote.transport})` : ''}; supported ${supported.join(', ') || '(not declared)'}; negotiated ${protocolVersion ?? '(none - handshake failed)'}`,
+          observed: `remote ${selectedRemote?.url ?? '(none)'}${selectedRemote?.transport ? ` (${selectedRemote.transport})` : ''}; supported ${supported?.join(', ') ?? (versions === undefined ? '(not declared)' : '(invalid version list)')}; negotiated ${protocolVersion ?? '(none - handshake failed)'}`,
           ...(consistent
             ? {}
             : {

@@ -155,6 +155,10 @@ func event(r io.Reader, id int) ([]byte, error) {
 			continue
 		}
 		if len(line) == 0 && len(data) > 0 {
+			if len(bytes.TrimSpace(data)) == 0 {
+				data = nil
+				continue
+			}
 			message, e := decode(data, false)
 			if e != nil {
 				return nil, errProtocol

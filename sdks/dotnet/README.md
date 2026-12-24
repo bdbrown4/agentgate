@@ -19,6 +19,8 @@ From [sdks/dotnet](https://github.com/bdbrown4/agentgate/tree/main/sdks/dotnet),
 
 Each tool needs `Access.Public()` or `Access.Scoped(["inventory:read"])`. Register all tools before `Source` or `AddTo`. Use one dedicated application per service. The private token permits every tool. Keep it separate from gateway client keys. Replace the reviewed source and restart the gateway when policy changes.
 
+Pass `rejectUnknownArguments: true` to `Tool` for a fixed set of named parameters. This sets `additionalProperties: false` on the input schema and uses the .NET serializer's `UnmappedMemberHandling.Disallow` setting for that tool. The default preserves the MCP SDK's argument handling.
+
 ## Native Doctor
 
 `AgentGate.Connect` includes the C# inspection API. The companion `AgentGate.Connect.Doctor` .NET tool exposes the same code as `agentgate-doctor-dotnet`. To run from source, use `dotnet run --project DoctorCli -- https://shop.example --front-door` with a site you operate.

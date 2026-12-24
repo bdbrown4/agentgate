@@ -10,7 +10,7 @@ const tool = {
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 const other = { name: 'list_customers', inputSchema: { type: 'object' } };
-const listed = (tools: unknown) => ({ jsonrpc: '2.0', id: 3, result: { tools } });
+const listed = (tools: unknown) => ({ jsonrpc: '2.0', id: 3, result: { tools, cacheScope: 'private', ttlMs: 30 } });
 
 // Intercept only the two documents under comparison. The rest of discovery
 // runs over HTTP against a real SDK endpoint, including the handshake.
@@ -98,7 +98,7 @@ test('Doctor never matches an empty card to a failed handshake or tools/list res
 });
 
 test('Doctor compares the entire paginated list and detects duplicate names and repeated cursors across pages', async () => {
-  const first = { jsonrpc: '2.0', id: 3, result: { tools: [tool], nextCursor: 'next page' } };
+  const first = { jsonrpc: '2.0', id: 3, result: { ...listed([tool]).result, nextCursor: 'next page' } };
   const final = { ...listed([other]), id: 4 };
   const all = await parity({ tools: [other, tool] }, [first, final]);
   assert.equal(all.match?.status, 'pass');
@@ -116,11 +116,23 @@ test('Doctor compares the entire paginated list and detects duplicate names and 
 test('Doctor rejects malformed contracts even when both snapshots contain the same mistake', async () => {
   for (const change of [
     { inputSchema: undefined }, { outputSchema: [] }, { annotations: null }, { annotations: { readOnlyHint: 'false' } },
+    { inputSchema: { type: 'object', properties: { bad: { type: 'nonsense' } } } },
+    { inputSchema: { type: 'array' } },
   ]) {
     const tools = [{ ...tool, ...change }];
     const { list, match } = await parity({ tools }, listed(tools));
     assert.equal(list?.status, 'fail');
     assert.notEqual(match?.status, 'pass');
+  }
+});
+
+test('modern HTTP listings require valid cache metadata, complete results and a nonempty continuation', async () => {
+  for (const change of [{ ttlMs: 1.5 }, { ttlMs: -1 }, { ttlMs: undefined }, { cacheScope: 'other' },
+    { resultType: 'input_required' }, { nextCursor: '' }]) {
+    const message = listed([tool]);
+    const { list, match } = await parity({ tools: [tool] }, { ...message, result: { ...message.result, ...change } });
+    assert.equal(list?.status, 'fail');
+    assert.equal(match, undefined);
   }
 });
 

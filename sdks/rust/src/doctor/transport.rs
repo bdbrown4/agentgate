@@ -103,7 +103,7 @@ impl Local {
 }
 
 impl Channel for Local {
-    async fn exchange(&mut self, message: Value, id: Option<usize>, _: &str) -> Probe<Value> {
+    async fn exchange(&mut self, message: Value, id: Option<usize>, version: &str) -> Probe<Value> {
         timeout(self.per, async {
             self.send(&message).await?;
             let Some(id) = id else { return Ok(Value::Null) };
@@ -111,9 +111,17 @@ impl Channel for Local {
                 let msg = self.next().await?;
                 if let (Some(method), Some(peer_id)) = (msg.get("method"), msg.get("id")) {
                     require(
-                        msg["jsonrpc"] == "2.0"
-                            && method.is_string()
-                            && (peer_id.is_string() || peer_id.is_i64() || peer_id.is_u64())
+                        message["method"] != "server/discover"
+                            && version != MODERN
+                            && msg["jsonrpc"] == "2.0"
+                            && method.as_str().is_some_and(|s| !s.is_empty())
+                            && (peer_id
+                                .as_str()
+                                .is_some_and(|s| s.encode_utf16().count() <= 256)
+                                || peer_id.as_f64().is_some_and(|n| {
+                                    n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
+                                }))
+                            && msg.get("params").is_none_or(Value::is_object)
                             && msg.get("result").is_none()
                             && msg.get("error").is_none(),
                     )?;
@@ -202,7 +210,8 @@ impl Events {
                 continue;
             }
             if self.line.is_empty() && !self.data.is_empty() {
-                if unpack(&decode(&self.data)?, id)?.is_some() {
+                if !self.data.trim_ascii().is_empty() && unpack(&decode(&self.data)?, id)?.is_some()
+                {
                     return Ok(Some(
                         String::from_utf8(std::mem::take(&mut self.data))
                             .map_err(|_| Fault::Protocol)?,

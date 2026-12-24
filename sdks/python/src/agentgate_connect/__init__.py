@@ -10,6 +10,7 @@ from copy import deepcopy
 from typing import Any, TypeVar
 
 from mcp.server import MCPServer
+from mcp.types import CallToolResult, TextContent, Tool
 from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -18,6 +19,34 @@ from .doctor import Doctor, DoctorReport
 
 __all__ = ["Connect", "Doctor", "DoctorReport"]
 _F = TypeVar("_F", bound=Callable[..., Any])
+
+
+class _ToolServer(MCPServer):
+    """Apply an opt-in argument policy to both MCP listing and execution."""
+
+    def __init__(self, namespace: str) -> None:
+        super().__init__(namespace, log_level="WARNING")
+        self.closed: set[str] = set()
+        self._allowed: dict[str, frozenset[str]] | None = None
+
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        # Serving begins only after registration is sealed. Use the published
+        # wire names, including aliases, and never mutate the upstream schema.
+        for tool in tools:
+            if tool.name in self.closed:
+                tool.input_schema = {**tool.input_schema, "additionalProperties": False}
+        self._allowed = {tool.name: frozenset(tool.input_schema.get("properties", {}))
+                         for tool in tools if tool.name in self.closed}
+        return tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        if name in self.closed:
+            if self._allowed is None:
+                await self.list_tools()
+            if self._allowed is None or arguments.keys() - self._allowed.get(name, frozenset()):
+                return CallToolResult(is_error=True, content=[TextContent(type="text", text="Unexpected tool argument")])
+        return await super().call_tool(name, arguments, context)
 
 
 class _ServiceAuth:
@@ -52,18 +81,20 @@ class Connect:
             raise ValueError("Expected an AGENTGATE_ environment variable name")
         self._namespace = namespace
         self._token_env = token_env
-        self._server = MCPServer(namespace, log_level="WARNING")
+        self._server = _ToolServer(namespace)
         self._tools: dict[str, dict[str, Any]] = {}
         self._sealed = False
         self._app: Starlette | None = None
 
     def tool(
         self, *, public: bool = False, scopes: Sequence[str] | None = None,
-        read_only: bool | None = None, name: str | None = None,
+        read_only: bool | None = None, name: str | None = None, reject_unknown_arguments: bool = False,
     ) -> Callable[[_F], _F]:
         """Register exactly one access policy. Hints never grant permission."""
         if type(public) is not bool or public == (scopes is not None):
             raise ValueError("Choose public=True or nonempty scopes")
+        if type(reject_unknown_arguments) is not bool:
+            raise ValueError("Expected a boolean reject_unknown_arguments setting")
         if scopes is not None and (
             not isinstance(scopes, (list, tuple)) or not 1 <= len(scopes) <= 64
             or any(not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}", s) for s in scopes)
@@ -84,6 +115,8 @@ class Connect:
                     or key in self._tools or len(self._tools) >= 128):
                 raise ValueError("Invalid, duplicate or excess tool")
             self._server.tool(name=key, structured_output=True)(func)
+            if reject_unknown_arguments:
+                self._server.closed.add(key)
             self._tools[key] = policy
             return func
 

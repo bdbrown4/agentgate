@@ -1,12 +1,13 @@
 using AgentGate.Connect;
+using System.ComponentModel.DataAnnotations;
 
 var service = new ConnectServer("bakery", "AGENTGATE_BAKERY_TOKEN")
     .Tool("quote_cart", "Quote sourdough loaves without reserving stock or taking payment.",
-        Access.Public(readOnly: true), (int quantity, bool sliced) =>
+        Access.Public(readOnly: true), ([Range(1, 12)] int quantity, bool sliced) =>
         {
             if (quantity is < 1 or > 12) throw new ArgumentOutOfRangeException(nameof(quantity));
             return new Quote(quantity * 1000, "USD", sliced);
-        })
+        }, rejectUnknownArguments: true)
     .Tool("check_inventory", "Report the bakery's sample stock.",
         Access.Scoped(["inventory:read"], readOnly: true), () => new Stock(12));
 

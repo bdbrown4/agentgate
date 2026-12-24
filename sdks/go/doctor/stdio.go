@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 var errTimeout = errors.New("request deadline reached")
@@ -140,8 +141,10 @@ func (p *pipe) send(data object, version string) (object, error) {
 				return nil, m.err
 			}
 			if msg := obj(m.data); has(msg, "method") && has(msg, "id") {
-				if msg["jsonrpc"] != "2.0" || !hasString(msg, "method") || has(msg, "result") ||
-					has(msg, "error") || !(hasString(msg, "id") || integer(msg["id"])) {
+				validID := integer(msg["id"]) || (hasString(msg, "id") && len(utf16.Encode([]rune(str(msg["id"])))) <= 256)
+				if data["method"] == "server/discover" || version == modern || !validID ||
+					msg["jsonrpc"] != "2.0" || str(msg["method"]) == "" || has(msg, "result") ||
+					has(msg, "error") || (has(msg, "params") && obj(msg["params"]) == nil) {
 					return nil, errProtocol
 				}
 				reply := object{"jsonrpc": "2.0", "id": msg["id"]}

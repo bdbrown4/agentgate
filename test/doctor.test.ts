@@ -57,6 +57,29 @@ test('a broken advertised link fails its fetch check', async () => {
   assert.match(check(report, 'fetch.guides.agents-md').observed ?? '', /HTTP 404/);
 });
 
+test('a linked HTML guide cannot be replaced by a JSON error with HTTP 200', async () => {
+  const { report } = await probe({ onRequest(req, res) {
+    if (req.url === '/agents') res.writeHead(200, { 'content-type': 'application/json' }).end('{"error":"trouble"}');
+  } });
+  assert.equal(check(report, 'fetch.guides.agents').status, 'fail');
+  assert.doesNotMatch(JSON.stringify(report), /trouble/);
+});
+
+test('a connection card must declare a valid version list for the selected remote', async () => {
+  for (const versions of ['2026-07-28', ['2026-07-28', null], ['2026-07-28', ' '], ['2026-07-28']]) {
+    const { report } = await probe({ onRequest(req, res) {
+      if (req.url !== '/mcp/server-card') return;
+      const base = 'http://' + req.headers.host;
+      res.writeHead(200, { 'content-type': 'application/mcp-server-card+json' }).end(JSON.stringify({
+        remotes: [{ url: base + '/other', supportedProtocolVersions: ['2025-11-25'] },
+          { url: base + '/mcp', supportedProtocolVersions: versions }],
+      }));
+    } });
+    assert.equal(check(report, 'mcp.connection-card').status, Array.isArray(versions) && versions.length === 1 ? 'pass' : 'fail');
+    assert.equal(report.assessments?.connection.outcome, 'ready');
+  }
+});
+
 test('a guide that lists a tool tools/list does not have fails', async () => {
   const { report } = await probe({ staleGuideMarkdown: '# Fixture\n\n## Tools\n- ghost_tool: stale\n' });
   assert.equal(report.ok, false);
@@ -261,7 +284,8 @@ test('front-door checks match HTML, HEAD, Markdown and public documents on a bas
       'origin.a2a.agent-card', 'origin.mcp.connection-card']) assert.equal(check(report, id).status, 'pass', id);
     assert.equal(originReads.length, 5);
     assert.ok(originReads.every((read) => read.startsWith('GET /demo/') && !read.endsWith('mcp-server-card.json')));
-    assert.deepEqual(methods, ['/demo/mcp server/discover', ...(legacyHandshakeOnly ? ['/demo/mcp initialize'] : []), '/demo/mcp tools/list']);
+    assert.deepEqual(methods, ['/demo/mcp server/discover',
+      ...(legacyHandshakeOnly ? ['/demo/mcp initialize', '/demo/mcp notifications/initialized'] : []), '/demo/mcp tools/list']);
     assert.equal(toolCalls, 0);
   }
 });

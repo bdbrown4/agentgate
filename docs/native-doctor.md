@@ -184,7 +184,23 @@ The native engines accept an operator-selected HTTP(S) URL without embedded cred
 
 The text-only assessment looks for the complete address in visible text or a Markdown label. A longer URL such as `/mcp/server-card` and a link with the label “connect” are insufficient evidence that a reader will see the address. A Markdown alternate advertised by an HTTP `Link` header also counts for `--storefront`. Doctor fetches the alternate anonymously.
 
-During a local inspection, Doctor responds to `ping` and refuses unsupported requests such as `roots/list`. It can negotiate an older revision when the server reports a compatible legacy version. These exchanges do not authorize tool calls.
+Supply `--allow-tools` as one comma-separated list. The same rule applies to `--expect-tools` and `--disable`. Empty values and repeated options stop the CLI before it launches a local process. You may repeat `--env` to pass multiple environment variables.
+
+During a local inspection, Doctor can negotiate an older revision when the server reports a compatible legacy version. It answers a legacy `ping` and refuses unsupported requests such as `roots/list`. The [2026 protocol changes](https://modelcontextprotocol.io/specification/2026-07-28/changelog) removed `ping`. An unexpected server request during modern discovery or listing fails the inspection. These exchanges do not authorize tool calls.
+
+### Reading the connection result
+
+| What the server sends | Doctor's result |
+| --- | --- |
+| A tools capability and an empty `tools/list` | `ready` with zero tools. Any required names are missing. |
+| Resources or prompts without a tools capability | `no-tools`. Doctor skips `tools/list`. A required name makes the check fail. |
+| A successful discovery with invalid protocol versions | The handshake fails. Doctor stops before listing or running any cases. |
+| A tool listing with an invalid schema, description or hint | `listing-failed`. The report keeps the individual checks so you can locate the invalid field. |
+| An empty event followed by the matching JSON-RPC reply | Doctor skips the empty event and closes the stream once the reply arrives. |
+
+Native Doctor considers up to eight MCP cards from a linked catalog. A card that only describes a local package can appear before the remote server. When a card offers multiple remotes, Doctor prefers the one matching the advertised endpoint and checks its version list.
+
+A tool card may use different wording. The comparison covers names, input and output schemas, and annotations. Reordering `required`, `enum` or a union's types preserves the contract. Reordering positional `prefixItems` or arrays inside `const` changes it.
 
 Reads are bounded to 512 KiB per HTTP response. Stdio uses newline-delimited JSON-RPC, at most 1 MiB per frame, 8 MiB total and 2,048 messages. Listings stop at 20 pages or 4,096 tools. Duplicate names, repeated cursors and malformed replies fail inspection. Scripts and forms are never executed by website checks.
 
@@ -196,6 +212,6 @@ Read `schemaVersion` and `engine` before parsing. Key automation on `checks[].id
 
 ## How this compares with the TypeScript Doctor
 
-The [native test suite](../connect/doctor-conformance.py) runs each engine against the same HTTP and stdio fixtures with Node off the executable path. The [bakery suite](../connect/conformance.mjs) also checks every native engine with public and scoped callers against five different services.
+The [conformance suite](../connect/doctor-conformance.py) runs each native engine against local HTTP and stdio fixtures with Node off the executable path. A separate run exercises the installed npm CLI against the same peers. The [bakery suite](../connect/conformance.mjs) also checks every native engine with public and scoped callers against five different services.
 
 Use the [TypeScript Doctor](doctor.md) for the full protocol-specific UCP profile validator, comprehensive catalog media checks, optional public cross-origin probing, detailed remediation and [release baselines](release-review.md). Native Doctor checks UCP revision syntax, services and handler containers only. Raw report fields, check counts, HTML heuristics and error wording can vary. Pin the engine version and the required check IDs for a release decision.

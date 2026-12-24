@@ -12,6 +12,7 @@ import (
 	"time"
 
 	connect "github.com/bdbrown4/agentgate/sdks/go"
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 type Basket struct {
@@ -52,8 +53,13 @@ func main() {
 		port, err = strconv.Atoi(flag.Arg(0))
 		check(err)
 	}
-	check(connect.AddTool(service, "quote_cart", "Quote sourdough loaves without reserving stock or taking payment.",
-		connect.Policy{Public: true, ReadOnly: true}, quote))
+	basket, err := jsonschema.For[Basket](nil)
+	check(err)
+	minimum, maximum := 1.0, 12.0
+	basket.Properties["quantity"].Minimum = &minimum
+	basket.Properties["quantity"].Maximum = &maximum
+	check(connect.AddToolWithInputSchema(service, "quote_cart", "Quote sourdough loaves without reserving stock or taking payment.",
+		connect.Policy{Public: true, ReadOnly: true}, basket, quote))
 	check(connect.AddTool(service, "check_inventory", "Report the bakery's sample stock.",
 		connect.Policy{Scopes: []string{"inventory:read"}, ReadOnly: true}, stock))
 	source, err := service.Source(port)

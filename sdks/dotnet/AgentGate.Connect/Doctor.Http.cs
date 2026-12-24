@@ -74,7 +74,8 @@ public sealed partial class Doctor
                     if (line.Length == 0 && data.Length != 0)
                     {
                         string frame = data.ToString();
-                        if (Unpack(Parse(Utf8.GetBytes(frame)), sseId.Value) != null) return frame;
+                        if (!string.IsNullOrWhiteSpace(frame) && Unpack(Parse(Utf8.GetBytes(frame)), sseId.Value) != null)
+                            return frame;
                         data.Clear();
                     }
                 }

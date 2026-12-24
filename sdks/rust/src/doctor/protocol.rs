@@ -1,4 +1,4 @@
-use super::cases::{accepts, matches, schema};
+use super::cases::{accepts, count, matches, schema};
 use super::{
     Fault, LEGACY, MODERN, NAME, Probe, Report, VERSION, Value, advisory, contains, json, nonblank,
     require, status,
@@ -71,6 +71,9 @@ impl<C: Channel> Rpc<'_, C> {
         let info = if let Some(v) = discovery {
             require(
                 contains(&v["supportedVersions"], MODERN)
+                    && v["supportedVersions"]
+                        .as_array()
+                        .is_some_and(|versions| versions.iter().all(nonblank))
                     && v.get("protocolVersion").is_none_or(|x| x == MODERN)
                     && v.get("resultType").is_none_or(|x| x == "complete"),
             )?;
@@ -86,6 +89,7 @@ impl<C: Channel> Rpc<'_, C> {
         let caps = &info["capabilities"];
         require(
             caps.is_object()
+                && info.get("_meta").is_none_or(Value::is_object)
                 && caps.get("tools").is_none_or(Value::is_object)
                 && info.get("instructions").is_none_or(Value::is_string),
         )?;
@@ -116,7 +120,7 @@ impl<C: Channel> Rpc<'_, C> {
             require(out.get("resultType").is_none_or(|v| v == "complete"))?;
             if self.version == MODERN {
                 require(
-                    out["ttlMs"].is_u64()
+                    count(&out["ttlMs"]).is_some()
                         && matches!(out["cacheScope"].as_str(), Some("private" | "public")),
                 )?;
             }
@@ -194,7 +198,11 @@ fn inspect_tools(
     r.tools.count = len;
     r.add(
         "mcp.tools-list",
-        advisory(!unusual),
+        if schemas && descriptions && hints {
+            advisory(!unusual)
+        } else {
+            "fail"
+        },
         &format!("{len} tools"),
     );
     if len != 0 {

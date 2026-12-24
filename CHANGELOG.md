@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.12.2] - 2026-12-24
+
+### Fixed
+
+- [Doctor](docs/doctor.md) reads through empty event-stream frames and
+  notifications to the matching reply. It completes legacy initialization
+  with the negotiated protocol version and session before listing tools.
+- HTTP and stdio validate discovery, cached listings and nested schemas.
+  A successful handshake without a tools capability reports `no-tools`.
+  Doctor skips the listing and fails any explicit tool expectations.
+- The four [native Doctor previews](docs/native-doctor.md) agree on
+  single-use CLI flags, multi-remote cards, version lists, schema sets
+  and positional arrays. The [bakery examples](docs/connect.md) enforce
+  the same basket fields and quantity bounds across all five languages.
+  The native 0.1.0 packages require separate publication.
+
 ## [3.12.1] - 2026-12-24
 
 ### Fixed

@@ -32,22 +32,33 @@ async function release() {
   };
   const site = await startDoctorSite({
     guides: false,
-    onRequest(req, res) {
+    async onRequest(req, res) {
       if (req.url === '/.well-known/mcp-server-card.json') reply(res, { tools: state.card ?? state.tools });
       if (req.method !== 'POST' || req.url !== '/mcp') return;
-      const method = String(req.headers['mcp-method']);
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { method, id } = JSON.parse(body);
       state.methods.push(method);
-      if (method === 'server/discover') {
+      if (method === 'server/discover' && state.protocolVersion !== '2026-07-28') {
+        res.writeHead(400).end();
+        return;
+      }
+      if (method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (method === 'server/discover' || method === 'initialize') {
         state.page = 0;
         if (state.sessionId) res.setHeader('mcp-session-id', state.sessionId);
         const { name, version, protocolVersion, instructions } = state;
-        reply(res, { jsonrpc: '2.0', id: 1, result: { serverInfo: { name, version }, protocolVersion, instructions, capabilities: {} } });
+        reply(res, { jsonrpc: '2.0', id, result: { serverInfo: { name, version }, protocolVersion, instructions,
+          capabilities: { tools: {} }, ...(method === 'server/discover' ? { supportedVersions: [protocolVersion] } : {}) } });
       }
       if (method === 'tools/list') {
         const page = state.page++;
         const tools = state.paginate ? state.tools.slice(page, page + 1) : state.tools;
         const nextCursor = state.truncated || (state.paginate && !page) ? 'opaque-cursor' : undefined;
-        reply(res, { jsonrpc: '2.0', id: 3 + page, result: { tools, nextCursor } });
+        reply(res, { jsonrpc: '2.0', id, result: { tools, nextCursor, ttlMs: 0, cacheScope: 'private' } });
       }
     },
   });

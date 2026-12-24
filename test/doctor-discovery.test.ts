@@ -151,7 +151,8 @@ function fixture(t: TestContext) {
     if (init.method !== 'POST') return new Response(null, { status: 405 });
     const { method, id } = JSON.parse(String(init.body));
     rpc.push(method);
-    const result = method === 'server/discover' ? { capabilities: {} } : { tools: [] };
+    const result = method === 'server/discover' ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } }
+      : { tools: [], cacheScope: 'private', ttlMs: 0 };
     return Response.json({ id, jsonrpc: '2.0', result });
   });
   t.mock.method(https, 'request', (options: https.RequestOptions, reply: (stream: PassThrough) => void) => {

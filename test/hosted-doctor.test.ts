@@ -49,6 +49,28 @@ test('the hosted report checks the demo in memory and omits site content, tool n
   assert.deepEqual(posts.map(r => r.headers.get('mcp-method')), rpc);
 });
 
+test('hosted legacy handshake completes before listing and never exposes a session', async () => {
+  const methods: string[] = [];
+  const report = await checkPage(site, new AbortController().signal, async (url, init) => {
+    if (url.pathname === '/') return new Response('<a href="/mcp">Connect</a>', { headers: { 'Content-Type': 'text/html' } });
+    if (init.method !== 'POST') return new Response(null, { status: 405 });
+    const { id, method } = JSON.parse(String(init.body));
+    methods.push(method);
+    if (method === 'server/discover') return new Response(null, { status: 400 });
+    if (method === 'initialize') return Response.json({ jsonrpc: '2.0', id, result: {
+      protocolVersion: '2025-11-25', serverInfo: { name: 'shop', version: '1' }, capabilities: { tools: {} },
+    } }, { headers: { 'mcp-session-id': 'private-marker' } });
+    assert.equal(init.headers.get('mcp-session-id'), 'private-marker');
+    assert.equal(init.headers.get('mcp-protocol-version'), '2025-11-25');
+    if (method === 'notifications/initialized') return new Response(null, { status: 202 });
+    return Response.json({ jsonrpc: '2.0', id, result: { tools: [] } });
+  });
+  assert.equal(report.tools, 0);
+  assert.equal(report.toolCalls, 0);
+  assert.deepEqual(methods, ['server/discover', 'initialize', 'notifications/initialized', 'tools/list']);
+  assert.doesNotMatch(JSON.stringify(report), /private-marker/);
+});
+
 test('a redirection, a non-HTML page or cancellation ends the run without following links', async () => {
   const signal = new AbortController().signal;
   const requests: string[] = [];

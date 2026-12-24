@@ -22,6 +22,8 @@ From this directory, install with `python -m pip install ".[example,test]"`. Use
 
 Each function requires either `public=True` or nonempty `scopes=["inventory:read"]`. The first export or ASGI build closes registration. Return a typed object. The gateway checks caller access against the **reviewed** source. Replace it and restart the gateway whenever policy changes. The service credential has access to all handlers. Bind to loopback, keep this credential separate from caller keys and run the ASGI lifespan when integrating with a framework.
 
+Pass `reject_unknown_arguments=True` to `@service.tool` for a fixed set of named inputs. It advertises `additionalProperties: false` and rejects unexpected top-level arguments before calling your function. The default keeps the MCP SDK's normal argument handling.
+
 ## Native Doctor
 
 Inspect a site you operate with `python -m agentgate_connect https://shop.example --front-door` or the installed command `agentgate-doctor-py`. The Python engine uses asyncio and HTTPX. It runs independently of Node and of the gateway.

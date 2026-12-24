@@ -8,7 +8,9 @@ interface RpcReply {
  * Read one Streamable HTTP POST reply. Keep this function self-contained:
  * the standalone WebMCP script embeds its JS alongside the browser client.
  */
-export async function readWebMcpResponse(response: Response, id: string, signal?: AbortSignal): Promise<RpcReply> {
+export async function readWebMcpResponse(
+  response: Response, id: string | number, signal?: AbortSignal, maxBytes = 16 * 1024 * 1024,
+): Promise<RpcReply> {
   const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   const sse = type === 'text/event-stream';
   if (!response.body) throw new Error('Empty MCP response');
@@ -19,7 +21,7 @@ export async function readWebMcpResponse(response: Response, id: string, signal?
     signal?.throwIfAborted();
     if (!sse && type !== 'application/json') throw new Error('Unsupported MCP response type');
     const decoder = new TextDecoder('utf-8', { fatal: true });
-    let remaining = 16 * 1024 * 1024; // Includes progress events and incomplete lines.
+    let remaining = maxBytes; // Includes progress events and incomplete lines.
     function reply(text: string): RpcReply | undefined {
       let message;
       try { message = JSON.parse(text); } catch { throw new Error('Invalid MCP response'); }
@@ -39,7 +41,8 @@ export async function readWebMcpResponse(response: Response, id: string, signal?
       const { value, done } = await reader.read();
       signal?.throwIfAborted();
       remaining -= value?.byteLength ?? 0;
-      if (remaining < 0) throw new Error('MCP response exceeds 16 MiB');
+      if (remaining < 0) throw new Error(maxBytes === 16 * 1024 * 1024
+        ? 'MCP response exceeds 16 MiB' : 'MCP response exceeds ' + maxBytes + ' bytes');
       let chunk = decoder.decode(value, { stream: !done });
       if (!sse) {
         pending += chunk;

@@ -4,10 +4,48 @@ from __future__ import annotations
 import math
 import re
 from html.parser import HTMLParser
+from itertools import islice
 from urllib.parse import quote, urlsplit
 
-from ._protocol import DoctorReport, inspect_mcp, same, strict_json
+from ._protocol import DoctorReport, inspect_mcp, strict_json
 from ._transport import Http, Page, absolute, origin
+
+
+_COMMENTS = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+
+
+def _schema_key(value, context="schema"):
+    """Compare schema sets without reordering prefixItems or literal data."""
+    if isinstance(value, list):
+        child = "schema" if context in ("schema", "schemas") else "data"
+        items = [_schema_key(item, child) for item in value]
+        if context in ("schemas", "values"):
+            items.sort()
+        return "array", tuple(items)
+    if not isinstance(value, dict):
+        return ("number" if type(value) in (int, float) else type(value).__name__), value
+
+    def nested(key):
+        if context == "map":
+            return "schema"
+        if context == "dependentRequired":
+            return "values"
+        if context != "schema":
+            return "data"
+        if key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+            return "map"
+        if key == "dependentRequired":
+            return key
+        if key in ("allOf", "anyOf", "oneOf"):
+            return "schemas"
+        if key in ("required", "type", "enum"):
+            return "values"
+        if key in ("additionalProperties", "unevaluatedProperties", "propertyNames", "items", "prefixItems",
+                   "additionalItems", "unevaluatedItems", "contains", "not", "if", "then", "else", "contentSchema"):
+            return "schema"
+        return "data"
+
+    return "object", tuple((key, _schema_key(value[key], nested(key))) for key in sorted(value))
 
 
 def _term(value):
@@ -178,13 +216,25 @@ class Document(HTMLParser):
         report.add("storefront.webmcp", "pass" if self.forms and self.forms == self.complete and not self.automatic else "warn")
 
 
-def _remote(card):
+def _remote(card, base, preferred):
+    """Keep the URL and protocol list from the same matching card entry."""
     entries = card.get("remotes") or [card.get("transport")]
+    first = ("", [])
+    target = absolute(base, preferred) if preferred else ""
     if isinstance(entries, list):
         for item in entries:
-            if isinstance(item, dict) and item.get("type", "streamable-http") == "streamable-http" and item.get("url"):
-                return item["url"], item.get("supportedProtocolVersions", card.get("supportedProtocolVersions", []))
-    return "", []
+            if not isinstance(item, dict) or item.get("type", "streamable-http") != "streamable-http":
+                continue
+            try:
+                address = absolute(base, item.get("url"))
+            except ValueError:
+                continue
+            candidate = (address, item.get("supportedProtocolVersions", card.get("supportedProtocolVersions", [])))
+            if address == target:
+                return candidate
+            if not first[0] or (origin(first[0]) != origin(base) and origin(address) == origin(base)):
+                first = candidate
+    return first
 
 
 def _view(body: str, endpoint: str, linked=False, *, markdown=False):
@@ -192,6 +242,7 @@ def _view(body: str, endpoint: str, linked=False, *, markdown=False):
         return "unavailable"
     path = urlsplit(endpoint).path
     if markdown:
+        body = _COMMENTS.sub(" ", body)
         # Keep link labels. Destinations and reference definitions may disappear
         # when a client converts Markdown to plain text.
         def label(text, destination):
@@ -267,7 +318,9 @@ async def inspect_site(report: DoctorReport, http: Http, options):
                 valid = isinstance(page.json().get("skills"), list)
             except ValueError:
                 valid = False
-        elif path != "/agents":
+        elif path == "/agents":
+            valid &= page.media in ("text/html", "application/xhtml+xml")
+        else:
             valid &= page.media in ("text/plain", "text/markdown")
         report.add("fetch." + label, "pass" if valid else "fail" if ref else "warn")
         if area == "llmsTxt" and valid:
@@ -288,7 +341,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         md_head = await get(url, method="HEAD", headers={"accept": "text/markdown"})
         vary = all("accept" in {v.strip().lower() for v in p.headers.get("vary", "").split(",")}
                    for p in (home, head, md, md_head))
-        report.add("front-door.markdown", md.status == md_head.status == 200 and bool(markdown.strip()) and
+        report.add("front-door.markdown", md.status == md_head.status == 200 and bool(_COMMENTS.sub("", markdown).strip()) and
                    md_head.media == "text/markdown" and vary)
         tokens = [p.headers.get("x-markdown-tokens") for p in (md, md_head)]
         report.add("front-door.tokens", "warn" if tokens == [None, None] else
@@ -322,15 +375,33 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         report.add("mcp.handshake", "skip")
         return
     selected, source = doc.link("mcp", "/mcp")
-    entry = next((e for e in catalog.get("entries", []) if isinstance(e, dict) and
-                  "mcp" in str(e.get("type", "")).lower()), {})
-    card_url = entry.get("url")
-    card = await document(card_url) if card_url else entry.get("data", {})
-    if not isinstance(card, dict):
-        card = {}
-    if card_url and card:
-        await cors(card_url, "connection-card")
-    remote, versions = _remote(card)
+    entries = catalog.get("entries")
+    cards = (e for e in (entries if isinstance(entries, list) else [])
+             if isinstance(e, dict) and isinstance(e.get("type"), str)
+             and e["type"].partition(";")[0].strip().lower() == "application/mcp-server-card+json")
+    card_url = remote = ""
+    versions = []
+    preferred = absolute(url, selected) if selected else ""
+    # A local package can precede the HTTP server in a catalog.
+    for entry in islice(cards, 8):
+        ref = entry.get("url")
+        if isinstance(ref, str) and ref:
+            card_url = ref
+            card = await document(ref)
+            if card:
+                await cors(ref, "connection-card")
+        else:
+            card = entry.get("data")
+        if not isinstance(card, dict):
+            continue
+        address, supported = _remote(card, url, selected)
+        if not address:
+            continue
+        exact = address == preferred
+        if exact or not remote or (origin(remote) != base and origin(address) == base):
+            remote, versions = address, supported
+        if exact or (not preferred and origin(remote) == base):
+            break
     if remote and catalog_link:
         signals.append("ai-catalog")
     alias_page = await get("/.well-known/mcp/server-card.json", anonymous=True)
@@ -338,12 +409,12 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         alias = alias_page.json()
     except ValueError:
         alias = {}
-    alias_url, alias_versions = _remote(alias)
+    alias_url, alias_versions = _remote(alias, url, selected)
     if not remote and not card_url:
         remote, versions = alias_url, alias_versions
     tool_link, _ = doc.link("-", "/.well-known/mcp-server-card.json")
     tool_card = await document(tool_link or "/.well-known/mcp-server-card.json")
-    tool_remote, _ = _remote(tool_card)
+    tool_remote, _ = _remote(tool_card, url, selected or remote)
     if tool_link and tool_remote:
         signals.append("server-card")
     chosen = selected or remote or tool_remote or "/mcp"
@@ -389,17 +460,21 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     else:
         names = await inspect_mcp(report, http, options.expect_tools)
         listed = any(c.id == "mcp.tools-list" and c.status in ("pass", "warn") for c in report.checks)
-        outcome = "ready" if listed else "unauthorized" if http.denied == 401 else "forbidden" if http.denied else (
+        no_tools = any(c.id == "mcp.tools-list" and c.status == "skip" for c in report.checks)
+        outcome = "ready" if listed else "no-tools" if no_tools else "unauthorized" if http.denied == 401 else "forbidden" if http.denied else (
             "listing-failed" if report.handshake else "handshake-failed")
         if card_url or remote:
-            report.add("mcp.connection-card", bool(remote) and absolute(url, remote) == endpoint and
+            report.add("mcp.connection-card", bool(remote) and remote == endpoint and isinstance(versions, list) and
+                       all(isinstance(v, str) and v.strip() for v in versions) and
                        (not versions or report.handshake.get("protocolVersion") in versions))
         if listed and (tool_card or tool_link):
             entries = tool_card.get("tools")
             match = (not tool_remote or absolute(url, tool_remote) == endpoint) and isinstance(entries, list) and len(entries) == len(names) and all(
                 isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] in names and
-                all(same(t.get(k), names[t["name"]].get(k)) for k in
-                    ("inputSchema", "outputSchema", "annotations", "title", "description")) for t in entries)
+                all((k in t) == (k in names[t["name"]]) and
+                    _schema_key(t.get(k), context) == _schema_key(names[t["name"]].get(k), context)
+                    for k, context in (("inputSchema", "schema"), ("outputSchema", "schema"), ("annotations", "data")))
+                for t in entries)
             report.add("mcp.tool-card-matches", bool(match and len({t["name"] for t in entries}) == len(names)))
         if options.registry:
             remote_url = "https://registry.modelcontextprotocol.io/v0.1/servers/" + quote(options.registry, safe="") + "/versions/latest"
@@ -420,7 +495,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         "textOnly": {"html": body, "markdown": md_view, "llmsTxt": _view(llms, endpoint, markdown=True),
                      "status": "pass" if "url" in (body, md_view) else "warn"},
         "connection": {"outcome": outcome, "status": "pass" if outcome == "ready" else
-                       "skip" if outcome == "off-origin" else "fail"},
+                       "skip" if outcome == "off-origin" or (outcome == "no-tools" and not options.expect_tools) else "fail"},
         "clientNote": "Discovery cannot prove a client will use a tool.",
     }
     report.add("discovery.mcp.endpoint", "pass" if signals else "warn")

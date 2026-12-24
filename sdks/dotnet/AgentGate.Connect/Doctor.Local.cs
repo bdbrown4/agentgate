@@ -87,8 +87,11 @@ public sealed partial class Doctor
                 if (frame is JsonObject request && request.ContainsKey("method") && request.ContainsKey("id"))
                 {
                     var method = Text(request["method"]);
-                    Require(Text(request["jsonrpc"]) == "2.0" && method != null &&
-                        (Text(request["id"]) != null || Number(request["id"]) is double n && n == Math.Truncate(n)) &&
+                    Require(Text(msg["method"]) != "server/discover" && Protocol != Modern &&
+                        Text(request["jsonrpc"]) == "2.0" && !string.IsNullOrEmpty(method) &&
+                        (Text(request["id"]) is { Length: <= 256 } || Number(request["id"]) is double n &&
+                            Math.Abs(n) <= 9007199254740991d && n == Math.Truncate(n)) &&
+                        (!request.ContainsKey("params") || request["params"] is JsonObject) &&
                         !request.ContainsKey("result") && !request.ContainsKey("error"));
                     var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone() };
                     if (method == "ping") reply["result"] = new JsonObject();

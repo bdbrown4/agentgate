@@ -248,7 +248,7 @@ already collected. **Website checks never call a business tool.**
 | --- | --- |
 | **Machine-readable discovery** | Can a client follow a typed link in the initial HTML head or HTTP `Link` header, or a linked catalog or server card, to the endpoint? A plain anchor or a guess at `/mcp` provides weaker evidence. |
 | **Text-only discoverability** | Does the full endpoint URL appear in the initial HTML body text or the negotiated homepage Markdown? A reader may discard metadata and link destinations. Doctor reports `llms.txt` separately because a reader has to fetch it first. |
-| **Connection readiness** | Did the MCP handshake and the complete `tools/list` succeed for this caller? An empty list is valid. Use `--expect-tools` to check for specific tools. |
+| **Connection readiness** | Did the MCP handshake and the complete `tools/list` succeed for this caller? An empty list is valid. A server without a tools capability returns `no-tools`. Use `--expect-tools` to require specific tools. |
 
 ### A working server that a reader could miss
 
@@ -343,9 +343,10 @@ else on stdout. Problems with the invocation go to stderr.
 4. **AI Catalog** - the document parses, and every entry's media type matches
    what its URL actually serves (this is how a `text/plain` llms.txt entry
    pointing at `text/markdown` gets caught).
-5. **MCP** - handshake via modern `server/discover` or legacy `initialize`
-   (whichever the server supports), then `tools/list`. It reports the
-   protocol version, the server name and the listed tool names and count.
+5. **MCP** - Doctor uses `server/discover` on modern servers. For a legacy
+   connection it sends `initialize`, then `notifications/initialized` with
+   the negotiated version and any session ID. It requests `tools/list`
+   only when the server declares that capability.
 6. **Consistency** - the caller-specific tool card agrees with `tools/list`
    on each tool's name, `inputSchema`, `outputSchema` and `annotations`. The
    guide names only tools that exist. The connection card advertises the
@@ -355,10 +356,21 @@ For URL checks, Doctor sends MCP requests only for the handshake and `tools/list
 report records `toolCalls: 0` and the HTTP fixture counts actual handler
 invocations.
 
+For an event stream, Doctor skips empty priming events and notifications,
+reads through the matching JSON-RPC response and closes the stream. The
+response size limit includes the bytes before that reply. A server can
+serve resources or prompts without tools. In that case the connection
+outcome is `no-tools` and listing is skipped. With `--expect-tools` the
+expectation fails and the process exits with code 1. A declared tools
+capability with a successful empty list is a separate, ready connection.
+
 ### Reading tool mismatches
 
 `mcp.tools-list` requires a successful JSON-RPC reply and a tools array.
-Doctor follows pagination for up to 20 pages within the normal time budget.
+Doctor follows pagination for up to 20 pages and 4,096 tools within the
+normal time budget. Modern listings must include a nonnegative integer
+`ttlMs` and a `cacheScope` of `public` or `private`. Doctor checks nested
+schema shapes even when the server and card contain the same mistake.
 Missing arrays, malformed names, duplicate names, repeated cursors and
 incomplete listings fail the check. A failed handshake or listing cannot
 produce a passing card comparison.

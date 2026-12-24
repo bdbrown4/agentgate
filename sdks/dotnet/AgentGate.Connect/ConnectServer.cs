@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
 
@@ -57,7 +60,8 @@ public sealed class ConnectServer
     }
 
     /// <summary>Infer the input and structured output from a native method or lambda.</summary>
-    public ConnectServer Tool(string name, string description, Access access, Delegate handler)
+    public ConnectServer Tool(string name, string description, Access access, Delegate handler,
+        bool rejectUnknownArguments = false)
     {
         ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(handler);
@@ -68,8 +72,20 @@ public sealed class ConnectServer
 
         var tool = McpServerTool.Create(handler, new McpServerToolCreateOptions
         {
-            Name = name, Description = description, UseStructuredContent = true
+            Name = name, Description = description, UseStructuredContent = true,
+            SerializerOptions = rejectUnknownArguments ? new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
+            {
+                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+            } : null
         });
+        if (rejectUnknownArguments)
+        {
+            // The .NET binder enforces this setting but omits it from the
+            // inferred top-level schema. Publish the same rule to the gateway.
+            var schema = JsonNode.Parse(tool.ProtocolTool.InputSchema.GetRawText())!.AsObject();
+            schema["additionalProperties"] = false;
+            tool.ProtocolTool.InputSchema = JsonSerializer.SerializeToElement(schema);
+        }
         var rule = new Dictionary<string, object>();
         if (access.Scopes is { } scopes) rule["scopes"] = scopes;
         else rule["public"] = true;

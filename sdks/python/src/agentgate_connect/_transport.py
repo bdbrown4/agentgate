@@ -73,8 +73,12 @@ class Stdio:
                     raise ValueError()
                 msg = strict_json(raw)
                 if isinstance(msg, dict) and "method" in msg and "id" in msg:
-                    if (msg.get("jsonrpc") != "2.0" or type(msg["id"]) not in (int, str)
-                            or not isinstance(msg["method"], str) or "result" in msg or "error" in msg):
+                    peer_id = msg["id"]
+                    valid_id = (isinstance(peer_id, str) and len(peer_id.encode("utf-16-le")) <= 512 or
+                                type(peer_id) in (int, float) and abs(peer_id) <= 2**53 - 1 and peer_id == int(peer_id))
+                    if (method == "server/discover" or self.version == MODERN or not valid_id or
+                            msg.get("jsonrpc") != "2.0" or not isinstance(msg["method"], str) or not msg["method"] or
+                            not isinstance(msg.get("params", {}), dict) or "result" in msg or "error" in msg):
                         raise ValueError()
                     reply = {"result": {}} if msg["method"] == "ping" else {
                         "error": {"code": -32601, "message": "Method not found"}}
@@ -187,7 +191,8 @@ class Http:
                                     line.append(b)
                                     continue
                                 if not line and data:
-                                    if unpack(strict_json(data), rpc_id) is not None:
+                                    # An empty data event can prime the SSE reconnect cursor.
+                                    if data.strip() and unpack(strict_json(data), rpc_id) is not None:
                                         page.body = data.decode("utf-8")
                                         return page
                                     data.clear()

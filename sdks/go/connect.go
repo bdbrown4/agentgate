@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -76,6 +77,22 @@ func New(namespace, tokenEnv string) (*Server, error) {
 
 // AddTool infers schemas from structs or maps. The context propagates cancellation.
 func AddTool[In, Out any](s *Server, name, description string, policy Policy,
+	fn func(context.Context, In) (Out, error)) error {
+	return addTool(s, name, description, policy, nil, fn)
+}
+
+// AddToolWithInputSchema lets a host publish constraints, such as quantity
+// bounds, that cannot be inferred from a struct. Supply an object schema
+// matching In. The MCP SDK validates the arguments before invoking fn.
+func AddToolWithInputSchema[In, Out any](s *Server, name, description string, policy Policy,
+	schema *jsonschema.Schema, fn func(context.Context, In) (Out, error)) error {
+	if schema == nil || schema.Type != "object" {
+		return errors.New("connect: expected an object input schema")
+	}
+	return addTool(s, name, description, policy, schema, fn)
+}
+
+func addTool[In, Out any](s *Server, name, description string, policy Policy, schema *jsonschema.Schema,
 	fn func(context.Context, In) (Out, error)) (err error) {
 	if s == nil || fn == nil || !toolRE.MatchString(name) {
 		return errors.New("connect: invalid server, name or function")
@@ -100,7 +117,11 @@ func AddTool[In, Out any](s *Server, name, description string, policy Policy,
 			err = errors.New("connect: cannot infer MCP schema for " + name)
 		}
 	}()
-	mcp.AddTool(s.server, &mcp.Tool{Name: name, Description: description},
+	tool := &mcp.Tool{Name: name, Description: description}
+	if schema != nil {
+		tool.InputSchema = schema
+	}
+	mcp.AddTool(s.server, tool,
 		func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 			out, err := fn(ctx, in)
 			return nil, out, err
