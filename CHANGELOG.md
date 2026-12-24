@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Experimental ACP checks the current scope on retries and binds each
+  idempotency key to its principal, action and checkout. Mutations share a
+  session lock across workers. Merchant pricing receives only item IDs
+  and quantities. Sandbox tokens honor the checkout they were issued for.
+  Use a store with atomic add and compare-and-set for shared checkouts.
+
 - Payment HTTP and MCP receipts keep ownership metadata private. Quotes
   require a consistent currency, precision and network. Malformed fields
   fail before an operation starts.
