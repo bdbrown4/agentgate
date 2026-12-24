@@ -7,7 +7,8 @@ from .state import StateStore, MemoryStore, SQLiteStore, PostgresStore, RedisSto
 from .gateway import AgentGateway, Principal, CallContext, ConfigurationError, MCP_VERSIONS
 from .a2a import A2ARequestError, MemoryTaskStore
 from .schema import validate_json_schema
-from .discovery import agent_head_tags, agent_discovery_headers, markdown_page, prefers_markdown, web_mcp_script
+from .discovery import web_mcp_script
+from .links import agent_head_tags, agent_discovery_headers, markdown_page, prefers_markdown
 from .doctor import Doctor, DoctorReport
 from .baseline import BaselineError, capture_baseline, compare_baseline
 
@@ -47,7 +48,13 @@ from .storefront import (
     CatalogBusiness, CatalogPickup, CatalogProperty, CatalogProduct, catalog_product_json_ld, catalog_menu_json_ld, serialize_json_ld, WebMcpForm, content_signal, content_signal_headers
 )
 
+from .links import (
+    merge_vary, parse_link_header, merge_link_header, discovery_links, agent_notice, escape_html, catalog_link_tag, agent_robots_txt, markdown_headers, estimate_markdown_tokens, negotiate_markdown
+)
+
 __all__ = [
+    "merge_vary", "parse_link_header", "merge_link_header", "discovery_links", "agent_notice", "escape_html", "catalog_link_tag", "agent_robots_txt", "markdown_headers", "estimate_markdown_tokens", "negotiate_markdown",
+
     "CatalogBusiness", "CatalogPickup", "CatalogProperty", "CatalogProduct", "catalog_product_json_ld", "catalog_menu_json_ld", "serialize_json_ld", "WebMcpForm", "content_signal", "content_signal_headers",
 
     "analyze_tool_result", "pick_fields", "select_response",

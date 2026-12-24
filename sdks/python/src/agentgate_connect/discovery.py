@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlsplit
 from starlette.responses import JSONResponse, Response
 
 from .schema import dumps
+from .links import agent_head_tags, link_entries, media, merge_vary, prefers_markdown, markdown_page, agent_robots_txt
 
 CATALOG = "/.well-known/ai-catalog.json"
 AGENT = "/.well-known/agent-card.json"
@@ -23,88 +24,12 @@ SERVER_TYPE = "application/mcp-server-card+json"
 BUILTINS = {CATALOG, AGENT, LEGACY, TOOLS, SERVER, ALIAS, "/health", "/mcp", "/a2a", "/webmcp.js"}
 
 
-def media(accept: str, candidate: str):
-    score, quality = -1, 0.0
-    for part in (accept or "*/*").lower().split(","):
-        value, *params = (s.strip() for s in part.split(";"))
-        level = 2 if value == candidate else 1 if value == candidate.split("/")[0] + "/*" else 0 if value == "*/*" else -1
-        if level <= score:
-            continue
-        score = level
-        try:
-            q = float(next((p[2:] for p in params if p.startswith("q=")), "1"))
-            quality = q if 0 <= q <= 1 else 0
-        except ValueError:
-            quality = 0
-    return quality, score == 2
-
-
-def prefers_markdown(accept: str | None):
-    return media(accept or "", "text/markdown")[0] > media(accept or "", "text/html")[0]
-
-
-def merge_vary(*values: str) -> str:
-    seen = {}
-    for group in values:
-        for name in group.split(","):
-            if name.strip() == "*":
-                return "*"
-            if name.strip():
-                seen.setdefault(name.lower().strip(), name.strip())
-    return ", ".join(seen.values())
-
-
-def estimate_markdown_tokens(text: str) -> int:
-    return (len(text.encode("utf-8")) + 3) // 4
-
-
-def markdown_page(text: str, *, tokens=False, headers=None, status=200):
-    fields = {k.lower(): v for k, v in (headers or {}).items()}
-    fields["vary"] = merge_vary(fields.get("vary", ""), "Accept")
-    fields["content-type"] = "text/markdown; charset=utf-8"
-    if tokens:
-        fields["x-markdown-tokens"] = str((tokens if callable(tokens) else estimate_markdown_tokens)(text))
-    return Response(text, status, headers=fields)
-
-
 def _safe_url(g, link: str) -> str:
     target = urljoin(g.absolute("/"), link)
     u = urlsplit(target)
     if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or re.search(r'[\s<>"\\]', link):
         raise ValueError("Invalid discovery link")
     return target
-
-
-def discovery_links(g, *, absolute=False, markdown_url=None, documentation_url=None):
-    links = []
-    for enabled, path, rel, mime in (
-        (g.surfaces["llmsTxt"], "/llms.txt", "llms-txt", "text/markdown"),
-        (g.surfaces["aiCatalog"], CATALOG, "ai-catalog", CATALOG_TYPE),
-        (g.surfaces["mcp"], "/mcp", "mcp", ""), (g.surfaces["a2a"], "/a2a", "a2a", ""),
-        (g.guides.get("agents"), "/agents", "service-doc", "text/html"),
-        (g.guides.get("agentsMarkdown"), "/agents.md", "service-doc", "text/markdown"),
-    ):
-        if enabled:
-            links.append((g.absolute(path) if absolute else g.path(path), rel, mime))
-    if documentation_url:
-        links.append((_safe_url(g, documentation_url), "service-doc", "text/html"))
-    if markdown_url:
-        links.append((_safe_url(g, markdown_url), "alternate", "text/markdown"))
-    return links
-
-
-def agent_head_tags(g, **kwargs):
-    return "\n".join(f'<link rel="{rel}" href="{escape(href)}"' + (f' type="{mime}"' if mime else "") + ">"
-                     for href, rel, mime in discovery_links(g, **kwargs))
-
-
-def agent_discovery_headers(g, **kwargs):
-    return {"link": ", ".join(f'<{href}>; rel="{rel}"' + (f'; type="{mime}"' if mime else "")
-                             for href, rel, mime in discovery_links(g, **kwargs))}
-
-
-def agent_robots_txt(g):
-    return f"# Agent discovery\nAgentmap: {g.absolute(CATALOG)}\n"
 
 
 def build_ai_catalog(g):
@@ -205,8 +130,8 @@ def render_agents_markdown(g, *, llms=False):
 def render_agents_page(g):
     items = "".join(f"<li><code>{escape(i['name'])}</code> {escape(i.get('description', ''))}</li>"
                     for i in g.visible("tools")) if g.surfaces["mcp"] else ""
-    links = "".join(f'<li><a href="{escape(url)}">{escape(rel)}</a></li>'
-                    for url, rel, _ in discovery_links(g, absolute=True))
+    links = "".join(f'<li><a href="{escape(item["url"])}">{escape(item["rel"])}</a></li>'
+                    for item in link_entries(g, absolute=True, links={}))
     facts = "".join(f"<h2>{escape(f['title'])}</h2><p>{escape(f['body'])}</p>" for f in g.guides.get("facts", ()))
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             'content="width=device-width, initial-scale=1">' + agent_head_tags(g, absolute=True)

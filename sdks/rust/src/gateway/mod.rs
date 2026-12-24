@@ -6,6 +6,8 @@ pub mod auth;
 pub mod oauth;
 pub use oauth::{OAuthOptions, OAuthServer};
 mod discovery;
+mod links;
+pub use links::*;
 mod mcp;
 pub mod rate_limit;
 pub use rate_limit::{RateDecision, RateLimiter};
@@ -22,9 +24,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-pub use discovery::{
-    DiscoveryLink, Page, estimate_markdown_tokens, markdown_page, prefers_markdown,
-};
+pub use discovery::{estimate_markdown_tokens, markdown_page, prefers_markdown};
 use futures_util::{FutureExt, future::BoxFuture};
 pub use mcp::McpRuntime;
 use serde_json::{Value, json};

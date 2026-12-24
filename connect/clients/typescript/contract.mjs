@@ -199,6 +199,28 @@ function markup(c) {
   throw Error('unknown markup operation');
 }
 
+async function links(c) {
+  try {
+    if (c.action==='markdown') {
+      const headers = new Headers(c.headers);
+      headers.set('accept', c.accept);
+      const req = new Request(fixtureUrl, {method:c.method,headers});
+      const tokens = c.exact != null ? () => c.exact : c.tokens;
+      let rendered = 0;
+      const result=await sdk.markdownPage(req,{render:()=>{rendered++;return c.body},headers:c.headers,tokens});
+      return {rendered,preferred:sdk.prefersMarkdown(c.accept),...(result&&{body:await result.text(),headers:Object.fromEntries(result.headers)})};
+    }
+    const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Buns & rolls'},basePath:'/api',
+      guides:{agents:true,agentsMarkdown:true},rateLimit:false,surfaces:Object.fromEntries((c.off??[]).map(k=>[k,false]))});
+    const options={absolute:c.absolute,...(c.page && {page:c.page})};
+    const headers=sdk.agentDiscoveryHeaders(g,{...options,link:c.link,vary:c.vary});
+    const again=sdk.agentDiscoveryHeaders(g,{...options,...headers});
+    return {targets:sdk.discoveryLinks(g,options),head:sdk.agentHeadTags(g,options),headers,again,
+      parsed:sdk.parseLinkHeader(headers.link),notice:sdk.agentNotice(g,{...options,...c.notice}),
+      robots:sdk.agentRobotsTxt(g),tag:sdk.catalogLinkTag(g)};
+  } catch {return {invalid:true}}
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -211,6 +233,7 @@ async function command(call) {
     case 'oauth': return oauth(call);
     case 'tasks': return tasks(call);
     case 'markup': return markup(call);
+    case 'links': return links(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

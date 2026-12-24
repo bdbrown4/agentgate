@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Http;
 namespace AgentGate.Connect;
 
 /// <summary>A single discovery target.</summary>
-public sealed record DiscoveryLink(string Href, string Rel, string Type = "");
+public sealed record DiscoveryLink(string Href, string Rel, string Type = "", string Title = "");
 
 public sealed partial class AgentGateway
 {
@@ -25,15 +25,16 @@ public sealed partial class AgentGateway
         if (string.IsNullOrEmpty(accept)) accept = "*/*";
         int best = -1;
         double quality = 0;
-        foreach (var section in accept.ToLowerInvariant().Split(','))
+        foreach (var section in SplitField(accept.ToLowerInvariant(), ',', false))
         {
-            var parts = section.Split(';', StringSplitOptions.TrimEntries);
+            var parts = SplitField(section, ';', false).Select(s => s.Trim()).ToArray();
             var level = parts[0] == type ? 2 : parts[0] == type.Split('/')[0] + "/*" ? 1 : parts[0] == "*/*" ? 0 : -1;
-            if (level <= best) continue;
+            if (level < 0 || level < best) continue;
             best = level;
-            var q = parts.FirstOrDefault(p => p.StartsWith("q=", StringComparison.Ordinal));
-            quality = q == null ? 1 : double.TryParse(q[2..], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture,
-                out var parsed) && parsed is >= 0 and <= 1 ? parsed : 0;
+            var field = parts.Skip(1).FirstOrDefault(p => p.Contains('=') && p[..p.IndexOf('=')].Trim() == "q");
+            var raw = field == null ? "1" : field[(field.IndexOf('=') + 1)..].Trim();
+            quality = Regex.IsMatch(raw, @"\A(?:0(?:\.[0-9]{0,3})?|\.[0-9]{1,3}|1(?:\.0{0,3})?)\z", RegexOptions.NonBacktracking)
+                && double.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
         }
         return (quality, best == 2);
     }
@@ -75,32 +76,6 @@ public sealed partial class AgentGateway
             throw new ArgumentException("Invalid discovery URL.");
         return parsed.AbsoluteUri;
     }
-
-    /// <summary>Build the links once for both the HTML and HTTP representations.</summary>
-    public IReadOnlyList<DiscoveryLink> DiscoveryLinks(bool absolute = false, string? markdownUrl = null, string? documentationUrl = null)
-    {
-        string Address(string relative) => absolute ? Absolute(relative) : Path(relative);
-        List<DiscoveryLink> items = [];
-        if (Enabled("llmsTxt")) items.Add(new(Address("/llms.txt"), "llms-txt", "text/markdown"));
-        if (Enabled("aiCatalog")) items.Add(new(Address(CatalogPath), "ai-catalog", CatalogType));
-        if (Enabled("mcp")) items.Add(new(Address("/mcp"), "mcp"));
-        if (Enabled("a2a")) items.Add(new(Address("/a2a"), "a2a"));
-        if (options.Guides!.Agents) items.Add(new(Address("/agents"), "service-doc", "text/html"));
-        if (options.Guides.AgentsMarkdown) items.Add(new(Address("/agents.md"), "service-doc", "text/markdown"));
-        if (documentationUrl != null) items.Add(new(ResolvePublic(documentationUrl), "service-doc", "text/html"));
-        if (markdownUrl != null) items.Add(new(ResolvePublic(markdownUrl), "alternate", "text/markdown"));
-        return items;
-    }
-
-    /// <summary>Escaped HTML link tags.</summary>
-    public string HeadTags(bool absolute = false, string? markdownUrl = null) =>
-        string.Join("\n", DiscoveryLinks(absolute, markdownUrl).Select(l =>
-            $"<link rel=\"{l.Rel}\" href=\"{WebUtility.HtmlEncode(l.Href)}\"" + (l.Type == "" ? "" : $" type=\"{l.Type}\"") + ">"));
-
-    /// <summary>Serialize the HTTP Link header.</summary>
-    public string LinkHeader(bool absolute = false, string? markdownUrl = null) =>
-        string.Join(", ", DiscoveryLinks(absolute, markdownUrl).Select(l =>
-            $"<{l.Href}>; rel=\"{l.Rel}\"" + (l.Type == "" ? "" : $"; type=\"{l.Type}\"")));
 
     /// <summary>Append to the site's existing robots.txt policy.</summary>
     public string RobotsTxt() => $"# Agent discovery\nAgentmap: {Absolute(CatalogPath)}\n";

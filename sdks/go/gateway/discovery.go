@@ -33,8 +33,8 @@ func media(raw, typ string) (float64, bool) {
 		raw = "*/*"
 	}
 	best, q := -1, 0.0
-	for _, section := range strings.Split(strings.ToLower(raw), ",") {
-		parts := strings.Split(section, ";")
+	for _, section := range splitParams(strings.ToLower(raw), ',', false) {
+		parts := splitParams(section, ';', false)
 		var score int
 		switch strings.TrimSpace(parts[0]) {
 		case typ:
@@ -46,16 +46,17 @@ func media(raw, typ string) (float64, bool) {
 		default:
 			continue
 		}
-		if score <= best {
+		if score < best {
 			continue
 		}
 		best = score
 		q = 1
 		for _, p := range parts[1:] {
 			p = strings.TrimSpace(p)
-			if strings.HasPrefix(p, "q=") {
-				value, e := strconv.ParseFloat(p[2:], 64)
-				if e != nil || !(value >= 0 && value <= 1) {
+			if name, raw, ok := strings.Cut(p, "="); ok && strings.TrimSpace(name) == "q" {
+				raw = strings.TrimSpace(raw)
+				value, e := strconv.ParseFloat(raw, 64)
+				if e != nil || !qualityPattern.MatchString(raw) {
 					value = 0
 				}
 				q = value
@@ -100,10 +101,16 @@ func MarkdownPage(w http.ResponseWriter, body string, tokens bool) {
 	_, _ = w.Write([]byte(body))
 }
 
-type Link struct{ Href, Rel, Type string }
+type Link struct {
+	Href  string `json:"url"`
+	Rel   string `json:"rel"`
+	Type  string `json:"type,omitempty"`
+	Title string `json:"title,omitempty"`
+}
 type Page struct {
 	Absolute                      bool
 	MarkdownURL, DocumentationURL string
+	Links                         map[string]string
 }
 
 func (g *Gateway) publicURL(value string) string {
@@ -118,58 +125,6 @@ func (g *Gateway) publicURL(value string) string {
 		return result.String()
 	}
 	return ""
-}
-func (g *Gateway) DiscoveryLinks(page Page) []Link {
-	var links []Link
-	add := func(on bool, path, rel, mime string) {
-		if !on {
-			return
-		}
-		href := g.Path(path)
-		if page.Absolute {
-			href = g.Absolute(path)
-		}
-		links = append(links, Link{href, rel, mime})
-	}
-	add(g.enabled("llmsTxt"), "/llms.txt", "llms-txt", "text/markdown")
-	add(g.enabled("aiCatalog"), CatalogPath, "ai-catalog", CatalogType)
-	add(g.enabled("mcp"), "/mcp", "mcp", "")
-	add(g.enabled("a2a"), "/a2a", "a2a", "")
-	add(g.opts.Guides.Agents, "/agents", "service-doc", "text/html")
-	add(g.opts.Guides.AgentsMarkdown, "/agents.md", "service-doc", "text/markdown")
-	if page.DocumentationURL != "" {
-		if href := g.publicURL(page.DocumentationURL); href != "" {
-			links = append(links, Link{href, "service-doc", "text/html"})
-		}
-	}
-	if page.MarkdownURL != "" {
-		if href := g.publicURL(page.MarkdownURL); href != "" {
-			links = append(links, Link{href, "alternate", "text/markdown"})
-		}
-	}
-	return links
-}
-func (g *Gateway) HeadTags(page Page) string {
-	var tags []string
-	for _, l := range g.DiscoveryLinks(page) {
-		line := `<link rel="` + l.Rel + `" href="` + html.EscapeString(l.Href) + `"`
-		if l.Type != "" {
-			line += ` type="` + l.Type + `"`
-		}
-		tags = append(tags, line+">")
-	}
-	return strings.Join(tags, "\n")
-}
-func (g *Gateway) DiscoveryHeaders(h http.Header, page Page) {
-	var entries []string
-	for _, l := range g.DiscoveryLinks(page) {
-		line := "<" + l.Href + `>; rel="` + l.Rel + `"`
-		if l.Type != "" {
-			line += `; type="` + l.Type + `"`
-		}
-		entries = append(entries, line)
-	}
-	h.Set("Link", strings.Join(entries, ", "))
 }
 func (g *Gateway) RobotsTxt() string {
 	return "# Agent discovery\nAgentmap: " + g.Absolute(CatalogPath) + "\n"

@@ -7,7 +7,7 @@ const ALIAS: &str = "/.well-known/mcp/server-card.json";
 const AGENT: &str = "/.well-known/agent-card.json";
 const OLD: &str = "/.well-known/agent.json";
 const CARD_TYPE: &str = "application/mcp-server-card+json";
-const CATALOG_TYPE: &str = "application/ai-catalog+json";
+pub(super) const CATALOG_TYPE: &str = "application/ai-catalog+json";
 const AGENT_TYPE: &str = "application/a2a-agent-card+json";
 
 pub(super) fn reserved(path: &str) -> bool {
@@ -26,8 +26,11 @@ pub(super) fn preference(raw: &str, typ: &str) -> (f64, bool) {
     } else {
         raw.to_lowercase()
     };
-    for part in accept.split(',') {
-        let mut fields = part.split(';').map(str::trim);
+    static Q: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:0(?:\.[0-9]{0,3})?|\.[0-9]{1,3}|1(?:\.0{0,3})?)$").unwrap()
+    });
+    for part in links::split(&accept, b',', false) {
+        let mut fields = links::split(part, b';', false).into_iter().map(str::trim);
         let name = fields.next().unwrap_or_default();
         let score = if name == typ {
             2
@@ -38,17 +41,19 @@ pub(super) fn preference(raw: &str, typ: &str) -> (f64, bool) {
         } else {
             -1
         };
-        if score <= best {
+        if score < 0 || score < best {
             continue;
         }
         best = score;
-        quality = fields
-            .find_map(|f| f.strip_prefix("q="))
-            .unwrap_or("1")
-            .parse::<f64>()
-            .ok()
-            .filter(|q| (0.0..=1.0).contains(q))
-            .unwrap_or_default();
+        let q = fields
+            .filter_map(|f| f.split_once('='))
+            .find_map(|(k, v)| (k.trim() == "q").then(|| v.trim()))
+            .unwrap_or("1");
+        quality = if Q.is_match(q) {
+            q.parse().unwrap_or_default()
+        } else {
+            0.0
+        };
     }
     (quality, best == 2)
 }
@@ -56,15 +61,10 @@ pub fn prefers_markdown(accept: &str) -> bool {
     preference(accept, "text/markdown").0 > preference(accept, "text/html").0
 }
 pub(super) fn vary(h: &mut HeaderMap, values: &str) {
-    let mut seen = HashSet::new();
-    let names = header(h, "vary")
-        .split(',')
-        .chain(values.split(','))
-        .map(str::trim)
-        .filter(|n| !n.is_empty() && seen.insert(n.to_ascii_lowercase()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    set(h, "vary", if seen.contains("*") { "*" } else { &names })
+    let names = merge_vary(&[&links::values(h, "vary"), values]);
+    if !names.is_empty() {
+        set(h, "vary", &names);
+    }
 }
 pub fn estimate_markdown_tokens(body: &str) -> usize {
     body.len().div_ceil(4)
@@ -101,20 +101,8 @@ fn md(s: &str) -> String {
     }
     out
 }
-#[derive(Clone, Default)]
-pub struct Page {
-    pub absolute: bool,
-    pub markdown_url: Option<String>,
-    pub documentation_url: Option<String>,
-}
-pub struct DiscoveryLink {
-    pub href: String,
-    pub rel: &'static str,
-    pub mime: &'static str,
-}
-
 impl AgentGateway {
-    fn public_url(&self, href: &str) -> Option<String> {
+    pub(super) fn public_url(&self, href: &str) -> Option<String> {
         if href
             .chars()
             .any(|c| c.is_whitespace() || "<>\"\\".contains(c))
@@ -127,86 +115,6 @@ impl AgentGateway {
             && address.username().is_empty()
             && address.password().is_none())
         .then(|| address.to_string())
-    }
-    pub fn discovery_links(&self, page: &Page) -> Vec<DiscoveryLink> {
-        let mut links = vec![];
-        for (enabled, path, rel, mime) in [
-            (
-                self.enabled("llmsTxt"),
-                "/llms.txt",
-                "llms-txt",
-                "text/markdown",
-            ),
-            (
-                self.enabled("aiCatalog"),
-                CATALOG,
-                "ai-catalog",
-                CATALOG_TYPE,
-            ),
-            (self.enabled("mcp"), "/mcp", "mcp", ""),
-            (self.enabled("a2a"), "/a2a", "a2a", ""),
-            (
-                self.opts.guides.agents,
-                "/agents",
-                "service-doc",
-                "text/html",
-            ),
-            (
-                self.opts.guides.agents_markdown,
-                "/agents.md",
-                "service-doc",
-                "text/markdown",
-            ),
-        ] {
-            if enabled {
-                links.push(DiscoveryLink {
-                    href: if page.absolute {
-                        self.absolute(path)
-                    } else {
-                        self.path(path)
-                    },
-                    rel,
-                    mime,
-                })
-            }
-        }
-        for (path, rel, mime) in [
-            (&page.markdown_url, "alternate", "text/markdown"),
-            (&page.documentation_url, "service-doc", "text/html"),
-        ] {
-            if let Some(href) = path.as_deref().and_then(|s| self.public_url(s)) {
-                links.push(DiscoveryLink { href, rel, mime })
-            }
-        }
-        links
-    }
-    pub fn head_tags(&self, page: &Page) -> String {
-        self.discovery_links(page)
-            .into_iter()
-            .map(|l| {
-                let ty = if l.mime.is_empty() {
-                    String::new()
-                } else {
-                    format!(" type=\"{}\"", l.mime)
-                };
-                format!("<link rel=\"{}\" href=\"{}\"{}>", l.rel, esc(&l.href), ty)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-    pub fn link_header(&self, page: &Page) -> String {
-        self.discovery_links(page)
-            .into_iter()
-            .map(|l| {
-                let ty = if l.mime.is_empty() {
-                    String::new()
-                } else {
-                    format!("; type=\"{}\"", l.mime)
-                };
-                format!("<{}>; rel=\"{}\"{}", l.href, l.rel, ty)
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
     }
     pub fn robots_txt(&self) -> String {
         format!("# Agent discovery\nAgentmap: {}\n", self.absolute(CATALOG))

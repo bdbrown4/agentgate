@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_links
 import fixture_markup
 import fixture_tasks
 import fixture_oauth
@@ -90,6 +91,7 @@ class Consumer:
             case "oauth": return await fixture_oauth.run(self.store,call)
             case "tasks": return await fixture_tasks.run(self.store,call)
             case "markup": return fixture_markup.run(call)
+            case "links": return await fixture_links.run(call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":
