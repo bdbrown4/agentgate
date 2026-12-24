@@ -3,6 +3,7 @@
 
 pub mod doctor;
 pub mod gateway;
+pub mod state;
 pub use gateway::AgentGateway;
 mod public_https;
 pub use doctor::Doctor;

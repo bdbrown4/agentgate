@@ -28,6 +28,7 @@ Documentation = "https://bdbrown4.github.io/agentgate/docs/connect/"
 Issues = "https://github.com/bdbrown4/agentgate/issues"
 
 [project.optional-dependencies]
+storage = ["asyncpg>=0.30,<1", "redis>=5,<9"]
 example = ["uvicorn>=0.35,<1", "pydantic>=2,<3"]
 test = ["pytest>=8,<10", "httpx>=0.28,<1"]
 

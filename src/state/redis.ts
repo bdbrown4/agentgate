@@ -25,6 +25,8 @@ export interface RedisLike {
   expire(key: string, seconds: number): Promise<unknown>;
   /** Optional: millisecond expiry, used when present so sub-second TTLs work. */
   pexpire?(key: string, ms: number): Promise<unknown>;
+  /** node-redis exposes the same command with camel-case spelling. */
+  pExpire?(key: string, ms: number): Promise<unknown>;
   /** Required by list/clear. node-redis types the cursor as a number (v4)
    *  or a Redis argument (v5+). It returns an object, ioredis a pair. */
   scan?(cursor: string | number | Uint8Array, ...args: unknown[]): Promise<ScanPage>;
@@ -124,7 +126,8 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
     async incr(key: string, ttlSeconds?: number): Promise<number> {
       const next = await client.incr(k(key));
       if (next === 1 && ttlSeconds !== undefined) {
-        if (client.pexpire) await client.pexpire(k(key), Math.max(1, Math.round(ttlSeconds * 1000)));
+        const expireMs = client.pExpire ?? client.pexpire;
+        if (expireMs) await expireMs.call(client, k(key), Math.max(1, Math.round(ttlSeconds * 1000)));
         else await client.expire(k(key), Math.max(1, Math.ceil(ttlSeconds)));
       }
       return next;
@@ -193,6 +196,7 @@ if ARGV[3] ~= '' then
   redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 else
   local pttl = redis.call('PTTL', KEYS[1])
+  if pttl == 0 then return 0 end
   if pttl and pttl > 0 then
     redis.call('SET', KEYS[1], ARGV[2], 'PX', pttl)
   else

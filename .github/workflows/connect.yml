@@ -12,12 +12,32 @@ jobs:
   native:
     name: Native packages and cross-language checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: conformance
+          POSTGRES_USER: conformance
+          POSTGRES_PASSWORD: local-tests-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U conformance"
+          --health-interval 5s --health-timeout 4s --health-retries 10
+      redis:
+        image: redis:8
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 4s --health-retries 10
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
       GOTOOLCHAIN: local
       CARGO_TERM_COLOR: never
+      CARGO_TARGET_DIR: ${{ github.workspace }}/sdks/rust/target
+      AGENTGATE_TEST_POSTGRES_URL: postgres://conformance:local-tests-only@127.0.0.1:5432/conformance
+      AGENTGATE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +72,7 @@ jobs:
           python -m build
           python -m twine check --strict dist/*
           wheel=$(realpath dist/*.whl)
-          python -m pip install "$wheel[example,test]"
+          python -m pip install "$wheel[example,test,storage]"
           python -m pip check
           python -m pytest -q
           echo "AGENTGATE_DOCTOR_PYTHON=$(command -v agentgate-doctor-py)" >> "$GITHUB_ENV"
@@ -64,6 +84,7 @@ jobs:
           dotnet pack AgentGate.Connect -c Release -o "$feed" -warnaserror
           dotnet build Bakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet build PublicBakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          dotnet build ../../connect/clients/dotnet -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
           dotnet tool install AgentGate.Connect.Doctor --version 0.1.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
@@ -80,12 +101,19 @@ jobs:
           rustup component add rustfmt clippy
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          cargo clippy --locked --all-features --all-targets -- -D warnings
+          cargo test --locked --all-features
           cargo package --locked
           export CARGO_TARGET_DIR="$PWD/target"
           manifest="$CARGO_TARGET_DIR/package/agentgate-connect-0.1.0/Cargo.toml"
           cargo test --manifest-path "$manifest" --locked
           cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery --example gateway
+          client="$RUNNER_TEMP/rust-client"
+          cp -r ../../connect/clients/rust "$client"
+          sed -i "s|../../../sdks/rust|$(dirname "$manifest")|" "$client/Cargo.toml"
+          cargo build --locked --manifest-path "$client/Cargo.toml"
+      - name: Test atomics and expiry across all five installed consumers
+        run: python connect/state-conformance.py --external
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

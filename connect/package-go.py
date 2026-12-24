@@ -54,6 +54,13 @@ def main():
                      ["build", "-mod=readonly", "-o", str(OUT / ("gateway-go.exe" if os.name == "nt" else "gateway-go")),
                       "./examples/gateway"]):
             subprocess.run(["go", *args], cwd=installed, check=True, env=dict(os.environ, GOWORK="off"))
+        # Exercise the packaged module in the cross-language consumer too.
+        from shutil import copytree
+        client = work / "go-client"
+        copytree(ROOT / "connect/clients/go", client)
+        for args in (["mod", "edit", f"-replace={MODULE}={installed.as_posix()}"],
+                     ["build", "-mod=readonly", "-o", str(OUT / ("agentgate-conformance-go.exe" if os.name == "nt" else "agentgate-conformance-go")), "."]):
+            subprocess.run(["go", *args], cwd=client, check=True, env=dict(os.environ, GOWORK="off"))
         (OUT / f"agentgate-connect-go-{VERSION}.zip").write_bytes(archive.read_bytes())
         print("PASS", MODULE, VERSION, details["Sum"])
 

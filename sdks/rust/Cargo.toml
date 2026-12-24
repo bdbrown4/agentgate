@@ -2,7 +2,7 @@
 name = "agentgate-connect"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 authors = ["Ben Brown"]
 license = "MIT"
 description = "Host a native Axum gateway, expose private Rust tools and inspect websites or local servers with Doctor"
@@ -13,7 +13,16 @@ keywords = ["mcp", "agentgate", "axum", "webmcp"]
 categories = ["web-programming::http-server"]
 include = ["src/**", "examples/**", "tests/**", "LICENSE", "README.md", "Cargo.toml", "Cargo.lock"]
 
+[features]
+state-redis = ["dep:redis"]
+state-postgres = ["dep:tokio-postgres"]
+state-sqlite = ["dep:rusqlite"]
+
 [dependencies]
+redis = { version = "1.8.5", optional = true, default-features = false, features = ["tokio-comp"] }
+tokio-postgres = { version = "0.7.19", optional = true }
+rusqlite = { version = "0.44", optional = true, features = ["bundled"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 rmcp = { version = "3.17.0", features = ["transport-streamable-http-server"] }
 serde_json = {version="1", features=["float_roundtrip"]}
