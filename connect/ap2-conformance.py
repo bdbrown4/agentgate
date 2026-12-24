@@ -125,6 +125,13 @@ def check(client,x,other):
         kind="payment" if "payment_id" in fields else "checkout"
         signed=call("issue",fields,kind=kind)
         receipt(signed,kind,"ok")
+    signed=call("issue",dict(status="Success",reference="ok",iat=1,iss="caller",unknown="drop"),kind="checkout")
+    assert "unknown" not in receipt(signed,"checkout","ok")
+    for f in (dict(reference=23),dict(reference=""),dict(payment_id=3),dict(payment_id="")):
+        call("issue",{**dict(status="Success",reference="ok",payment_id="p"),**f},refuse=True,kind="payment")
+    for pid in ("",42,None):
+        token=x.r.jwt(dict(iat=NOW,iss=MERCHANT["id"],reference="ok",status="Success",payment_id=pid))
+        call("receipt",token,dict(keys=[x.r.jwk()],kind="payment"),True)
     call("issue",dict(status="Success",reference="ok"),refuse=True,kind="payment")
     call("issue",dict(status="Success",reference="ok"),refuse=True,kind="checkout",receiptKey=None,receiptDer=None)
 

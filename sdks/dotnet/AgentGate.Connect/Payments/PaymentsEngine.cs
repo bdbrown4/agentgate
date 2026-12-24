@@ -39,7 +39,7 @@ public interface IPaymentConsentVerifier
     /// <summary>Stable merchant identifier.</summary>
     string MerchantId { get; }
     /// <summary>Return the verified checkout hash and receipt references, or refuse the operation.</summary>
-    ValueTask<JsonObject> VerifyPairAsync(JsonObject mandates,Money total,CancellationToken token);
+    ValueTask<JsonObject> VerifyPairAsync(JsonObject mandates,Money total,JsonArray items,CancellationToken token);
 }
 
 /// <summary>A process-local simulator for development and explicit sandbox tests.</summary>
@@ -215,7 +215,7 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
         if(Ap2!=null)
         {
             if(input["mandates"] is not JsonObject mandates)return Declined("AP2: fresh Checkout and Payment Mandates are required for this payment");
-            try{proof=await Ap2.VerifyPairAsync(mandates,amount,token);}
+            try{proof=await Ap2.VerifyPairAsync(mandates,amount,input["items"]!.AsArray(),token);}
             catch(ArgumentException ex){return Declined("AP2: "+ex.Message);}
             if(string.IsNullOrEmpty(Txt(proof,"checkoutHash")))return Declined("AP2: missing consent hash");
         }

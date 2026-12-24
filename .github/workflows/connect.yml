@@ -162,6 +162,8 @@ jobs:
         run: python connect/payments-conformance.py --external
       - name: Check ACP ownership, retries and server pricing
         run: python connect/acp-conformance.py --external
+      - name: Verify AP2 mandates and independently check receipts
+        run: python connect/ap2-conformance.py --external
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

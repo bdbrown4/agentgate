@@ -241,7 +241,9 @@ export function expandSdJwt(sd: SdJwt, options: { hashAlg?: string } = {}): SdJw
     if (parts.has(hash)) invalid('Duplicate disclosure');
     const bytes = fromBase64url(encoded);
     if (base64url(bytes) !== encoded) invalid('Invalid disclosure encoding');
-    const tuple = parseJsonObject(Buffer.concat([Buffer.from('{"d":'), bytes, Buffer.from('}')])).d;
+    const wrapper = parseJsonObject(Buffer.concat([Buffer.from('{"d":'), bytes, Buffer.from('}')]));
+    if (Object.keys(wrapper).length !== 1) invalid('Invalid disclosure tuple');
+    const tuple = wrapper.d;
     if (!Array.isArray(tuple) || ![2, 3].includes(tuple.length) || typeof tuple[0] !== 'string' ||
         (tuple.length === 3 && typeof tuple[1] !== 'string')) return invalid('Malformed disclosure');
     parts.set(hash, tuple);
@@ -250,7 +252,7 @@ export function expandSdJwt(sd: SdJwt, options: { hashAlg?: string } = {}): SdJw
   const seen = new Set<string>();
   const undisclosed: string[] = [];
   const take = (hash: unknown, count: number) => {
-    if (typeof hash !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(hash) || seen.has(hash)) return invalid('Invalid or repeated disclosure digest');
+    if (typeof hash !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(hash) || base64url(fromBase64url(hash)) !== hash || seen.has(hash)) return invalid('Invalid or repeated disclosure digest');
     seen.add(hash);
     const tuple = parts.get(hash);
     if (!tuple) undisclosed.push(hash);

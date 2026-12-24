@@ -364,3 +364,15 @@ test('a checkout payload has valid positive quantities, a single currency, and e
   assert.throws(() => checkoutPayload({ merchant, currency: 'EUR', items: [{ id: 'x', quantity: 1, unit: money(2, USD) }] }));
   assert.equal(readCheckoutTotal({ total_price: 0.29, currency: 'USD' }).minor, 29);
 });
+
+test('receipt metadata comes from the issuer and the clock, never the caller', () => {
+  const v = verifier({ now: () => 1730000000000 });
+  const fields = { status: 'Success' as const, reference: 'ok', iat: 100, iss: 'caller', unknown: 'drop' };
+  const token = v.issueReceipt('checkout', fields);
+  const checked = v.verifyReceipt(token, { keys: [publicOf(receiptKey)], kind: 'checkout' });
+  assert.equal(checked.iat, 1730000000);
+  assert.equal(checked.iss, merchant.id);
+  assert.equal(checked.unknown, undefined);
+  const empty = signJwt({ iss: merchant.id, iat: 1730000000, status: 'Success', reference: 'ok', payment_id: '' }, receiptKey);
+  assert.throws(() => v.verifyReceipt(empty, { keys: [publicOf(receiptKey)], kind: 'payment' }), /payment_id/);
+});

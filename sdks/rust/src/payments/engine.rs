@@ -44,7 +44,12 @@ pub trait ReceiptStore: Send + Sync {
 #[async_trait]
 pub trait ConsentVerifier: Send + Sync {
     fn merchant_id(&self) -> &str;
-    async fn verify_pair(&self, mandates: &Value, total: &Money) -> StoreResult<Value>;
+    async fn verify_pair(
+        &self,
+        mandates: &Value,
+        total: &Money,
+        items: &Value,
+    ) -> StoreResult<Value>;
 }
 #[derive(Default)]
 struct SandboxState {
@@ -442,7 +447,10 @@ impl PaymentsEngine {
                     "AP2: fresh Checkout and Payment Mandates are required for this payment",
                 ));
             }
-            match ap2.verify_pair(&input["mandates"], &total).await {
+            match ap2
+                .verify_pair(&input["mandates"], &total, &input["items"])
+                .await
+            {
                 Ok(row) => Some(row),
                 Err(e) => return Ok(declined(&format!("AP2: {e}"))),
             }

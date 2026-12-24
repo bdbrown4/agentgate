@@ -48,7 +48,7 @@ type ReceiptStore interface {
 // ConsentVerifier verifies both mandates against a single checkout before the operation is claimed.
 type ConsentVerifier interface {
 	MerchantID() string
-	VerifyPair(context.Context, map[string]any, Money) (map[string]any, error)
+	VerifyPair(context.Context, map[string]any, Money, []Item) (map[string]any, error)
 }
 type PayInput struct {
 	Principal      ag.Principal   `json:"-"`
@@ -297,7 +297,7 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 		if in.Mandates == nil {
 			return declined("AP2: fresh Checkout and Payment Mandates are required for this payment"), nil
 		}
-		proof, err = p.AP2.VerifyPair(ctx, in.Mandates, in.Total)
+		proof, err = p.AP2.VerifyPair(ctx, in.Mandates, in.Total, in.Items)
 		if err != nil {
 			return declined("AP2: " + err.Error()), nil
 		}

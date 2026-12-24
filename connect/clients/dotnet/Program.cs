@@ -93,6 +93,7 @@ sealed partial class Consumer : IDisposable
             case "money": return await Amounts(c);
             case "payments": return await PaymentChecks(c);
             case "acp": return await AcpChecks(c);
+            case "ap2": return await TestAp2(c);
             case "open": return await Open((string)c["store"]!, (string)c["namespace"]!);
             case "race":
                 var commands = Enumerable.Range(0, (int)c["count"]!).Select(_ => c["request"]!.DeepClone().AsObject()).ToArray();

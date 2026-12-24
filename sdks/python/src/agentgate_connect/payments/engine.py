@@ -219,10 +219,10 @@ class PaymentsEngine:
             return _declined(f"Policy {decision.reason}: a human approval is required but no approval channel is configured")
         evidence=None
         if self.ap2:
-            if not mandates:
+            if not isinstance(mandates,dict) or not mandates:
                 return _declined("AP2: fresh Checkout and Payment Mandates are required for this payment")
             try:
-                evidence=await self.ap2.verify_pair(mandates,total)
+                evidence=await self.ap2.verify_pair(mandates,total,items)
             except ValueError as exc:
                 return _declined("AP2: "+str(exc))
         ident,key,ambiguous=await self._operation(principal,idempotency_key)

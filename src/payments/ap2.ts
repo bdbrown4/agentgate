@@ -490,13 +490,18 @@ export class Ap2Verifier {
     const payload: Record<string, unknown> = {
       iss: this.options.receiptIssuer ?? this.options.merchant.id,
       iat: now,
-      ...claims,
+      status: claims.status,
+      reference: claims.reference,
     };
-    if ((claims.status !== 'Success' && claims.status !== 'Error') || !claims.reference ||
-        (kind === 'checkout' && claims.payment_id !== undefined)) throw new Ap2Error('invalid_receipt', 'Invalid receipt fields');
-    if (kind === 'payment' && !payload.payment_id) throw new Ap2Error('invalid_receipt', 'A payment receipt needs a payment_id');
-    for (const field of ['error', 'error_description', 'order_id', 'psp_confirmation_id']) {
-      if (payload[field] === undefined) delete payload[field];
+    if ((kind !== 'checkout' && kind !== 'payment') || (claims.status !== 'Success' && claims.status !== 'Error') ||
+        typeof claims.reference !== 'string' || !claims.reference || (kind === 'checkout' && claims.payment_id !== undefined)) {
+      throw new Ap2Error('invalid_receipt', 'Invalid receipt fields');
+    }
+    if (kind === 'payment' && (typeof claims.payment_id !== 'string' || !claims.payment_id)) {
+      throw new Ap2Error('invalid_receipt', 'A payment receipt needs a payment_id');
+    }
+    for (const field of ['error', 'error_description', 'order_id', 'payment_id', 'psp_confirmation_id'] as const) {
+      if (claims[field] !== undefined) payload[field] = claims[field];
     }
     const alg = keyAlgorithm(jwk, 'sign');
     if (!alg) throw new Ap2Error('invalid_receipt', 'Receipt key is not authorized for signing');
@@ -513,7 +518,8 @@ export class Ap2Verifier {
     if (typeof jws.payload.iat !== 'number' || typeof jws.payload.reference !== 'string' || !jws.payload.reference) throw new Ap2Error('invalid_receipt', 'Invalid receipt metadata');
     if (jws.payload.status !== 'Success' && jws.payload.status !== 'Error') throw new Ap2Error('invalid_receipt', 'A receipt has status Success or Error');
     if (options.mandateHash && jws.payload.reference !== options.mandateHash) throw new Ap2Error('invalid_receipt', 'The receipt references a different mandate');
-    if (options.kind === 'payment' && typeof jws.payload.payment_id !== 'string') throw new Ap2Error('invalid_receipt', 'A payment receipt needs payment_id');
+    if (options.kind !== 'payment' && options.kind !== 'checkout') throw new Ap2Error('invalid_receipt', 'Invalid receipt kind');
+    if (options.kind === 'payment' && (typeof jws.payload.payment_id !== 'string' || !jws.payload.payment_id)) throw new Ap2Error('invalid_receipt', 'A payment receipt needs payment_id');
     return jws.payload;
   }
 }
