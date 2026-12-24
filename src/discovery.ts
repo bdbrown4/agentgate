@@ -90,51 +90,55 @@ function linkEntries(gateway: AgentGateway, links: DiscoveryLinks, options: Disc
 }
 
 /** Split a Link header into its raw entries: commas inside <...> or quotes stay. */
-function splitLinkHeader(value: string): string[] {
+function splitLinkHeader(value: string, delimiter = ','): string[] {
   const parts: string[] = [];
-  let current = '';
-  let inAngle = false;
-  let inQuotes = false;
-  for (const char of value) {
-    if (char === '<') inAngle = true;
-    else if (char === '>') inAngle = false;
-    else if (char === '"') inQuotes = !inQuotes;
-    if (char === ',' && !inAngle && !inQuotes) {
-      parts.push(current);
-      current = '';
-    } else {
-      current += char;
+  let start = 0, angle = false, quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (quoted && char === '\\') i++;
+    else if (!angle && char === '"') quoted = !quoted;
+    else if (!quoted && char === '<') angle = true;
+    else if (!quoted && char === '>') angle = false;
+    else if (char === delimiter && !angle && !quoted) {
+      parts.push(value.slice(start, i));
+      start = i + 1;
     }
   }
-  if (current.trim()) parts.push(current);
+  if (start < value.length) parts.push(value.slice(start));
   return parts;
 }
 
-/** Parse an RFC 8288 Link header into entries (tolerant of unquoted params). */
+/** Parse RFC 8288 links. Parameter-like text inside a quoted title is not a relation. */
 export function parseLinkHeader(value: string | null | undefined): LinkEntry[] {
-  if (!value) return [];
   const entries: LinkEntry[] = [];
-  for (const part of splitLinkHeader(value)) {
-    const match = /^\s*<([^>]*)>\s*(.*)$/.exec(part);
-    if (!match) continue;
-    const [, url, rest] = match;
-    const param = (name: string) => {
-      const found = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|([^;,\\s]+))`, 'i').exec(rest);
-      return found ? (found[1] ?? found[2]) : undefined;
-    };
-    const rel = param('rel');
-    if (!rel) continue;
-    const type = param('type');
-    const title = param('title');
-    entries.push({ url, rel, ...(type ? { type } : {}), ...(title ? { title } : {}) });
+  for (const raw of splitLinkHeader(value ?? '')) {
+    const part = raw.trim();
+    const end = part.indexOf('>');
+    if (!part.startsWith('<') || end < 1) continue;
+    const fields = new Map<string, string>();
+    for (const pair of splitLinkHeader(part.slice(end + 1), ';')) {
+      const index = pair.indexOf('=');
+      if (index < 1) continue;
+      const name = pair.slice(0, index).trim().toLowerCase();
+      if (fields.has(name) || !['rel', 'type', 'title'].includes(name)) continue;
+      let field = pair.slice(index + 1).trim();
+      if (field.startsWith('"')) {
+        if (field.length < 2 || !field.endsWith('"')) continue;
+        field = field.slice(1, -1).replace(/\\(.)/g, '$1');
+      } else if (/\s/.test(field)) continue;
+      fields.set(name, field);
+    }
+    const rel = fields.get('rel'), type = fields.get('type'), title = fields.get('title');
+    if (rel) entries.push({ url: part.slice(1, end), rel, ...(type && { type }), ...(title && { title }) });
   }
   return entries;
 }
 
 function serializeLinkEntry(entry: LinkEntry): string {
-  let out = `<${entry.url}>; rel="${entry.rel}"`;
-  if (entry.type) out += `; type="${entry.type}"`;
-  if (entry.title) out += `; title="${entry.title}"`;
+  const quote = (value: string) => '"' + value.replace(/["\\]/g, '\\$&') + '"';
+  let out = '<' + entry.url + '>; rel=' + quote(entry.rel);
+  if (entry.type) out += '; type=' + quote(entry.type);
+  if (entry.title) out += '; title=' + quote(entry.title);
   return out;
 }
 

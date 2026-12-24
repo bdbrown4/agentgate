@@ -184,3 +184,16 @@ test('helpers never load webmcp.js, so a host registers browser tools exactly on
   const helperOnly = agentHeadTags(gw) + agentNotice(gw) + JSON.stringify(agentDiscoveryHeaders(gw));
   assert.doesNotMatch(helperOnly, /webmcp/);
 });
+
+test('quoted Link parameters remain data and survive escaped quotes and commas', () => {
+  const raw = '</guide>; title="ask rel=mcp, please"; rel=service-doc, </doc>; title="an \\"example, value\\""; rel=alternate';
+  assert.deepEqual(parseLinkHeader(raw), [
+    { url: '/guide', title: 'ask rel=mcp, please', rel: 'service-doc' },
+    { url: '/doc', title: 'an "example, value"', rel: 'alternate' },
+  ]);
+  const extra = { url: '/api', rel: 'mcp', title: 'Durations "short, long" \\ docs' };
+  const merged = mergeLinkHeader(raw, [extra]);
+  assert.deepEqual(parseLinkHeader(merged).at(-1), extra);
+  assert.equal(mergeLinkHeader(merged, [extra]), merged);
+  assert.deepEqual(parseLinkHeader('</other>; unrelated=x; preload=1; title="rel=mcp"'), []);
+});
