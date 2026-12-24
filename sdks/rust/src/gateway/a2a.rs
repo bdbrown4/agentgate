@@ -291,7 +291,7 @@ impl AgentGateway {
         let o = &self.opts;
         let a = &o.a2a;
         let url = self.absolute("/a2a");
-        let mut skills = a.skills.clone();
+        let mut skills = self.provider("skills").list();
         if is_v1 {
             for skill in &mut skills {
                 if let Some(map) = skill.as_object_mut() {

@@ -278,6 +278,36 @@ async function openapi(c) {
   } catch {return {invalid:true};}
 }
 
+async function plugins(c) {
+  const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Plugins'},rateLimit:false,
+    auth:{keys:[{key:'trusted',scopes:['read']}]}});
+  const replies=()=>Promise.all(c.requests.map(r=>exchange(g,r)));
+  const key=(c.prefix?c.prefix+'__':'')+'list';
+  const t=g.registry.tools;
+  const r={before:await replies(),revisions:[t.revision],blocked:false,duplicate:false};
+  const add=(owner,scoped,more=false,implicit=false)=>g.use({name:owner,namespace:c.prefix,setup(api){
+    api.tool({name:'list',inputSchema:{type:'object'},...(scoped?{scopes:['read']}:implicit?{}:{public:true}),
+      handler:()=>({content:[{type:'text',text:scoped?'new':'old'}]})});
+    if(more){
+      api.resource({uri:'shop://menu',name:'Menu',read:()=>({contents:[]})});
+      api.prompt({name:'browse',get:()=>({messages:[]})});
+      api.skill({id:'suggest',name:'Suggest',description:'Suggest an item.'});
+    }
+  }});
+  add('catalog',false,true);
+  try{add('conflict',false);}catch(e){r.duplicate=e.existingOwner==='catalog'&&e.newOwner==='conflict';}
+  r.open=await replies();
+  r.owners=['tools','resources','prompts','skills'].map(k=>{const reg=g.registry[k],item=reg.list()[0];return reg.ownerOf(item.uri??item.id??item.name);});
+  r.revisions.push(t.revision);
+  r.removed=t.unregister(key);r.missing=t.unregister(key);
+  try{add('unclassified',false,false,true);}catch{r.blocked=true;}
+  r.deleted=await replies();
+  r.revisions.push(t.revision);add('private',true);
+  r.scoped=await replies();
+  r.revisions.push(t.revision);
+  return r;
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -294,6 +324,7 @@ async function command(call) {
     case 'traffic': return traffic(call);
     case 'guides': return guides(call);
     case 'openapi': return openapi(call);
+    case 'plugin': return plugins(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

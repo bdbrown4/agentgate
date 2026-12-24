@@ -413,10 +413,7 @@ impl AgentGateway {
             "tools/call" | "prompts/get" | "resources/read" => {
                 let kind = method.split('/').next().unwrap();
                 let name = str_field(params, if kind == "resources" { "uri" } else { "name" });
-                let Some(entry) = self.entries[kind]
-                    .iter()
-                    .find(|e| e.key == name && p.has(&e.scopes))
-                else {
+                let Some(entry) = self.entries[kind].get(name).filter(|e| p.has(&e.scopes)) else {
                     return Some(error(
                         &rid,
                         -32602,
@@ -461,7 +458,7 @@ impl AgentGateway {
                     let mut value = tokio::select! {
                     biased;
                     _=token.cancelled()=>return None,
-                    reply=tokio::time::timeout(Duration::from_millis(entry.timeout),AssertUnwindSafe(self.evaluate(entry,args,call,params,modern,compact)).catch_unwind())=>match reply{
+                    reply=tokio::time::timeout(Duration::from_millis(entry.timeout),AssertUnwindSafe(self.evaluate(&entry,args,call,params,modern,compact)).catch_unwind())=>match reply{
                     Err(_)=>failure(&format!("Tool timed out after {}ms",entry.timeout)),
                     Ok(Ok(Ok(value)))=>value,
                     Ok(Ok(Err(e)))if self.opts.expose_errors=>failure(&e.message),

@@ -22,6 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import discovery
+from .plugins import Registry, ToolProvider, GatewayPlugin, PluginApi
 from .schema import compact_descriptor, validate_json_schema
 
 log = logging.getLogger("agentgate")
@@ -103,7 +104,7 @@ def _origin(url: str) -> str:
 
 
 class AgentGateway:
-    """Register tools before serving. Can be mounted or passed directly to an ASGI server."""
+    """Mount on ASGI. Register HTTP routes before serving and validated tools at any time."""
 
     def __init__(self, *, name: str, url: str, description: str = "", base_path: str = "",
                  server_info: _JSON | None = None, instructions: str = "", protocol_versions: Sequence[str] = (),
@@ -166,7 +167,14 @@ class AgentGateway:
         self.approvals, self.rate_limit, self.state = approvals, rate_limit, state
         self.validator = validator or validate_json_schema
         self.max_body_bytes = max_body_bytes
-        self._entries = {"tools": {}, "resources": {}, "prompts": {}}
+        self._entries = {
+            "tools": Registry(lambda e:e.info["name"]),
+            "resources": Registry(lambda e:e.info["uri"]),
+            "prompts": Registry(lambda e:e.info["name"]),
+        }
+        self._skills = Registry(lambda skill:skill["id"])
+        for skill in (a2a or {}).get("skills", ()):
+            self.skill(skill, _owner="config")
         self._routes: dict[tuple[str, str], tuple[Callable, bool]] = {}
         self._started = False
         self.mcp = McpServer(self)
@@ -182,8 +190,8 @@ class AgentGateway:
     @property
     def instructions(self) -> str:
         return "\n".join([self._instructions] + [
-            f'For {key}, use responseMode: "compact" for a smaller result or omit it for full details.'
-            for key, entry in self._entries["tools"].items() if entry.project and not entry.scopes])
+            f'For {entry.info["name"]}, use responseMode: "compact" for a smaller result or omit it for full details.'
+            for entry in self._entries["tools"].list() if entry.project and not entry.scopes])
 
     def path(self, path: str) -> str:
         return self.base_path + "/" + path.lstrip("/")
@@ -191,11 +199,26 @@ class AgentGateway:
     def absolute(self, path: str) -> str:
         return self.url + self.path(path)
 
-    def use(self, plugin):
-        if self._started:
-            raise ConfigurationError("Register plugins before serving")
-        plugin(self)
+    def use(self, plugin, *, namespace=None):
+        """Install trusted code. A named plugin receives a namespace-aware API."""
+        if isinstance(plugin,GatewayPlugin):
+            prefix = plugin.namespace if namespace is None else namespace
+            plugin.setup(PluginApi(self, plugin.name, prefix or ""))
+        else:
+            plugin(self)
         return self
+
+    def skill(self, descriptor, *, _owner="gateway"):
+        self._skills.register(deepcopy(descriptor),_owner)
+        return self
+
+    def provider(self, kind="tools") -> ToolProvider:
+        if kind=="skills":
+            return ToolProvider(self._skills, True)
+        return ToolProvider(self._entries[kind])
+
+    def unregister(self, kind, key) -> bool:
+        return (self._skills if kind=="skills" else self._entries[kind]).unregister(key)
 
     def is_document(self, pathname: str) -> bool:
         """Return whether a fixed path is a mounted GET/HEAD document, including scoped tool cards."""
@@ -212,23 +235,23 @@ class AgentGateway:
             return fn
         return register
 
-    def _register(self, collection, key, info, scopes, project=None):
+    def _register(self, collection, key, info, scopes, project=None, owner="gateway"):
         scopes = _scopes(scopes)
         if scopes and not self.has_identity:
             raise ConfigurationError("Scoped entries require an identity source")
 
         def register(fn):
             entries = self._entries[collection]
-            if self._started or not key or key in entries or not callable(fn):
-                raise ConfigurationError("Late, duplicate or invalid declaration")
-            entries[key] = Entry(deepcopy(info), fn, scopes, project)
+            if not key or not callable(fn):
+                raise ConfigurationError("Invalid declaration")
+            entries.register(Entry(deepcopy(info), fn, scopes, project), owner)
             return fn
         return register
 
     def tool(self, name: str, *, description: str = "", input_schema: _JSON | None = None,
              public: bool = False, scopes: Sequence[str] = (), output_schema: _JSON | None = None,
              title: str | None = None, annotations: _JSON | None = None, requires_approval: bool = False,
-             timeout_ms: int | None = None, **metadata):
+             timeout_ms: int | None = None, _owner="gateway", **metadata):
         if (type(public) is not bool or public and scopes or self.strict and not (public or scopes)
                 or requires_approval and not self.approvals or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
                 or timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms < 1)):
@@ -242,20 +265,20 @@ class AgentGateway:
             if v is not None:
                 info[k] = v
         info, project = compact_descriptor(info)
-        return self._register("tools", name, info, scopes, project)
+        return self._register("tools", name, info, scopes, project, _owner)
 
-    def resource(self, uri: str, *, name: str, mime_type: str | None = None, scopes=(), **metadata):
+    def resource(self, uri: str, *, name: str, mime_type: str | None = None, scopes=(), _owner="gateway", **metadata):
         info = {**metadata, "uri": uri, "name": name}
         if mime_type:
             info["mimeType"] = mime_type
-        return self._register("resources", uri, info, scopes)
+        return self._register("resources", uri, info, scopes, owner=_owner)
 
-    def prompt(self, name: str, *, scopes=(), **metadata):
-        return self._register("prompts", name, {**metadata, "name": name}, scopes)
+    def prompt(self, name: str, *, scopes=(), _owner="gateway", **metadata):
+        return self._register("prompts", name, {**metadata, "name": name}, scopes, owner=_owner)
 
     def visible(self, collection: str, principal: Principal | None = None) -> list[dict]:
         caller = principal or anonymous()
-        return [deepcopy(entry.info) for entry in self._entries[collection].values()
+        return [deepcopy(entry.info) for entry in self._entries[collection].list()
                 if caller.permits(entry.scopes)]
 
     def capabilities(self):

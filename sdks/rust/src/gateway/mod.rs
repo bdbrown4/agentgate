@@ -1,5 +1,7 @@
 //! In-process AgentGate over Axum. Registration consumes no ambient credentials.
-//! Call [AgentGateway::router] to freeze the registry and share it across requests.
+//! Mount routes during setup. [AgentGateway::use_named] can publish validated entries later.
+mod plugins;
+pub use plugins::{PluginApi, Registry, RegistryConflictError, ToolProvider};
 mod a2a;
 pub mod approval;
 pub mod auth;
@@ -106,18 +108,28 @@ fn json_response(code: u16, body: Value) -> Response {
 pub struct GatewayError {
     pub code: Option<i32>,
     pub message: String,
+    pub conflict: Option<Box<RegistryConflictError>>,
 }
 impl GatewayError {
+    fn conflict(c: RegistryConflictError) -> Self {
+        Self {
+            code: None,
+            message: c.to_string(),
+            conflict: Some(Box::new(c)),
+        }
+    }
     pub fn internal(reason: impl Into<String>) -> Self {
         Self {
             code: None,
             message: reason.into(),
+            conflict: None,
         }
     }
     pub fn public(code: i32, reason: impl Into<String>) -> Self {
         Self {
             code: Some(code),
             message: reason.into(),
+            conflict: None,
         }
     }
 }
@@ -388,7 +400,8 @@ pub struct AgentGateway {
     origins: HashSet<String>,
     hosts: HashSet<String>,
     keys: Vec<([u8; 32], Principal)>,
-    entries: HashMap<&'static str, Vec<Entry>>,
+    entries: HashMap<&'static str, Registry<Entry>>,
+    skills: Registry<Value>,
     routes: HashMap<(Method, String), (bool, RouteHandler)>,
     route_order: Vec<(Method, String)>,
     pub mcp: McpRuntime,
@@ -506,10 +519,11 @@ impl AgentGateway {
             hosts,
             keys,
             entries: HashMap::from([
-                ("tools", vec![]),
-                ("resources", vec![]),
-                ("prompts", vec![]),
+                ("tools", Registry::default()),
+                ("resources", Registry::default()),
+                ("prompts", Registry::default()),
             ]),
+            skills: Registry::default(),
             routes: HashMap::new(),
             route_order: vec![],
             mcp: McpRuntime::default(),
@@ -525,6 +539,9 @@ impl AgentGateway {
         }
         if let Some(service) = gateway.opts.approvals.clone() {
             service.mount(&mut gateway)?
+        }
+        for skill in &gateway.opts.a2a.skills {
+            gateway.add_skill(skill.clone(), "config")?;
         }
         Ok(gateway)
     }
@@ -571,11 +588,21 @@ impl AgentGateway {
     fn register(
         &mut self,
         kind: &'static str,
-        mut info: Value,
+        info: Value,
         run: Handler,
     ) -> GatewayResult<&mut Self> {
+        self.register_named(kind, info, run, "gateway")?;
+        Ok(self)
+    }
+    fn register_named(
+        &self,
+        kind: &'static str,
+        mut info: Value,
+        run: Handler,
+        owner: &str,
+    ) -> GatewayResult<()> {
         let key = str_field(&info, if kind == "resources" { "uri" } else { "name" }).to_owned();
-        if key.trim().is_empty() || self.entries[kind].iter().any(|e| e.key == key) {
+        if key.trim().is_empty() {
             return Err(GatewayError::internal("Duplicate or missing entry name"));
         }
         let scopes: Vec<String> = match info.get("scopes") {
@@ -621,15 +648,20 @@ impl AgentGateway {
         } else {
             info.as_object_mut().unwrap().remove("scopes");
         }
-        self.entries.get_mut(kind).unwrap().push(Entry {
-            info,
-            key,
-            scopes,
-            run,
-            project,
-            timeout,
-        });
-        Ok(self)
+        self.entries[kind]
+            .register(
+                &key,
+                Entry {
+                    info,
+                    key: key.clone(),
+                    scopes,
+                    run,
+                    project,
+                    timeout,
+                },
+                owner,
+            )
+            .map_err(GatewayError::conflict)
     }
     pub fn tool<F, Fut>(&mut self, descriptor: Value, f: F) -> GatewayResult<&mut Self>
     where
@@ -657,7 +689,7 @@ impl AgentGateway {
         self.entries
             .get(kind)
             .into_iter()
-            .flatten()
+            .flat_map(Registry::list)
             .filter(|e| p.has(&e.scopes))
             .map(|e| e.info.clone())
             .collect()
@@ -676,7 +708,7 @@ impl AgentGateway {
     }
     fn instructions(&self) -> String {
         let mut body = self.opts.instructions.clone();
-        for e in &self.entries["tools"] {
+        for e in self.entries["tools"].list() {
             if e.project.is_some() && e.scopes.is_empty() {
                 body.push_str(&format!("\nFor {}, use responseMode: \"compact\" for a smaller result or omit it for full details.",e.key))
             }
@@ -717,8 +749,11 @@ impl AgentGateway {
         None
     }
     pub fn router(self) -> Router {
-        let shared = Arc::new(self);
-        Router::new().fallback(Self::serve).with_state(shared)
+        Arc::new(self).shared_router()
+    }
+    /// Keep an Arc to install or remove trusted plugin entries between requests.
+    pub fn shared_router(self: Arc<Self>) -> Router {
+        Router::new().fallback(Self::serve).with_state(self)
     }
     async fn serve(State(g): State<Arc<Self>>, req: Request) -> Response {
         g.handle(req).await

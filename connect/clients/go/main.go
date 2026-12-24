@@ -99,6 +99,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.guides(ctx, call)
 	case "openapi":
 		return c.openapi(ctx, call)
+	case "plugin":
+		return c.plugin(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

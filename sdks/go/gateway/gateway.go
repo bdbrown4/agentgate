@@ -149,6 +149,7 @@ type Prompt struct {
 }
 
 type entry struct {
+	key     string
 	info    Object
 	scopes  []string
 	handle  Handler
@@ -173,8 +174,8 @@ type Gateway struct {
 	identity       bool
 	mu             sync.Mutex
 	started        bool
-	entries        map[string]map[string]*entry
-	order          map[string][]string
+	entries        map[string]*Registry[*entry]
+	skills         *Registry[*entry]
 	routes         map[string]route
 	routeOrder     []string
 	MCP            *MCPServer
@@ -287,7 +288,7 @@ func New(o Options) (*Gateway, error) {
 	o.A2A.Scopes = slices.Clone(o.A2A.Scopes)
 	g := &Gateway{url: root, info: Object{"name": o.ServerName, "version": o.Version},
 		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{o.URL: true}, hosts: map[string]bool{root.Host: true},
-		order: map[string][]string{}, entries: map[string]map[string]*entry{"tools": {}, "resources": {}, "prompts": {}}, routes: map[string]route{}}
+		skills: newEntries(), entries: map[string]*Registry[*entry]{"tools": newEntries(), "resources": newEntries(), "prompts": newEntries()}, routes: map[string]route{}}
 	for _, s := range o.Origins {
 		if s == "*" {
 			g.origins["*"] = true
@@ -333,6 +334,11 @@ func New(o Options) (*Gateway, error) {
 	}
 	g.MCP = newMCP(g)
 	g.Agent = newAgent(g)
+	for _, skill := range o.A2A.Skills {
+		if err := (PluginAPI{Gateway: g, Name: "config"}).Skill(skill); err != nil {
+			return nil, err
+		}
+	}
 	if o.OAuth != nil {
 		if err := o.OAuth.Mount(g); err != nil {
 			return nil, err
@@ -373,11 +379,9 @@ func (g *Gateway) Route(method, path string, protected bool, handle Route) error
 	g.routeOrder = append(g.routeOrder, key)
 	return nil
 }
-func (g *Gateway) register(kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.started || handle == nil || g.entries[kind][key] != nil || key == "" {
-		return errors.New("late, invalid or duplicate registration")
+func (g *Gateway) register(owner, kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
+	if handle == nil || key == "" {
+		return errors.New("invalid entry")
 	}
 	if !validScopes(scopes) || !g.identity && len(scopes) > 0 {
 		return errors.New("invalid scopes or no identity source")
@@ -386,11 +390,10 @@ func (g *Gateway) register(kind, key string, info Object, scopes []string, handl
 	if copy == nil {
 		return errors.New("not a JSON descriptor")
 	}
-	g.entries[kind][key] = &entry{copy, slices.Clone(scopes), handle, plan, timeout}
-	g.order[kind] = append(g.order[kind], key)
-	return nil
+	return g.entries[kind].Register(&entry{key: key, info: copy, scopes: slices.Clone(scopes), handle: handle, project: plan, timeout: timeout}, owner)
 }
-func (g *Gateway) Tool(t Tool) error {
+func (g *Gateway) Tool(t Tool) error { return g.addTool(t, "gateway") }
+func (g *Gateway) addTool(t Tool, owner string) error {
 	if !toolPattern.MatchString(t.Name) || t.Public && len(t.Scopes) > 0 || !t.Public && len(t.Scopes) == 0 && !g.opts.AllowImplicitPolicy || t.TimeoutMS < 0 || t.RequiresApproval && g.opts.Approvals == nil {
 		return errors.New("tool requires an explicit valid policy")
 	}
@@ -427,28 +430,32 @@ func (g *Gateway) Tool(t Tool) error {
 	if err != nil {
 		return err
 	}
-	return g.register("tools", t.Name, info, t.Scopes, t.Handle, plan, t.TimeoutMS)
+	return g.register(owner, "tools", t.Name, info, t.Scopes, t.Handle, plan, t.TimeoutMS)
 }
-func (g *Gateway) Resource(r Resource) error {
+func (g *Gateway) Resource(r Resource) error { return g.addResource(r, "gateway") }
+func (g *Gateway) addResource(r Resource, owner string) error {
 	v := Object{"uri": r.URI, "name": r.Name}
 	put(v, "description", r.Description)
 	put(v, "title", r.Title)
 	put(v, "mimeType", r.MIMEType)
-	return g.register("resources", r.URI, v, r.Scopes, r.Read, nil, 0)
+	return g.register(owner, "resources", r.URI, v, r.Scopes, r.Read, nil, 0)
 }
-func (g *Gateway) Prompt(p Prompt) error {
+func (g *Gateway) Prompt(p Prompt) error { return g.addPrompt(p, "gateway") }
+func (g *Gateway) addPrompt(p Prompt, owner string) error {
 	v := Object{"name": p.Name}
 	put(v, "description", p.Description)
 	put(v, "title", p.Title)
 	if p.Arguments != nil {
 		v["arguments"] = p.Arguments
 	}
-	return g.register("prompts", p.Name, v, p.Scopes, p.Get, nil, 0)
+	return g.register(owner, "prompts", p.Name, v, p.Scopes, p.Get, nil, 0)
 }
 func (g *Gateway) Visible(kind string, caller Principal) []Object {
 	visible := []Object{}
-	for _, key := range g.order[kind] {
-		e := g.entries[kind][key]
+	if g.entries[kind] == nil {
+		return visible
+	}
+	for _, e := range g.entries[kind].List() {
 		if caller.Has(e.scopes...) {
 			visible = append(visible, clone(e.info))
 		}
@@ -458,7 +465,7 @@ func (g *Gateway) Visible(kind string, caller Principal) []Object {
 func (g *Gateway) capabilities() Object {
 	caps := Object{}
 	for kind, items := range g.entries {
-		if len(items) > 0 {
+		if items.Size() > 0 {
 			v := Object{"listChanged": false}
 			if kind == "resources" {
 				v["subscribe"] = false
@@ -470,8 +477,8 @@ func (g *Gateway) capabilities() Object {
 }
 func (g *Gateway) instructions() string {
 	text := g.opts.Instructions
-	for _, key := range g.order["tools"] {
-		e := g.entries["tools"][key]
+	for _, e := range g.entries["tools"].List() {
+		key := e.key
 		if e.project != nil && len(e.scopes) == 0 {
 			text += "\nFor " + key + `, use responseMode: "compact" for a smaller result or omit it for full details.`
 		}

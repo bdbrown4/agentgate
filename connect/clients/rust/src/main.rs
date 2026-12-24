@@ -6,6 +6,7 @@ mod links;
 mod markup;
 mod oauth;
 mod openapi;
+mod plugin;
 mod policy;
 mod rate;
 mod tasks;
@@ -67,6 +68,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "traffic" => traffic::run(store, c).await?,
         "guides" => guides::run(store, c).await?,
         "openapi" => openapi::run(store, c).await?,
+        "plugin" => plugin::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

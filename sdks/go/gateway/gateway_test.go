@@ -53,8 +53,8 @@ func TestSimultaneousCallers(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if err := g.Tool(Tool{Name: "late", Public: true, Handle: func(c *Call, a Object) (Object, error) { return a, nil }}); err == nil {
-		t.Fatal("registration after serving")
+	if err := g.Tool(Tool{Name: "late", Handle: func(c *Call, a Object) (Object, error) { return a, nil }}); err == nil {
+		t.Fatal("late registration bypassed explicit access checks")
 	}
 }
 func TestCallerCancellation(t *testing.T) {
@@ -106,5 +106,37 @@ func TestOutputGuardAndBrowserAsset(t *testing.T) {
 	out := request(g, "", `{"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"name":"read"}}`).Body.String()
 	if strings.Contains(out, "invalid-data") || !strings.Contains(out, "isError") {
 		t.Fatal(out)
+	}
+}
+
+func TestLivePluginRegistry(t *testing.T) {
+	g := testServer(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 48; i++ {
+		wg.Go(func() {
+			name := fmt.Sprintf("p%d", i)
+			err := g.UseNamed(name, name, func(api PluginAPI) error {
+				return api.Tool(Tool{Name: "info", Scopes: []string{"read"}, Handle: func(*Call, Object) (Object, error) { return Object{"ok": true}, nil }})
+			})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			g.Provider("tools").Get(name + "__info")["scopes"] = nil
+			if len(g.Visible("tools", Principal{Anonymous: true})) != 0 {
+				t.Error("scoped tool leaked")
+			}
+			response := request(g, "alice", fmt.Sprintf(`{"jsonrpc":"2.0","method":"tools/call","id":%d,"params":{"name":"%s__info","arguments":{}}}`, i, name))
+			if !strings.Contains(response.Body.String(), `"structuredContent"`) {
+				t.Error(response.Body.String())
+			}
+			if !g.Unregister("tools", name+"__info") {
+				t.Error(name)
+			}
+		})
+	}
+	wg.Wait()
+	if p := g.Provider("tools"); p.Size() != 0 || p.Revision() != 96 {
+		t.Fatal(p.Size(), p.Revision())
 	}
 }

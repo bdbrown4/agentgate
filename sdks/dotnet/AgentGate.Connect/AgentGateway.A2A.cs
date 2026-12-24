@@ -120,7 +120,7 @@ public sealed partial class AgentGateway
     public JsonObject AgentCard(bool modern = false)
     {
         var a = options.A2A!;
-        var skills = a.Skills?.DeepClone().AsArray() ?? new();
+        var skills = new JsonArray(Provider("skills").List().Cast<JsonNode>().ToArray());
         var href = Absolute("/a2a");
         var card = new JsonObject
         {

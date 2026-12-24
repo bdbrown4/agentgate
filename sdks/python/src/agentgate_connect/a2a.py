@@ -152,7 +152,7 @@ class A2AServer:
         g, opts = self.g, self.options
         url = g.absolute("/a2a")
         modes = ["text/plain", "application/json"]
-        skills = deepcopy(opts.get("skills", []))
+        skills = g.provider("skills").list()
         card = {"name": g.name, "description": g.description, "version": opts.get("version", "1.0.0"),
                 "capabilities": {"streaming": True, "pushNotifications": False}, "skills": skills,
                 "defaultInputModes": modes, "defaultOutputModes": modes}

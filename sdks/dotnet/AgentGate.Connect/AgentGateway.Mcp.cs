@@ -304,7 +304,7 @@ public sealed partial class AgentGateway
         }
         var kind = method.Split('/')[0];
         var name = Str(parameters[kind == "resources" ? "uri" : "name"]) ?? "";
-        if (!entries[kind].TryGetValue(name, out var item) || !p.Has(item.Scopes))
+        if (entries[kind].Get(name) is not Entry item || !p.Has(item.Scopes))
             return RpcError(id, -32602, $"Unknown {kind[..^1]}: {name}");
         var args = parameters["arguments"] as JsonObject ?? new();
         var call = new CallContext(this, c, p, id?.DeepClone(), c.RequestAborted, name, meta,

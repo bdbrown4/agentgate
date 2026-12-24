@@ -68,7 +68,13 @@ from .openapi import (
     OpenApiOperation, ImportedTool, import_openapi_tools
 )
 
+from .plugins import (
+    Registry, RegistryConflictError, GatewayPlugin, PluginApi, ToolProvider
+)
+
 __all__ = [
+    "Registry", "RegistryConflictError", "GatewayPlugin", "PluginApi", "ToolProvider",
+
     "OpenApiOperation", "ImportedTool", "import_openapi_tools",
 
     "REGISTRY_SCHEMA_URL", "is_registry_name", "build_registry_manifest", "validate_registry_manifest",

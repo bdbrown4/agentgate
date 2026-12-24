@@ -423,7 +423,7 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 			key = "uri"
 		}
 		name := str(params[key])
-		e := g.entries[kind][name]
+		e, _ := g.entries[kind].Get(name)
 		if e == nil || !p.Has(e.scopes...) {
 			return rpcError(id, -32602, "Unknown "+strings.TrimSuffix(kind, "s")+": "+name)
 		}

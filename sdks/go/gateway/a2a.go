@@ -165,8 +165,7 @@ func (s *AgentServer) Card(modern bool) Object {
 	href := g.Absolute("/a2a")
 	modes := []string{"text/plain", "application/json"}
 	skills := []Object{}
-	for _, skill := range o.Skills {
-		v := clone(skill)
+	for _, v := range g.Provider("skills").List() {
 		if modern {
 			for _, key := range []string{"tags", "examples", "inputModes", "outputModes", "securityRequirements"} {
 				if !has(v, key) {
