@@ -10,7 +10,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
-GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp")
+GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp")
 
 
 def check(folder, *args):
@@ -49,7 +49,10 @@ def run(lang, code, folder, packed):
               '=> "' + module.as_posix() + '"'))
         write("go.sum", template("go", "go.sum"))
         write("snippet.go", code)
-        check(folder, "go", "test", "-mod=readonly", "./...")
+        if re.search(r"^func main\(\)", code, re.M):
+            check(folder, "go", "run", "-mod=readonly", "snippet.go")
+        else:
+            check(folder, "go", "test", "-mod=readonly", "./...")
     if lang == "csharp":
         write("Snippet.csproj", template("dotnet", "Conformance.csproj"))
         write("Program.cs", code)
@@ -64,8 +67,11 @@ def run(lang, code, folder, packed):
             manifest = manifest.replace((ROOT / "sdks/rust").as_posix(), crate.as_posix())
         write("Cargo.toml", manifest)
         write("Cargo.lock", template("rust", "Cargo.lock"))
+        executable = re.search(r"^async fn main\(\) -> ", code, re.M)
+        if executable:
+            code += "\n#[test]\nfn documented_example() { main().unwrap(); }\n"
         write("src/lib.rs", "#![allow(dead_code)]\n" + code)
-        check(folder, "cargo", "check", "--locked", "--offline", "--quiet")
+        check(folder, "cargo", "test" if executable else "check", "--lib", "--locked", "--offline", "--quiet")
 
 
 if __name__ == "__main__":
