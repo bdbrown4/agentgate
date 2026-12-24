@@ -131,20 +131,8 @@ public static class Governance
     private static JsonObject LoadSchema()
     {
         using var stream = typeof(Governance).Assembly.GetManifestResourceStream("AgentGate.Governance.schema.json")!;
-        var schema = JsonNode.Parse(stream)!.AsObject();
-        // Strict end of input. The CLR's default dollar anchor also accepts a final newline.
-        static void Strict(JsonNode? item)
-        {
-            if (item is JsonObject map)
-            {
-                if (map["pattern"] is JsonValue val && ((string)val!).EndsWith('$'))
-                    map["pattern"]=((string)val!)[..^1]+@"\z";
-                foreach (var node in map) Strict(node.Value);
-            }
-            if (item is JsonArray array) foreach (var child in array) Strict(child);
-        }
-        Strict(schema);
-        return schema;
+        // GatewaySchema implements the JSON Schema end anchor directly.
+        return JsonNode.Parse(stream)!.AsObject();
     }
 
     private static JsonArray Rows(JsonObject report, string area) =>
