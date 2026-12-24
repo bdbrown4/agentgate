@@ -190,7 +190,7 @@ pub(super) fn modern(req: &HttpRequest) -> bool {
         .trim_start_matches('0')
         .starts_with(|c: char| c.is_ascii_digit())
 }
-fn read_message(mut v: Value) -> Value {
+pub(super) fn read_message(mut v: Value) -> Value {
     match v["role"].as_str() {
         Some("ROLE_USER") => v["role"] = "user".into(),
         Some("ROLE_AGENT") => v["role"] = "agent".into(),
@@ -216,7 +216,7 @@ fn read_message(mut v: Value) -> Value {
     }
     v
 }
-fn to_modern(mut v: Value) -> Value {
+pub(super) fn to_modern(mut v: Value) -> Value {
     let Some(o) = v.as_object_mut() else { return v };
     let kind = o.remove("kind");
     match o.get("role").and_then(Value::as_str) {
@@ -420,8 +420,11 @@ impl AgentGateway {
         } else {
             &self.opts.a2a.on_get_task
         };
-        if let Some(f) = custom {
-            let found = f(params.clone(), call.clone()).await?;
+        // A null delegated result hands local task ids back to the built-in store.
+        if let Some(f) = custom
+            && let found = f(params.clone(), call.clone()).await?
+            && !found.is_null()
+        {
             let bound = saved.is_some()
                 && found["id"] == id
                 && found["metadata"].get("owner").is_none()

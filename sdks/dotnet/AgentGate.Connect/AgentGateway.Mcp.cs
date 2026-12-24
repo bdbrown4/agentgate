@@ -338,15 +338,17 @@ public sealed partial class AgentGateway
             await FrameAsync(c, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/progress", ["params"] = data });
         }
         JsonObject final;
+        var timedOut = false;
         try
         {
-            call = call with { Cancellation = scopeToken.Token, Progress = Report };
+            call = call with { Cancellation = scopeToken.Token, Progress = Report, TimeoutElapsed = () => Volatile.Read(ref timedOut) };
             final = await ExecuteAsync(item, args, call, parameters, modern, compact)
                 .WaitAsync(TimeSpan.FromMilliseconds(item.Timeout), scopeToken.Token);
             if (scopeToken.IsCancellationRequested) return null;
         }
         catch (TimeoutException)
         {
+            Volatile.Write(ref timedOut, true);
             await scopeToken.CancelAsync();
             final = Failed($"Tool timed out after {item.Timeout}ms");
         }

@@ -152,6 +152,8 @@ jobs:
         run: python connect/routing-conformance.py
       - name: Compare private governance reports, redactions and CLI exit codes
         run: python connect/governance-conformance.py
+      - name: Verify private federation plans, real HTTP imports and cross-worker A2A bindings
+        run: python connect/federation-conformance.py --external
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

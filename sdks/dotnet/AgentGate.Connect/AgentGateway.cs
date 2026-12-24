@@ -39,6 +39,7 @@ public sealed record CallContext(AgentGateway Gateway, HttpContext Http, Princip
     JsonArray? AcceptedOutputModes = null)
 {
     internal Func<double, double?, string?, Task>? Progress { get; init; }
+    internal Func<bool>? TimeoutElapsed { get; init; }
     /// <summary>Write a progress event if negotiated for this call.</summary>
     public Task ProgressAsync(double value, double? total = null, string? message = null) =>
         Progress?.Invoke(value, total, message) ?? Task.CompletedTask;

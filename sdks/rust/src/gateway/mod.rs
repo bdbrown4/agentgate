@@ -5,6 +5,7 @@ pub use plugins::{PluginApi, Registry, RegistryConflictError, ToolProvider};
 mod a2a;
 pub mod approval;
 pub mod auth;
+pub mod federation;
 pub mod governance;
 pub mod oauth;
 pub mod openapi;
@@ -196,6 +197,7 @@ pub struct Call {
     pub capabilities: Value,
     pub accepted_output_modes: Vec<String>,
     pub cancellation: CancellationToken,
+    deadline: Option<Instant>,
     progress: Option<tokio::sync::mpsc::Sender<Value>>,
 }
 impl Call {
@@ -215,6 +217,7 @@ impl Call {
             capabilities: json!({}),
             accepted_output_modes: vec![],
             cancellation: CancellationToken::new(),
+            deadline: None,
             progress: None,
         }
     }

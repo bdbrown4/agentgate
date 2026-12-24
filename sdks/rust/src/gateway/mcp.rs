@@ -449,6 +449,8 @@ impl AgentGateway {
                         args.as_object_mut().unwrap().remove("responseMode");
                     }
                     call.tool = name.into();
+                    call.deadline =
+                        Instant::now().checked_add(Duration::from_millis(entry.timeout));
                     call.progress = progress;
                     let key = (p.id.clone(), sid.to_owned(), rid.to_string());
                     let token = call.cancellation.clone();

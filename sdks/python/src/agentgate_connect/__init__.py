@@ -76,7 +76,13 @@ from .governance import (
     GovernanceCounter, build_governance_report, read_governance_report, summarize_governance_report, compare_governance_reports
 )
 
+from .federation import (
+    FederationInventory, plan_federation, create_federated_gateway, compare_federation_inventories
+)
+
 __all__ = [
+    "FederationInventory", "plan_federation", "create_federated_gateway", "compare_federation_inventories",
+
     "GovernanceCounter", "build_governance_report", "read_governance_report", "summarize_governance_report", "compare_governance_reports",
 
     "Registry", "RegistryConflictError", "GatewayPlugin", "PluginApi", "ToolProvider",

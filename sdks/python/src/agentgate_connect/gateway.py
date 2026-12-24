@@ -63,6 +63,7 @@ class CallContext:
     client_capabilities: _JSON = field(default_factory=dict)
     accepted_output_modes: list[str] | None = None
     canceled: asyncio.Event = field(default_factory=asyncio.Event)
+    deadline: float | None = None
 
 
 @dataclass(frozen=True)
@@ -186,7 +187,10 @@ class AgentGateway:
             self.route("GET", "/.well-known/oauth-protected-resource")(lambda _: JSONResponse({
                 "resource": self.audience[0] if self.audience else self.url,
                 "authorization_servers": list(self.authorization_servers), "bearer_methods_supported": ["header"]}))
-        for plugin in (oauth, approvals):
+        self._attach_services()
+
+    def _attach_services(self):
+        for plugin in (self.oauth, self.approvals):
             if plugin:
                 plugin.mount(self)
 

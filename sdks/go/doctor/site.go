@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -121,29 +122,7 @@ func view(text, endpoint string, link, markdown bool) string {
 
 // Preserve keyword context. An object inside const, or a property called
 // "required", does not turn every nested array into a set.
-func contractContext(parent, key string) string {
-	switch parent {
-	case "map":
-		return "schema"
-	case "dependentRequired":
-		return "values"
-	case "schema":
-		switch key {
-		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
-			return "map"
-		case "dependentRequired":
-			return key
-		case "allOf", "anyOf", "oneOf":
-			return "schemas"
-		case "required", "type", "enum":
-			return "values"
-		case "additionalProperties", "unevaluatedProperties", "propertyNames", "items", "prefixItems",
-			"additionalItems", "unevaluatedItems", "contains", "not", "if", "then", "else", "contentSchema":
-			return "schema"
-		}
-	}
-	return "data"
-}
+var contractContext = jsonwire.ContractContext
 
 func contractValue(v any, kind string) any {
 	switch value := v.(type) {

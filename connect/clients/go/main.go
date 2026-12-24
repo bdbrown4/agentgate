@@ -105,6 +105,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.routing(ctx, call)
 	case "governance":
 		return c.governance(ctx, call)
+	case "federation":
+		return c.federation(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

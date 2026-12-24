@@ -156,7 +156,7 @@ public sealed partial class AgentGateway
         return card;
     }
 
-    private static JsonObject ReadMessage(JsonObject message)
+    internal static JsonObject ReadMessage(JsonObject message)
     {
         var value = Copy(message);
         if (Str(value["role"]) is "ROLE_USER" or "ROLE_AGENT") value["role"] = Str(value["role"]) == "ROLE_USER" ? "user" : "agent";
@@ -177,7 +177,7 @@ public sealed partial class AgentGateway
         return value;
     }
 
-    private static JsonObject ModernEvent(JsonObject item)
+    internal static JsonObject ModernEvent(JsonObject item)
     {
         var v = Copy(item);
         v.Remove("kind");
@@ -255,9 +255,8 @@ public sealed partial class AgentGateway
         var task = await Tasks.GetAsync(id, call.Cancellation);
         if (task != null && !Owns(task, call.Principal)) throw Missing(id);
         var handler = cancel ? options.A2A!.OnCancelTask : options.A2A!.OnGetTask;
-        if (handler != null)
+        if (handler != null && await handler(parameters, call) is { } found && !ReferenceEquals(found, Federation.UseLocalTask))
         {
-            var found = await handler(parameters, call);
             if (!Owns(found, call.Principal) && !(task != null && options.A2A.TaskOwner == null &&
                 Str(found["id"]) == id && found["metadata"]?["owner"] == null)) throw Missing(id);
             if (cancel && tasksInFlight.TryGetValue(id, out var other)) await other.CancelAsync();

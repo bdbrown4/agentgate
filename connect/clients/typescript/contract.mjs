@@ -360,6 +360,47 @@ function governance(c){
   return api.buildGovernanceReport(g,{...c.labels,activity:count.snapshot()});
 }
 
+async function federation(c) {
+  const f=require('@bdbrown4/agentgate/federation');
+  const events=[];
+  let checks=0,credentials=0,inventory;
+  try {
+    if(c.action==='diff')return f.compareFederationInventories(c.approved,c.candidate);
+    const enabled=()=>{
+      checks++;
+      if(c.switch==='error')throw Error('host only');
+      return c.switch!=='stop'||checks<=c.stopAt;
+    };
+    const source=s=>{
+      if(!c.service)return s;
+      return {...s,headers(){
+        credentials++;
+        return {authorization:'Bearer operator','x-service':'gateway',cookie:'host-only',host:'no-site.invalid',
+          'mcp-session-id':'bogus','proxy-authorization':'private','mcp-name':'bogus','a2a-version':'bogus'};
+      }};
+    };
+    const options={site:{name:'Federation',url:fixtureUrl},rateLimit:false,state:store,surfaces:c.surfaces,
+      auth:c.noIdentity ? undefined : {keys:[{key:'alice',scopes:['read','talk']},{key:'bob',scopes:['talk']}],required:!!c.required},
+      approvals:c.approval ? {require:c.approval} : undefined,
+      a2a:{store:sdk.createStateTaskStore(store),scopes:c.scopes,
+        ...(c.fallback ? {onMessage:()=>({kind:'message',role:'agent',messageId:'here',parts:[{kind:'text',text:'local'}]})}:{})}};
+    const federation={mcp:(c.mcp??[]).map(source), a2a:(c.a2a??[]).map(source),
+      controls:{allowedOrigins:c.origins, enabled:c.switch ? enabled:c.enabled, onEvent:event=>events.push(event)}};
+    if(c.action==='plan')return f.planFederation(options,federation,c.review);
+    inventory=f.createFederationInventory(c.review);
+    const g=await f.createFederatedGateway(options,{...federation,inventory});
+    const replies=[];
+    for(const req of c.requests??[])replies.push(await exchange(g,req));
+    if(c.settleMs)await new Promise(resolve=>setTimeout(resolve,c.settleMs));
+    return {replies,events,checks,credentials,summary:inventory.summary(),plan:inventory.plan(),snapshot:inventory.snapshot()};
+  }catch{
+    if(inventory){
+      try{return {invalid:true,events,checks,credentials,snapshot:inventory.snapshot(),summary:inventory.summary()};}catch{}
+    }
+    return {invalid:true,checks,credentials};
+  }
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -379,6 +420,7 @@ async function command(call) {
     case 'plugin': return plugins(call);
     case 'routing': return routing(call);
     case 'governance': return governance(call);
+    case 'federation': return federation(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

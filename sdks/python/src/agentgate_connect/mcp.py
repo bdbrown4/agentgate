@@ -325,6 +325,7 @@ class McpServer:
         if key in self.inflight:
             return error(rid, -32600, "Request id is already active")
         timeout = info.get("timeoutMs", 30000)
+        ctx.deadline = asyncio.get_running_loop().time() + timeout / 1000
         task = asyncio.create_task(self._execute(entry, args, ctx, compact, params, modern))
         self.inflight[key] = (task, ctx)
         try:

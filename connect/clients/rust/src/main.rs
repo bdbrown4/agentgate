@@ -1,5 +1,6 @@
 mod approval;
 mod auth;
+mod federation;
 mod governance;
 mod guides;
 mod journal;
@@ -73,6 +74,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "plugin" => plugin::run(store, c).await?,
         "routing" => routing::run(store, c).await?,
         "governance" => governance::run(store, c).await?,
+        "federation" => federation::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

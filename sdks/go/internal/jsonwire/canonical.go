@@ -88,3 +88,28 @@ func Canonical(v any, kind string, contractContext func(string, string) string) 
 	raw, _ := json.Marshal(v)
 	return string(raw)
 }
+
+// ContractContext selects JSON Schema sets for contract comparison.
+func ContractContext(parent, key string) string {
+	switch parent {
+	case "map":
+		return "schema"
+	case "dependentRequired":
+		return "values"
+	case "schema":
+		switch key {
+		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
+			return "map"
+		case "dependentRequired":
+			return key
+		case "allOf", "anyOf", "oneOf":
+			return "schemas"
+		case "required", "type", "enum":
+			return "values"
+		case "additionalProperties", "unevaluatedProperties", "propertyNames", "items", "prefixItems",
+			"additionalItems", "unevaluatedItems", "contains", "not", "if", "then", "else", "contentSchema":
+			return "schema"
+		}
+	}
+	return "data"
+}
