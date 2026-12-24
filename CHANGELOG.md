@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- [Functional cases for local MCP servers](docs/doctor.md#run-functional-cases-over-stdio).
+  Doctor can run reviewed inputs in order and check literal text or exact
+  structured results. Calls require both `--cases` and a matching
+  `--allow-tools` list with `--stdio`. Default checks, website checks and
+  hosted Doctor still make zero tool calls.
+
+### Changed
+
+- Local Doctor reports counts for read-only hints, other hints and MCP
+  defaults. Omitting optional hints passes. Conflicting read-only and
+  destructive hints warn, and malformed annotation fields fail.
+
 ## [3.10.0] - 2026-12-23
 
 ### Added

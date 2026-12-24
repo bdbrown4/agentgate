@@ -66,7 +66,7 @@ from a checkout with release tags for a read-only check of the source archives.
 
 Run `agentgate check` on the trusted local configuration, test public and
 scoped tools using your own fixtures, and run [Doctor](doctor.md) on the
-deployed site. Doctor checks discovery and contracts without executing
+deployed site. This URL check inspects discovery and contracts without executing
 business tools. For stateful integrations, test restarts and multiple
 workers against the selected adapter. For payments, verify consent,
 provider responses and reconciliation in a sandbox.

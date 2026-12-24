@@ -15,7 +15,8 @@ test('local Doctor instructions are available without bundling the CLI into the 
   assert.match(read('doctor/index.md'), /doctor --stdio -- node/);
   assert.match(read('doctor/index.html'), /check-a-local-stdio-server/);
   const modules = readdirSync(new URL('./out/demo/src/', import.meta.url));
-  assert.ok(!modules.some(file => file === 'cli.js' || file.startsWith('doctor-stdio')));
+  assert.ok(!modules.some(file => file === 'cli.js' || file === 'doctor-cases.js' || file.startsWith('doctor-stdio')));
+  assert.match(read('doctor/index.html'), /--allow-tools/);
 });
 
 test('both entry guides link to the demo, which advertises static documents only', () => {

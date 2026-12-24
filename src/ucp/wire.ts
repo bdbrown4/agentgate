@@ -1,5 +1,5 @@
 import { UcpError } from './operations.ts';
-import { record } from './profiles.ts';
+import { parseJsonObject } from '../strict-json.ts';
 
 const maxBytes = 256 * 1024;
 const jsonMedia = /^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i;
@@ -52,42 +52,7 @@ export async function bytes(request: Request, json: boolean) {
   }
 }
 
-// JSON.parse validates syntax but overwrites duplicate keys. Signed bytes and
-// parsed arguments must have a single interpretation, including escaped keys.
-function checkMembers(text: string) {
-  const stack: (Set<string> | null)[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '{' || ch === '[') {
-      if (stack.length >= 48) throw bad();
-      stack.push(ch === '{' ? new Set() : null);
-    } else if (ch === '}' || ch === ']') stack.pop();
-    else if (ch === '"') {
-      const start = i;
-      while (++i < text.length && text[i] !== '"') if (text[i] === '\\') i++;
-      let next = i + 1;
-      while (next < text.length && /\s/.test(text[next])) next++;
-      if (text[next] === ':') {
-        const key: string = JSON.parse(text.slice(start, i + 1));
-        const keys = stack.at(-1);
-        if (!keys || keys.has(key)) throw bad();
-        keys.add(key);
-      }
-    }
-  }
-}
-
 export function jsonBody(data: Uint8Array) {
-  try {
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
-    const body: unknown = JSON.parse(text);
-    if (!record(body)) throw bad();
-    checkMembers(text);
-    // At this point the nesting depth is bounded.
-    JSON.stringify(body, (_key, value) => {
-      if (typeof value === 'number' && !Number.isFinite(value)) throw bad();
-      return value;
-    });
-    return body;
-  } catch { throw bad(); }
+  try { return parseJsonObject(data); }
+  catch { throw bad(); }
 }

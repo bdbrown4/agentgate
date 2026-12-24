@@ -115,7 +115,7 @@ A client can follow a link in `<head>` even when a text reader misses it.
 Put the full MCP URL in the page text or Markdown so the reader can show it
 to the user. The client may still require setup or approval.
 
-**Doctor never invokes a business tool.** It compares the tool card against
+**Website checks never invoke business tools.** Doctor compares the tool card against
 `tools/list` for duplicate or missing names, schema differences and mismatched
 annotations. If a tool offers full and compact responses, Doctor also
 [warns](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#compact-response-guidance)
@@ -138,9 +138,16 @@ and checks tool names, schema structure, descriptions and annotations.
 Use `--json` before `--` for CI. A local server needs no public URL.
 
 **Only start a command you trust.** The server runs with your permissions.
-Startup can download software or change files even though Doctor sends
-zero `tools/call` requests. See [local stdio checks](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#check-a-local-stdio-server)
+Startup can download software or change files even though the default
+check sends zero `tools/call` requests. See [local stdio checks](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#check-a-local-stdio-server)
 for environment variables, limits and older servers.
+
+**Development build.** To test a real result, pass a
+[reviewed case file](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#run-functional-cases-over-stdio)
+with `--cases` and authorize its exact set of tools with `--allow-tools`.
+Each case can have side effects.
+Use a disposable test account. Website checks and the hosted service
+cannot run cases.
 
 ### What changed since you approved the server?
 

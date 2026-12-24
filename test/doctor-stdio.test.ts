@@ -114,6 +114,21 @@ test('stdio only forwards explicitly requested environment values and supports h
   assert.match(result.stdout, /stdio/i);
 });
 
+test('stdio summarizes a BrowserDo-style mix of explicit read-only hints and defaults in JSON and text', t => {
+  const run = fixture(t);
+  const result = run('browser-hints', ['--json']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.tools.count, 32);
+  assert.equal(report.summary.warn, 0);
+  const check = report.checks.find((item: { id: string }) => item.id === 'mcp.annotations');
+  assert.equal(check.status, 'pass');
+  assert.equal(check.observed, '7 marked read-only, 0 with other hints, 25 using MCP defaults');
+  const human = run('browser-hints');
+  assert.equal(human.status, 0, human.stdout + human.stderr);
+  assert.ok(human.stdout.includes(check.observed));
+});
+
 test('a resource-only server skips listing and fails only an explicit tool expectation', t => {
   const run = fixture(t);
   for (const expected of [false, true]) {

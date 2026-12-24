@@ -23,7 +23,7 @@ export const liveDoctor = `<section id="live-doctor" aria-label="Check a public 
     <button class="secondary" id="dr-stop" type="button" hidden>Cancel</button>
   </div>
   <div id="dr-error" role="alert" hidden></div>
-  <p id="dr-privacy">${icon('shield-check',16)}<span>By running a check, you confirm permission to test this page and send its public URL to AgentGate. Doctor never calls a business tool.</span></p>
+  <p id="dr-privacy">${icon('shield-check',16)}<span>By running a check, you confirm permission to test this page and send its public URL to AgentGate. This hosted check never calls a business tool.</span></p>
 </form>
 <section class="dr-results" aria-label="MCP assessments">
   <div id="dr-progress" role="status" aria-atomic="true">What Doctor checks</div>
