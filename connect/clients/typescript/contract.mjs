@@ -521,6 +521,27 @@ async function paymentTest(c) {
   return {steps,dispatches:sandbox.dispatches,captures:sandbox.captures,total:await budget.windowTotal('USD')};
 }
 
+async function acpTest(c) {
+  const sandbox = new pm.SandboxMethod({behaviors: c.behaviors});
+  const gate = c.approvals ? new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/consent/'+id}) : undefined;
+  const engine = new pm.PaymentsEngine({store,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox]},approvals:gate});
+  const g = sdk.createAgentGateway({site:{url:fixtureUrl,name:'Merchant'},basePath:'/api',state:store,rateLimit:false,
+    auth:{required:true,verify:key=>['alice','bob','viewer','denied'].includes(key) ? {
+      ...principal(key==='bob'?'bob':'alice'),scopes:key==='viewer'?['payments:read']:key==='denied'?[]:['payments:pay']
+    } : undefined},mcp:{tools:[]}});
+  const usd = pm.moneyFormat('USD',2);
+  const merchant = pm.sandboxAcpMerchant({name:'Local shop',catalog:{
+    tea:{name:'Tea',price:pm.money(125,usd)},bread:{name:'Bread',price:pm.money(460,usd)}},
+    shipping:pm.money(100,usd),tokenSecret:'test-only',signCheckout:t=>'test-'+t.id+'-'+t.revision});
+  pm.mountAcp(g,{engine,store,merchant,method:()=> 'sandbox',now:()=>c.clock});
+  const token = merchant.issueToken(c.tokenOwner??'alice',c.tokenSession);
+  const request = {...c,body:c.body?.replace('TEST_TOKEN',token)};
+  const answer = await exchange(g,request);
+  if(c.repeat) answer.repeated=await exchange(g,request);
+  if(JSON.stringify(answer).includes(token)) throw Error('payment token in response');
+  return {...answer,dispatches:sandbox.dispatches.length,captures:sandbox.captures};
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -544,6 +565,7 @@ async function command(call) {
     case 'ucp': return shopping(call);
     case 'money': return moneyTest(call);
     case 'payments': return paymentTest(call);
+    case 'acp': return acpTest(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

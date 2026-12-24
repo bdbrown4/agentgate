@@ -1,3 +1,4 @@
+mod acp;
 mod approval;
 mod auth;
 mod federation;
@@ -81,6 +82,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "ucp" => ucp::run(store, c).await?,
         "money" => money::run(store, c).await?,
         "payments" => payments::run(store, c).await?,
+        "acp" => acp::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

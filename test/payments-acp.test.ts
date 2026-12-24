@@ -643,3 +643,15 @@ test('a malformed session id is rejected without an internal error', async () =>
   assert.equal((await post('/%E1', {}, headers)).status, 400);
   assert.equal((await post('/bad%2Fcancel', {}, headers)).status, 400);
 });
+
+test('merchant pricing diagnostics stay out of checkout errors', async () => {
+  const { auth, merchant, post, create } = setup();
+  const headers = auth('ben-key');
+  const id = (await create(headers)).body.id;
+  merchant.totals = () => { throw Error('private test diagnostic'); };
+  for (const path of ['', '/' + id]) {
+    const res = await post(path, { line_items: [{ id: 'widget', quantity: 1 }] }, headers, 'pricing');
+    assert.equal(res.status, 400);
+    assert.ok(!(await res.text()).includes('private test diagnostic'));
+  }
+});

@@ -525,7 +525,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       await finishIdempotent(createKey, hashBody(body), 201, sessionResponse(record), { 'Idempotency-Key': ctx.idem, 'Request-Id': req.headers.get('request-id') ?? '' });
       return json(sessionResponse(record), 201, { 'Idempotency-Key': ctx.idem, ...(req.headers.get('request-id') ? { 'Request-Id': req.headers.get('request-id')! } : {}) });
     } catch (error) {
-      return acpError(400, 'invalid_request', 'invalid_checkout', (error as Error).message);
+      return acpError(400, 'invalid_request', 'invalid_checkout', 'The merchant could not price or sign the requested checkout');
     }
     } finally {
       const current = await store.get(createKey);
@@ -648,7 +648,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
         return json(responseBody, 200);
       } catch (error) {
-        return acpError(400, 'invalid_request', 'invalid_checkout', (error as Error).message);
+        return acpError(400, 'invalid_request', 'invalid_checkout', 'The merchant could not price or sign the requested checkout');
       }
     }
 
