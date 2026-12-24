@@ -21,17 +21,61 @@ type document struct {
 	forms, complete, automatic int
 }
 
-var linkTarget = regexp.MustCompile(`<([^>]+)>`)
-var linkRel = regexp.MustCompile(`(?i)\brel\s*=\s*"?([\w-]+)`)
 var currency = regexp.MustCompile(`^[A-Z]{3}$`)
+var hiddenStyle = regexp.MustCompile(`(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b`)
+
+// Commas in URI references and quoted titles are part of the field value.
+func splitLink(value string, separator byte) []string {
+	var fields []string
+	start := 0
+	var close byte
+	for i := 0; i < len(value); i++ {
+		switch {
+		case close == '"' && value[i] == '\\':
+			i++
+		case close != 0:
+			if value[i] == close {
+				close = 0
+			}
+		case value[i] == '<':
+			close = '>'
+		case value[i] == '"':
+			close = '"'
+		case value[i] == separator:
+			fields = append(fields, strings.TrimSpace(value[start:i]))
+			start = i + 1
+		}
+	}
+	if close == 0 {
+		fields = append(fields, strings.TrimSpace(value[start:]))
+	}
+	return fields
+}
+
+func linkMedia(raw string) string {
+	media, _, _ := strings.Cut(raw, ";")
+	return strings.ToLower(strings.TrimSpace(media))
+}
 
 func headerLinks(h http.Header) []link {
 	var links []link
 	for _, value := range h.Values("Link") {
-		for _, field := range strings.Split(value, ",") {
-			href, rel := linkTarget.FindStringSubmatch(field), linkRel.FindStringSubmatch(field)
-			if len(href) > 1 && len(rel) > 1 {
-				links = append(links, link{strings.ToLower(rel[1]), href[1], "http-header", ""})
+		for _, field := range splitLink(value, ',') {
+			params := splitLink(field, ';')
+			if len(params) == 0 || len(params[0]) < 3 || params[0][0] != '<' || !strings.HasSuffix(params[0], ">") {
+				continue
+			}
+			target := params[0][1 : len(params[0])-1]
+			values := map[string]string{}
+			for _, param := range params[1:] {
+				key, v, ok := strings.Cut(param, "=")
+				key = strings.ToLower(strings.TrimSpace(key))
+				if _, seen := values[key]; ok && !seen {
+					values[key] = strings.Trim(strings.TrimSpace(v), "\"")
+				}
+			}
+			for _, rel := range strings.Fields(strings.ToLower(values["rel"])) {
+				links = append(links, link{rel, target, "http-header", linkMedia(values["type"])})
 			}
 		}
 	}
@@ -62,9 +106,7 @@ func parse(p page) *document {
 	field := false
 	skip := 0
 	ld, form, valid, submit := false, false, false, false
-	hidden := func(tag string) bool {
-		return slices.Contains([]string{"script", "style", "template", "title", "noscript"}, tag)
-	}
+	var hiddenTag string
 	for {
 		kind := z.Next()
 		switch kind {
@@ -77,11 +119,20 @@ func parse(p page) *document {
 			for _, attr := range t.Attr {
 				a[attr.Key] = attr.Val
 			}
-			if hidden(t.Data) && kind != html.SelfClosingTagToken {
-				ld = t.Data == "script" && strings.EqualFold(a["type"], "application/ld+json") && skip == 0
-				skip++
-			}
 			if skip > 0 {
+				if t.Data == hiddenTag && kind != html.SelfClosingTagToken {
+					skip++
+				}
+				continue
+			}
+			_, hidden := a["hidden"]
+			_, inert := a["inert"]
+			if slices.Contains([]string{"script", "style", "template", "title", "noscript"}, t.Data) ||
+				hidden || inert || strings.EqualFold(a["aria-hidden"], "true") || hiddenStyle.MatchString(a["style"]) {
+				if kind != html.SelfClosingTagToken && !slices.Contains([]string{"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}, t.Data) {
+					hiddenTag, skip = t.Data, 1
+					ld = t.Data == "script" && strings.EqualFold(a["type"], "application/ld+json")
+				}
 				continue
 			}
 			if (t.Data == "link" || t.Data == "a") && a["href"] != "" {
@@ -94,7 +145,7 @@ func parse(p page) *document {
 					rel = []string{""}
 				}
 				for _, r := range rel {
-					d.links = append(d.links, link{r, a["href"], source, a["type"]})
+					d.links = append(d.links, link{r, a["href"], source, linkMedia(a["type"])})
 				}
 			}
 			if t.Data == "form" {
@@ -120,9 +171,12 @@ func parse(p page) *document {
 			}
 		case html.EndTagToken:
 			tag := z.Token().Data
-			if hidden(tag) {
-				skip = max(0, skip-1)
-				ld = false
+			if skip > 0 {
+				if hiddenTag == tag {
+					skip--
+					ld = false
+				}
+				continue
 			}
 			if tag == "form" && form && skip == 0 {
 				if valid && field && submit {

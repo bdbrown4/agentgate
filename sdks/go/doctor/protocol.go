@@ -30,8 +30,22 @@ func unpack(v any, id int) (object, error) {
 		if has(m, "result") || obj(m["error"]) == nil {
 			return nil, errProtocol
 		}
-		if obj(m["error"])["code"] == float64(-32601) || obj(m["error"])["code"] == float64(-32600) {
+		rpcError := obj(m["error"])
+		if rpcError["code"] == float64(-32601) || rpcError["code"] == float64(-32600) {
 			return nil, errLegacy
+		}
+		if rpcError["code"] == float64(-32022) {
+			compatible := false
+			for _, v := range arr(obj(rpcError["data"])["supported"]) {
+				s, ok := v.(string)
+				if !ok || s >= modern {
+					return nil, errProtocol
+				}
+				compatible = compatible || slices.Contains(revisions, s)
+			}
+			if compatible {
+				return nil, errLegacy
+			}
 		}
 		return nil, errProtocol
 	}
@@ -258,7 +272,7 @@ func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testC
 			fail(e)
 			break
 		}
-		if !matches(response, c.expect) {
+		if !matches(response, c.expect, p.version == modern) {
 			r.add(stage, "fail", "Result mismatch or tool error")
 			break
 		}

@@ -73,6 +73,13 @@ impl Local {
             let _ = timeout(Duration::from_secs(2), self.child.wait()).await;
         }
     }
+    async fn send(&mut self, message: &Value) -> Probe<()> {
+        let mut data = serde_json::to_vec(message).map_err(|_| Fault::Protocol)?;
+        data.push(b'\n');
+        let input = self.child.stdin.as_mut().ok_or(Fault::Transport)?;
+        input.write_all(&data).await.map_err(|_| Fault::Transport)?;
+        input.flush().await.map_err(|_| Fault::Transport)
+    }
     async fn next(&mut self) -> Probe<Value> {
         let mut line = vec![];
         self.messages += 1;
@@ -98,14 +105,29 @@ impl Local {
 impl Channel for Local {
     async fn exchange(&mut self, message: Value, id: Option<usize>, _: &str) -> Probe<Value> {
         timeout(self.per, async {
-            let mut data = serde_json::to_vec(&message).map_err(|_| Fault::Protocol)?;
-            data.push(b'\n');
-            let input = self.child.stdin.as_mut().ok_or(Fault::Transport)?;
-            input.write_all(&data).await.map_err(|_| Fault::Transport)?;
-            input.flush().await.map_err(|_| Fault::Transport)?;
+            self.send(&message).await?;
             let Some(id) = id else { return Ok(Value::Null) };
             loop {
-                if let Some(v) = unpack(&self.next().await?, id)? {
+                let msg = self.next().await?;
+                if let (Some(method), Some(peer_id)) = (msg.get("method"), msg.get("id")) {
+                    require(
+                        msg["jsonrpc"] == "2.0"
+                            && method.is_string()
+                            && (peer_id.is_string() || peer_id.is_i64() || peer_id.is_u64())
+                            && msg.get("result").is_none()
+                            && msg.get("error").is_none(),
+                    )?;
+                    let mut reply = serde_json::json!({"jsonrpc":"2.0","id":peer_id});
+                    if method == "ping" {
+                        reply["result"] = serde_json::json!({});
+                    } else {
+                        reply["error"] =
+                            serde_json::json!({"code":-32601,"message":"Method not found"});
+                    }
+                    self.send(&reply).await?;
+                    continue;
+                }
+                if let Some(v) = unpack(&msg, id)? {
                     return Ok(v);
                 }
             }

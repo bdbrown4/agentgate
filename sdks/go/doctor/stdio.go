@@ -104,20 +104,27 @@ func (p *pipe) read() {
 
 func (*pipe) sessionID() string { return "" }
 
-func (p *pipe) send(data object, version string) (object, error) {
-	timer := time.NewTimer(p.timeout)
-	defer timer.Stop()
+func (p *pipe) write(data object, timer *time.Timer) error {
 	sent := make(chan error, 1)
 	go func() { sent <- json.NewEncoder(p.input).Encode(data) }()
 	select {
 	case err := <-sent:
 		if err != nil {
-			return nil, errTransport
+			return errTransport
 		}
 	case <-timer.C:
-		return nil, errTransport
+		return errTransport
 	case <-p.ctx.Done():
-		return nil, errTransport
+		return errTransport
+	}
+	return nil
+}
+
+func (p *pipe) send(data object, version string) (object, error) {
+	timer := time.NewTimer(p.timeout)
+	defer timer.Stop()
+	if err := p.write(data, timer); err != nil {
+		return nil, err
 	}
 	id, ok := data["id"].(int)
 	if !ok {
@@ -131,6 +138,22 @@ func (p *pipe) send(data object, version string) (object, error) {
 			}
 			if m.err != nil {
 				return nil, m.err
+			}
+			if msg := obj(m.data); has(msg, "method") && has(msg, "id") {
+				if msg["jsonrpc"] != "2.0" || !hasString(msg, "method") || has(msg, "result") ||
+					has(msg, "error") || !(hasString(msg, "id") || integer(msg["id"])) {
+					return nil, errProtocol
+				}
+				reply := object{"jsonrpc": "2.0", "id": msg["id"]}
+				if msg["method"] == "ping" {
+					reply["result"] = object{}
+				} else {
+					reply["error"] = object{"code": -32601, "message": "Method not found"}
+				}
+				if err := p.write(reply, timer); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			out, err := unpack(m.data, id)
 			if err != nil || out != nil {

@@ -23,10 +23,32 @@ public sealed partial class Doctor
     private static JsonObject? Entry(JsonObject? catalog) => (catalog?["entries"] as JsonArray)?.OfType<JsonObject>()
         .FirstOrDefault(e => Text(e["type"])?.Contains("mcp", StringComparison.OrdinalIgnoreCase) == true);
 
-    private static string View(string text, Uri? endpoint, bool linked = false) => string.IsNullOrEmpty(text) ? "unavailable" :
-        endpoint != null && text.Contains(endpoint.AbsoluteUri, StringComparison.Ordinal) ? "url" :
-        endpoint?.AbsolutePath.Length > 1 && text.Contains(endpoint.AbsolutePath, StringComparison.Ordinal) ? "path" :
-        linked ? "link" : "none";
+    private static string View(string text, Uri? endpoint, bool linked = false, bool markdown = false)
+    {
+        if (string.IsNullOrEmpty(text)) return "unavailable";
+        if (endpoint == null) return "none";
+        if (markdown)
+        {
+            // A plain text reader sees the label but may discard the destination.
+            void Mark(string raw)
+            {
+                var target = raw.Trim().Split((char[]?)null, 2)[0].Trim('<', '>');
+                linked |= target == endpoint.AbsoluteUri || target == endpoint.PathAndQuery;
+            }
+            text = Regex.Replace(text, @"^ {0,3}\[[^\[\]\r\n]+\]:[ \t]*([^\r\n]*)",
+                m => { Mark(m.Groups[1].Value); return " "; }, RegexOptions.Multiline | RegexOptions.NonBacktracking);
+            text = Regex.Replace(text, @"!?\[([^\[\]\r\n]*)\]\(([^()\r\n]*)\)",
+                m => { Mark(m.Groups[2].Value); return " " + m.Groups[1].Value + " "; }, RegexOptions.NonBacktracking);
+        }
+        bool relative = false;
+        foreach (Match token in Regex.Matches(text, @"[^\s""'`*()<>{}\[\]]+", RegexOptions.NonBacktracking))
+        {
+            string bare = token.Value.TrimEnd('.', ',', ';', '!');
+            if (token.Value == endpoint.AbsoluteUri || bare == endpoint.AbsoluteUri) return "url";
+            relative |= endpoint.PathAndQuery.Length > 1 && (token.Value == endpoint.PathAndQuery || bare == endpoint.PathAndQuery);
+        }
+        return relative ? "path" : linked ? "link" : "none";
+    }
 
     private static bool ToolMatch(JsonObject? card, Dictionary<string, JsonObject> tools)
     {
@@ -50,7 +72,7 @@ public sealed partial class Doctor
         {
             var path = doc.Find("alternate", media: "text/markdown");
             var alt = await site.Get(path, token, anonymous: true);
-            string linked = alt.Media == "text/markdown" ? alt.Body : "";
+            string linked = alt.Status == 200 && alt.Media == "text/markdown" ? alt.Body : "";
             doc.Storefront(r, linked, path != null && string.IsNullOrWhiteSpace(linked));
         }
         if (!opts.FrontDoor) return "";
@@ -185,6 +207,7 @@ public sealed partial class Doctor
         else if (!Same(site.Base, site.Endpoint))
         {
             r.Add("mcp.handshake", "skip", "Off-origin endpoint");
+            if (opts.Registry != null) r.Add("registry.mcp", "fail", "Cannot verify an off-origin endpoint");
             if (expected.Length > 0) r.Add("mcp.expected-tools", "fail");
             outcome = "off-origin";
         }
@@ -212,12 +235,12 @@ public sealed partial class Doctor
             }
         }
         var html = View(doc.Body, site.Endpoint, doc.Links.Any(l => l.Source == "body-link" && l.Href == direct));
-        var md = opts.FrontDoor ? View(markdown, site.Endpoint) : "skip";
+        var md = opts.FrontDoor ? View(markdown, site.Endpoint, markdown: true) : "skip";
         string machine = Status(signals.Count != 0, "warn");
         r.Assessments = JsonSerializer.SerializeToNode(new
         {
             machineReadable = new { signals, status = machine },
-            textOnly = new { html, markdown = md, llmsTxt = View(llms, site.Endpoint), status = Status(html == "url" || md == "url", "warn") },
+            textOnly = new { html, markdown = md, llmsTxt = View(llms, site.Endpoint, markdown: true), status = Status(html == "url" || md == "url", "warn") },
             connection = new { outcome, status = outcome == "off-origin" ? "skip" : Status(outcome == "ready") },
             clientNote = "Discovery cannot prove a client will use a tool."
         })!.AsObject();

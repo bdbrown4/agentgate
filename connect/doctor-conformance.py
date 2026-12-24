@@ -36,6 +36,8 @@ class Peer(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         for key, value in headers.items():
             self.send_header(key, value)
+        if self.server.mode == "duplicate-origin" and self.path == "/llms.txt":
+            self.send_header("Access-Control-Allow-Origin", "https://unrelated.example")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -53,7 +55,9 @@ class Peer(BaseHTTPRequestHandler):
                 return
             if mode != "static" and "text/markdown" in self.headers.get("Accept", ""):
                 tokens = "13" if mode == "bad-tokens" and self.command == "HEAD" else "12"
-                self.respond("Loaf " + ("" if mode == "no-pointer" else url), "text/markdown", Vary="Accept", **{"X-Markdown-Tokens": tokens})
+                pointer = {"no-pointer": "", "hidden": "", "prefix": url + "/server-card",
+                           "link-only": "[connect](" + url + ")", "visible-link": "[" + url + "](/guide)"}.get(mode, url)
+                self.respond("Loaf " + pointer, "text/markdown", Vary="Accept", **{"X-Markdown-Tokens": tokens})
                 return
             direct = mode != "catalog"
             link = '</.well-known/ai-catalog.json>; rel="ai-catalog"'
@@ -70,8 +74,16 @@ class Peer(BaseHTTPRequestHandler):
             link += ', </index.md>; rel="alternate"; type="text/markdown"'
             if mode == "bad-head" and self.command == "HEAD":
                 link = link.replace("/rpc/custom", "/rpc/other")
-            if mode == "no-pointer":
+            if mode in ("no-pointer", "link-only", "visible-link"):
                 html = html.replace("date. " + url, "date.")
+            if mode == "hidden":
+                html = html.replace("date. " + url, 'date. <div hidden><div>nested</div>' + url +
+                                    '</div><span aria-hidden="true">' + url + '</span>')
+            if mode == "prefix":
+                html = html.replace("date. " + url, "date. " + url + "/server-card")
+            if mode == "header-alt":
+                html = html.replace('<link rel="alternate" type="text/markdown" href="/index.md">', '')
+                link = link.replace('rel="alternate"', 'title="List, menu"; rel="related alternate"')
             if mode == "bad-form":
                 html = html.replace('name="n"', 'disabled name="n"')
             if mode == "bad-offer":
@@ -91,6 +103,9 @@ class Peer(BaseHTTPRequestHandler):
         elif self.path == "/.well-known/agent-card.json":
             self.respond({"name": "Pickup", "skills": [{"id": "plan"}]})
         elif self.path in ("/llms.txt", "/index.md", "/agents.md"):
+            if mode == "header-alt" and self.path == "/index.md":
+                self.respond("", "text/plain", 404)
+                return
             if mode == "bad-alt" and self.path == "/index.md":
                 self.respond("<html>Error</html>", "text/html")
                 return
@@ -195,10 +210,12 @@ def check(language):
             assert methods.count("tools/call") == report.get("toolCalls", 0)
             return report, methods
 
-        for mode in ("modern", "legacy", "conflict", "compact"):
+        for mode in ("modern", "legacy", "legacy-version", "conversation", "conflict", "compact"):
             result, methods = stdio(mode, "--expect-tools", "lookup,second")
             assert result["tools"]["listed"] == ["lookup", "second"] and result["toolCalls"] == 0
             assert methods.count("tools/list") == 2
+            if mode == "legacy-version":
+                assert methods[:3] == ["server/discover", "initialize", "notifications/initialized"]
             if mode in ("conflict", "compact"):
                 check_id = "mcp.annotations" if mode == "conflict" else "mcp.compact-guidance"
                 assert any(c["id"] == check_id and c["status"] == "warn" for c in result["checks"])
@@ -206,6 +223,9 @@ def check(language):
         assert methods[0] == "initialize"
         for mode in ("duplicate", "loop", "bad-hint", "bad-schema"):
             stdio(mode, status=1)
+        for mode in ("unsupported", "mixed-revisions", "invalid-revisions"):
+            _, methods = stdio(mode, status=1)
+            assert methods == ["server/discover"]
         stdio("modern", "--expect-tools", "missing", status=1)
         stdio("stall", "--timeout", "300", "--legacy", status=2)
         valid = {"tool": "lookup", "arguments": {"id": "private-case-marker"},
@@ -216,6 +236,21 @@ def check(language):
         assert not methods
         _, methods = stdio("modern", *flags, status=0)
         assert methods.count("tools/call") == 1
+        for repeated in [flags[:2], flags[2:], ["--json"]]:
+            _, methods = stdio("modern", *flags, *repeated, status=2, usage=True)
+            assert not methods, "Duplicate options must be rejected before launch"
+        cases.write_text(json.dumps({"cases": [dict(valid, arguments={"id": 1.0})]}))
+        _, methods = stdio("integer", *flags)
+        assert methods.count("tools/call") == 1
+        cases.write_text(json.dumps({"cases": [valid, valid]}))
+        for part in ("text", "image", "audio", "resource_link", "resource", "unknown"):
+            _, methods = stdio("malformed-" + part, *flags, status=1)
+            assert methods.count("tools/call") == 1, "A malformed content block must stop the batch"
+        _, methods = stdio("mixed", *flags)
+        assert methods.count("tools/call") == 2
+        cases.write_text(json.dumps({"cases": [dict(valid, expect={"textIncludes": "private-result-marker"})]}))
+        stdio("array-result", *flags)
+        stdio("array-result", "--legacy", *flags, status=1)
         cases.write_text(json.dumps({"cases": [valid, dict(valid, arguments={"id": 7})]}))
         _, methods = stdio("modern", *flags, status=1)
         assert "tools/call" not in methods
@@ -257,10 +292,19 @@ def check(language):
                 if mode in ("bad-form", "bad-offer"):
                     cid = "storefront.webmcp" if mode == "bad-form" else "storefront.offers"
                     assert any(c["id"] == cid and c["status"] == "warn" for c in result["checks"])
-            peer.mode = "no-pointer"
-            result = run(peer.base, "--front-door")
-            assert result["assessments"]["textOnly"]["status"] == "warn"
-            assert result["assessments"]["connection"]["status"] == "pass"
+            for mode in ("no-pointer", "prefix", "link-only", "hidden", "visible-link"):
+                peer.mode = mode
+                result = run(peer.base, "--front-door")
+                assessment = result["assessments"]["textOnly"]
+                assert assessment["status"] == ("pass" if mode == "visible-link" else "warn"), (mode, assessment)
+                assert result["assessments"]["connection"]["status"] == "pass"
+            peer.mode, peer.requests = "header-alt", []
+            result = run(peer.base, "--storefront", "--bearer-env", "DOCTOR_KEY", status=1)
+            assert any(c["id"] == "storefront.markdown" and c["status"] == "fail" for c in result["checks"])
+            assert any(t[1] == "/index.md" and not t[2] for t in peer.requests)
+            peer.mode = "duplicate-origin"
+            result = run(peer.base, "--origin", "https://reader.example", status=1)
+            assert any(c["id"] == "origin.llms-txt" and c["status"] == "fail" for c in result["checks"])
             peer.mode, peer.requests = "cors-denied", []
             run(peer.base, "--origin", "https://READER.example:443/", "--bearer-env", "DOCTOR_KEY", status=1)
             assert any(t[3] == "https://reader.example" for t in peer.requests)
@@ -276,6 +320,8 @@ def check(language):
             peer.mode, peer.requests = "foreign", []
             result = run(peer.base, "--bearer-env", "DOCTOR_KEY")
             assert result["assessments"]["connection"]["outcome"] == "off-origin"
+            result = run(peer.base, "--registry", "example.test/local", status=1)
+            assert any(c["id"] == "registry.mcp" and c["status"] == "fail" for c in result["checks"])
             assert not other.events and ("POST", "tools/call") not in peer.events
         print("PASS", language, "independent Doctor, HTTP + stdio, discovery, two revisions, SSE, auth, redaction, cases")
 

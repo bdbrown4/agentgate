@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const catalogPath = "/.well-known/ai-catalog.json"
@@ -49,15 +50,46 @@ func catalogEntry(doc object) object {
 	return nil
 }
 
-func view(text, endpoint string, link bool) string {
+var definitions = regexp.MustCompile(`(?m)^ {0,3}\[[^\[\]\r\n]+\]:[ \t]*([^\r\n]*)`)
+var destinations = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(([^()\r\n]*)\)`)
+
+func view(text, endpoint string, link, markdown bool) string {
 	if text == "" {
 		return "unavailable"
 	}
-	if endpoint != "" && strings.Contains(text, endpoint) {
-		return "url"
+	u, err := url.Parse(endpoint)
+	if err != nil || endpoint == "" {
+		return "none"
 	}
-	u, e := url.Parse(endpoint)
-	if e == nil && len(u.Path) > 1 && strings.Contains(text, u.Path) {
+	path := u.RequestURI()
+	if markdown {
+		mark := func(raw string) {
+			if words := strings.Fields(raw); len(words) > 0 {
+				target := strings.Trim(words[0], "<>")
+				link = link || target == endpoint || target == path
+			}
+		}
+		text = definitions.ReplaceAllStringFunc(text, func(s string) string {
+			mark(definitions.FindStringSubmatch(s)[1])
+			return " "
+		})
+		text = destinations.ReplaceAllStringFunc(text, func(s string) string {
+			parts := destinations.FindStringSubmatch(s)
+			mark(parts[2])
+			return " " + parts[1] + " "
+		})
+	}
+	relative := false
+	for _, token := range strings.FieldsFunc(text, func(c rune) bool {
+		return unicode.IsSpace(c) || strings.ContainsRune("\"'`*()<>{}[]", c)
+	}) {
+		bare := strings.TrimRight(token, ".,;!")
+		if token == endpoint || bare == endpoint {
+			return "url"
+		}
+		relative = relative || len(path) > 1 && (token == path || bare == path)
+	}
+	if relative {
 		return "path"
 	}
 	if link {
@@ -95,8 +127,8 @@ func (s *site) cors(r *Report, ref, label string) {
 	}
 	plain := s.get(ref, true)
 	comparison, _ := s.fetch(resolve(s.base, ref), "GET", http.Header{"Origin": {s.options.Origin}}, true, false, nil, 0)
-	allow := comparison.headers.Get("Access-Control-Allow-Origin")
-	readable := origin(s.options.Origin) == origin(s.base) || allow == s.options.Origin || allow == "*"
+	allow := comparison.headers.Values("Access-Control-Allow-Origin")
+	readable := origin(s.options.Origin) == origin(s.base) || len(allow) == 1 && (allow[0] == s.options.Origin || allow[0] == "*")
 	r.add("origin."+label, result(plain.status == 200 && comparison.status == 200 && plain.media == comparison.media && len(plain.body) > 0 && bytes.Equal(plain.body, comparison.body) && readable, "fail"), "")
 }
 
@@ -105,7 +137,7 @@ func (s *site) front(r *Report, d *document, signals []string, home page) string
 		ref := d.find("alternate", "", "text/markdown").href
 		alt := s.get(ref, true)
 		linked := ""
-		if alt.media == "text/markdown" {
+		if alt.status == 200 && alt.media == "text/markdown" {
 			linked = string(alt.body)
 		}
 		d.storefront(r, linked, ref != "" && strings.TrimSpace(linked) == "")
@@ -338,6 +370,9 @@ func (s *site) inspect(r *Report) {
 	case origin(s.endpoint) != origin(s.base):
 		r.add("mcp.handshake", "skip", "Off-origin endpoint")
 		outcome, state = "off-origin", "skip"
+		if s.options.Registry != "" {
+			r.add("registry.mcp", "fail", "Cannot verify an off-origin endpoint")
+		}
 		if len(s.options.ExpectTools) > 0 {
 			r.add("mcp.expected-tools", "fail", "")
 		}
@@ -368,14 +403,14 @@ func (s *site) inspect(r *Report) {
 			r.add("registry.mcp", result(activeListing(reg.document(), name, s.endpoint), "fail"), "")
 		}
 	}
-	html, md := view(d.text, s.endpoint, direct.source == "body-link"), "skip"
+	html, md := view(d.text, s.endpoint, direct.source == "body-link", false), "skip"
 	if s.options.FrontDoor {
-		md = view(markdown, s.endpoint, false)
+		md = view(markdown, s.endpoint, false, true)
 	}
 	machine := result(len(signals) > 0, "warn")
 	r.Assessments = object{
 		"machineReadable": object{"signals": signals, "status": machine},
-		"textOnly":        object{"html": html, "markdown": md, "llmsTxt": view(llms, s.endpoint, false), "status": result(html == "url" || md == "url", "warn")},
+		"textOnly":        object{"html": html, "markdown": md, "llmsTxt": view(llms, s.endpoint, false, true), "status": result(html == "url" || md == "url", "warn")},
 		"connection":      object{"outcome": outcome, "status": state},
 		"clientNote":      "Discovery cannot prove a client will use a tool.",
 	}

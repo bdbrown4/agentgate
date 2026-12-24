@@ -25,6 +25,13 @@ def main():
     parser.add_argument("--allow-tools", default="")
     argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
+    seen = set()
+    for token in argv[:split]:
+        flag = token.partition("=")[0]
+        if flag.startswith("--") and flag != "--env":
+            if flag in seen:
+                parser.error("Only --env may be repeated")
+            seen.add(flag)
     args, rest = parser.parse_known_args(argv[:split])
     if rest:
         parser.error("Unknown Doctor option")

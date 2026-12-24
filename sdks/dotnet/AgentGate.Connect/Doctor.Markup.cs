@@ -19,15 +19,43 @@ public sealed partial class Doctor
         private readonly bool broken;
         private readonly int forms, complete, automatic;
 
+        private static IEnumerable<string> SplitLink(string value, char separator)
+        {
+            int start = 0;
+            char close = '\0';
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                if (close == '"' && ch == '\\') { i++; continue; }
+                if (close != '\0') { if (ch == close) close = '\0'; continue; }
+                if (ch is '<' or '"') close = ch == '<' ? '>' : '"';
+                else if (ch == separator)
+                {
+                    yield return value[start..i].Trim();
+                    start = i + 1;
+                }
+            }
+            if (close == '\0') yield return value[start..].Trim();
+        }
+
+        private static string Media(string? raw) => raw?.Split(';', 2)[0].Trim().ToLowerInvariant() ?? "";
+
         public static List<Link> FromHeader(Page page)
         {
             var links = new List<Link>();
-            foreach (var field in page.Header("Link").Split(','))
+            foreach (var field in SplitLink(page.Header("Link"), ','))
             {
-                var target = Regex.Match(field, @"<([^>]+)>", RegexOptions.NonBacktracking);
-                var rel = Regex.Match(field, @"\brel\s*=\s*""?([\w-]+)", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
-                if (target.Success && rel.Success)
-                    links.Add(new(rel.Groups[1].Value.ToLowerInvariant(), target.Groups[1].Value, "http-header"));
+                var parts = SplitLink(field, ';').ToList();
+                if (parts.Count == 0 || parts[0].Length < 3 || parts[0][0] != '<' || parts[0][^1] != '>') continue;
+                var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var param in parts.Skip(1))
+                {
+                    var pair = param.Split('=', 2);
+                    if (pair.Length == 2) parameters.TryAdd(pair[0].Trim(), pair[1].Trim().Trim('"'));
+                }
+                if (!parameters.TryGetValue("rel", out var relations)) continue;
+                foreach (var rel in relations.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                    links.Add(new(rel, parts[0][1..^1], "http-header", Media(parameters.GetValueOrDefault("type"))));
             }
             return links;
         }
@@ -51,13 +79,18 @@ public sealed partial class Doctor
                         try { Collect(Parse(Utf8.GetBytes(el.TextContent))); }
                         catch (System.Text.Json.JsonException) { broken = true; }
                     }
-                    if (tag is "style" or "script" or "template" or "noscript" or "title") continue;
+                    if (tag is "style" or "script" or "template" or "noscript" or "title" ||
+                        el.HasAttribute("hidden") || el.HasAttribute("inert") ||
+                        string.Equals(el.GetAttribute("aria-hidden"), "true", StringComparison.OrdinalIgnoreCase) ||
+                        el.GetAttribute("style") is string css && Regex.IsMatch(css,
+                            @"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+                            RegexOptions.IgnoreCase | RegexOptions.NonBacktracking)) continue;
                     if (tag is "link" or "a" && el.GetAttribute("href") is { Length: > 0 } href)
                     {
                         var relations = (el.GetAttribute("rel") ?? "").ToLowerInvariant().Split((char[]?)null,
                             StringSplitOptions.RemoveEmptyEntries);
                         foreach (var rel in relations.DefaultIfEmpty(""))
-                            Links.Add(new(rel, href, tag == "a" ? "body-link" : "head-metadata", el.GetAttribute("type") ?? ""));
+                            Links.Add(new(rel, href, tag == "a" ? "body-link" : "head-metadata", Media(el.GetAttribute("type"))));
                     }
                     if (tag == "form" && (el.HasAttribute("toolname") || el.HasAttribute("tooldescription")))
                     {

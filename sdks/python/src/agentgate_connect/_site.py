@@ -22,6 +22,34 @@ def _words(text):
     return " " + " ".join(re.sub(r"([^\w\s])", r" \1 ", text.lower()).split()) + " "
 
 
+def _split_header(value: str, separator: str):
+    """Split a Link field outside URI references and quoted parameters."""
+    start, close, escape = 0, "", False
+    for i, char in enumerate(value):
+        if escape:
+            escape = False
+        elif close == '"' and char == "\\":
+            escape = True
+        elif close:
+            if char == close:
+                close = ""
+        elif char in '<"':
+            close = ">" if char == "<" else char
+        elif char == separator:
+            yield value[start:i].strip()
+            start = i + 1
+    if not close:
+        yield value[start:].strip()
+
+
+def _media(value):
+    return value.partition(";")[0].strip().lower()
+
+
+_VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+_HIDDEN = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
+
+
 class Document(HTMLParser):
     def __init__(self, page: Page):
         super().__init__()
@@ -33,24 +61,39 @@ class Document(HTMLParser):
         self._form = None
         self._seen = set()
         self._skip = 0
+        self._hidden = ""
         self._ld = False
         for value in page.headers.get_list("link"):
-            for part in value.split(","):
-                target = re.search(r"<([^>]+)>", part)
-                relation = re.search(r'(?i)\brel\s*=\s*"?([\w-]+)', part)
-                if target and relation:
-                    self.links.append((relation[1].lower(), target[1], "http-header", ""))
+            for part in _split_header(value, ","):
+                fields = _split_header(part, ";")
+                target = next(fields, "")
+                if not (target.startswith("<") and target.endswith(">") and len(target) > 2):
+                    continue
+                params = {}
+                for field in fields:
+                    k, sep, v = field.partition("=")
+                    if sep:
+                        params.setdefault(k.strip().lower(), v.strip().strip('"'))
+                for rel in params.get("rel", "").lower().split():
+                    self.links.append((rel, target[1:-1], "http-header", _media(params.get("type", ""))))
         self.feed(page.body)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
-        if tag in ("script", "style", "template", "title", "noscript"):
-            self._skip += 1
+        if self._skip:
+            self._skip += int(tag == self._hidden)
+            return
+        if (tag in ("script", "style", "template", "title", "noscript") or "hidden" in a or "inert" in a
+                or a.get("aria-hidden", "").lower() == "true" or _HIDDEN.search(a.get("style", ""))):
+            if tag in _VOID:
+                return
+            self._skip, self._hidden = 1, tag
             self._ld = tag == "script" and a.get("type", "").lower() == "application/ld+json"
-        if tag in ("a", "link") and "href" in a and not self._skip:
+            return
+        if tag in ("a", "link") and "href" in a:
             for rel in a.get("rel", "").lower().split() or [""]:
-                self.links.append((rel, a["href"], "body-link" if tag == "a" else "head-metadata", a.get("type", "")))
+                self.links.append((rel, a["href"], "body-link" if tag == "a" else "head-metadata", _media(a.get("type", ""))))
         if tag == "form" and ("toolname" in a or "tooldescription" in a):
             self.forms += 1
             name = a.get("toolname", "").strip()
@@ -66,9 +109,11 @@ class Document(HTMLParser):
                 self._form[0] &= bool(a.get("name", "").strip() and a.get("toolparamdescription", "").strip())
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "template", "title", "noscript"):
-            self._skip = max(0, self._skip - 1)
-            self._ld = False
+        if self._skip:
+            if tag == self._hidden:
+                self._skip -= 1
+                self._ld = False
+            return
         if tag == "form" and self._form is not None:
             self.complete += int(all(self._form))
             self._form = None
@@ -142,10 +187,30 @@ def _remote(card):
     return "", []
 
 
-def _view(body: str, endpoint: str, linked=False):
+def _view(body: str, endpoint: str, linked=False, *, markdown=False):
     if not body:
         return "unavailable"
-    return "url" if endpoint in body else "path" if urlsplit(endpoint).path in body else "link" if linked else "none"
+    path = urlsplit(endpoint).path
+    if markdown:
+        # Keep link labels. Destinations and reference definitions may disappear
+        # when a client converts Markdown to plain text.
+        def label(text, destination):
+            nonlocal linked
+            link = destination.strip().split(maxsplit=1)
+            if link:
+                linked |= link[0].strip("<>") in (endpoint, path)
+            return " " + text + " "
+        body = re.sub(r'(?m)^ {0,3}\[[^\[\]\r\n]+\]:[ \t]*<?([^\s<>]+)>?[^\r\n]*',
+                      lambda m: label("", m[1]), body)
+        body = re.sub(r'!?\[([^\[\]\r\n]*)\]\(([^()\r\n]*)\)', lambda m: label(m[1], m[2]), body)
+    relative = False
+    for token in re.finditer(r"""[^\s"'`*()<>{}\[\]]+""", body):
+        value = token[0]
+        bare = value[:-1] if value[-1] in ".,;!" else value
+        if endpoint in (value, bare):
+            return "url"
+        relative |= len(path) > 1 and path in (value, bare)
+    return "path" if relative else "link" if linked else "none"
 
 
 async def inspect_site(report: DoctorReport, http: Http, options):
@@ -318,6 +383,8 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         outcome = "handshake-failed"
     elif origin(endpoint) != base:
         report.add("mcp.handshake", "skip", "Off-origin endpoint")
+        if options.registry:
+            report.add("registry.mcp", False, "Cannot verify an off-origin endpoint")
         outcome = "off-origin"
     else:
         names = await inspect_mcp(report, http, options.expect_tools)
@@ -347,10 +414,10 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     if outcome == "off-origin" and options.expect_tools:
         report.add("mcp.expected-tools", False)
     body = _view(" ".join(doc.visible), endpoint, source == "body-link")
-    md_view = _view(markdown, endpoint) if options.front_door else "skip"
+    md_view = _view(markdown, endpoint, markdown=True) if options.front_door else "skip"
     report.assessments = {
         "machineReadable": {"signals": signals, "status": "pass" if signals else "warn"},
-        "textOnly": {"html": body, "markdown": md_view, "llmsTxt": _view(llms, endpoint),
+        "textOnly": {"html": body, "markdown": md_view, "llmsTxt": _view(llms, endpoint, markdown=True),
                      "status": "pass" if "url" in (body, md_view) else "warn"},
         "connection": {"outcome": outcome, "status": "pass" if outcome == "ready" else
                        "skip" if outcome == "off-origin" else "fail"},
