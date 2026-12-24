@@ -248,10 +248,49 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   // registered at startup) and every surface reads it per request, so
   // registrations made after startup are served immediately.
   const sessions = new Map<string, Session>();
-  /** In-flight tool calls a notifications/cancelled can reach. Key: `${sessionId}|${requestId}`. */
-  const inflight = new Map<string, AbortController>();
+  // HTTP clients can reuse ids across independent connections. Cancel only
+  // an unambiguous call, preserving the id's JSON type and the caller/session.
+  const inflight = new Map<string, Set<AbortController>>();
   const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
-  const inflightKey = (principalId: string, sessionId: string | undefined, id: string | number | null) => `${principalId}|${sessionId ?? ''}|${String(id)}`;
+  const inflightKey = (principalId: string, sessionId: string | undefined, id: string | number | null) =>
+    JSON.stringify([principalId, sessionId, id]);
+
+  async function withinCall(
+    key: string, request: Request, scope: AbortSignal | undefined, timeoutMs: number,
+    onTimeout: () => Response, run: (signal: AbortSignal, startTimer: () => void) => Promise<Response>,
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const group = inflight.get(key) ?? new Set<AbortController>();
+    group.add(controller);
+    inflight.set(key, group);
+    const disconnect = () => controller.abort('disconnect');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const startTimer = () => { timer = setTimeout(() => controller.abort('timeout'), timeoutMs); };
+    let interrupt!: () => void;
+    const interrupted = new Promise<Response>(resolve => {
+      interrupt = () => resolve(signal.reason === 'timeout' ? onTimeout() : new Response(null, { status: 202 }));
+      signal.addEventListener('abort', interrupt, { once: true });
+    });
+    request.signal.addEventListener('abort', disconnect, { once: true });
+    scope?.addEventListener('abort', disconnect, { once: true });
+    try {
+      if (request.signal.aborted || scope?.aborted) {
+        disconnect();
+        return await interrupted;
+      }
+      // A handler may ignore cancellation. Release the transport promptly,
+      // and check signal.aborted before every subsequent stage of the call.
+      return await Promise.race([interrupted, run(signal, startTimer)]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', interrupt);
+      request.signal.removeEventListener('abort', disconnect);
+      scope?.removeEventListener('abort', disconnect);
+      group.delete(controller);
+      if (group.size === 0) inflight.delete(key);
+    }
+  }
 
   function ownsSession(sessionId: string, principal: string): boolean {
     const session = sessions.get(sessionId);
@@ -376,8 +415,10 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       // Scoped to this caller's own connection: a request id means nothing
       // outside the principal and session that issued it, so one caller can
       // never abort another's work.
-      const controller = inflight.get(inflightKey(principal.id, sessionId, requestId));
-      if (controller && !controller.signal.aborted) controller.abort('cancelled');
+      if (typeof requestId === 'number' || typeof requestId === 'string') {
+        const group = inflight.get(inflightKey(principal.id, modern ? undefined : sessionId, requestId));
+        if (group?.size === 1) group.values().next().value?.abort('cancelled');
+      }
       return new Response(null, { status: 202 });
     }
 
@@ -461,196 +502,200 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           compact = responseMode === 'compact';
           args = businessArgs;
         }
-        const checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
-        if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
-        // The registered object is live: approval and scope policy can be
-        // changed after validation. Refuse a changed policy before anything
-        // else looks at it, so no handler runs under a policy nobody validated.
-        const policy = gateway.registeredPolicy(tool);
-        try {
-          gateway.assertToolPolicyUnchanged(tool);
-        } catch (err) {
+
+        const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+        const onTimeout = () => {
           gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool policy changed after registration; refusing to run it';
-          return respond( { content: [{ type: 'text', text }], isError: true });
-        }
-        // Recheck after asynchronous Standard Schema validation.
-        if (!gateway.decideToolCall(principal, tool).allowed)
-          return error(id, -32602, `Unknown tool: ${String(name)}`);
-        if (gateway.approvals && (policy.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
-          let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
-          // Modern continuation: requestState is single-use and bound to this
-          // principal, tool and argument set. It is only a hint that a prompt
-          // happened - the human's decision is re-read from the approval store.
-          const requestState = modern ? await redeemRequestState(body.params?.requestState) : undefined;
-          if (modern && body.params?.requestState !== undefined && !requestState) {
-            return error(id, -32602, 'Unknown, expired or already-used requestState: retry the original call');
-          }
-          if (requestState && (requestState.principal !== principal.id || requestState.tool !== tool.name || requestState.args !== argsFingerprint(checked.value))) {
-            return error(id, -32602, 'requestState does not match this principal, tool and arguments');
-          }
-          const elicitation = modern ? body.params?.inputResponses?.approval : undefined;
-          if (elicitation?.action === 'decline' || elicitation?.action === 'cancel') {
-            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            return respond({ content: [{ type: 'text', text: 'Approval declined: the call was not executed.' }], isError: true });
-          }
+          return respond({ content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
+        };
+        return withinCall(inflightKey(principal.id, modern ? undefined : sessionId, id), request, scope, timeoutMs, onTimeout, async (signal, startTimer) => {
+          const stopped = () => new Response(null, { status: 202 });
+          const checkCurrent = (): Response | undefined => {
+            if (signal.aborted) return stopped();
+            if (gateway.registry.tools.get(name) !== tool) return error(id, -32602, `Unknown tool: ${name}`);
+            try {
+              gateway.assertToolPolicyUnchanged(tool);
+            } catch (err) {
+              gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+              const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool policy changed after registration; refusing to run it';
+              return respond({ content: [{ type: 'text', text }], isError: true });
+            }
+            if (!gateway.decideToolCall(principal, tool).allowed) return error(id, -32602, `Unknown tool: ${name}`);
+          };
+          let checked: Awaited<ReturnType<typeof validateToolArguments>>;
           try {
-            approval = await gateway.approvals.check(principal, tool.name, checked.value);
-          } catch {
-            // Authorization state is unavailable: fail closed, write nothing.
+            checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
+          } catch (err) {
+            if (signal.aborted) return stopped();
             gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            return respond({
-              content: [{ type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' }],
-              isError: true,
-            });
+            return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
           }
-          if (approval.kind === 'pending') {
-            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            if (modern && clientCapabilities?.elicitation) {
-              const nextState = await mintRequestState(principal.id, tool.name, checked.value, approval.id);
-              if (nextState) {
-                return respond({
-                  resultType: 'input_required',
-                  inputRequests: {
-                    approval: {
-                      method: 'elicitation/create',
-                      params: {
-                        mode: 'form',
-                        message: `Approve ${tool.name}? It will run with your permissions. The human must decide at ${approval.url} - answering here alone does not authorize it. Arguments: ${JSON.stringify(checked.value).slice(0, 300)}`,
-                        requestedSchema: {
-                          type: 'object',
-                          properties: { decision: { type: 'string', enum: ['approve', 'deny'], title: 'Decision' } },
-                          required: ['decision'],
+          // A plugin can retire or replace a tool during an asynchronous stage.
+          let refused = checkCurrent();
+          if (refused) return refused;
+          if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
+          const policy = gateway.registeredPolicy(tool);
+          if (gateway.approvals && (policy.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
+            let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
+            // Modern continuation: requestState is single-use and bound to this
+            // principal, tool and argument set. It is only a hint that a prompt
+            // happened - the human's decision is re-read from the approval store.
+            const requestState = modern ? await redeemRequestState(body.params?.requestState) : undefined;
+            if (signal.aborted) return stopped();
+            if (modern && body.params?.requestState !== undefined && !requestState) {
+              return error(id, -32602, 'Unknown, expired or already-used requestState: retry the original call');
+            }
+            if (requestState && (requestState.principal !== principal.id || requestState.tool !== tool.name || requestState.args !== argsFingerprint(checked.value))) {
+              return error(id, -32602, 'requestState does not match this principal, tool and arguments');
+            }
+            const elicitation = modern ? body.params?.inputResponses?.approval : undefined;
+            if (elicitation?.action === 'decline' || elicitation?.action === 'cancel') {
+              gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+              return respond({ content: [{ type: 'text', text: 'Approval declined: the call was not executed.' }], isError: true });
+            }
+            try {
+              approval = await gateway.approvals.check(principal, tool.name, checked.value);
+            } catch {
+              // Authorization state is unavailable: fail closed, write nothing.
+              gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+              return respond({
+                content: [{ type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' }],
+                isError: true,
+              });
+            }
+            refused = checkCurrent();
+            if (refused) return refused;
+            if (approval.kind === 'pending') {
+              gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+              if (modern && clientCapabilities?.elicitation) {
+                const nextState = await mintRequestState(principal.id, tool.name, checked.value, approval.id);
+                if (signal.aborted) return stopped();
+                if (nextState) {
+                  return respond({
+                    resultType: 'input_required',
+                    inputRequests: {
+                      approval: {
+                        method: 'elicitation/create',
+                        params: {
+                          mode: 'form',
+                          message: `Approve ${tool.name}? It will run with your permissions. The human must decide at ${approval.url} - answering here alone does not authorize it. Arguments: ${JSON.stringify(checked.value).slice(0, 300)}`,
+                          requestedSchema: {
+                            type: 'object',
+                            properties: { decision: { type: 'string', enum: ['approve', 'deny'], title: 'Decision' } },
+                            required: ['decision'],
+                          },
                         },
                       },
                     },
-                  },
-                  requestState: nextState,
-                });
+                    requestState: nextState,
+                  });
+                }
               }
+              const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };
+              let delivered: McpToolResult | void = undefined;
+              for (const channel of gateway.options.approvals?.channels ?? []) {
+                try {
+                  delivered = await channel.deliver({ id: approval.id, url: approval.url, tool: tool.name, principal, arguments: checked.value });
+                } catch (err) {
+                  console.error(`[agentgate] approval channel ${channel.name} threw:`, err);
+                  delivered = undefined;
+                }
+                if (signal.aborted) return stopped();
+                if (delivered) {
+                  notice.channel = channel.name;
+                  break;
+                }
+              }
+              const base = delivered ?? {
+                content: [{ type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` }],
+                isError: true,
+              };
+              const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
+              return toolReply({ ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
             }
-            const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };
-            let delivered: McpToolResult | void = undefined;
-            for (const channel of gateway.options.approvals?.channels ?? []) {
-              try {
-                delivered = await channel.deliver({ id: approval.id, url: approval.url, tool: tool.name, principal, arguments: checked.value });
-              } catch (err) {
-                console.error(`[agentgate] approval channel ${channel.name} threw:`, err);
-                delivered = undefined;
-              }
-              if (delivered) {
-                notice.channel = channel.name;
-                break;
-              }
-            }
-            const base = delivered ?? {
-              content: [{ type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` }],
-              isError: true,
-            };
-            const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
-            return toolReply({ ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
-          }
-          if (approval.kind === 'denied') {
-            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            const notice: ApprovalNotice = {
-              id: approval.id,
-              url: gateway.approvals.url(approval.id),
-              tool: tool.name,
-              status: 'denied',
-              channel: 'link',
-            };
-            return toolReply({
-              content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
-              isError: true,
-              structuredContent: { approval: notice },
-            });
-          }
-        }
-        const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
-        const controller = new AbortController();
-        const abort = (reason: string) => {
-          if (!controller.signal.aborted) controller.abort(reason);
-        };
-        const timer = setTimeout(() => abort('timeout'), timeoutMs);
-        const onDisconnect = () => abort('disconnect');
-        request.signal?.addEventListener('abort', onDisconnect, { once: true });
-        scope?.addEventListener('abort', onDisconnect, { once: true });
-        inflight.set(inflightKey(principal.id, sessionId, id), controller);
-        /** Set once the call was aborted: a timeout becomes an error result, a cancel gets no response. */
-        const afterAbort = (): Response | undefined => {
-          if (!controller.signal.aborted) return undefined;
-          if (controller.signal.reason === 'timeout') {
-            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-            return respond( { content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
-          }
-          return new Response(null, { status: 202 });
-        };
-        const hookCtx = { tool: tool.name, args: checked.value, principal };
-        const hookError = (err: unknown): Response => {
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          console.error(`[agentgate] hook for ${tool.name} threw:`, err);
-          const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Hook failed';
-          return respond( { content: [{ type: 'text', text }], isError: true });
-        };
-        try {
-          let early: McpToolResult | void;
-          try {
-            early = await gateway.options.hooks?.beforeToolCall?.(hookCtx);
-          } catch (err) {
-            return hookError(err);
-          }
-          const out = early ?? await tool.handler(checked.value, { principal, request, progress, signal: controller.signal, meta: body.params?._meta });
-          const aborted = afterAbort();
-          if (aborted) return aborted;
-          let final = out;
-          try {
-            final = (await gateway.options.hooks?.afterToolCall?.(hookCtx, final)) ?? final;
-          } catch (err) {
-            return hookError(err);
-          }
-          if (tool.outputSchema && !final.isError && !final.error) {
-            // Check the actual JSON representation (e.g. omitted undefined fields
-            // and serialized dates), including results supplied by either hook.
-            const wire: McpToolResult = JSON.parse(JSON.stringify(final));
-            const data = wire.structuredContent;
-            const invalidOutput = (reason: 'invalid' | 'limit') => {
-              if (reason === 'limit') console.warn(`[agentgate] tool ${tool.name}: output validation exceeded its work limit`);
-              const text = reason === 'limit'
-                ? 'Tool result withheld because output validation exceeded its work limit.'
-                : 'Tool result did not match its output schema.';
+            if (approval.kind === 'denied') {
               gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-              return respond({ isError: true, content: [{ type: 'text', text }] });
-            };
-            // Validate the full result even when the caller will see fewer fields.
-            if (!data || typeof data !== 'object' || Array.isArray(data)) return invalidOutput('invalid');
-            const failure = validateOutputSchema(format?.full ?? tool.outputSchema, data, gateway.options.validator);
-            if (failure) return invalidOutput(failure);
-            if (format && compact) {
-              const projected = format.project(data as Record<string, unknown>);
-              const compactFailure = validateOutputSchema(format.schema, projected, gateway.options.validator);
-              if (compactFailure) return invalidOutput(compactFailure);
-              wire.structuredContent = projected;
-              // A stale text copy or image attachment defeats the requested compact result.
-              wire.content = [{ type: 'text', text: JSON.stringify(projected) }];
+              const notice: ApprovalNotice = {
+                id: approval.id,
+                url: gateway.approvals.url(approval.id),
+                tool: tool.name,
+                status: 'denied',
+                channel: 'link',
+              };
+              return toolReply({
+                content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
+                isError: true,
+                structuredContent: { approval: notice },
+              });
             }
-            final = wire;
           }
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError && !final.error });
-          if (final.error) return error(id, final.error.code, final.error.message, final.error.data);
-          return toolReply(final);
-        } catch (err) {
-          const aborted = afterAbort();
-          if (aborted) return aborted;
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          console.error(`[agentgate] tool ${tool.name} threw:`, err);
-          const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool failed';
-          return respond( { content: [{ type: 'text', text }], isError: true });
-        } finally {
-          clearTimeout(timer);
-          request.signal?.removeEventListener('abort', onDisconnect);
-          scope?.removeEventListener('abort', onDisconnect);
-          inflight.delete(inflightKey(principal.id, sessionId, id));
-        }
+          startTimer();
+          const hookCtx = { tool: tool.name, args: checked.value, principal };
+          const hookError = (err: unknown): Response => {
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            console.error(`[agentgate] hook for ${tool.name} threw:`, err);
+            const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Hook failed';
+            return respond( { content: [{ type: 'text', text }], isError: true });
+          };
+          try {
+            let early: McpToolResult | void;
+            try {
+              early = await gateway.options.hooks?.beforeToolCall?.(hookCtx);
+            } catch (err) {
+              return signal.aborted ? stopped() : hookError(err);
+            }
+            refused = checkCurrent();
+            if (refused) return refused;
+            const out = early ?? await tool.handler(checked.value, {
+              principal, request, signal, meta: body.params?._meta,
+              progress: (...args) => { if (!signal.aborted) progress(...args); },
+            });
+            if (signal.aborted) return stopped();
+            let final = out;
+            try {
+              final = (await gateway.options.hooks?.afterToolCall?.(hookCtx, final)) ?? final;
+            } catch (err) {
+              return signal.aborted ? stopped() : hookError(err);
+            }
+            if (signal.aborted) return stopped();
+            if (tool.outputSchema && !final.isError && !final.error) {
+              // Check the actual JSON representation (e.g. omitted undefined fields
+              // and serialized dates), including results supplied by either hook.
+              const wire: McpToolResult = JSON.parse(JSON.stringify(final));
+              const data = wire.structuredContent;
+              const invalidOutput = (reason: 'invalid' | 'limit') => {
+                if (reason === 'limit') console.warn(`[agentgate] tool ${tool.name}: output validation exceeded its work limit`);
+                const text = reason === 'limit'
+                  ? 'Tool result withheld because output validation exceeded its work limit.'
+                  : 'Tool result did not match its output schema.';
+                gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+                return respond({ isError: true, content: [{ type: 'text', text }] });
+              };
+              // Validate the full result even when the caller will see fewer fields.
+              if (!data || typeof data !== 'object' || Array.isArray(data)) return invalidOutput('invalid');
+              const failure = validateOutputSchema(format?.full ?? tool.outputSchema, data, gateway.options.validator);
+              if (failure) return invalidOutput(failure);
+              if (format && compact) {
+                const projected = format.project(data as Record<string, unknown>);
+                const compactFailure = validateOutputSchema(format.schema, projected, gateway.options.validator);
+                if (compactFailure) return invalidOutput(compactFailure);
+                wire.structuredContent = projected;
+                // A stale text copy or image attachment defeats the requested compact result.
+                wire.content = [{ type: 'text', text: JSON.stringify(projected) }];
+              }
+              final = wire;
+            }
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: !final.isError && !final.error });
+            if (final.error) return error(id, final.error.code, final.error.message, final.error.data);
+            return toolReply(final);
+          } catch (err) {
+            if (signal.aborted) return stopped();
+            gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
+            console.error(`[agentgate] tool ${tool.name} threw:`, err);
+            const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool failed';
+            return respond( { content: [{ type: 'text', text }], isError: true });
+          }
+        });
       }
       case 'resources/list':
         return respond( {
