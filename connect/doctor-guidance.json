@@ -146,8 +146,18 @@
   ],
   "discovery": [
     "Discovery pointer",
-    "A usable link in the server response",
-    "Advertise the document or endpoint with accurate Link headers and HTML metadata."
+    "A visible anchor in the initial HTML",
+    "Add a plain link to this destination in the server-rendered homepage. Readers may discard metadata and HTTP headers."
+  ],
+  "guide.tools-match": [
+    "Tool names in the guide",
+    "All tools in the guide appear in the caller's tools/list",
+    "Render the guide and the tool list with the same access policies and remove references to retired tools."
+  ],
+  "fetch.mcp.endpoint": [
+    "MCP endpoint answers",
+    "HTTP 200 or a client error that identifies a POST-only or protected endpoint",
+    "Check the advertised MCP address and verify GET reaches the intended server."
   ],
   "fetch": [
     "Published document",

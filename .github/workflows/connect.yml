@@ -12,7 +12,7 @@ jobs:
   native:
     name: Native packages and cross-language checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -63,8 +63,9 @@ jobs:
           dotnet run --project Checks -c Release
           dotnet pack AgentGate.Connect -c Release -o "$feed" -warnaserror
           dotnet build Bakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          dotnet build PublicBakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
-          node -e 'for (const name of ["Bakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
+          node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
           dotnet tool install AgentGate.Connect.Doctor --version 0.1.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
           echo "AGENTGATE_DOCTOR_DOTNET=$RUNNER_TEMP/tools/agentgate-doctor-dotnet" >> "$GITHUB_ENV"
       - name: Verify the Go module from a temporary file proxy
@@ -84,7 +85,7 @@ jobs:
           export CARGO_TARGET_DIR="$PWD/target"
           manifest="$CARGO_TARGET_DIR/package/agentgate-connect-0.1.0/Cargo.toml"
           cargo test --manifest-path "$manifest" --locked
-          cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery
+          cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery --example gateway
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers
@@ -94,6 +95,13 @@ jobs:
           python connect/generate-guidance.py --check
           for lang in typescript python go dotnet rust; do
             python connect/doctor-advanced.py "$lang"
+          done
+      - name: Check standalone public gateways and all 25 Doctor pairings
+        run: |
+          node connect/browser-asset.mjs --check
+          for lang in typescript python go dotnet rust; do
+            python connect/gateway-conformance.py "$lang"
+            python connect/gateway-matrix.py "$lang"
           done
       - name: Verify all five services under both access policies
         run: node connect/conformance.mjs --doctors --installed

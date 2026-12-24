@@ -4,6 +4,7 @@
 
 mod baseline;
 pub use baseline::{BaselineError, BaselineOptions};
+mod assessments;
 mod cases;
 mod guidance;
 mod markup;
@@ -122,6 +123,8 @@ pub struct Finding {
     pub title: String,
     pub status: &'static str,
     pub observed: String,
+    #[serde(rename = "discoverySource", skip_serializing_if = "Option::is_none")]
+    pub discovery_source: Option<String>,
     pub expected: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remediation: Option<&'static str>,
@@ -188,6 +191,16 @@ impl Report {
             expected,
             remediation: matches!(state, "warn" | "fail").then_some(remediation),
             status: state,
+            discovery_source: (id.starts_with("discovery.")
+                && matches!(
+                    observed,
+                    "body-link"
+                        | "head-metadata"
+                        | "http-header"
+                        | "conventional-fallback"
+                        | "ai-catalog"
+                ))
+            .then(|| observed.to_owned()),
             observed: if observed.is_empty() {
                 state.into()
             } else {
@@ -276,6 +289,14 @@ impl Doctor {
             Err(_) => r.failure("doctor.transport", Fault::Timeout),
             Ok(Err(e)) => r.failure("doctor.transport", e),
             _ => {}
+        }
+        if r.assessments.is_null() {
+            let outcome = if r.incomplete {
+                "incomplete"
+            } else {
+                "no-endpoint"
+            };
+            r.assess(outcome, &[], "", "", "", false);
         }
         r.duration_ms = start.elapsed().as_millis();
         Ok(r)

@@ -1,0 +1,807 @@
+//! In-process AgentGate over Axum. Registration consumes no ambient credentials.
+//! Call [AgentGateway::router] to freeze the registry and share it across requests.
+mod a2a;
+mod discovery;
+mod mcp;
+pub mod schema;
+pub use a2a::{AgentOptions, AgentTaskStore, MemoryTaskStore};
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+pub use discovery::{
+    DiscoveryLink, Page, estimate_markdown_tokens, markdown_page, prefers_markdown,
+};
+use futures_util::{FutureExt, future::BoxFuture};
+pub use mcp::McpRuntime;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    panic::AssertUnwindSafe,
+    sync::Arc,
+    time::Instant,
+};
+use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+use uuid::Uuid;
+
+pub const VERSIONS: [&str; 5] = [
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+const CURRENT: &str = VERSIONS[0];
+fn uuid() -> String {
+    Uuid::new_v4().to_string()
+}
+fn digest(raw: &str) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+fn header<'a>(h: &'a HeaderMap, key: &str) -> &'a str {
+    h.get(key).and_then(|v| v.to_str().ok()).unwrap_or_default()
+}
+fn set(h: &mut HeaderMap, k: &'static str, v: &str) {
+    if let Ok(value) = HeaderValue::from_str(v) {
+        h.insert(k, value);
+    }
+}
+fn empty(code: u16) -> Response {
+    StatusCode::from_u16(code).unwrap().into_response()
+}
+fn text(code: u16, typ: &str, body: String) -> Response {
+    let mut r = Body::from(body).into_response();
+    *r.status_mut() = StatusCode::from_u16(code).unwrap();
+    set(
+        r.headers_mut(),
+        "content-type",
+        &format!("{typ}; charset=utf-8"),
+    );
+    r
+}
+fn json_response(code: u16, body: Value) -> Response {
+    text(code, "application/json", body.to_string())
+}
+
+/// Application errors are masked by default. Public RPC codes are opt-in.
+#[derive(Debug, Clone)]
+pub struct GatewayError {
+    pub code: Option<i32>,
+    pub message: String,
+}
+impl GatewayError {
+    pub fn internal(reason: impl Into<String>) -> Self {
+        Self {
+            code: None,
+            message: reason.into(),
+        }
+    }
+    pub fn public(code: i32, reason: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            message: reason.into(),
+        }
+    }
+}
+impl std::fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message.fmt(f)
+    }
+}
+impl std::error::Error for GatewayError {}
+pub type GatewayResult<T = Value> = Result<T, GatewayError>;
+
+#[derive(Clone)]
+pub struct ApiKey {
+    pub key: String,
+    pub name: Option<String>,
+    pub scopes: Vec<String>,
+}
+#[derive(Clone, Debug)]
+pub struct Principal {
+    pub id: String,
+    pub name: String,
+    pub scopes: Vec<String>,
+    pub anonymous: bool,
+}
+impl Principal {
+    pub fn has(&self, scopes: &[String]) -> bool {
+        self.scopes.iter().any(|s| s == "*") || scopes.iter().all(|s| self.scopes.contains(s))
+    }
+    pub fn guest(sid: &str) -> Self {
+        let id = if sid.is_empty() {
+            format!("anon:req:{}", uuid())
+        } else {
+            format!("anon:sess:{}", &digest(sid)[..16])
+        };
+        Self {
+            id,
+            name: "anonymous".into(),
+            scopes: vec![],
+            anonymous: true,
+        }
+    }
+}
+
+/// An owned snapshot of the request passed to the application, never forwarded automatically.
+#[derive(Clone)]
+pub struct HttpRequest {
+    pub method: Method,
+    pub uri: Uri,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+    pub remote_addr: Option<std::net::SocketAddr>,
+}
+#[derive(Clone)]
+pub struct Call {
+    pub gateway: Arc<AgentGateway>,
+    pub principal: Principal,
+    pub request: Arc<HttpRequest>,
+    pub id: Value,
+    pub tool: String,
+    pub meta: Value,
+    pub capabilities: Value,
+    pub accepted_output_modes: Vec<String>,
+    pub cancellation: CancellationToken,
+    progress: Option<tokio::sync::mpsc::Sender<Value>>,
+}
+impl Call {
+    fn new(
+        g: Arc<AgentGateway>,
+        request: Arc<HttpRequest>,
+        principal: Principal,
+        id: Value,
+    ) -> Self {
+        Self {
+            gateway: g,
+            principal,
+            request,
+            id,
+            tool: String::new(),
+            meta: json!({}),
+            capabilities: json!({}),
+            accepted_output_modes: vec![],
+            cancellation: CancellationToken::new(),
+            progress: None,
+        }
+    }
+    /// Progress messages are sent only when explicitly negotiated.
+    pub async fn progress(&self, progress: f64, total: Option<f64>, message: Option<&str>) {
+        if let Some(tx) = &self.progress {
+            let mut data = json!({"progressToken":self.meta["progressToken"],"progress":progress});
+            if let Some(v) = total {
+                data["total"] = json!(v)
+            }
+            if let Some(v) = message {
+                data["message"] = json!(v)
+            }
+            let _ = tx
+                .send(json!({"jsonrpc":"2.0","method":"notifications/progress","params":data}))
+                .await;
+        }
+    }
+}
+
+pub type Handler = Arc<dyn Fn(Value, Call) -> BoxFuture<'static, GatewayResult> + Send + Sync>;
+pub fn handler<F, Fut>(f: F) -> Handler
+where
+    F: Fn(Value, Call) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = GatewayResult> + Send + 'static,
+{
+    Arc::new(move |v, c| Box::pin(f(v, c)))
+}
+pub type RouteHandler = Arc<
+    dyn Fn(Arc<AgentGateway>, Arc<HttpRequest>, Principal) -> BoxFuture<'static, Response>
+        + Send
+        + Sync,
+>;
+pub type Authenticator = Arc<
+    dyn Fn(String, Arc<HttpRequest>) -> BoxFuture<'static, GatewayResult<Option<Principal>>>
+        + Send
+        + Sync,
+>;
+pub type Audit = Arc<dyn Fn(Value) + Send + Sync>;
+pub type Validator = Arc<dyn Fn(&Value, &Value, bool) -> Result<(), String> + Send + Sync>;
+
+#[async_trait]
+pub trait Quota: Send + Sync {
+    async fn check(
+        &self,
+        request: &HttpRequest,
+        caller: Option<&Principal>,
+        protected: bool,
+    ) -> (bool, HeaderMap);
+}
+#[async_trait]
+pub trait ApprovalService: Send + Sync {
+    async fn authorize(
+        &self,
+        call: &Call,
+        descriptor: &Value,
+        args: &Value,
+        params: &Value,
+        modern: bool,
+    ) -> GatewayResult<Option<Value>>;
+}
+#[derive(Clone, Default)]
+pub struct Guides {
+    pub agents: bool,
+    pub agents_markdown: bool,
+    pub llms_txt: bool,
+    pub tokens: bool,
+    pub facts: Vec<(String, String)>,
+}
+#[derive(Clone, Default)]
+pub struct Options {
+    pub name: String,
+    pub url: String,
+    pub description: String,
+    pub base_path: String,
+    pub server_name: String,
+    pub version: String,
+    pub instructions: String,
+    pub extra_versions: Vec<String>,
+    pub server_card_url: Option<String>,
+    pub allowed_hosts: Vec<String>,
+    pub origins: Vec<String>,
+    pub disabled: Vec<String>,
+    pub keys: Vec<ApiKey>,
+    pub required: bool,
+    pub authenticators: Vec<Authenticator>,
+    pub allow_implicit_policy: bool,
+    pub expose_errors: bool,
+    pub guides: Guides,
+    pub web_mcp: Value,
+    pub catalog_version: String,
+    pub catalog_entries: Vec<Value>,
+    pub a2a: AgentOptions,
+    pub before: Option<Handler>,
+    pub after: Option<Handler>,
+    pub validator: Option<Validator>,
+    pub on_event: Option<Audit>,
+    pub quota: Option<Arc<dyn Quota>>,
+    pub approvals: Option<Arc<dyn ApprovalService>>,
+    pub max_body_bytes: usize,
+}
+impl Options {
+    pub fn site(name: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            ..Default::default()
+        }
+    }
+}
+struct Entry {
+    info: Value,
+    key: String,
+    scopes: Vec<String>,
+    run: Handler,
+    project: Option<schema::Projection>,
+    timeout: u64,
+}
+
+fn normalized(raw: &str) -> Option<Url> {
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '@' | '\\' | '%'))
+    {
+        return None;
+    }
+    let mut u = Url::parse(raw).ok()?;
+    if !matches!(u.scheme(), "http" | "https")
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || u.path() != "/"
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
+    let h = u.host_str()?.trim_end_matches('.').to_owned();
+    u.set_host(Some(&h)).ok()?;
+    Some(u)
+}
+fn valid_scopes(v: &[String]) -> bool {
+    let mut keys = HashSet::new();
+    v.iter().all(|s| !s.trim().is_empty() && keys.insert(s))
+}
+/// Mutable builder until the application takes ownership through `router()`.
+pub struct AgentGateway {
+    opts: Options,
+    origin: Url,
+    info: Value,
+    versions: Vec<String>,
+    origins: HashSet<String>,
+    hosts: HashSet<String>,
+    keys: Vec<([u8; 32], Principal)>,
+    entries: HashMap<&'static str, Vec<Entry>>,
+    routes: HashMap<(Method, String), (bool, RouteHandler)>,
+    pub mcp: McpRuntime,
+    agent: a2a::Runtime,
+}
+
+impl AgentGateway {
+    pub fn new(mut opts: Options) -> GatewayResult<Self> {
+        let origin = normalized(&opts.url)
+            .ok_or_else(|| GatewayError::internal("Expected an HTTP(S) origin"))?;
+        if opts.name.trim().is_empty()
+            || (!opts.base_path.is_empty()
+                && (!opts.base_path.starts_with('/')
+                    || opts.base_path.contains("//")
+                    || opts.base_path.split('/').any(|part| {
+                        matches!(part, "." | "..")
+                            || part
+                                .bytes()
+                                .any(|b| !b.is_ascii_alphanumeric() && !b"-_.~".contains(&b))
+                    })))
+        {
+            return Err(GatewayError::internal("Invalid site or base path"));
+        }
+        opts.url = origin.origin().ascii_serialization();
+        opts.base_path = opts.base_path.trim_end_matches('/').into();
+        if opts.server_name.is_empty() {
+            opts.server_name = opts.name.clone()
+        }
+        if opts.version.is_empty() {
+            opts.version = "0.1.0".into()
+        }
+        if opts.catalog_version.is_empty() {
+            opts.catalog_version = "0.9".into()
+        }
+        if opts.instructions.trim().is_empty() {
+            opts.instructions = format!("Agent endpoint for {}.", opts.name)
+        }
+        if opts.max_body_bytes == 0 {
+            opts.max_body_bytes = 4 << 20
+        }
+        if !matches!(
+            str_field(&opts.web_mcp, "credentials"),
+            "" | "omit" | "same-origin"
+        ) || !matches!(
+            str_field(&opts.web_mcp, "result"),
+            "" | "raw" | "structured"
+        ) {
+            return Err(GatewayError::internal("Invalid WebMCP transport"));
+        }
+        let mut origins = HashSet::from([opts.url.clone()]);
+        for item in &opts.origins {
+            let value = if item == "*" {
+                "*".to_string()
+            } else {
+                normalized(item)
+                    .ok_or_else(|| GatewayError::internal("Invalid origin"))?
+                    .origin()
+                    .ascii_serialization()
+            };
+            origins.insert(value);
+        }
+        let mut hosts = HashSet::from([origin.authority().to_owned()]);
+        for authority in &opts.allowed_hosts {
+            let value = normalized(&format!("{}://{authority}", origin.scheme()))
+                .ok_or_else(|| GatewayError::internal("Invalid authority"))?;
+            hosts.insert(value.authority().into());
+        }
+        let mut keys = Vec::new();
+        for value in opts.keys.drain(..) {
+            let hash: [u8; 32] = Sha256::digest(value.key.as_bytes()).into();
+            let short = &digest(&value.key)[..8];
+            if value.key.trim().is_empty()
+                || !valid_scopes(&value.scopes)
+                || keys
+                    .iter()
+                    .any(|(stored, _): &([u8; 32], Principal)| stored[..4] == hash[..4])
+            {
+                return Err(GatewayError::internal("Invalid key or duplicate key id"));
+            }
+            keys.push((
+                hash,
+                Principal {
+                    id: format!("key:{short}"),
+                    name: value.name.unwrap_or_else(|| format!("key-{short}")),
+                    scopes: value.scopes,
+                    anonymous: false,
+                },
+            ));
+        }
+        if !valid_scopes(&opts.a2a.scopes)
+            || (opts.required || !opts.a2a.scopes.is_empty())
+                && keys.is_empty()
+                && opts.authenticators.is_empty()
+        {
+            return Err(GatewayError::internal(
+                "Invalid scopes or no identity source",
+            ));
+        }
+        let versions = opts
+            .extra_versions
+            .iter()
+            .cloned()
+            .chain(VERSIONS.map(String::from))
+            .collect();
+        let info = json!({"name":opts.server_name,"version":opts.version});
+        let agent = a2a::Runtime::new(&opts.a2a);
+        Ok(Self {
+            opts,
+            origin,
+            info,
+            versions,
+            origins,
+            hosts,
+            keys,
+            entries: HashMap::from([
+                ("tools", vec![]),
+                ("resources", vec![]),
+                ("prompts", vec![]),
+            ]),
+            routes: HashMap::new(),
+            mcp: McpRuntime::default(),
+            agent,
+        })
+    }
+    pub fn path(&self, path: &str) -> String {
+        format!("{}/{}", self.opts.base_path, path.trim_start_matches('/'))
+    }
+    pub fn absolute(&self, path: &str) -> String {
+        format!("{}{}", self.opts.url, self.path(path))
+    }
+    fn enabled(&self, key: &str) -> bool {
+        !self.opts.disabled.iter().any(|v| v == key)
+    }
+    pub fn plugin(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> GatewayResult<()>,
+    ) -> GatewayResult<&mut Self> {
+        f(self)?;
+        Ok(self)
+    }
+    pub fn route<F, Fut>(
+        &mut self,
+        method: Method,
+        path: &str,
+        protected: bool,
+        run: F,
+    ) -> GatewayResult<&mut Self>
+    where
+        F: Fn(Arc<AgentGateway>, Arc<HttpRequest>, Principal) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response> + Send + 'static,
+    {
+        let k = (method, path.to_owned());
+        if !path.starts_with('/') || self.routes.contains_key(&k) || discovery::reserved(path) {
+            return Err(GatewayError::internal(
+                "Invalid, reserved or duplicate route",
+            ));
+        }
+        self.routes.insert(
+            k,
+            (protected, Arc::new(move |g, r, p| Box::pin(run(g, r, p)))),
+        );
+        Ok(self)
+    }
+    fn register(
+        &mut self,
+        kind: &'static str,
+        mut info: Value,
+        run: Handler,
+    ) -> GatewayResult<&mut Self> {
+        let key = str_field(&info, if kind == "resources" { "uri" } else { "name" }).to_owned();
+        if key.trim().is_empty() || self.entries[kind].iter().any(|e| e.key == key) {
+            return Err(GatewayError::internal("Duplicate or missing entry name"));
+        }
+        let scopes: Vec<String> = match info.get("scopes") {
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|_| GatewayError::internal("Invalid scopes"))?,
+            None => vec![],
+        };
+        if !valid_scopes(&scopes)
+            || !scopes.is_empty() && self.keys.is_empty() && self.opts.authenticators.is_empty()
+        {
+            return Err(GatewayError::internal(
+                "Invalid scopes or no identity source",
+            ));
+        }
+        let mut project = None;
+        let timeout = info
+            .get("timeoutMs")
+            .map_or(30000, |v| v.as_u64().unwrap_or(0));
+        if kind == "tools" {
+            let public = info["public"] == true;
+            if key.len() > 128
+                || key
+                    .bytes()
+                    .any(|b| !b.is_ascii_alphanumeric() && !b"_.-".contains(&b))
+                || public && !scopes.is_empty()
+                || !public && scopes.is_empty() && !self.opts.allow_implicit_policy
+                || info["requiresApproval"] == true && self.opts.approvals.is_none()
+                || timeout == 0
+                || timeout > u32::MAX as u64
+            {
+                return Err(GatewayError::internal("Invalid or missing tool policy"));
+            }
+            if info.get("inputSchema").is_none() {
+                info["inputSchema"] = json!({"type":"object"})
+            }
+            if !info["inputSchema"].is_object() {
+                return Err(GatewayError::internal("Expected tool input schema"));
+            }
+            project = schema::compact(&mut info)?;
+        } else {
+            info.as_object_mut().unwrap().remove("scopes");
+        }
+        self.entries.get_mut(kind).unwrap().push(Entry {
+            info,
+            key,
+            scopes,
+            run,
+            project,
+            timeout,
+        });
+        Ok(self)
+    }
+    pub fn tool<F, Fut>(&mut self, descriptor: Value, f: F) -> GatewayResult<&mut Self>
+    where
+        F: Fn(Value, Call) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = GatewayResult> + Send + 'static,
+    {
+        self.register("tools", descriptor, handler(f))
+    }
+    pub fn resource<F, Fut>(&mut self, descriptor: Value, f: F) -> GatewayResult<&mut Self>
+    where
+        F: Fn(Value, Call) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = GatewayResult> + Send + 'static,
+    {
+        self.register("resources", descriptor, handler(f))
+    }
+    pub fn prompt<F, Fut>(&mut self, descriptor: Value, f: F) -> GatewayResult<&mut Self>
+    where
+        F: Fn(Value, Call) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = GatewayResult> + Send + 'static,
+    {
+        self.register("prompts", descriptor, handler(f))
+    }
+
+    pub fn visible(&self, kind: &str, p: &Principal) -> Vec<Value> {
+        if self.opts.required && p.anonymous {
+            return vec![];
+        }
+        self.entries
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .filter(|e| p.has(&e.scopes))
+            .map(|e| e.info.clone())
+            .collect()
+    }
+    fn capabilities(&self) -> Value {
+        let mut value = json!({});
+        for (kind, items) in &self.entries {
+            if !items.is_empty() {
+                value[*kind] = json!({"listChanged":false});
+                if *kind == "resources" {
+                    value[*kind]["subscribe"] = false.into()
+                }
+            }
+        }
+        value
+    }
+    fn instructions(&self) -> String {
+        let mut body = self.opts.instructions.clone();
+        for e in &self.entries["tools"] {
+            if e.project.is_some() && e.scopes.is_empty() {
+                body.push_str(&format!("\nFor {}, use responseMode: \"compact\" for a smaller result or omit it for full details.",e.key))
+            }
+        }
+        body
+    }
+    fn emit(&self, event: Value) {
+        if let Some(f) = &self.opts.on_event {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| f(event)));
+        }
+    }
+    async fn identify(&self, request: Arc<HttpRequest>) -> Option<Principal> {
+        let h = &request.headers;
+        let auth = header(h, "authorization").trim();
+        let token = auth
+            .split_once(' ')
+            .filter(|(k, _)| k.eq_ignore_ascii_case("bearer"))
+            .map_or_else(|| header(h, "x-api-key").trim(), |(_, v)| v.trim());
+        if token.is_empty() {
+            return (!self.opts.required).then(|| Principal::guest(header(h, "mcp-session-id")));
+        }
+        let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        for (key, p) in &self.keys {
+            if bool::from(hash.ct_eq(key)) {
+                return Some(p.clone());
+            }
+        }
+        for authenticate in &self.opts.authenticators {
+            match authenticate(token.to_owned(), request.clone()).await {
+                Ok(Some(p)) => return Some(p),
+                Err(_) => return None,
+                _ => (),
+            }
+        }
+        None
+    }
+    pub fn router(self) -> Router {
+        let shared = Arc::new(self);
+        Router::new().fallback(Self::serve).with_state(shared)
+    }
+    async fn serve(State(g): State<Arc<Self>>, req: Request) -> Response {
+        g.handle(req).await
+    }
+    pub async fn handle(self: &Arc<Self>, request: Request) -> Response {
+        let started = Instant::now();
+        let path = request.uri().path().to_owned();
+        let method = request.method().clone();
+        let from = header(request.headers(), "origin").to_owned();
+        let allowed = from.is_empty()
+            || normalized(&from)
+                .is_some_and(|u| self.origins.contains(&u.origin().ascii_serialization()));
+        let mut reply = AssertUnwindSafe(self.dispatch(request, allowed))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| json_response(500, json!({"error":"internal_error"})));
+        let h = reply.headers_mut();
+        discovery::vary(h, "Origin");
+        if !from.is_empty() && allowed {
+            set(h, "access-control-allow-origin", &from)
+        } else if self.origins.contains("*") {
+            set(h, "access-control-allow-origin", "*")
+        }
+        set(
+            h,
+            "access-control-expose-headers",
+            "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset",
+        );
+        if self.enabled("aiCatalog") && !h.contains_key("link") {
+            set(
+                h,
+                "link",
+                &format!(
+                    "<{}>; rel=\"ai-catalog\"",
+                    self.absolute(discovery::CATALOG)
+                ),
+            )
+        }
+        self.emit(json!({"type":"request","path":path,"method":method.as_str(),"status":reply.status().as_u16(),"durationMs":started.elapsed().as_millis()}));
+        reply
+    }
+    async fn dispatch(self: &Arc<Self>, request: Request, allowed: bool) -> Response {
+        let unknown = || json_response(404, json!({"error":"not_found"}));
+        let (parts, body) = request.into_parts();
+        let Some(path) = parts
+            .uri
+            .path()
+            .strip_prefix(&self.opts.base_path)
+            .filter(|v| v.starts_with('/'))
+            .map(str::to_owned)
+        else {
+            return unknown();
+        };
+        let h = &parts.headers;
+        if [
+            "origin",
+            "host",
+            "authorization",
+            "x-api-key",
+            "mcp-session-id",
+        ]
+        .iter()
+        .any(|k| h.get_all(*k).iter().count() > 1 || h.get(*k).is_some_and(|v| v.to_str().is_err()))
+        {
+            return empty(400);
+        }
+        if path == "/mcp" {
+            let host = parts
+                .uri
+                .authority()
+                .map_or_else(|| header(h, "host"), |u| u.as_str());
+            let addr = normalized(&format!("{}://{host}", self.origin.scheme()));
+            if !allowed || !addr.is_some_and(|u| self.hosts.contains(u.authority())) {
+                return empty(403);
+            }
+        }
+        if parts.method == Method::OPTIONS {
+            if !allowed && !self.origins.contains("*") {
+                return empty(403);
+            }
+            let mut reply = empty(204);
+            let h = reply.headers_mut();
+            let verbs = if path == "/a2a" {
+                "POST, OPTIONS"
+            } else {
+                "GET, HEAD, POST, DELETE, OPTIONS"
+            };
+            set(h, "allow", verbs);
+            set(h, "access-control-allow-methods", verbs);
+            set(
+                h,
+                "access-control-allow-headers",
+                "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, a2a-version, last-event-id",
+            );
+            return reply;
+        }
+        let Ok(data) = to_bytes(body, self.opts.max_body_bytes).await else {
+            return empty(413);
+        };
+        let remote_addr = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|v| v.0);
+        let verb = parts.method;
+        let custom = self.routes.get(&(verb.clone(), path.clone()));
+        let request = Arc::new(HttpRequest {
+            method: verb.clone(),
+            uri: parts.uri,
+            headers: parts.headers,
+            body: data,
+            remote_addr,
+        });
+        let protected = path == "/mcp"
+            || path == discovery::TOOLS
+            || path == "/a2a" && verb == Method::POST
+            || custom.is_some_and(|r| r.0);
+        let caller = if protected {
+            self.identify(request.clone()).await
+        } else {
+            None
+        };
+        let (ok, quota) = if let Some(q) = &self.opts.quota {
+            q.check(&request, caller.as_ref(), protected).await
+        } else {
+            (true, HeaderMap::new())
+        };
+        let mut reply = if !ok {
+            json_response(429, json!({"error":"rate_limited"}))
+        } else if protected && caller.is_none() {
+            let mut out = json_response(401, json!({"error":"unauthorized"}));
+            set(
+                out.headers_mut(),
+                "www-authenticate",
+                "Bearer realm=\"agentgate\"",
+            );
+            out
+        } else {
+            let p = caller.unwrap_or_else(|| Principal::guest(""));
+            if let Some((_, handler)) = custom {
+                handler(self.clone(), request, p).await
+            } else if path == "/health" && verb == Method::GET {
+                json_response(200, json!({"ok":true,"name":self.opts.name}))
+            } else if path == "/mcp"
+                && self.enabled("mcp")
+                && matches!(verb, Method::POST | Method::GET | Method::DELETE)
+            {
+                self.mcp_handle(request, p).await
+            } else if path == "/a2a" && verb == Method::POST && self.enabled("a2a") {
+                self.a2a_handle(request, p).await
+            } else if verb == Method::GET || verb == Method::HEAD {
+                self.document(&path, &request, &p).unwrap_or_else(unknown)
+            } else {
+                unknown()
+            }
+        };
+        reply.headers_mut().extend(quota);
+        if verb == Method::HEAD {
+            *reply.body_mut() = Body::empty()
+        }
+        reply
+    }
+}

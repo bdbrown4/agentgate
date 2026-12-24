@@ -205,7 +205,7 @@ fn inspect_tools(
         },
         &format!("{len} tools"),
     );
-    if len != 0 {
+    if len != 0 && r.transport == "stdio" {
         r.add("mcp.schemas", status(schemas), "");
         r.add(
             "mcp.descriptions",
@@ -224,6 +224,8 @@ fn inspect_tools(
                 len - read - other
             ),
         );
+    }
+    if len != 0 {
         r.add("mcp.compact-guidance", advisory(compact), "");
     }
     if !expected.is_empty() {

@@ -268,7 +268,49 @@ func (s *site) front(r *Report, d *document, signals []string, home page) string
 	return text
 }
 
-func (s *site) guides(r *Report, d *document) string {
+// A document that answers on the conventional route is reachable, but a
+// text-only reader still cannot find it unless the page includes a body link.
+func (r *Report) discovery(label, source string, p page, via string) {
+	if source == "" {
+		if p.status > 0 && p.status < 400 {
+			source = "conventional-fallback"
+		} else {
+			source = via
+		}
+	}
+	if source == "" {
+		r.add("discovery."+label, "skip", "")
+		return
+	}
+	r.add("discovery."+label, result(source == "body-link", "warn"), source)
+	ok := p.status == 200
+	switch label {
+	case "guides.agents":
+		ok = ok && (p.media == "text/html" || p.media == "application/xhtml+xml")
+	case "mcp.endpoint":
+		ok = ok || p.status >= 400 && p.status < 500 && p.status != 404
+	}
+	r.add("fetch."+label, result(ok, "fail"), fmt.Sprintf("HTTP %d", p.status))
+}
+
+var htmlGuide = regexp.MustCompile(`<li><code>([^<\s(]+)`)
+var mdGuide = regexp.MustCompile(`(?m)^[ \t]*-[ \t]+([A-Za-z0-9_.-]+)(?:[ \t]+\([^\n)]*\))?:`)
+
+func guideMatches(p page, tools map[string]object) bool {
+	pattern := mdGuide
+	if strings.Contains(p.media, "html") {
+		pattern = htmlGuide
+	}
+	for _, match := range pattern.FindAllSubmatch(p.body, -1) {
+		if _, ok := tools[string(match[1])]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *site) guides(r *Report, d *document) (string, page) {
+	var guide page
 	llms := ""
 	for _, f := range []struct{ area, path, label, rel string }{
 		{"llmsTxt", "/llms.txt", "llms-txt", "llms-txt"},
@@ -277,9 +319,11 @@ func (s *site) guides(r *Report, d *document) string {
 		{"a2a", "/.well-known/agent-card.json", "a2a.agent-card", ""},
 	} {
 		if s.disabled(f.area) {
+			r.add("discovery."+f.label, "skip", "Surface disabled")
 			continue
 		}
-		ref := d.find(f.rel, f.path, "").href
+		linked := d.find(f.rel, f.path, "")
+		ref := linked.href
 		missing := "fail"
 		if ref == "" {
 			ref = f.path
@@ -296,7 +340,10 @@ func (s *site) guides(r *Report, d *document) string {
 			valid = valid && (p.media == "text/plain" || p.media == "text/markdown")
 		}
 		s.inspectDocument(r, p, f.label, missing == "fail")
-		r.add("fetch."+f.label, result(valid, missing), "")
+		r.discovery(f.label, linked.source, p, "")
+		if f.area == "guides" && p.status == 200 {
+			guide = p
+		}
 		if f.area == "llmsTxt" && valid {
 			llms = string(p.body)
 		}
@@ -304,7 +351,7 @@ func (s *site) guides(r *Report, d *document) string {
 			s.cors(r, ref, f.label)
 		}
 	}
-	return llms
+	return llms, guide
 }
 
 func hasRemote(card object, endpoint string) bool {
@@ -383,13 +430,16 @@ func (s *site) inspect(r *Report) {
 			signals = append(signals, l.source)
 		}
 	}
-	llms := s.guides(r, d)
+	llms, guide := s.guides(r, d)
 	markdown := s.front(r, d, signals, home)
 	var catalog object
 	var cards map[string]page
 	var advertisedProfile bool
-	catalogLink := d.find("ai-catalog", catalogPath, "").href
-	if !s.disabled("aiCatalog") {
+	catalogItem := d.find("ai-catalog", catalogPath, "")
+	catalogLink := catalogItem.href
+	if s.disabled("aiCatalog") {
+		r.add("discovery.ai-catalog", "skip", "Surface disabled")
+	} else {
 		path := catalogLink
 		missing := "fail"
 		if path == "" {
@@ -397,6 +447,7 @@ func (s *site) inspect(r *Report) {
 			missing = "warn"
 		}
 		doc := s.get(path, false)
+		r.discovery("ai-catalog", catalogItem.source, doc, "")
 		catalog = doc.document()
 		s.inspectDocument(r, doc, "ai-catalog", missing == "fail")
 		if doc.status == 200 || catalogLink != "" {
@@ -413,7 +464,11 @@ func (s *site) inspect(r *Report) {
 		r.add("front-door.ucp", state, detail)
 	}
 	if s.disabled("mcp") {
+		r.add("discovery.mcp.endpoint", "skip", "Surface disabled")
+		r.add("discovery.mcp.tool-card", "skip", "Surface disabled")
 		r.add("mcp.handshake", "skip", "")
+		r.assess("disabled", nil, "", "", "", false)
+		r.add("doctor.never-calls-tools", "pass", "No business tools called")
 		return
 	}
 	direct := d.find("mcp", "/mcp", "")
@@ -438,20 +493,20 @@ func (s *site) inspect(r *Report) {
 			break
 		}
 	}
-	if address != "" && catalogLink != "" {
-		signals = append(signals, "ai-catalog")
-	}
+	catalogRemote := address
 	aliasPage := s.get(aliasPath, true)
 	alias, aliasVersions := remote(aliasPage.document(), s.base, direct.href)
 	if address == "" && cardRef == "" {
 		address, versions = alias, aliasVersions
 	}
-	toolLink := d.find("", toolPath, "").href
+	toolItem := d.find("", toolPath, "")
+	toolLink := toolItem.href
 	path := toolLink
 	if path == "" {
 		path = toolPath
 	}
 	toolPage := s.get(path, false)
+	r.discovery("mcp.tool-card", toolItem.source, toolPage, "")
 	s.inspectDocument(r, toolPage, "mcp.tool-card", toolLink != "")
 	toolCard := toolPage.document()
 	target := direct.href
@@ -459,9 +514,6 @@ func (s *site) inspect(r *Report) {
 		target = address
 	}
 	toolRemote, _ := remote(toolCard, s.base, target)
-	if toolLink != "" && toolRemote != "" {
-		signals = append(signals, "server-card")
-	}
 	choice := target
 	if choice == "" {
 		choice = toolRemote
@@ -470,16 +522,58 @@ func (s *site) inspect(r *Report) {
 		choice = "/mcp"
 	}
 	s.endpoint = resolve(s.base, choice)
+	signals = signals[:0]
+	for _, source := range []string{"head-metadata", "http-header"} {
+		if slices.ContainsFunc(d.links, func(l link) bool {
+			return l.rel == "mcp" && l.source == source && resolve(s.base, l.href) == s.endpoint
+		}) {
+			signals = append(signals, source)
+		}
+	}
+	if catalogRemote != "" && catalogRemote == s.endpoint && catalogLink != "" {
+		signals = append(signals, "ai-catalog")
+	} else if catalogRemote == "" && toolLink != "" && toolRemote != "" && resolve(s.base, toolRemote) == s.endpoint {
+		signals = append(signals, "server-card")
+	}
+	via := ""
+	if catalogRemote != "" {
+		via = "ai-catalog"
+	} else if address != "" || toolRemote != "" {
+		via = toolItem.source
+		if via == "" {
+			via = "conventional-fallback"
+		}
+	}
+	missing := false
+	if s.endpoint != "" && (origin(s.endpoint) == origin(s.base) || s.options.AllowCrossOrigin) {
+		probe := s.get(s.endpoint, false)
+		r.discovery("mcp.endpoint", direct.source, probe, via)
+		missing = direct.source == "" && via == "" && (probe.status == 0 || probe.status >= 400)
+	} else {
+		if direct.source != "" {
+			via = direct.source
+		}
+		r.add("discovery.mcp.endpoint", "warn", via)
+	}
 	if s.options.DomainRoot {
 		s.domain(r, aliasPage)
 	}
-	outcome, state := "handshake-failed", "fail"
+	outcome := "handshake-failed"
 	switch {
 	case s.endpoint == "" || direct.href == "" && cardRef != "" && address == "":
 		r.add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint")
+	case missing:
+		r.add("mcp.handshake", "skip", "No MCP endpoint advertised or found")
+		outcome = "no-endpoint"
+		if len(s.options.ExpectTools) > 0 {
+			r.add("mcp.expected-tools", "fail", "")
+		}
 	case origin(s.endpoint) != origin(s.base) && !s.options.AllowCrossOrigin:
+		if address != "" || toolRemote != "" {
+			r.add("mcp.connection-card", "warn", "Off-origin endpoint")
+		}
 		r.add("mcp.handshake", "skip", "Off-origin endpoint")
-		outcome, state = "off-origin", "skip"
+		outcome = "off-origin"
 		if s.options.Registry != "" {
 			r.add("registry.mcp", "fail", "Cannot verify an off-origin endpoint")
 		}
@@ -491,12 +585,9 @@ func (s *site) inspect(r *Report) {
 		listed := slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && (f.Status == "pass" || f.Status == "warn") })
 		switch {
 		case listed:
-			outcome, state = "ready", "pass"
+			outcome = "ready"
 		case slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && f.Status == "skip" }):
 			outcome = "no-tools"
-			if len(s.options.ExpectTools) == 0 {
-				state = "skip"
-			}
 		case s.denied == 401:
 			outcome = "unauthorized"
 		case s.denied == 403:
@@ -510,6 +601,9 @@ func (s *site) inspect(r *Report) {
 			r.add("mcp.connection-card", result(ok, "fail"), "")
 		}
 
+		if listed && guide.status == 200 {
+			r.add("guide.tools-match", result(guideMatches(guide, tools), "fail"), "")
+		}
 		if listed && (toolCard != nil || toolLink != "") {
 			match := toolsEqual(arr(toolCard["tools"]), tools) && (toolRemote == "" || resolve(s.base, toolRemote) == s.endpoint)
 			r.add("mcp.tool-card-matches", result(match, "fail"), "")
@@ -523,13 +617,10 @@ func (s *site) inspect(r *Report) {
 	if s.options.FrontDoor {
 		md = view(markdown, s.endpoint, false, true)
 	}
-	machine := result(len(signals) > 0, "warn")
-	r.Assessments = object{
-		"machineReadable": object{"signals": signals, "status": machine},
-		"textOnly":        object{"html": html, "markdown": md, "llmsTxt": view(llms, s.endpoint, false, true), "status": result(html == "url" || md == "url", "warn")},
-		"connection":      object{"outcome": outcome, "status": state},
-		"clientNote":      "Discovery cannot prove a client will use a tool.",
+	llmsView := view(llms, s.endpoint, false, true)
+	if s.disabled("llmsTxt") {
+		llmsView = "skip"
 	}
-	r.add("discovery.mcp.endpoint", machine, "")
+	r.assess(outcome, signals, html, md, llmsView, len(s.options.ExpectTools) > 0)
 	r.add("doctor.never-calls-tools", "pass", "No business tools called")
 }

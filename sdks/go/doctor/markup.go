@@ -201,14 +201,18 @@ func parse(p page) *document {
 }
 
 func (d *document) find(rel, ending, media string) link {
-	for _, l := range d.links {
-		if rel != "" && l.rel == rel && (media == "" || l.media == media) {
-			return l
-		}
-	}
-	for _, l := range d.links {
-		if ending != "" && strings.HasSuffix(l.href, ending) && (media == "" || l.media == media) {
-			return l
+	for _, source := range []string{"body-link", "head-metadata", "http-header"} {
+		for _, l := range d.links {
+			if l.source != source || (media != "" && l.media != media) {
+				continue
+			}
+			path, _, _ := strings.Cut(l.href, "?")
+			path, _, _ = strings.Cut(path, "#")
+			path = strings.TrimRight(path, "/")
+			if rel != "" && l.rel == rel || ending != "" && strings.HasSuffix(path, ending) ||
+				ending == "/.well-known/agent-card.json" && strings.HasSuffix(path, "/.well-known/agent.json") {
+				return l
+			}
 		}
 	}
 	return link{}

@@ -12,7 +12,7 @@ SDK = ROOT / "sdks/go"
 OUT = ROOT / "connect/artifacts"
 MODULE = "github.com/bdbrown4/agentgate/sdks/go"
 VERSION = "v0.1.0"
-FILES = ("go.mod", "go.sum", "LICENSE", "README.md",
+FILES = ("go.mod", "go.sum", "LICENSE", "README.md", "gateway/webmcp.js",
          *(p.relative_to(SDK).as_posix() for p in sorted(SDK.rglob("*.go"))))
 
 def main():
@@ -50,7 +50,9 @@ def main():
                      ["build", "-mod=readonly", "-o", str(OUT / ("agentgate-doctor-go.exe" if os.name == "nt" else "agentgate-doctor-go")),
                       "./cmd/agentgate-doctor-go"],
                      ["build", "-mod=readonly", "-o", str(OUT / ("bakery-go.exe" if os.name == "nt" else "bakery-go")),
-                      "./examples/bakery"]):
+                      "./examples/bakery"],
+                     ["build", "-mod=readonly", "-o", str(OUT / ("gateway-go.exe" if os.name == "nt" else "gateway-go")),
+                      "./examples/gateway"]):
             subprocess.run(["go", *args], cwd=installed, check=True, env=dict(os.environ, GOWORK="off"))
         (OUT / f"agentgate-connect-go-{VERSION}.zip").write_bytes(archive.read_bytes())
         print("PASS", MODULE, VERSION, details["Sum"])

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 authors = ["Ben Brown"]
 license = "MIT"
-description = "Serve typed Rust tools privately over MCP and run native Doctor website and stdio checks"
+description = "Host a native Axum gateway, expose private Rust tools and inspect websites or local servers with Doctor"
 repository = "https://github.com/bdbrown4/agentgate"
 homepage = "https://bdbrown4.github.io/agentgate/docs/connect/"
 readme = "README.md"
@@ -19,7 +19,7 @@ rmcp = { version = "3.17.0", features = ["transport-streamable-http-server"] }
 serde_json = {version="1", features=["float_roundtrip"]}
 subtle = "2.6"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util", "sync"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
 scraper = { version = "0.29", default-features = false }
 clap = { version = "4.6", features = ["derive"] }
@@ -28,6 +28,13 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 sha2 = "0.11"
 url = "2"
 ipnet = "2"
+async-trait = "0.1"
+base64 = "0.23"
+futures-util = "0.3"
+percent-encoding = "2"
+tokio-stream = "0.1"
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = {version="1", features=["v4"]}
 
 [dev-dependencies]
 schemars = "1"

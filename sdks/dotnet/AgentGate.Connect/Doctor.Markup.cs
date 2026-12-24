@@ -120,10 +120,25 @@ public sealed partial class Doctor
             Body = body.ToString();
         }
 
-        internal string? Find(string rel, string ending = "", string media = "") =>
-            Links.FirstOrDefault(l => rel != "" && l.Rel == rel && (media == "" || l.Media == media))?.Href ??
-            Links.FirstOrDefault(l => ending != "" && l.Href.EndsWith(ending, StringComparison.Ordinal)
-                && (media == "" || l.Media == media))?.Href;
+        internal string? Find(string rel, string ending = "", string media = "")
+        {
+            foreach (var source in new[] { "body-link", "head-metadata", "http-header" })
+            foreach (var link in Links)
+            {
+                if (source != link.Source || media != "" && link.Media != media) continue;
+                var path = link.Href.Split(['?', '#'], 2)[0].TrimEnd('/');
+                if (rel != "" && link.Rel == rel || ending != "" && path.EndsWith(ending, StringComparison.Ordinal) ||
+                    ending == "/.well-known/agent-card.json" && path.EndsWith("/.well-known/agent.json", StringComparison.Ordinal))
+                    return link.Href;
+            }
+            return null;
+        }
+
+        internal string? Source(string? target) => Links
+            .Where(l => l.Href == target).MinBy(l => l.Source switch
+            {
+                "body-link" => 0, "head-metadata" => 1, _ => 2
+            })?.Source;
 
         private static string Term(JsonNode? v) => Regex.Replace(Text(v) ?? "", @"^https?://schema\.org/", "", RegexOptions.IgnoreCase);
         private static bool Kind(JsonNode? v, string name) =>

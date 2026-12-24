@@ -206,14 +206,32 @@ public sealed partial class Doctor
             r.Add("origin." + label, Status(ValidDocument(baseline, label) && ValidDocument(cors, label) &&
                 baseline.Body == cors.Body && readable));
         }
+        void Discovery(string label, string? link, Page page, string? via = null)
+        {
+            var source = doc.Source(link) ?? (page.Status is > 0 and < 400 ? "conventional-fallback" : via);
+            r.Add("discovery." + label, source == null ? "skip" : Status(source == "body-link", "warn"), source);
+            if (source == null) return;
+            bool ok = label switch
+            {
+                "mcp.endpoint" => page.Status is 200 or (>= 400 and < 500 and not 404),
+                "guides.agents" => page.Status == 200 && page.Media is "text/html" or "application/xhtml+xml",
+                _ => page.Status == 200
+            };
+            r.Add("fetch." + label, Status(ok), $"HTTP {page.Status}");
+        }
         string llms = "";
+        Page? guide = null;
         foreach (var (area, path, label) in new[]
         {
             ("llmsTxt", "/llms.txt", "llms-txt"), ("guides", "/agents", "guides.agents"),
             ("guides", "/agents.md", "guides.agents-md"), ("a2a", "/.well-known/agent-card.json", "a2a.agent-card")
         })
         {
-            if (disabled.Contains(area)) continue;
+            if (disabled.Contains(area))
+            {
+                r.Add("discovery." + label, "skip", "Surface disabled");
+                continue;
+            }
             var link = doc.Find(area == "llmsTxt" ? "llms-txt" : "", path);
             var p = await site.Get(link ?? path, token);
             bool valid = p.Status == 200 && !string.IsNullOrWhiteSpace(p.Body) && area switch
@@ -223,16 +241,19 @@ public sealed partial class Doctor
                 _ => p.Media is "text/plain" or "text/markdown"
             };
             InspectDocument(r, opts, p, label, link != null);
-            r.Add("fetch." + label, Status(valid, link != null ? "fail" : "warn"));
+            Discovery(label, link, p);
+            if (area == "guides" && p.Status == 200) guide = p;
             if (area == "llmsTxt" && valid) llms = p.Body;
             if (valid && path != "/agents") await Compare(link ?? path, label);
         }
         var markdown = await FrontDoor(r, site, doc, opts, signals, home, token);
         var catalogLink = doc.Find("ai-catalog", Catalog);
         JsonObject? catalog = null;
-        if (!disabled.Contains("aiCatalog"))
+        if (disabled.Contains("aiCatalog")) r.Add("discovery.ai-catalog", "skip", "Surface disabled");
+        else
         {
             var page = await site.Get(catalogLink ?? Catalog, token);
+            Discovery("ai-catalog", catalogLink, page);
             catalog = page.Document();
             InspectDocument(r, opts, page, "ai-catalog", catalogLink != null);
             if (page.Status == 200 || catalogLink != null)
@@ -249,7 +270,15 @@ public sealed partial class Doctor
             var (state, detail) = CheckProfile(profile, advertised, site.Base);
             r.Add("front-door.ucp", state, detail);
         }
-        if (disabled.Contains("mcp")) { r.Add("mcp.handshake", "skip"); return; }
+        if (disabled.Contains("mcp"))
+        {
+            r.Add("discovery.mcp.endpoint", "skip", "Surface disabled");
+            r.Add("discovery.mcp.tool-card", "skip", "Surface disabled");
+            r.Add("mcp.handshake", "skip");
+            Assess(r, "disabled");
+            r.Add("doctor.never-calls-tools", "pass", "No business tools called");
+            return;
+        }
         var direct = doc.Find("mcp", "/mcp");
         string? cardUrl = null, remote = null;
         JsonNode? versions = null;
@@ -270,23 +299,48 @@ public sealed partial class Doctor
                 (remote, versions) = candidate;
             if (address == preferred || preferred == null && local) break;
         }
-        if (remote != null && catalogLink != null) signals.Add("ai-catalog");
+        var catalogRemote = Resolve(site.Base, remote);
         var aliasPage = await site.Get(Alias, token, anonymous: true);
         var alias = Remote(aliasPage.Document(), site.Base, direct);
         if (remote == null && cardUrl == null) (remote, versions) = alias;
         var toolLink = doc.Find("", CardPath);
         var toolPage = await site.Get(toolLink ?? CardPath, token);
+        Discovery("mcp.tool-card", toolLink, toolPage);
         InspectDocument(r, opts, toolPage, "mcp.tool-card", toolLink != null);
         var toolCard = toolPage.Document();
         var toolRemote = Remote(toolCard, site.Base, direct ?? remote).Url;
-        if (toolLink != null && toolRemote != null) signals.Add("server-card");
         site.Endpoint = Resolve(site.Base, direct ?? remote ?? toolRemote ?? "/mcp");
+        signals.Clear();
+        foreach (var src in new[] { "head-metadata", "http-header" })
+            if (doc.Links.Any(l => l.Rel == "mcp" && l.Source == src && Resolve(site.Base, l.Href) == site.Endpoint))
+                signals.Add(src);
+        if (catalogRemote != null && catalogLink != null && catalogRemote == site.Endpoint) signals.Add("ai-catalog");
+        else if (catalogRemote == null && toolLink != null && toolRemote != null && Resolve(site.Base, toolRemote) == site.Endpoint)
+            signals.Add("server-card");
+        var via = catalogRemote != null ? "ai-catalog" : remote != null || toolRemote != null
+            ? doc.Source(toolLink) ?? "conventional-fallback" : null;
+        bool missing = false;
+        if (site.Endpoint != null && (Same(site.Base, site.Endpoint) || opts.AllowCrossOrigin))
+        {
+            var probe = await site.Get(site.Endpoint.AbsoluteUri, token);
+            Discovery("mcp.endpoint", direct, probe, via);
+            missing = direct == null && via == null && probe.Status is 0 or >= 400;
+        }
+        else
+            r.Add("discovery.mcp.endpoint", "warn", doc.Source(direct) ?? via);
         if (opts.DomainRoot) await Domain(r, site, aliasPage, !disabled.Contains("aiCatalog"), token);
         var outcome = "handshake-failed";
         if (site.Endpoint == null || direct == null && cardUrl != null && remote == null)
             r.Add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint");
+        else if (missing)
+        {
+            r.Add("mcp.handshake", "skip", "No MCP endpoint advertised or found");
+            outcome = "no-endpoint";
+            if (expected.Length > 0) r.Add("mcp.expected-tools", "fail");
+        }
         else if (!opts.AllowCrossOrigin && !Same(site.Base, site.Endpoint))
         {
+            if (remote != null || toolRemote != null) r.Add("mcp.connection-card", "warn", "Off-origin endpoint");
             r.Add("mcp.handshake", "skip", "Off-origin endpoint");
             if (opts.Registry != null) r.Add("registry.mcp", "fail", "Cannot verify an off-origin endpoint");
             if (expected.Length > 0) r.Add("mcp.expected-tools", "fail");
@@ -303,6 +357,13 @@ public sealed partial class Doctor
                 r.Add("mcp.connection-card", Status(Resolve(site.Base, remote) == site.Endpoint &&
                     (versions is null or JsonArray { Count: 0 } || versions is JsonArray list && list.All(Nonblank)
                         && Contains(list, site.Protocol ?? ""))));
+            if (listed && guide != null)
+            {
+                var pattern = guide.Media.Contains("html", StringComparison.Ordinal) ? @"<li><code>([^<\s(]+)"
+                    : @"(?m)^[ \t]*-[ \t]+([A-Za-z0-9_.-]+)(?:[ \t]+\([^\n)]*\))?:";
+                var names = Regex.Matches(guide.Body, pattern, RegexOptions.NonBacktracking);
+                r.Add("guide.tools-match", Status(names.All(m => tools.ContainsKey(m.Groups[1].Value))));
+            }
             if (listed && (toolCard != null || toolLink != null))
                 r.Add("mcp.tool-card-matches", Status(ToolMatch(toolCard, tools) &&
                     (toolRemote == null || Resolve(site.Base, toolRemote) == site.Endpoint)));
@@ -319,16 +380,8 @@ public sealed partial class Doctor
         }
         var html = View(doc.Body, site.Endpoint, doc.Links.Any(l => l.Source == "body-link" && l.Href == direct));
         var md = opts.FrontDoor ? View(markdown, site.Endpoint, markdown: true) : "skip";
-        string machine = Status(signals.Count != 0, "warn");
-        r.Assessments = JsonSerializer.SerializeToNode(new
-        {
-            machineReadable = new { signals, status = machine },
-            textOnly = new { html, markdown = md, llmsTxt = View(llms, site.Endpoint, markdown: true), status = Status(html == "url" || md == "url", "warn") },
-            connection = new { outcome, status = outcome == "off-origin" || (outcome == "no-tools" && expected.Length == 0)
-                ? "skip" : Status(outcome == "ready") },
-            clientNote = "Discovery cannot prove a client will use a tool."
-        })!.AsObject();
-        r.Add("discovery.mcp.endpoint", machine);
+        Assess(r, outcome, signals, html, md,
+            disabled.Contains("llmsTxt") ? "skip" : View(llms, site.Endpoint, markdown: true), expected.Length > 0);
         r.Add("doctor.never-calls-tools", "pass", "No business tools called");
     }
 }

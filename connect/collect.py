@@ -17,18 +17,22 @@ def collect(destination: Path, nuget: Path):
     packages = [
         (ROOT / "sdks/python/dist" / f"agentgate_connect-{VERSION}-py3-none-any.whl",
          ["agentgate_connect/__init__.py", "agentgate_connect/doctor.py", "agentgate_connect/__main__.py",
-          "agentgate_connect/_protocol.py", "agentgate_connect/_site.py", "agentgate_connect/_transport.py"]),
+          "agentgate_connect/_protocol.py", "agentgate_connect/_site.py", "agentgate_connect/_transport.py",
+          "agentgate_connect/gateway.py", "agentgate_connect/a2a.py", "agentgate_connect/mcp.py",
+          "agentgate_connect/baseline.py", "agentgate_connect/webmcp.js"]),
         (ROOT / "sdks/python/dist" / f"agentgate_connect-{VERSION}.tar.gz",
-         ["pyproject.toml", "examples/bakery.py", "src/agentgate_connect/doctor.py"]),
+         ["pyproject.toml", "examples/bakery.py", "examples/gateway.py", "src/agentgate_connect/doctor.py",
+          "src/agentgate_connect/gateway.py", "src/agentgate_connect/webmcp.js"]),
         (nuget / f"AgentGate.Connect.{VERSION}.nupkg",
          ["lib/net10.0/AgentGate.Connect.dll", "AgentGate.Connect.nuspec"]),
         (nuget / f"AgentGate.Connect.Doctor.{VERSION}.nupkg",
          ["DoctorCli.dll", "DotnetToolSettings.xml", "AgentGate.Connect.dll"]),
         (ROOT / "connect/artifacts" / f"agentgate-connect-go-v{VERSION}.zip",
-         ["go.mod", "go.sum", "doctor/doctor.go", "cmd/agentgate-doctor-go/main.go", "examples/bakery/main.go"]),
+         ["go.mod", "go.sum", "doctor/doctor.go", "cmd/agentgate-doctor-go/main.go", "examples/bakery/main.go",
+          "gateway/gateway.go", "gateway/webmcp.js", "doctor/baseline.go", "examples/gateway/main.go"]),
         (rust / "package" / f"agentgate-connect-{VERSION}.crate",
          ["Cargo.toml", "src/lib.rs", "examples/bakery.rs", "src/doctor/mod.rs", "src/bin/agentgate-doctor-rs.rs",
-          "tests/doctor.rs"]),
+          "tests/doctor.rs", "src/gateway/mod.rs", "src/gateway/webmcp.js", "examples/gateway.rs", "src/doctor/baseline.rs"]),
     ]
     destination.mkdir(parents=True, exist_ok=True)
     if any(destination.iterdir()):

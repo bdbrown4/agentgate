@@ -6,10 +6,14 @@ version = 4
 name = "agentgate-connect"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "base64",
  "chrono",
  "clap",
+ "futures-util",
  "ipnet",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rmcp",
@@ -20,7 +24,10 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "tokio-stream",
+ "tokio-util",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1854,6 +1861,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

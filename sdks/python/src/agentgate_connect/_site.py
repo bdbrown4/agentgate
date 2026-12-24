@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 from itertools import islice
 from urllib.parse import quote, urlsplit
 
+from ._assessments import assess
 from ._protocol import DoctorReport, inspect_mcp, strict_json
 from ._transport import Http, Page, absolute, origin
 from ._ucp import check_profile
@@ -183,12 +184,14 @@ class Document(HTMLParser):
                 self.invalid_json = True
 
     def link(self, rel, ending="", media=None):
-        for kind, href, src, mime in self.links:
-            if kind == rel and (not media or mime == media):
-                return href, src
-        for kind, href, src, mime in self.links:
-            if ending and href.endswith(ending) and (not media or mime == media):
-                return href, src
+        for source in ("body-link", "head-metadata", "http-header"):
+            for kind, href, src, mime in self.links:
+                if src != source or (media and mime != media):
+                    continue
+                path = re.split(r"[?#]", href, maxsplit=1)[0].rstrip("/")
+                if (kind == rel or (ending and path.endswith(ending)) or
+                        ending == "/.well-known/agent-card.json" and path.endswith("/.well-known/agent.json")):
+                    return href, src
         return "", ""
 
     def storefront(self, report: DoctorReport, markdown: str, broken: bool):
@@ -325,9 +328,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         return
     doc = Document(home)
     disabled = set(options.disable)
-    signals = []
     links = [source for rel, _, source, _ in doc.links if rel == "mcp" and source != "body-link"]
-    signals.extend(dict.fromkeys(links))
 
     async def get(ref, *, method="GET", headers=None, anonymous=False):
         try:
@@ -363,12 +364,26 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         report.add("origin." + label, _valid_document(plain, label) and _valid_document(compare, label) and
                    plain.body == compare.body and allowed)
 
+    def discovery(label, source, page, *, via=""):
+        """Keep a reachable transport distinct from a link surviving text extraction."""
+        linked = source or ("conventional-fallback" if 0 < page.status < 400 else via)
+        report.add("discovery." + label, "pass" if linked == "body-link" else "warn" if linked else "skip", linked)
+        if linked:
+            ok = page.status == 200
+            if label == "guides.agents":
+                ok &= page.media in ("text/html", "application/xhtml+xml")
+            if label == "mcp.endpoint":
+                ok |= 400 <= page.status < 500 and page.status != 404
+            report.add("fetch." + label, ok, f"HTTP {page.status}")
+
     llms = ""
+    guide = None
     for area, path, label in (("llmsTxt", "/llms.txt", "llms-txt"), ("guides", "/agents", "guides.agents"),
                               ("guides", "/agents.md", "guides.agents-md"), ("a2a", "/.well-known/agent-card.json", "a2a.agent-card")):
         if area in disabled:
+            report.add("discovery." + label, "skip", "Surface disabled")
             continue
-        ref, _ = doc.link("llms-txt" if area == "llmsTxt" else "-", path)
+        ref, src = doc.link("llms-txt" if area == "llmsTxt" else "-", path)
         page = await get(ref or path)
         valid = page.status == 200 and bool(page.body.strip())
         if area == "a2a" and valid:
@@ -381,7 +396,9 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         else:
             valid &= page.media in ("text/plain", "text/markdown")
         inspect_document(page, label, bool(ref))
-        report.add("fetch." + label, "pass" if valid else "fail" if ref else "warn")
+        discovery(label, src, page)
+        if area == "guides" and page.status == 200:
+            guide = page
         if area == "llmsTxt" and valid:
             llms = page.body
         if valid and path != "/agents":
@@ -411,13 +428,16 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         content = linked.body if linked and linked.status == 200 and linked.media == "text/markdown" else ""
         doc.storefront(report, content, bool(alternate and not content.strip()))
 
-    catalog_link, _ = doc.link("ai-catalog", "/.well-known/ai-catalog.json")
+    catalog_link, catalog_source = doc.link("ai-catalog", "/.well-known/ai-catalog.json")
     catalog = {}
     fetched = {}
     advertised_profile = False
-    if "aiCatalog" not in disabled:
+    if "aiCatalog" in disabled:
+        report.add("discovery.ai-catalog", "skip", "Surface disabled")
+    else:
         ref = catalog_link or "/.well-known/ai-catalog.json"
         page = await get(ref)
+        discovery("ai-catalog", catalog_source, page)
         inspect_document(page, "ai-catalog", bool(catalog_link))
         try:
             catalog = page.json()
@@ -461,7 +481,11 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         advertised |= advertised_profile
         check_profile(report, await get(target, anonymous=True, headers={"accept": "application/json"}), advertised, url)
     if "mcp" in disabled:
+        report.add("discovery.mcp.endpoint", "skip", "Surface disabled")
+        report.add("discovery.mcp.tool-card", "skip", "Surface disabled")
         report.add("mcp.handshake", "skip")
+        assess(report, "disabled")
+        report.add("doctor.never-calls-tools", True)
         return
     selected, source = doc.link("mcp", "/mcp")
     entries = catalog.get("entries")
@@ -493,8 +517,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
             remote, versions = address, supported
         if exact or (not preferred and origin(remote) == base):
             break
-    if remote and catalog_link:
-        signals.append("ai-catalog")
+    catalog_remote = remote
     alias_page = await get("/.well-known/mcp/server-card.json", anonymous=True)
     try:
         alias = alias_page.json()
@@ -503,18 +526,32 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     alias_url, alias_versions = _remote(alias, url, selected)
     if not remote and not card_url:
         remote, versions = alias_url, alias_versions
-    tool_link, _ = doc.link("-", "/.well-known/mcp-server-card.json")
+    tool_link, tool_source = doc.link("-", "/.well-known/mcp-server-card.json")
     tool_page = await get(tool_link or "/.well-known/mcp-server-card.json")
+    discovery("mcp.tool-card", tool_source, tool_page)
     inspect_document(tool_page, "mcp.tool-card", bool(tool_link))
     try:
         tool_card = tool_page.json()
     except (ValueError, RecursionError):
         tool_card = {}
     tool_remote, _ = _remote(tool_card, url, selected or remote)
-    if tool_link and tool_remote:
-        signals.append("server-card")
     chosen = selected or remote or tool_remote or "/mcp"
     endpoint = absolute(url, chosen)
+    signals = [src for src in ("head-metadata", "http-header")
+               if any(kind == "mcp" and source_type == src and _same_url(url, target, endpoint)
+                      for kind, target, source_type, _ in doc.links)]
+    if catalog_remote == endpoint and catalog_link:
+        signals.append("ai-catalog")
+    elif tool_link and tool_remote == endpoint and not catalog_remote:
+        signals.append("server-card")
+    via = "ai-catalog" if catalog_remote else ((tool_source or "conventional-fallback") if remote or tool_remote else "")
+    missing = False
+    if origin(endpoint) == base or options.allow_cross_origin:
+        probe = await get(endpoint)
+        discovery("mcp.endpoint", source, probe, via=via)
+        missing = not source and not via and not 0 < probe.status < 400
+    else:
+        report.add("discovery.mcp.endpoint", "warn", source or via)
     if options.domain_root:
         root = await document("/.well-known/ai-catalog.json", anonymous=True) if "aiCatalog" not in disabled else {}
         urls: set[str] = set()
@@ -548,7 +585,14 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     if not selected and card_url and not remote:
         report.add("mcp.handshake", False, "Invalid or unavailable advertised server card")
         outcome = "handshake-failed"
+    elif missing:
+        report.add("mcp.handshake", "skip", "No MCP endpoint advertised or found")
+        outcome = "no-endpoint"
+        if options.expect_tools:
+            report.add("mcp.expected-tools", False)
     elif origin(endpoint) != base and not options.allow_cross_origin:
+        if remote or tool_remote:
+            report.add("mcp.connection-card", "warn", "Off-origin endpoint")
         report.add("mcp.handshake", "skip", "Off-origin endpoint")
         if options.registry:
             report.add("registry.mcp", False, "Cannot verify an off-origin endpoint")
@@ -563,6 +607,10 @@ async def inspect_site(report: DoctorReport, http: Http, options):
             report.add("mcp.connection-card", bool(remote) and remote == endpoint and isinstance(versions, list) and
                        all(isinstance(v, str) and v.strip() for v in versions) and
                        (not versions or report.handshake.get("protocolVersion") in versions))
+        if listed and guide:
+            mentioned = (re.findall(r"<li><code>([^<\s(]+)", guide.body) if "html" in guide.media else
+                         re.findall(r"(?m)^[ \t]*-[ \t]+([A-Za-z0-9_.-]+)(?:[ \t]+\([^\n)]*\))?:", guide.body))
+            report.add("guide.tools-match", set(mentioned) <= names.keys())
         if listed and (tool_card or tool_link):
             entries = tool_card.get("tools")
             match = (not tool_remote or absolute(url, tool_remote) == endpoint) and isinstance(entries, list) and len(entries) == len(names) and all(
@@ -586,13 +634,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         report.add("mcp.expected-tools", False)
     body = _view(" ".join(doc.visible), endpoint, source == "body-link")
     md_view = _view(markdown, endpoint, markdown=True) if options.front_door else "skip"
-    report.assessments = {
-        "machineReadable": {"signals": signals, "status": "pass" if signals else "warn"},
-        "textOnly": {"html": body, "markdown": md_view, "llmsTxt": _view(llms, endpoint, markdown=True),
-                     "status": "pass" if "url" in (body, md_view) else "warn"},
-        "connection": {"outcome": outcome, "status": "pass" if outcome == "ready" else
-                       "skip" if outcome == "off-origin" or (outcome == "no-tools" and not options.expect_tools) else "fail"},
-        "clientNote": "Discovery cannot prove a client will use a tool.",
-    }
-    report.add("discovery.mcp.endpoint", "pass" if signals else "warn")
+    assess(report, outcome, signals=signals, html=body, markdown=md_view,
+           llms="skip" if "llmsTxt" in disabled else _view(llms, endpoint, markdown=True),
+           expected=bool(options.expect_tools))
     report.add("doctor.never-calls-tools", True, "No business tools called")

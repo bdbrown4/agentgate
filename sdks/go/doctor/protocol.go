@@ -196,7 +196,7 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 		listStatus = "fail"
 	}
 	r.add("mcp.tools-list", listStatus, fmt.Sprintf("%d tools", len(names)))
-	if len(names) > 0 {
+	if len(names) > 0 && r.Transport == "stdio" {
 		r.add("mcp.schemas", result(!badSchema, "fail"), "")
 		desc := result(!missingDesc, "warn")
 		if badDesc {
@@ -208,6 +208,8 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 			hints = "fail"
 		}
 		r.add("mcp.annotations", hints, fmt.Sprintf("%d marked read-only, %d with other hints, %d using MCP defaults", read, other, len(names)-read-other))
+	}
+	if len(names) > 0 {
 		r.add("mcp.compact-guidance", result(!compact, "warn"), "")
 	}
 	if len(expected) > 0 {

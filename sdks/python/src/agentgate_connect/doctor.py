@@ -70,6 +70,9 @@ class Doctor:
         except Exception:
             report.incomplete = True
             report.add("doctor.transport", False, "Could not complete bounded same-origin inspection")
+        if not report.assessments:
+            from ._assessments import assess
+            assess(report, "incomplete" if report.incomplete else "no-endpoint")
         return report.finish()
 
     async def check_stdio(self, command: list[str], *, env_names: tuple[str, ...] = (),

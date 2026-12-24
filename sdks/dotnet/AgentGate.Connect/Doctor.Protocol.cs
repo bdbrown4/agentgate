@@ -148,14 +148,14 @@ public sealed partial class Doctor
         var listing = schemas && descriptions && hints
             ? Status(!tools.Keys.Any(n => n.Contains('/') || n.Contains(':')), "warn") : "fail";
         report.Add("mcp.tools-list", listing, $"{tools.Count} tools");
-        if (tools.Count > 0)
+        if (tools.Count > 0 && report.Transport == "stdio")
         {
             report.Add("mcp.schemas", Status(schemas));
             report.Add("mcp.descriptions", descriptions ? Status(!missing, "warn") : "fail");
             report.Add("mcp.annotations", hints ? Status(!conflict, "warn") : "fail",
                 $"{read} marked read-only, {other} with other hints, {tools.Count - read - other} using MCP defaults");
-            report.Add("mcp.compact-guidance", Status(compact, "warn"));
         }
+        if (tools.Count > 0) report.Add("mcp.compact-guidance", Status(compact, "warn"));
         if (expected.Length > 0) report.Add("mcp.expected-tools", Status(expected.All(tools.ContainsKey)));
         return tools;
     }

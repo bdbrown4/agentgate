@@ -1,0 +1,639 @@
+// Package gateway implements an in-process net/http gateway. All configuration
+// and registration must finish before the first call to ServeHTTP.
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Object = map[string]any
+
+const Current = "2026-07-28"
+
+func Versions() []string {
+	return []string{Current, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+}
+
+type Principal struct {
+	ID, Name  string
+	Scopes    []string
+	Anonymous bool
+}
+
+func (p Principal) Has(scopes ...string) bool {
+	if slices.Contains(p.Scopes, "*") {
+		return true
+	}
+	for _, s := range scopes {
+		if !slices.Contains(p.Scopes, s) {
+			return false
+		}
+	}
+	return true
+}
+
+func anonymous(sid string) Principal {
+	id := "anon:req:" + randomID()
+	if sid != "" {
+		sum := sha256.Sum256([]byte(sid))
+		id = "anon:sess:" + hex.EncodeToString(sum[:8])
+	}
+	return Principal{ID: id, Name: "anonymous", Anonymous: true}
+}
+
+type APIKey struct {
+	Key, Name string
+	Scopes    []string
+}
+type Authenticator func(*http.Request) (*Principal, error)
+type Verify func(context.Context, string, *http.Request) (*Principal, error)
+type Handler func(*Call, Object) (Object, error)
+type Route func(http.ResponseWriter, *http.Request, Principal)
+type Plugin func(*Gateway) error
+type Validator func(Object, any, bool) error
+type SessionAuth interface {
+	VerifyToken(context.Context, string) (*Principal, error)
+	Mount(*Gateway) error
+}
+type ApprovalService interface {
+	Authorize(*Call, Object, Object, Object, bool) (Object, error)
+	Mount(*Gateway) error
+}
+type Quota interface {
+	Check(*http.Request, *Principal, bool) (http.Header, bool)
+}
+
+type Call struct {
+	context.Context
+	Gateway             *Gateway
+	Request             *http.Request
+	Principal           Principal
+	ID                  any
+	Tool                string
+	Meta, Capabilities  Object
+	Progress            func(float64, float64, string)
+	AcceptedOutputModes []string
+}
+
+type Options struct {
+	Name, URL, Description, BasePath                 string
+	ServerName, Version, Instructions, ServerCardURL string
+	ProtocolVersions                                 []string
+	Keys                                             []APIKey
+	Verify                                           Verify
+	Authenticators                                   []Authenticator
+	OAuth                                            SessionAuth
+	Required, AllowImplicitPolicy, ExposeErrors      bool
+	Origins, AllowedHosts                            []string
+	MaxBodyBytes                                     int64
+	Disabled                                         []string
+	Guides                                           Guides
+	WebMCP                                           WebMCP
+	CatalogEntries                                   []Object
+	CatalogVersion                                   string
+	A2A                                              AgentOptions
+	RateLimit                                        Quota
+	Approvals                                        ApprovalService
+	Validate                                         Validator
+	Before                                           Handler
+	After                                            func(*Call, Object, Object) (Object, error)
+	OnEvent                                          func(Object)
+}
+type Guides struct {
+	Agents, AgentsMarkdown, LLMSTxt, Tokens bool
+	Facts                                   []Fact
+}
+type Fact struct{ Title, Body string }
+type WebMCP struct{ Credentials, Result string }
+type Tool struct {
+	Name, Title, Description               string
+	Public                                 bool
+	Scopes                                 []string
+	InputSchema, OutputSchema, Annotations Object
+	RequiresApproval                       bool
+	TimeoutMS                              int
+	Handle                                 Handler
+}
+type Resource struct {
+	URI, Name, Title, Description, MIMEType string
+	Scopes                                  []string
+	Read                                    Handler
+}
+type Prompt struct {
+	Name, Title, Description string
+	Scopes                   []string
+	Arguments                []Object
+	Get                      Handler
+}
+
+type entry struct {
+	info    Object
+	scopes  []string
+	handle  Handler
+	project projection
+	timeout int
+}
+type keyRecord struct {
+	digest    [32]byte
+	principal Principal
+}
+type route struct {
+	protected bool
+	handle    Route
+}
+type Gateway struct {
+	opts           Options
+	url            *url.URL
+	info           Object
+	versions       []string
+	origins, hosts map[string]bool
+	keys           []keyRecord
+	identity       bool
+	mu             sync.Mutex
+	started        bool
+	entries        map[string]map[string]*entry
+	order          map[string][]string
+	routes         map[string]route
+	MCP            *MCPServer
+	Agent          *AgentServer
+}
+
+func randomID() string {
+	var b [16]byte
+	_, err := rand.Read(b[:])
+	if err != nil {
+		panic(err)
+	}
+	b[6] = (b[6] & 15) | 64
+	b[8] = (b[8] & 63) | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+func obj(v any) Object       { o, _ := v.(Object); return o }
+func str(v any) string       { x, _ := v.(string); return x }
+func list(v any) []any       { a, _ := v.([]any); return a }
+func jsonBytes(v any) []byte { b, _ := json.Marshal(v); return b }
+func clone(o Object) Object  { var v Object; _ = json.Unmarshal(jsonBytes(o), &v); return v }
+func asStrings(v any) []string {
+	r := []string{}
+	for _, x := range list(v) {
+		r = append(r, str(x))
+	}
+	return r
+}
+func put(o Object, k, v string) {
+	if v != "" {
+		o[k] = v
+	}
+}
+func jsonResponse(w http.ResponseWriter, status int, data any) {
+	b, err := json.Marshal(data)
+	if err != nil {
+		b = []byte(`{"error":"internal_error"}`)
+		status = 500
+	}
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func origin(raw string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") || strings.ContainsAny(raw, "\\% \r\n\t") {
+		return nil
+	}
+	name := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if strings.Contains(name, ":") {
+		name = "[" + name + "]"
+	}
+	port := u.Port()
+	if port != "" && !(port == "443" && u.Scheme == "https" || port == "80" && u.Scheme == "http") {
+		name += ":" + port
+	}
+	return &url.URL{Scheme: u.Scheme, Host: name}
+}
+
+var basePattern = regexp.MustCompile(`^(/[A-Za-z0-9_.~-]+)*/?$`)
+var toolPattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
+
+func validScopes(scopes []string) bool {
+	seen := map[string]bool{}
+	for _, s := range scopes {
+		if strings.TrimSpace(s) == "" || seen[s] {
+			return false
+		}
+		seen[s] = true
+	}
+	return true
+}
+
+// New resolves the operator's configuration and rejects impossible policies.
+func New(o Options) (*Gateway, error) {
+	root := origin(o.URL)
+	if root == nil || strings.TrimSpace(o.Name) == "" || !basePattern.MatchString(o.BasePath) || strings.Contains(o.BasePath+"/", "/../") || strings.Contains(o.BasePath+"/", "/./") {
+		return nil, errors.New("invalid site or base path")
+	}
+	if !slices.Contains([]string{"", "omit", "same-origin"}, o.WebMCP.Credentials) || !slices.Contains([]string{"", "raw", "structured"}, o.WebMCP.Result) {
+		return nil, errors.New("invalid WebMCP transport")
+	}
+	o.URL = root.String()
+	o.BasePath = strings.TrimSuffix(o.BasePath, "/")
+	if o.Version == "" {
+		o.Version = "0.1.0"
+	}
+	if o.ServerName == "" {
+		o.ServerName = o.Name
+	}
+	if o.CatalogVersion == "" {
+		o.CatalogVersion = "0.9"
+	}
+	if o.Instructions == "" {
+		o.Instructions = "Agent endpoint for " + o.Name + "."
+	}
+	if o.MaxBodyBytes == 0 {
+		o.MaxBodyBytes = 4 << 20
+	}
+	if o.Validate == nil {
+		o.Validate = Validate
+	}
+	o.Disabled = slices.Clone(o.Disabled)
+	o.Authenticators = slices.Clone(o.Authenticators)
+	o.A2A.Scopes = slices.Clone(o.A2A.Scopes)
+	g := &Gateway{url: root, info: Object{"name": o.ServerName, "version": o.Version},
+		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{o.URL: true}, hosts: map[string]bool{root.Host: true},
+		order: map[string][]string{}, entries: map[string]map[string]*entry{"tools": {}, "resources": {}, "prompts": {}}, routes: map[string]route{}}
+	for _, s := range o.Origins {
+		if s == "*" {
+			g.origins["*"] = true
+			continue
+		}
+		u := origin(s)
+		if u == nil {
+			return nil, errors.New("invalid allowed origin")
+		}
+		g.origins[u.String()] = true
+	}
+	for _, s := range o.AllowedHosts {
+		u := origin(root.Scheme + "://" + s)
+		if u == nil {
+			return nil, errors.New("invalid allowed host")
+		}
+		g.hosts[u.Host] = true
+	}
+	for _, k := range o.Keys {
+		if strings.TrimSpace(k.Key) == "" || !validScopes(k.Scopes) {
+			return nil, errors.New("invalid API key policy")
+		}
+		d := sha256.Sum256([]byte(k.Key))
+		short := hex.EncodeToString(d[:4])
+		for _, old := range g.keys {
+			if old.principal.ID == "key:"+short {
+				return nil, errors.New("duplicate key id")
+			}
+		}
+		if k.Name == "" {
+			k.Name = "key-" + short
+		}
+		if k.Scopes == nil {
+			k.Scopes = []string{"*"}
+		}
+		g.keys = append(g.keys, keyRecord{d, Principal{"key:" + short, k.Name, slices.Clone(k.Scopes), false}})
+	}
+	o.Keys = nil
+	g.opts = o
+	g.identity = len(g.keys) > 0 || o.Verify != nil || len(o.Authenticators) > 0 || o.OAuth != nil
+	if !validScopes(o.A2A.Scopes) || (o.Required || len(o.A2A.Scopes) > 0) && !g.identity {
+		return nil, errors.New("invalid scopes or no identity source")
+	}
+	g.MCP = newMCP(g)
+	g.Agent = newAgent(g)
+	if o.OAuth != nil {
+		if err := o.OAuth.Mount(g); err != nil {
+			return nil, err
+		}
+	}
+	if o.Approvals != nil {
+		if err := o.Approvals.Mount(g); err != nil {
+			return nil, err
+		}
+	}
+	return g, nil
+}
+
+func (g *Gateway) Path(path string) string {
+	return g.opts.BasePath + "/" + strings.TrimLeft(path, "/")
+}
+func (g *Gateway) Absolute(path string) string { return g.opts.URL + g.Path(path) }
+func (g *Gateway) enabled(surface string) bool { return !slices.Contains(g.opts.Disabled, surface) }
+func (g *Gateway) Use(plugin Plugin) error     { return plugin(g) }
+func (g *Gateway) Route(method, path string, protected bool, handle Route) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := strings.ToUpper(method) + " " + path
+	if _, ok := g.routes[key]; ok || g.started || handle == nil || !strings.HasPrefix(path, "/") || reserved[path] {
+		return errors.New("late, duplicate or reserved route")
+	}
+	g.routes[key] = route{protected, handle}
+	return nil
+}
+func (g *Gateway) register(kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.started || handle == nil || g.entries[kind][key] != nil || key == "" {
+		return errors.New("late, invalid or duplicate registration")
+	}
+	if !validScopes(scopes) || !g.identity && len(scopes) > 0 {
+		return errors.New("invalid scopes or no identity source")
+	}
+	copy := clone(info)
+	if copy == nil {
+		return errors.New("not a JSON descriptor")
+	}
+	g.entries[kind][key] = &entry{copy, slices.Clone(scopes), handle, plan, timeout}
+	g.order[kind] = append(g.order[kind], key)
+	return nil
+}
+func (g *Gateway) Tool(t Tool) error {
+	if !toolPattern.MatchString(t.Name) || t.Public && len(t.Scopes) > 0 || !t.Public && len(t.Scopes) == 0 && !g.opts.AllowImplicitPolicy || t.TimeoutMS < 0 || t.RequiresApproval && g.opts.Approvals == nil {
+		return errors.New("tool requires an explicit valid policy")
+	}
+	if t.InputSchema == nil {
+		t.InputSchema = Object{"type": "object"}
+	}
+	info := Object{"name": t.Name, "description": t.Description, "inputSchema": t.InputSchema}
+	put(info, "title", t.Title)
+	if t.Public {
+		info["public"] = true
+	}
+	if len(t.Scopes) > 0 {
+		info["scopes"] = t.Scopes
+	}
+	if t.Annotations != nil {
+		info["annotations"] = t.Annotations
+	}
+	if t.OutputSchema != nil {
+		info["outputSchema"] = t.OutputSchema
+	}
+	if t.RequiresApproval {
+		info["requiresApproval"] = true
+	}
+	if t.TimeoutMS > 0 {
+		info["timeoutMs"] = t.TimeoutMS
+	} else {
+		t.TimeoutMS = 30000
+	}
+	info = clone(info)
+	if info == nil {
+		return errors.New("invalid tool schema")
+	}
+	plan, err := compact(info)
+	if err != nil {
+		return err
+	}
+	return g.register("tools", t.Name, info, t.Scopes, t.Handle, plan, t.TimeoutMS)
+}
+func (g *Gateway) Resource(r Resource) error {
+	v := Object{"uri": r.URI, "name": r.Name}
+	put(v, "description", r.Description)
+	put(v, "title", r.Title)
+	put(v, "mimeType", r.MIMEType)
+	return g.register("resources", r.URI, v, r.Scopes, r.Read, nil, 0)
+}
+func (g *Gateway) Prompt(p Prompt) error {
+	v := Object{"name": p.Name}
+	put(v, "description", p.Description)
+	put(v, "title", p.Title)
+	if p.Arguments != nil {
+		v["arguments"] = p.Arguments
+	}
+	return g.register("prompts", p.Name, v, p.Scopes, p.Get, nil, 0)
+}
+func (g *Gateway) Visible(kind string, caller Principal) []Object {
+	visible := []Object{}
+	if g.opts.Required && caller.Anonymous {
+		return visible
+	}
+	for _, key := range g.order[kind] {
+		e := g.entries[kind][key]
+		if caller.Has(e.scopes...) {
+			visible = append(visible, clone(e.info))
+		}
+	}
+	return visible
+}
+func (g *Gateway) capabilities() Object {
+	caps := Object{}
+	for kind, items := range g.entries {
+		if len(items) > 0 {
+			v := Object{"listChanged": false}
+			if kind == "resources" {
+				v["subscribe"] = false
+			}
+			caps[kind] = v
+		}
+	}
+	return caps
+}
+func (g *Gateway) instructions() string {
+	text := g.opts.Instructions
+	for _, key := range g.order["tools"] {
+		e := g.entries["tools"][key]
+		if e.project != nil && len(e.scopes) == 0 {
+			text += "\nFor " + key + `, use responseMode: "compact" for a smaller result or omit it for full details.`
+		}
+	}
+	return text
+}
+func (g *Gateway) emit(event Object) {
+	defer func() {
+		if recover() != nil {
+			log.Print("agentgate: audit hook failed")
+		}
+	}()
+	if g.opts.OnEvent != nil {
+		g.opts.OnEvent(event)
+	}
+}
+func (g *Gateway) identify(r *http.Request) *Principal {
+	token := strings.TrimSpace(r.Header.Get("X-Api-Key"))
+	auth := strings.Fields(r.Header.Get("Authorization"))
+	if len(auth) == 2 && strings.EqualFold(auth[0], "bearer") {
+		token = auth[1]
+	}
+	if token == "" {
+		if g.opts.Required {
+			return nil
+		}
+		p := anonymous(r.Header.Get("Mcp-Session-Id"))
+		return &p
+	}
+	d := sha256.Sum256([]byte(token))
+	for _, k := range g.keys {
+		if subtle.ConstantTimeCompare(k.digest[:], d[:]) == 1 {
+			p := k.principal
+			p.Scopes = slices.Clone(p.Scopes)
+			return &p
+		}
+	}
+	if g.opts.OAuth != nil {
+		p, err := g.opts.OAuth.VerifyToken(r.Context(), token)
+		if err != nil {
+			return nil
+		}
+		if p != nil {
+			return p
+		}
+	}
+	if g.opts.Verify != nil {
+		p, err := g.opts.Verify(r.Context(), token, r)
+		if err != nil {
+			return nil
+		}
+		if p != nil {
+			return p
+		}
+	}
+	for _, identify := range g.opts.Authenticators {
+		p, err := identify(r)
+		if err != nil {
+			return nil
+		}
+		if p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	g.started = true
+	g.mu.Unlock()
+	start := time.Now()
+	defer func() {
+		if recover() != nil {
+			log.Print("agentgate: handler failed")
+			jsonResponse(w, 500, Object{"error": "internal_error"})
+		}
+		g.emit(Object{"type": "request", "method": r.Method, "path": r.URL.Path, "durationMs": time.Since(start).Milliseconds()})
+	}()
+	unknown := func() { jsonResponse(w, 404, Object{"error": "not_found"}) }
+	if !strings.HasPrefix(r.URL.Path, g.opts.BasePath+"/") {
+		unknown()
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, g.opts.BasePath)
+	verb := r.Method
+	h := w.Header()
+	for _, k := range []string{"Authorization", "Origin", "X-API-Key", "Mcp-Session-Id"} {
+		if len(r.Header.Values(k)) > 1 {
+			w.WriteHeader(400)
+			return
+		}
+	}
+	raw := r.Header.Get("Origin")
+	allowed := raw == ""
+	if o := origin(raw); o != nil {
+		allowed = g.origins[o.String()]
+	}
+	if path == "/mcp" {
+		u := origin(g.url.Scheme + "://" + r.Host)
+		if !allowed || u == nil || !g.hosts[u.Host] {
+			w.WriteHeader(403)
+			return
+		}
+	}
+	if raw != "" && allowed {
+		h.Set("Access-Control-Allow-Origin", raw)
+	} else if g.origins["*"] {
+		h.Set("Access-Control-Allow-Origin", "*")
+	}
+	h.Set("Vary", "Origin")
+	h.Set("Access-Control-Expose-Headers", "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
+	if g.enabled("aiCatalog") {
+		h.Set("Link", "<"+g.Absolute(CatalogPath)+`>; rel="ai-catalog"`)
+	}
+	if verb == "OPTIONS" {
+		if !allowed && !g.origins["*"] {
+			w.WriteHeader(403)
+			return
+		}
+		methods := "GET, HEAD, POST, DELETE, OPTIONS"
+		if path == "/a2a" {
+			methods = "POST, OPTIONS"
+		}
+		h.Set("Allow", methods)
+		h.Set("Access-Control-Allow-Methods", methods)
+		h.Set("Access-Control-Allow-Headers", "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, a2a-version, last-event-id")
+		w.WriteHeader(204)
+		return
+	}
+	if r.Body != nil && verb != "GET" && verb != "HEAD" {
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.opts.MaxBodyBytes))
+		if err != nil {
+			jsonResponse(w, 413, Object{"error": "payload_too_large"})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	custom, found := g.routes[verb+" "+path]
+	gated := path == "/mcp" || path == ToolCardPath || path == "/a2a" && verb == "POST" || custom.protected
+	var caller *Principal
+	if gated {
+		caller = g.identify(r)
+	}
+	if g.opts.RateLimit != nil {
+		headers, ok := g.opts.RateLimit.Check(r, caller, gated)
+		for k, v := range headers {
+			h[k] = v
+		}
+		if !ok {
+			jsonResponse(w, 429, Object{"error": "rate_limited"})
+			return
+		}
+	}
+	if gated && caller == nil {
+		challenge := `Bearer realm="agentgate"`
+		if g.opts.OAuth != nil {
+			challenge += `, resource_metadata="` + g.Absolute("/.well-known/oauth-protected-resource") + `"`
+		}
+		h.Set("WWW-Authenticate", challenge)
+		jsonResponse(w, 401, Object{"error": "unauthorized"})
+		return
+	}
+	if caller == nil {
+		p := anonymous("")
+		caller = &p
+	}
+	switch {
+	case found:
+		custom.handle(w, r, *caller)
+	case path == "/health" && verb == "GET":
+		jsonResponse(w, 200, Object{"ok": true, "name": g.opts.Name})
+	case path == "/mcp" && g.enabled("mcp") && (verb == "GET" || verb == "POST" || verb == "DELETE"):
+		g.MCP.handle(w, r, *caller)
+	case path == "/a2a" && verb == "POST" && g.enabled("a2a"):
+		g.Agent.handle(w, r, *caller)
+	case (verb == "GET" || verb == "HEAD") && g.document(w, r, path, *caller):
+	default:
+		unknown()
+	}
+}

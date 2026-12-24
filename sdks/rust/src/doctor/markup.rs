@@ -272,15 +272,34 @@ impl Document {
     }
 
     pub fn find(&self, rel: &str, ending: &str) -> Option<&str> {
-        self.links
-            .iter()
-            .find(|l| !rel.is_empty() && l.rel == rel)
-            .or_else(|| {
-                self.links
-                    .iter()
-                    .find(|l| !ending.is_empty() && l.href.ends_with(ending))
-            })
-            .map(|l| l.href.as_str())
+        for source in ["body-link", "head-metadata", "http-header"] {
+            for l in &self.links {
+                if l.source != source {
+                    continue;
+                }
+                let path = l
+                    .href
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches('/');
+                if !rel.is_empty() && l.rel == rel
+                    || !ending.is_empty() && path.ends_with(ending)
+                    || ending == "/.well-known/agent-card.json"
+                        && path.ends_with("/.well-known/agent.json")
+                {
+                    return Some(&l.href);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn source(&self, target: Option<&str>) -> Option<&'static str> {
+        let href = target?;
+        ["body-link", "head-metadata", "http-header"]
+            .into_iter()
+            .find(|s| self.links.iter().any(|l| l.href == href && l.source == *s))
     }
     pub fn alternate(&self) -> &str {
         self.links

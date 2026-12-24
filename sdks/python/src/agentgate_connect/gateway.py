@@ -1,0 +1,376 @@
+"""An ASGI application with its own registry, caller identity and protocol handlers."""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field
+import hashlib
+import hmac
+import inspect
+import logging
+import re
+import time
+from typing import Any
+from urllib.parse import urlsplit
+import uuid
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from . import discovery
+from .schema import compact_descriptor, validate_json_schema
+
+log = logging.getLogger("agentgate")
+MCP_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+_JSON = dict[str, Any]
+
+
+class ConfigurationError(ValueError):
+    """Raised before serving a conflicting or underspecified policy."""
+
+
+@dataclass(frozen=True)
+class Principal:
+    id: str
+    name: str
+    scopes: tuple[str, ...] = ()
+    anonymous: bool = False
+
+    def permits(self, scopes: Iterable[str]) -> bool:
+        return "*" in self.scopes or all(s in self.scopes for s in scopes)
+
+
+def anonymous(session: str | None = None) -> Principal:
+    identifier = ("sess:" + hashlib.sha256(session.encode()).hexdigest()[:16]
+                  if session else "req:" + str(uuid.uuid4()))
+    return Principal("anon:" + identifier, "anonymous", (), True)
+
+
+@dataclass
+class CallContext:
+    gateway: AgentGateway
+    principal: Principal
+    request: Request
+    request_id: str | int | None
+    progress: Callable[..., None] = lambda *a: None
+    client_capabilities: _JSON = field(default_factory=dict)
+    accepted_output_modes: list[str] | None = None
+    canceled: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass(frozen=True)
+class Entry:
+    info: _JSON
+    handler: Callable
+    scopes: tuple[str, ...]
+    project: Callable | None = None
+
+
+async def invoke(handler, *args):
+    """Call async handlers directly and run blocking host functions off the event loop."""
+    if inspect.iscoroutinefunction(handler):
+        return await handler(*args)
+    result = await asyncio.to_thread(handler, *args)
+    return await result if inspect.isawaitable(result) else result
+
+
+def _scopes(scopes):
+    if (not isinstance(scopes, (list, tuple)) or any(not isinstance(k, str) or not k.strip() for k in scopes)
+            or len(scopes) != len(set(scopes))):
+        raise ConfigurationError("Expected distinct nonempty scopes")
+    return tuple(scopes)
+
+
+def _origin(url: str) -> str:
+    try:
+        u = urlsplit(url)
+        if (u.scheme not in ("http", "https") or not u.hostname or u.username is not None or not u.netloc
+                or u.query or u.fragment or u.path not in ("", "/") or re.search(r"[\s\\%]", url)):
+            return ""
+        host = u.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        port = u.port
+        if ":" in host:
+            host = "[" + host + "]"
+        suffix = "" if port is None or port == (443 if u.scheme == "https" else 80) else ":" + str(port)
+        return f"{u.scheme}://{host}{suffix}"
+    except ValueError:
+        return ""
+
+
+class AgentGateway:
+    """Register tools before serving. Can be mounted or passed directly to an ASGI server."""
+
+    def __init__(self, *, name: str, url: str, description: str = "", base_path: str = "",
+                 server_info: _JSON | None = None, instructions: str = "", protocol_versions: Sequence[str] = (),
+                 server_card_url: str | None = None, surfaces: Mapping[str, bool] | None = None,
+                 keys: Iterable[Mapping[str, Any]] = (), verify: Callable | None = None,
+                 authenticators: Iterable[Callable] = (), required: bool = False, oauth=None,
+                 require_explicit_policy: bool = True, origins: Sequence[str] = (),
+                 allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
+                 ai_catalog: _JSON | None = None, web_mcp: _JSON | None = None, a2a: _JSON | None = None,
+                 expose_errors: bool = False, before_tool_call=None, after_tool_call=None, on_event=None,
+                 rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 4 << 20):
+        from .mcp import McpServer
+        from .a2a import A2AServer
+        self.name, self.url, self.description = name, _origin(url), description
+        if not name.strip() or not self.url or not re.fullmatch(r"(?:/[a-zA-Z0-9_.~-]+)*/?", base_path) or any(
+                k in (".", "..") for k in base_path.split("/")):
+            raise ConfigurationError("Supply a site name, an HTTP(S) origin and a safe base path")
+        self.base_path = base_path.rstrip("/")
+        self.info = dict(server_info or {"name": name, "version": "0.1.0"})
+        self._instructions = instructions.strip() or f"Agent endpoint for {name}."
+        self.versions = [*protocol_versions, *MCP_VERSIONS]
+        self.server_card_url = server_card_url
+        self.surfaces = {"llmsTxt": True, "mcp": True, "aiCatalog": True, "a2a": True, **(surfaces or {})}
+        self.guides, self.catalog = deepcopy(guides or {}), deepcopy(ai_catalog or {})
+        self.web_mcp = dict(web_mcp or {})
+        if (self.web_mcp.get("credentials", "same-origin") not in ("omit", "same-origin")
+                or self.web_mcp.get("result", "raw") not in ("raw", "structured")):
+            raise ConfigurationError("Invalid WebMCP transport")
+        self.required = required
+        self.strict = require_explicit_policy
+        self.keys: list[tuple[bytes, Principal]] = []
+        for k in keys:
+            value = k["key"]
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigurationError("Empty API key")
+            digest = hashlib.sha256(value.encode()).digest()
+            if any(hmac.compare_digest(digest, d) for d, _ in self.keys):
+                raise ConfigurationError("Duplicate API key")
+            short_id = digest.hex()[:8]
+            self.keys.append((digest, Principal("key:" + short_id, k.get("name") or "key-" + short_id,
+                                                 _scopes(k.get("scopes", ("*",))))))
+        self.oauth, self.verify, self.authenticators = oauth, verify, tuple(authenticators)
+        self.has_identity = bool(self.keys or oauth or verify or self.authenticators)
+        if (required or (a2a or {}).get("scopes")) and not self.has_identity:
+            raise ConfigurationError("An identity source is required")
+        self.origins = frozenset(o for o in map(_origin, origins) if o)
+        self.wildcard = "*" in origins
+        self.authorities = {urlsplit(self.url).netloc}
+        for extra in allowed_hosts:
+            normalized = _origin(urlsplit(self.url).scheme + "://" + extra)
+            if not normalized:
+                raise ConfigurationError("Invalid allowed authority")
+            self.authorities.add(urlsplit(normalized).netloc)
+        self.expose_errors, self.on_event = expose_errors, on_event
+        self.before, self.after = before_tool_call, after_tool_call
+        self.approvals, self.rate_limit, self.state = approvals, rate_limit, state
+        self.validator = validator or validate_json_schema
+        self.max_body_bytes = max_body_bytes
+        self._entries = {"tools": {}, "resources": {}, "prompts": {}}
+        self._routes: dict[tuple[str, str], tuple[Callable, bool]] = {}
+        self._started = False
+        self.mcp = McpServer(self)
+        self.a2a = A2AServer(self, a2a or {})
+        for plugin in (oauth, approvals):
+            if plugin:
+                plugin.mount(self)
+
+    @property
+    def instructions(self) -> str:
+        return "\n".join([self._instructions] + [
+            f'For {key}, use responseMode: "compact" for a smaller result or omit it for full details.'
+            for key, entry in self._entries["tools"].items() if entry.project and not entry.scopes])
+
+    def path(self, path: str) -> str:
+        return self.base_path + "/" + path.lstrip("/")
+
+    def absolute(self, path: str) -> str:
+        return self.url + self.path(path)
+
+    def use(self, plugin):
+        if self._started:
+            raise ConfigurationError("Register plugins before serving")
+        plugin(self)
+        return self
+
+    def route(self, method: str, path: str, *, authenticated: bool = False):
+        def register(fn):
+            key = method.upper(), path
+            if self._started or key in self._routes or not path.startswith("/") or path in discovery.BUILTINS:
+                raise ConfigurationError("Late, conflicting or invalid route")
+            self._routes[key] = fn, authenticated
+            return fn
+        return register
+
+    def _register(self, collection, key, info, scopes, project=None):
+        scopes = _scopes(scopes)
+        if scopes and not self.has_identity:
+            raise ConfigurationError("Scoped entries require an identity source")
+
+        def register(fn):
+            entries = self._entries[collection]
+            if self._started or not key or key in entries or not callable(fn):
+                raise ConfigurationError("Late, duplicate or invalid declaration")
+            entries[key] = Entry(deepcopy(info), fn, scopes, project)
+            return fn
+        return register
+
+    def tool(self, name: str, *, description: str = "", input_schema: _JSON | None = None,
+             public: bool = False, scopes: Sequence[str] = (), output_schema: _JSON | None = None,
+             title: str | None = None, annotations: _JSON | None = None, requires_approval: bool = False,
+             timeout_ms: int | None = None, **metadata):
+        if (type(public) is not bool or public and scopes or self.strict and not (public or scopes)
+                or requires_approval and not self.approvals or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
+                or timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms < 1)):
+            raise ConfigurationError("Invalid tool name, approval, timeout or access policy")
+        if metadata.keys() & {"handler", "requiresApproval", "timeoutMs", "inputSchema", "outputSchema"}:
+            raise ConfigurationError("Reserved tool metadata")
+        info = {**metadata, "name": name, "description": description, "inputSchema": input_schema or {"type": "object"}}
+        for k, v in (("title", title), ("public", public or None), ("scopes", list(scopes) or None),
+                     ("annotations", annotations), ("outputSchema", output_schema),
+                     ("requiresApproval", requires_approval or None), ("timeoutMs", timeout_ms)):
+            if v is not None:
+                info[k] = v
+        info, project = compact_descriptor(info)
+        return self._register("tools", name, info, scopes, project)
+
+    def resource(self, uri: str, *, name: str, mime_type: str | None = None, scopes=(), **metadata):
+        info = {**metadata, "uri": uri, "name": name}
+        if mime_type:
+            info["mimeType"] = mime_type
+        return self._register("resources", uri, info, scopes)
+
+    def prompt(self, name: str, *, scopes=(), **metadata):
+        return self._register("prompts", name, {**metadata, "name": name}, scopes)
+
+    def visible(self, collection: str, principal: Principal | None = None) -> list[dict]:
+        caller = principal or anonymous()
+        return [deepcopy(entry.info) for entry in self._entries[collection].values()
+                if caller.permits(entry.scopes) and not (self.required and caller.anonymous)]
+
+    def capabilities(self):
+        return {kind: ({"listChanged": False, "subscribe": False} if kind == "resources"
+                       else {"listChanged": False}) for kind, items in self._entries.items() if items}
+
+    async def emit(self, kind, **data):
+        if self.on_event:
+            try:
+                await invoke(self.on_event, {"type": kind, **data})
+            except Exception:
+                log.exception("Audit hook failed")
+
+    async def identify(self, request: Request) -> Principal | None:
+        auth = request.headers.get("authorization", "").strip()
+        bearer = re.fullmatch(r"Bearer\s+(.+)", auth, re.I)
+        key = bearer[1] if bearer else request.headers.get("x-api-key", "").strip()
+        if not key:
+            return None if self.required else anonymous(request.headers.get("mcp-session-id"))
+        digest = hashlib.sha256(key.encode()).digest()
+        for expected, principal in self.keys:
+            if hmac.compare_digest(digest, expected):
+                return principal
+        if self.oauth and (principal := await self.oauth.verify(key)):
+            return principal
+        if self.verify and (principal := await invoke(self.verify, key, request)):
+            return principal
+        for handler in self.authenticators:
+            if principal := await invoke(handler, request):
+                return principal
+        return None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                event = await receive()
+                if event["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                if event["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        reply = await self.handle(Request(scope, receive))
+        await reply(scope, receive, send)
+
+    def asgi(self):
+        return self
+
+    async def handle(self, request: Request) -> Response:
+        self._started = True
+        start = time.monotonic()
+        origin = request.headers.get("origin")
+        allowed = not origin or _origin(origin) in self.origins | {self.url}
+        try:
+            response = await self._route(request, allowed)
+        except Exception as exc:
+            log.exception("Gateway handler failed")
+            response = JSONResponse({"error": str(exc) if self.expose_errors else "internal_error"}, 500)
+        headers = response.headers
+        if self.surfaces["aiCatalog"]:
+            headers.setdefault("link", f'<{self.absolute(discovery.CATALOG)}>; rel="ai-catalog"')
+        headers["vary"] = discovery.merge_vary(headers.get("vary", ""), "Origin")
+        if origin and (allowed or self.wildcard):
+            headers["access-control-allow-origin"] = "*" if self.wildcard else origin
+        headers["access-control-expose-headers"] = (
+            "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
+        await self.emit("request", method=request.method, path=request.url.path, status=response.status_code,
+                        durationMs=round((time.monotonic() - start) * 1000))
+        return response
+
+    async def _route(self, req, allowed):
+        unknown = JSONResponse({"error": "not_found"}, 404)
+        raw = req.scope["path"]
+        root = req.scope.get("root_path", "")
+        if root and raw.startswith(root + "/"):
+            raw = raw[len(root):]
+        if not raw.startswith(self.base_path + "/"):
+            return unknown
+        path, verb = raw[len(self.base_path):], req.method
+        if any(len(req.headers.getlist(h)) > 1 for h in ("host", "origin", "authorization", "x-api-key", "mcp-session-id")):
+            return Response(status_code=400)
+        if path == "/mcp":
+            actual = _origin(urlsplit(self.url).scheme + "://" + req.headers.get("host", ""))
+            if not allowed or not actual or urlsplit(actual).netloc not in self.authorities:
+                return Response(status_code=403)
+        if verb == "OPTIONS":
+            if not allowed and not self.wildcard:
+                return Response(status_code=403)
+            methods = "POST, OPTIONS" if path == "/a2a" else "GET, HEAD, POST, DELETE, OPTIONS"
+            return Response(status_code=204, headers={"allow": methods, "access-control-allow-methods": methods,
+                "access-control-allow-headers": ("content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, "
+                                                 "mcp-method, mcp-name, a2a-version, last-event-id")})
+        if verb not in ("GET", "HEAD"):
+            size = 0
+            chunks = []
+            async for block in req.stream():
+                size += len(block)
+                if size > self.max_body_bytes:
+                    return JSONResponse({"error": "payload_too_large"}, 413)
+                chunks.append(block)
+            req._body = b"".join(chunks)
+        custom = self._routes.get((verb, path))
+        needs_auth = (path == "/mcp" or path == discovery.TOOLS or path == "/a2a" and verb == "POST"
+                      or custom and custom[1])
+        principal = None
+        if needs_auth:
+            principal = await self.identify(req)
+        quota = {}
+        if self.rate_limit:
+            ok, quota = await self.rate_limit.check(req, principal, bool(needs_auth))
+            if not ok:
+                return JSONResponse({"error": "rate_limited"}, 429, headers=quota)
+        if needs_auth and not principal:
+            challenge = 'Bearer realm="agentgate"'
+            if self.oauth:
+                challenge += ', resource_metadata="' + self.absolute("/.well-known/oauth-protected-resource") + '"'
+            return JSONResponse({"error": "unauthorized"}, 401, headers={**quota, "www-authenticate": challenge})
+        if custom:
+            response = await invoke(custom[0], req, principal) if custom[1] else await invoke(custom[0], req)
+        elif path == "/health" and verb == "GET":
+            response = JSONResponse({"ok": True, "name": self.name})
+        elif path == "/mcp" and self.surfaces["mcp"] and verb in ("POST", "GET", "DELETE"):
+            response = await self.mcp.handle(req, principal)
+        elif path == "/a2a" and self.surfaces["a2a"] and verb == "POST":
+            response = await self.a2a.handle(req, principal)
+        elif verb in ("GET", "HEAD"):
+            response = discovery.document(self, path, req, principal) or unknown
+            if verb == "HEAD":
+                response = Response(headers=dict(response.headers), status_code=response.status_code)
+        else:
+            response = unknown
+        response.headers.update(quota)
+        return response

@@ -1,6 +1,6 @@
 mod documents;
 use super::{
-    Fault, Probe, Report, SiteOptions, Value, advisory, contains, inspect, json,
+    Fault, Probe, Report, SiteOptions, Value, advisory, contains, inspect,
     markup::{Document, header_links},
     protocol::Tools,
     status,
@@ -15,6 +15,43 @@ const CATALOG: &str = "/.well-known/ai-catalog.json";
 const ALIAS: &str = "/.well-known/mcp/server-card.json";
 const CARD: &str = "/.well-known/mcp-server-card.json";
 const UCP: &str = "/.well-known/ucp";
+
+fn discovery(r: &mut Report, label: &str, source: Option<&str>, p: &Page, via: Option<&str>) {
+    let src = source.or(if (1..400).contains(&p.status) {
+        Some("conventional-fallback")
+    } else {
+        via
+    });
+    let id = format!("discovery.{label}");
+    let Some(src) = src else {
+        r.add(&id, "skip", "");
+        return;
+    };
+    r.add(&id, advisory(src == "body-link"), src);
+    let ok = match label {
+        "mcp.endpoint" => p.status == 200 || (400..500).contains(&p.status) && p.status != 404,
+        "guides.agents" => {
+            p.status == 200 && matches!(p.media.as_str(), "text/html" | "application/xhtml+xml")
+        }
+        _ => p.status == 200,
+    };
+    r.add(
+        &format!("fetch.{label}"),
+        status(ok),
+        &format!("HTTP {}", p.status),
+    );
+}
+
+fn guide_matches(p: &Page, tools: &Tools) -> bool {
+    static HTML: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<li><code>([^<\s(]+)").unwrap());
+    static MD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[ \t]*-[ \t]+([A-Za-z0-9_.-]+)(?:[ \t]+\([^\n)]*\))?:").unwrap()
+    });
+    let pattern = if p.media.contains("html") { &HTML } else { &MD };
+    pattern
+        .captures_iter(&p.body)
+        .all(|c| tools.contains_key(&c[1]))
+}
 
 fn remote<'a>(
     card: &'a Value,
@@ -441,6 +478,7 @@ pub(super) async fn inspect_site(
         }
     }
     let mut llms = String::new();
+    let mut guide = None;
     for (area, path, label) in [
         ("llmsTxt", "/llms.txt", "llms-txt"),
         ("guides", "/agents", "guides.agents"),
@@ -448,6 +486,7 @@ pub(super) async fn inspect_site(
         ("a2a", "/.well-known/agent-card.json", "a2a.agent-card"),
     ] {
         if !enabled(o, area) {
+            r.add(&format!("discovery.{label}"), "skip", "Surface disabled");
             continue;
         }
         let link = doc.find(if area == "llmsTxt" { "llms-txt" } else { "" }, path);
@@ -462,16 +501,10 @@ pub(super) async fn inspect_site(
                 _ => matches!(page.media.as_str(), "text/plain" | "text/markdown"),
             };
         documents::record(r, o, &page, label, link.is_some());
-        r.add(
-            &format!("fetch.{label}"),
-            if link.is_some() {
-                status(valid)
-            } else {
-                advisory(valid)
-            },
-            "",
-        );
-        if valid && area == "llmsTxt" {
+        discovery(r, label, doc.source(link), &page, None);
+        if area == "guides" && page.status == 200 {
+            guide = Some(page);
+        } else if valid && area == "llmsTxt" {
             llms = page.body
         }
         if valid && path != "/agents" {
@@ -484,6 +517,7 @@ pub(super) async fn inspect_site(
     if enabled(o, "aiCatalog") {
         let path = catalog_link.unwrap_or(CATALOG);
         let page = h.get(path, false).await;
+        discovery(r, "ai-catalog", doc.source(catalog_link), &page, None);
         catalog = page.document();
         documents::record(r, o, &page, "ai-catalog", catalog_link.is_some());
         if page.status == 200 || catalog_link.is_some() {
@@ -494,6 +528,8 @@ pub(super) async fn inspect_site(
                 "",
             );
         }
+    } else {
+        r.add("discovery.ai-catalog", "skip", "Surface disabled");
     }
     let (cards, advertised_profile) =
         documents::entries(r, h, o, &catalog, catalog_link.unwrap_or(CATALOG)).await;
@@ -511,7 +547,15 @@ pub(super) async fn inspect_site(
         r.add("front-door.ucp", state, &detail);
     }
     if !enabled(o, "mcp") {
+        r.add("discovery.mcp.endpoint", "skip", "Surface disabled");
+        r.add("discovery.mcp.tool-card", "skip", "Surface disabled");
         r.add("mcp.handshake", "skip", "");
+        r.assess("disabled", &[], "", "", "", false);
+        r.add(
+            "doctor.never-calls-tools",
+            "pass",
+            "No business tools called",
+        );
         return Ok(());
     }
     let direct = doc.find("mcp", "/mcp");
@@ -541,9 +585,7 @@ pub(super) async fn inspect_site(
         }
     }
     let mut address = remote(&card, h, direct);
-    if address.is_some() && catalog_link.is_some() {
-        signals.push("ai-catalog")
-    }
+    let catalog_remote = address.and_then(|(url, _)| h.resolve(url));
     let alias_page = h.get(ALIAS, true).await;
     let alias = alias_page.document();
     let alias_url = remote(&alias, h, direct);
@@ -552,18 +594,56 @@ pub(super) async fn inspect_site(
     }
     let tool_link = doc.find("", CARD);
     let tool_page = h.get(tool_link.unwrap_or(CARD), false).await;
+    discovery(r, "mcp.tool-card", doc.source(tool_link), &tool_page, None);
     documents::record(r, o, &tool_page, "mcp.tool-card", tool_link.is_some());
     let tool_card = tool_page.document();
     let tool_url = remote(&tool_card, h, direct.or(address.map(|p| p.0))).map(|p| p.0);
-    if tool_link.is_some() && tool_url.is_some() {
-        signals.push("server-card")
-    }
     let chosen = direct
         .or(address.map(|p| p.0))
         .or(tool_url)
         .unwrap_or("/mcp");
     let endpoint = h.resolve(chosen);
     h.endpoint = endpoint.clone();
+    signals.clear();
+    for src in ["head-metadata", "http-header"] {
+        if doc
+            .links
+            .iter()
+            .any(|l| l.rel == "mcp" && l.source == src && h.resolve(&l.href) == endpoint)
+        {
+            signals.push(src)
+        }
+    }
+    if catalog_remote.is_some() && catalog_link.is_some() && catalog_remote == endpoint {
+        signals.push("ai-catalog")
+    } else if catalog_remote.is_none()
+        && tool_link.is_some()
+        && tool_url.is_some_and(|u| h.resolve(u) == endpoint)
+    {
+        signals.push("server-card")
+    }
+    let via = if catalog_remote.is_some() {
+        Some("ai-catalog")
+    } else if address.is_some() || tool_url.is_some() {
+        doc.source(tool_link).or(Some("conventional-fallback"))
+    } else {
+        None
+    };
+    let mut missing = false;
+    if endpoint
+        .as_ref()
+        .is_some_and(|p| p.origin() == h.base.origin() || o.allow_cross_origin)
+    {
+        let probe = h.get(chosen, false).await;
+        missing = direct.is_none() && via.is_none() && !(1..400).contains(&probe.status);
+        discovery(r, "mcp.endpoint", doc.source(direct), &probe, via);
+    } else {
+        r.add(
+            "discovery.mcp.endpoint",
+            "warn",
+            doc.source(direct).or(via).unwrap_or_default(),
+        );
+    }
     if o.domain_root {
         domain(r, h, &alias_page, enabled(o, "aiCatalog")).await
     }
@@ -576,11 +656,24 @@ pub(super) async fn inspect_site(
             "Invalid or unavailable advertised server card or endpoint",
         );
         "handshake-failed"
+    } else if missing {
+        r.add(
+            "mcp.handshake",
+            "skip",
+            "No MCP endpoint advertised or found",
+        );
+        if !expected.is_empty() {
+            r.add("mcp.expected-tools", "fail", "")
+        }
+        "no-endpoint"
     } else if !o.allow_cross_origin
         && endpoint
             .as_ref()
             .is_some_and(|u| u.origin() != h.base.origin())
     {
+        if address.is_some() || tool_url.is_some() {
+            r.add("mcp.connection-card", "warn", "Off-origin endpoint");
+        }
         r.add("mcp.handshake", "skip", "Off-origin endpoint");
         if o.registry.is_some() {
             r.add(
@@ -617,6 +710,13 @@ pub(super) async fn inspect_site(
                     })
             });
             r.add("mcp.connection-card", status(ok), "")
+        }
+        if listed && let Some(ref guide) = guide {
+            r.add(
+                "guide.tools-match",
+                status(guide_matches(guide, &tools)),
+                "",
+            );
         }
         if listed && (tool_card.is_object() || tool_link.is_some()) {
             r.add(
@@ -670,14 +770,19 @@ pub(super) async fn inspect_site(
     } else {
         "skip"
     };
-    let machine = advisory(!signals.is_empty());
-    r.assessments = json!({
-    "machineReadable":{"signals":signals,"status":machine},
-    "textOnly":{"html":html,"markdown":md_view,"llmsTxt":view(&llms,endpoint.as_ref(),false,true),"status":advisory(html=="url"||md_view=="url")},
-    "connection":{"outcome":outcome,"status":if outcome=="off-origin"||outcome=="no-tools"&&expected.is_empty(){"skip"}else{status(outcome=="ready")}},
-    "clientNote":"Discovery cannot prove a client will use a tool."
-    });
-    r.add("discovery.mcp.endpoint", machine, "");
+    let llms_view = if enabled(o, "llmsTxt") {
+        view(&llms, endpoint.as_ref(), false, true)
+    } else {
+        "skip"
+    };
+    r.assess(
+        outcome,
+        &signals,
+        html,
+        md_view,
+        llms_view,
+        !expected.is_empty(),
+    );
     r.add(
         "doctor.never-calls-tools",
         "pass",

@@ -60,12 +60,13 @@ type StdioOptions struct {
 }
 
 type Finding struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	Title       string `json:"title"`
-	Observed    string `json:"observed"`
-	Expected    string `json:"expected"`
-	Remediation string `json:"remediation,omitempty"`
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	Title           string `json:"title"`
+	Observed        string `json:"observed"`
+	Expected        string `json:"expected"`
+	DiscoverySource string `json:"discoverySource,omitempty"`
+	Remediation     string `json:"remediation,omitempty"`
 }
 
 type Inventory struct {
@@ -121,6 +122,9 @@ func (r *Report) add(id, status, detail string) {
 		key = key[:i]
 	}
 	check := Finding{ID: id, Status: status, Title: message[0], Observed: detail, Expected: message[1]}
+	if strings.HasPrefix(id, "discovery.") && slices.Contains([]string{"body-link", "head-metadata", "http-header", "conventional-fallback", "ai-catalog"}, detail) {
+		check.DiscoverySource = detail
+	}
 	if status == "fail" || status == "warn" {
 		check.Remediation = message[2]
 	}
@@ -216,6 +220,13 @@ func inspectSite(ctx context.Context, target string, o SiteOptions, contract *ev
 	defer h.client.CloseIdleConnections()
 	defer h.public.CloseIdleConnections()
 	h.inspect(r)
+	if r.Assessments == nil {
+		outcome := "no-endpoint"
+		if r.Incomplete {
+			outcome = "incomplete"
+		}
+		r.assess(outcome, nil, "", "", "", false)
+	}
 	if contract != nil {
 		contract.endpoint = h.endpoint
 		contract.session = h.session

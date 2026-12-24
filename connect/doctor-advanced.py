@@ -301,14 +301,50 @@ def check_transport(runner, peer):
     assert ("POST", "tools/call") not in peer.events
 
 
+def check_discovery(runner, peer):
+    def status(*args, code=0):
+        report = runner.run(peer.base, *args, status=code)
+        return {c["id"]: (c["status"], c.get("discoverySource")) for c in report["checks"]}, report["assessments"]
+
+    checks, views = status()
+    assert checks["discovery.mcp.endpoint"] == ("warn", "head-metadata"), checks
+    assert checks["discovery.guides.agents"] == ("warn", "conventional-fallback")
+    assert checks["fetch.mcp.endpoint"][0] == "pass"
+    assert views["machineReadable"]["signals"] == ["head-metadata", "http-header", "ai-catalog"]
+    assert views["textOnly"]["markdown"] == "skip"
+    peer.extra["/agents.md"] = ("- lookup (Read): Prices.\n- deleted: Old tool", "text/markdown")
+    checks, _ = status(code=1)
+    assert checks["guide.tools-match"][0] == "fail"
+    peer.extra["/agents.md"] = ("- lookup (Read): Prices.\n- MCP server: here", "text/markdown")
+    checks, _ = status()
+    assert checks["guide.tools-match"][0] == "pass"
+    peer.extra["/agents.md"] = ("", "text/plain", 404)
+    peer.extra["/agents"] = ("<html><li><code>gone()</code></li></html>", "text/html")
+    checks, _ = status(code=1)
+    assert checks["guide.tools-match"][0] == "fail"
+    peer.extra = {
+        "/": ("<html><body>No MCP server</body></html>", "text/html"),
+        "/.well-known/ai-catalog.json": ("", "text/plain", 404),
+        "/.well-known/mcp-server-card.json": ("", "text/plain", 404),
+        "/.well-known/mcp/server-card.json": ("", "text/plain", 404),
+    }
+    peer.posts.clear()
+    checks, views = status()
+    assert not peer.posts and checks["mcp.handshake"][0] == "skip"
+    assert views["connection"]["outcome"] == "no-endpoint"
+    checks, views = status("--disable", "mcp")
+    assert not peer.posts and views["connection"]["outcome"] == "disabled"
+    assert ("POST", "tools/call") not in peer.events
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("language", choices=LANGUAGES)
-    parser.add_argument("--only", choices=("ucp", "documents", "baseline", "transport"))
+    parser.add_argument("--only", choices=("ucp", "documents", "baseline", "transport", "discovery"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="doctor-advanced-") as folder:
         runner = Runner(args.language, Path(folder))
-        for section, check in (("ucp", check_ucp), ("documents", check_documents), ("baseline", check_baseline), ("transport", check_transport)):
+        for section, check in (("ucp", check_ucp), ("documents", check_documents), ("baseline", check_baseline), ("transport", check_transport), ("discovery", check_discovery)):
             if not args.only or args.only == section:
                 with serve() as peer:
                     check(runner, peer)

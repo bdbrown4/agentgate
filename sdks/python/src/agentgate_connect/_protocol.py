@@ -51,6 +51,14 @@ class Check:
     observed: str
 
     @property
+    def discovery_source(self) -> str | None:
+        if self.id.startswith("discovery.") and self.observed in (
+            "body-link", "head-metadata", "http-header", "conventional-fallback", "ai-catalog"
+        ):
+            return self.observed
+        return None
+
+    @property
     def title(self) -> str:
         return self._guidance()[0]
 
@@ -103,6 +111,7 @@ class DoctorReport:
             "schemaVersion": 1, "tool": "agentgate-doctor", "agentgate": "0.1.0", "engine": "python",
             "transport": self.transport, "ok": self.ok, "incomplete": self.incomplete,
             "checks": [dict(asdict(c), title=c.title, expected=c.expected,
+                            **({"discoverySource": c.discovery_source} if c.discovery_source else {}),
                             **({"remediation": c.remediation} if c.remediation else {})) for c in self.checks],
             "summary": {s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")},
             "tools": {"count": len(self.listed), "listed": self.listed},
@@ -309,11 +318,12 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
     report.listed = list(named)
     state = "warn" if any(":" in n or "/" in n for n in named) else "pass"
     report.add("mcp.tools-list", "fail" if bad_schema or bad_desc or bad_hints else state, f"{len(named)} tools")
-    if named:
+    if named and report.transport == "stdio":
         report.add("mcp.schemas", not bad_schema)
         report.add("mcp.descriptions", "fail" if bad_desc else "warn" if missing_desc else "pass")
         report.add("mcp.annotations", "fail" if bad_hints else "warn" if conflict else "pass",
                    f"{readonly} marked read-only, {hints} with other hints, {len(named)-readonly-hints} using MCP defaults")
+    if named:
         report.add("mcp.compact-guidance", "warn" if compact else "pass")
     if expected:
         report.add("mcp.expected-tools", set(expected).issubset(named))

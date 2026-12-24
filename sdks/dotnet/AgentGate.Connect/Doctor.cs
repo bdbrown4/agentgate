@@ -17,6 +17,11 @@ public sealed record StdioOptions(bool Legacy = false, string[]? Env = null, str
 /// <summary>A finding with a stable identifier and one of pass, warn, fail or skip.</summary>
 public sealed record DoctorFinding(string Id, string Status, string Title, string Observed)
 {
+    /// <summary>Source of a discoverable surface, with sensitive URLs omitted.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DiscoverySource => Id.StartsWith("discovery.", StringComparison.Ordinal)
+        && Observed is "body-link" or "head-metadata" or "http-header" or "conventional-fallback" or "ai-catalog"
+        ? Observed : null;
     /// <summary>The behavior tested by this check.</summary>
     public string Expected { get; init; } = "";
     /// <summary>Practical guidance for a warning or failure.</summary>
@@ -154,6 +159,7 @@ public sealed partial class Doctor
             report.Incomplete = ex is OperationCanceledException or IOException or HttpRequestException;
             report.Add("doctor.transport", "fail", "Unable to complete same-origin inspection");
         }
+        if (report.Assessments == null) Assess(report, report.Incomplete ? "incomplete" : "no-endpoint");
         report.End();
         return report;
     }
