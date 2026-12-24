@@ -144,7 +144,7 @@ async def _response(s,req,limit):
         finally:
             await res.aclose()
         return
-    cm=public_client(req,limit) if s.origins is not None else httpx.AsyncClient(timeout=limit,trust_env=False)
+    cm=public_client(req,limit) if s.origins is not None or s.pin_public else httpx.AsyncClient(timeout=limit,trust_env=False)
     async with cm as client:
         res=await client.send(req,stream=True,follow_redirects=False)
         try:
@@ -159,6 +159,7 @@ class Source:
         self.namespace=config.get("namespace")
         self.version=config.get("protocolVersion","2025-11-25") if protocol=="mcp" else config.get("version","0.3")
         self.loopback=config.get("allowLoopback",False)
+        self.pin_public=config.get("_pinPublic") is True
         self.timeout_ms=config.get("timeoutMs")
         self.headers=config.get("headers")
         self.transport=config.get("fetch")

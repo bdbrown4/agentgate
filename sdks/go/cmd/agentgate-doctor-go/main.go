@@ -37,6 +37,9 @@ func run(args []string) int {
 	if len(args) > 0 && args[0] == "operations-migrate" {
 		return migrationCommand(args[1:])
 	}
+	if len(args) > 0 && args[0] == "connect" {
+		return connectCommand(args[1:])
+	}
 	if len(args) > 0 && args[0] == "baseline" {
 		return baseline(args[1:])
 	}

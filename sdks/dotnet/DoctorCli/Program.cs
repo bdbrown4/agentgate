@@ -5,6 +5,7 @@ if (args.FirstOrDefault() == "efficiency") return EfficiencyCommand.Run(args[1..
 if (args.FirstOrDefault() == "registry") return RegistryCommand.Run(args[1..]);
 if (args.FirstOrDefault() == "governance") return GovernanceCommand.Run(args[1..]);
 if (args.FirstOrDefault() == "operations-migrate") return await MigrationCommand.Run(args[1..]);
+if (args.FirstOrDefault() == "connect") return await ConnectCommand.Run(args[1..]);
 if (args.FirstOrDefault() == "baseline") return await BaselineCommand.Run(args[1..]);
 
 const string Help = """

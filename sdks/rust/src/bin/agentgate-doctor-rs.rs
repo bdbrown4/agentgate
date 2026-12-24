@@ -1,5 +1,7 @@
 #[path = "commands/baseline.rs"]
 mod baseline;
+#[path = "commands/connect.rs"]
+mod connect;
 #[path = "commands/efficiency.rs"]
 mod efficiency;
 #[path = "commands/governance.rs"]
@@ -150,6 +152,9 @@ async fn main() -> ExitCode {
         .is_some_and(|a| a == "operations-migrate")
     {
         return migration::main().await;
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "connect") {
+        return connect::main().await;
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
         return baseline::main().await;

@@ -1,0 +1,212 @@
+"""Parse a standalone Connect plan. No implicit discovery, secret expansion or remote documents."""
+from __future__ import annotations
+
+import ipaddress
+import os
+from pathlib import Path
+import re
+import stat
+from urllib.parse import urlsplit
+
+from starlette.responses import HTMLResponse
+
+from ._protocol import strict_json
+from ._public import public_address
+from ._federation_http import endpoint
+from .federation import plan_federation, create_federated_gateway
+from .guides import guide_markdown, guide_page
+from .links import agent_head_tags, agent_discovery_headers, markdown_page, prefers_markdown
+from .rate_limit import RateLimiter
+
+SOURCE = "namespace url tokenEnv timeoutMs allowLoopback"
+HINTS = "readOnlyHint destructiveHint idempotentHint openWorldHint"
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Invalid Connect declaration")
+
+
+def obj(value, keys=None):
+    require(isinstance(value, dict) and (keys is None or value.keys() <= set(keys.split())))
+    return value
+
+
+def text(value, maximum=128, pattern=None):
+    require(isinstance(value, str) and value and len(value.encode("utf-16-le")) <= 2*maximum
+            and value == value.strip() and not re.search(r"[\x00-\x1f\x7f]", value)
+            and (not pattern or re.fullmatch(pattern, value)))
+    return value
+
+
+def positive(n, ceiling):
+    require(type(n) in (int, float) and 0 < n <= ceiling and n == int(n))
+    return int(n)
+
+
+def array(value):
+    require(isinstance(value, list) and len(value) <= 64)
+    return value
+
+
+def read(path: Path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_size <= 1 << 20 and not path.is_symlink())
+    with path.open("rb") as f:
+        data = f.read((1 << 20) + 1)
+    require(len(data) <= 1 << 20)
+    return obj(strict_json(data))
+
+
+def scopes(value):
+    values = [text(item, 96, r"[a-zA-Z0-9][a-zA-Z0-9._:-]*") for item in array(value)]
+    require(values and len(set(values)) == len(values))
+    return values
+
+
+def address(raw, *, site=False):
+    require(not re.search(r"[?#\\\s]", text(raw, 2048)))
+    uri, origin = endpoint(raw, True)
+    parsed = urlsplit(uri)
+    local = parsed.hostname in ("127.0.0.1", "::1")
+    if site:
+        require(parsed.path == "/" and (parsed.scheme == "https" or local or parsed.hostname == "localhost"))
+        return origin
+    if parsed.scheme == "http":
+        require(local)
+    else:
+        name = parsed.hostname
+        require(name.rstrip(".") != "localhost")
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            require(not re.fullmatch(r"[0-9.]+", name))
+        else:
+            require(public_address(name))
+    return uri
+
+
+def install_home(gateway):
+    links = dict(absolute=True, markdown_url="/agents.md")
+    head = agent_head_tags(gateway, **links)
+    anchors = [("/agents", "Agent guide")]
+    if gateway.surfaces["mcp"]:
+        head += '\n<script defer src="/webmcp.js"></script>'
+        anchors.extend([("/mcp", "MCP endpoint"), ("/mcp/server-card", "MCP connection card"),
+                        ("/.well-known/mcp-server-card.json", "MCP tool card")])
+    if gateway.surfaces["a2a"]:
+        anchors.append(("/.well-known/agent-card.json", "A2A agent card"))
+    footer = "".join(f'<a href="{href}">{label}</a> · ' for href, label in anchors)
+
+    @gateway.document("/")
+    async def home(req):
+        headers = agent_discovery_headers(gateway, **links)
+        if prefers_markdown(req.headers.get("accept", "")):
+            return markdown_page(guide_markdown(gateway), tokens=True, headers=headers)
+        html = guide_page(gateway).replace("</head>", head + "\n</head>", 1).replace("<footer>", "<footer>" + footer, 1)
+        return HTMLResponse(html, headers=headers)
+
+
+class Standalone:
+    """A strictly local version 1 configuration, fully checked before discovery."""
+
+    def __init__(self, path: Path, offline: bool):
+        from ._standalone_api import api_tools
+        self._path = path
+        self._offline = offline
+        self._namespaces = set()
+        self._secrets = set()
+        root = obj(read(path), "version site clients rateLimit instructions mcp a2a openapi")
+        require(positive(root["version"], 1) == 1)
+        site = obj(root["site"], "name url description")
+        url = address(site["url"], site=True)
+        self.port = urlsplit(url).port or 3000
+        self._clients = []
+        for entry in array(root.get("clients", [])):
+            client = obj(entry, "name keyEnv scopes")
+            name = text(client["name"])
+            require(all(c["name"] != name for c in self._clients))
+            self._clients.append(dict(name=name, key=self._secret(client["keyEnv"]), scopes=scopes(client["scopes"])))
+        limit = obj(root.get("rateLimit", {}), "max windowMs")
+        maximum = positive(limit.get("max", 120), 1_000_000)
+        window = positive(limit.get("windowMs", 60000), 86_400_000)
+        servers, agents, self._tools = [], [], []
+        for entry in array(root.get("mcp", [])):
+            raw = obj(self._adjacent(entry) if isinstance(entry, str) else entry, SOURCE + " tools protocolVersion")
+            version = raw.get("protocolVersion", "2025-11-25")
+            require(version in ("2025-11-25", "2026-07-28"))
+            servers.append(dict(self._source(raw), protocolVersion=version, tools=self._tools_policy(raw["tools"])))
+        for entry in array(root.get("a2a", [])):
+            raw = obj(entry, SOURCE + " skills cardUrl version public scopes")
+            skills = [text(item) for item in array(raw["skills"])]
+            require(skills and len(set(skills)) == len(skills))
+            card = text(raw.get("cardUrl", "/.well-known/agent-card.json"), 512, r"/(?!/)[a-zA-Z0-9._/-]+")
+            revision = raw.get("version", "0.3")
+            require(revision in ("0.3", "1.0"))
+            agents.append(dict(self._source(raw), cardUrl=card, skills=skills, version=revision, **self._access(raw)))
+        for entry in array(root.get("openapi", [])):
+            raw = obj(entry, SOURCE + " document operations")
+            self._tools.extend(api_tools(self._adjacent(raw["document"]), self._source(raw),
+                                         self._tools_policy(raw["operations"])))
+        require(self._namespaces)
+        self._settings = dict(name=text(site["name"]), url=url, keys=self._clients,
+                              description=text(site["description"], 1024) if "description" in site else "",
+                              instructions=text(root["instructions"], 4096) if "instructions" in root else "",
+                              guides=dict(agents=True, agentsMarkdown=True, llmsTxt=True, tokens=True),
+                              surfaces=dict(mcp=bool(servers or self._tools), a2a=bool(agents)),
+                              web_mcp=dict(credentials="omit"), rate_limit=RateLimiter(maximum, window))
+        self._federation = dict(mcp=servers, a2a=agents)
+        plan_federation(self._settings, self._federation, dict(deployment="connect"))
+
+    def _secret(self, name):
+        text(name, pattern=r"AGENTGATE_[A-Z][A-Z0-9_]{0,95}")
+        value = "offline-configuration-validation-" + name if self._offline else os.environ.get(name)
+        require(value and re.fullmatch(r"[A-Za-z0-9._~+/-]{32,2048}={0,2}", value) and value not in self._secrets)
+        self._secrets.add(value)
+        return value
+
+    def _source(self, cfg):
+        name = text(cfg["namespace"], 48, r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
+        require("__" not in name and name not in self._namespaces)
+        self._namespaces.add(name)
+        url = address(cfg["url"])
+        local = urlsplit(url).scheme == "http"
+        require(cfg.get("allowLoopback", False) is local)
+        result = dict(namespace=name, url=url, allowLoopback=local, _pinPublic=not local,
+                      timeoutMs=positive(cfg.get("timeoutMs", 10000), 60000))
+        if "tokenEnv" in cfg:
+            token = self._secret(cfg["tokenEnv"])
+            result["headers"] = lambda: {"authorization": "Bearer " + token}
+        return result
+
+    def _adjacent(self, name):
+        return read(self._path.parent / text(name, 125, r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}\.json"))
+
+    def _access(self, policy):
+        if policy.get("public") is True and "scopes" not in policy:
+            return {"public": True}
+        require("public" not in policy)
+        required = scopes(policy["scopes"])
+        require(any(set(required) <= set(c["scopes"]) for c in self._clients))
+        return {"scopes": required}
+
+    def _tools_policy(self, tools):
+        require(1 <= len(obj(tools)) <= 128)
+        result = {}
+        for name, policy in tools.items():
+            text(name, 78, "[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+            rule = self._access(obj(policy, "public scopes annotations"))
+            if "annotations" in policy:
+                hints = obj(policy["annotations"], HINTS)
+                require(all(type(v) is bool for v in hints.values()))
+                rule["annotations"] = dict(hints)
+            result[name] = rule
+        return result
+
+    async def gateway(self):
+        require(not self._offline)
+        gateway = await create_federated_gateway(self._settings, self._federation)
+        for tool in self._tools:
+            tool.register(gateway)
+        install_home(gateway)
+        return gateway

@@ -168,6 +168,8 @@ jobs:
         run: python connect/mpp-conformance.py --external
       - name: Verify journal migration commands, replay and refused rollbacks
         run: python connect/migration-conformance.py --external
+      - name: Exercise standalone Connect with MCP, A2A and OpenAPI
+        run: python connect/standalone-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers
@@ -186,7 +188,7 @@ jobs:
             python connect/gateway-matrix.py "$lang"
           done
       - name: Verify all five services under both access policies
-        run: node connect/conformance.mjs --doctors --installed
+        run: node connect/conformance.mjs --doctors --installed --gateway=all
       - name: Check archive members and SHA-256 for review
         run: |
           git diff --exit-code -- sdks connect

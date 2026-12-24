@@ -8,6 +8,7 @@ pub mod operations;
 pub mod payments;
 pub mod policy;
 pub mod registry;
+pub mod standalone;
 pub mod state;
 pub mod storefront;
 pub use gateway::AgentGateway;

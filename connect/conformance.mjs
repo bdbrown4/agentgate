@@ -24,8 +24,8 @@ config.rateLimit = { max: 500, windowMs: 60000 };
 const exe = process.platform === 'win32' ? '.exe' : '';
 const node = process.execPath;
 const installedGateway = process.argv.includes('--installed');
-const cli = [node, resolve(root, installedGateway
-  ? 'connect/artifacts/installed/node_modules/@bdbrown4/agentgate/bin/agentgate.js'
+const ts = [node, resolve(root, installedGateway
+  ? join(process.env.AGENTGATE_TEST_INSTALL ?? 'connect/artifacts/installed', 'node_modules/@bdbrown4/agentgate/bin/agentgate.js')
   : 'bin/agentgate.js'), 'connect'];
 const target = process.env.CARGO_TARGET_DIR || resolve(root, 'sdks/rust/target');
 const entries = new Map([
@@ -42,7 +42,10 @@ const doctors = new Map([
   ['rust', [join(target, 'debug/agentgate-doctor-rs' + exe)]],
 ]);
 const checkNative = process.argv.includes('--doctors');
-const requested = process.argv.slice(2).filter(name => !['--doctors', '--installed'].includes(name));
+const gateway = process.argv.find(v => v.startsWith('--gateway='))?.split('=')[1] ?? 'typescript';
+assert.ok(entries.has(gateway) || gateway === 'all', 'Choose --gateway=typescript, python, dotnet, go, rust or all');
+const gateways = gateway === 'all' ? [...entries.keys()] : [gateway];
+const requested = process.argv.slice(2).filter(name => !['--doctors', '--installed'].includes(name) && !name.startsWith('--gateway='));
 const languages = requested.length ? requested : [...entries.keys()];
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^AGENTGATE_/i.test(key)));
 const secret = () => randomBytes(32).toString('hex');
@@ -225,7 +228,9 @@ async function exercise(base, reader, service) {
   return doctor.summary;
 }
 
-async function verify(language) {
+async function verify(language, host) {
+  const installed = process.env['AGENTGATE_DOCTOR_' + host.toUpperCase()];
+  const cli = host === 'typescript' ? ts : [...(installed ? [installed] : doctors.get(host)), 'connect'];
   const program = entries.get(language);
   assert.ok(program, 'Choose typescript, python, dotnet, go or rust');
   const children = [];
@@ -260,16 +265,18 @@ async function verify(language) {
     const summary = await exercise(base, reader, service);
     if (checkNative) {
       await checkDoctors(base, reader);
-      console.log('PASS', language, '× 4 native Doctors × 2 access policies');
+      console.log('PASS', language, 'through', host, '× 4 native Doctors × 2 access policies');
     }
-    console.log('PASS', language, 'public $20 quote, scoped inventory, MCP × 2, WebMCP, Doctor', summary);
+    console.log('PASS', language, 'through', host, 'public $20 quote, scoped inventory, MCP × 2, WebMCP, Doctor', summary);
   } finally {
     await Promise.all(children.map(stop));
     await rm(folder, { recursive: true, force: true });
   }
 }
 
-for (const language of languages) {
-  try { await verify(language); }
-  catch (error) { console.error('FAIL', language, error); process.exitCode = 1; }
+for (const host of gateways) {
+  for (const language of languages) {
+    try { await verify(language, host); }
+    catch (error) { console.error('FAIL', language, 'through', host, error); process.exitCode = 1; }
+  }
 }

@@ -104,7 +104,7 @@ class FederationInventory:
                     status="configured",configuredProtocol=s.version,observedProtocol=None,
                     protocolEvidence="unknown",reportedVersion=None,
                     destinationFingerprint=_hash(_json([s.url,s.card])),contractFingerprint=None,
-                    transport="restricted-https" if s.origins is not None else "custom" if s.transport else "default",
+                    transport="restricted-https" if s.origins is not None or s.pin_public else "custom" if s.transport else "default",
                     switchMode="dynamic" if callable(mode) else "enabled" if mode else "disabled" if mode is False else "unconfigured",
                     serviceHeaders=s.headers is not None,authenticationRequired=bool(g.required),
                     gatewayScopes=_scopes(g.a2a.options.get("scopes",[])) if s.protocol=="a2a" else [],

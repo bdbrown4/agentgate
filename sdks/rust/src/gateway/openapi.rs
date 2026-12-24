@@ -33,7 +33,13 @@ pub struct OpenApiOptions {
     pub public: Option<Decision<bool>>,
     /// A supplied client is trusted to enforce redirects and omit ambient credentials.
     pub client: Option<reqwest::Client>,
+    /// Optional request transport. Receives a fully composed request after
+    /// filtering, parameter checks and credential injection. Enforce an origin
+    /// allowlist, limits and a no-redirect policy before returning an MCP result.
+    pub transport: Option<OperationTransport>,
 }
+pub type OperationTransport =
+    Arc<dyn Fn(reqwest::Request) -> BoxFuture<'static, GatewayResult> + Send + Sync>;
 static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9-]+").unwrap());
 static BAD_SEGMENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[/\\\x00-\x1f\x7f]|%[a-fA-F0-9]{2}").unwrap());
@@ -429,6 +435,14 @@ impl Dispatch {
         }
         for (k, v) in headers {
             request = request.header(k, v)
+        }
+        if let Some(send) = &o.transport {
+            return send(
+                request
+                    .build()
+                    .map_err(|_| err("Invalid upstream request"))?,
+            )
+            .await;
         }
         let res = request
             .send()
