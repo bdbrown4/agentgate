@@ -1,5 +1,7 @@
 # OpenAPI import
 
+For Python, .NET, Go and Rust, see [Native OpenAPI import](https://bdbrown4.github.io/agentgate/docs/native-openapi/).
+
 Turn an existing OpenAPI (or Swagger) document into MCP tools with
 `importOpenApiTools`. No runtime dependency: you bring the document (and, if
 it is YAML, your own parser).
@@ -70,9 +72,14 @@ const tools = importOpenApiTools({
   The importer checks the final path against documented routes of the
   same HTTP method before looking up credentials. Protect undisclosed
   routes in the upstream service and scope its service account narrowly.
-- Local `$ref`s (`#/components/...`) are inlined; cycles break to `{}`.
-- The tool calls the upstream URL with `fetch` and returns the response body
-  as text (JSON pretty-printed), marking 4xx/5xx as `isError`.
+- An operation overrides a shared parameter with the same name and location.
+  Reserve `body` for a declared request payload. Other arguments cannot create a request body.
+- Local `$ref`s (`#/components/...`) are inlined. Cycles break to `{}`.
+  Each expansion allows 64 levels and up to 100,000 visits.
+- Point `baseUrl` at the final upstream. The default HTTP request refuses
+  redirects and omits ambient credentials. A successful response arrives as
+  a text block. An HTTP error adds the status and marks the result as `isError`.
+  Review the response text you intend callers to see.
 
 ## Credentials
 
