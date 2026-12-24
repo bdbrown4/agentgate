@@ -133,7 +133,7 @@ public sealed partial class Doctor
         if (target == null || options.MaxRedirects is < 0 or > 10 || options.MaxResponseBytes is < 1 or > 16777216 ||
             options.MaxDurationMs is < 1 or > 600000 || disabled.Any(d => d is not ("mcp" or "a2a" or "aiCatalog" or "guides" or "ucp" or "llmsTxt")) ||
             (disabled.Contains("mcp") && (expected.Length != 0 || options.Registry != null)) ||
-            (options.Registry != null && !Regex.IsMatch(options.Registry, @"\A[A-Za-z0-9.-]+/[A-Za-z0-9._-]+\z")))
+            (options.Registry != null && !RegistryManifest.IsName(options.Registry)))
             throw new ArgumentException("Invalid website options or URL.");
         if (options.Origin != null)
         {

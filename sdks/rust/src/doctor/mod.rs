@@ -32,8 +32,6 @@ const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}$").unwrap());
-static REGISTRY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9.-]+/[A-Za-z0-9._-]+$").unwrap());
 static ENV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
 
 /// Invalid options are returned separately from failed inspections.
@@ -263,7 +261,7 @@ impl Doctor {
         }) || opts
             .registry
             .as_ref()
-            .is_some_and(|n| !REGISTRY.is_match(n))
+            .is_some_and(|n| !crate::registry::is_registry_name(n))
         {
             return Err(OptionsError);
         }

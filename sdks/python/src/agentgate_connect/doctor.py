@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from .registry import is_registry_name
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,7 +38,7 @@ class Doctor:
                 or any(not TOOL.fullmatch(name) for name in self.expect_tools)
                 or set(self.disable) - {"mcp", "a2a", "aiCatalog", "guides", "llmsTxt", "ucp"}
                 or ("mcp" in self.disable and (self.expect_tools or self.registry))
-                or (self.registry and not re.fullmatch(r"[A-Za-z0-9.-]+/[A-Za-z0-9._-]+", self.registry))):
+                or (self.registry is not None and not is_registry_name(self.registry))):
             raise ValueError("Invalid Doctor settings")
         if self.origin is not None:
             parsed = httpx.URL(absolute("", self.origin))

@@ -2,6 +2,8 @@
 mod baseline;
 #[path = "commands/efficiency.rs"]
 mod efficiency;
+#[path = "commands/registry.rs"]
+mod registry;
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
 use clap::{ArgAction, Parser, error::ErrorKind};
 use std::{path::PathBuf, process::ExitCode};
@@ -127,6 +129,9 @@ async fn main() -> ExitCode {
         .is_some_and(|a| a == "efficiency")
     {
         return efficiency::main();
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "registry") {
+        return registry::main();
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
         return baseline::main().await;

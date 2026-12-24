@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/bdbrown4/agentgate/sdks/go/registry"
 )
 
 const Version = "0.1.0"
@@ -19,7 +21,6 @@ const modern = "2026-07-28"
 
 var revisions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_.-][a-zA-Z0-9_./:-]{0,127}$`)
-var registryName = regexp.MustCompile(`^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var errUsage = errors.New("check Doctor options, target, environment and local case plan")
 var errProtocol = errors.New("invalid or rejected MCP exchange")
@@ -172,7 +173,7 @@ func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
 
 func inspectSite(ctx context.Context, target string, o SiteOptions, contract *evidence) (*Report, error) {
 	u := resolve("", target)
-	if u == "" || (o.Registry != "" && !registryName.MatchString(o.Registry)) {
+	if u == "" || (o.Registry != "" && !registry.IsName(o.Registry)) {
 		return nil, errUsage
 	}
 	if o.Origin != "" {

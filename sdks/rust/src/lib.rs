@@ -6,6 +6,7 @@ pub mod efficiency;
 pub mod gateway;
 pub mod operations;
 pub mod policy;
+pub mod registry;
 pub mod state;
 pub mod storefront;
 pub use gateway::AgentGateway;

@@ -60,7 +60,13 @@ from .guides import (
     build_public_description, render_agents_markdown, render_agents_page, render_llms_txt, render_llms_txt_guide
 )
 
+from .registry import (
+    REGISTRY_SCHEMA_URL, is_registry_name, build_registry_manifest, validate_registry_manifest
+)
+
 __all__ = [
+    "REGISTRY_SCHEMA_URL", "is_registry_name", "build_registry_manifest", "validate_registry_manifest",
+
     "build_public_description", "render_agents_markdown", "render_agents_page", "render_llms_txt", "render_llms_txt_guide",
 
     "AgentCounter", "public_document_handler",
