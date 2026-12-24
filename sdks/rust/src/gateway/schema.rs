@@ -166,7 +166,7 @@ impl Work<'_> {
             return if allowed {
                 Ok(())
             } else {
-                Err(mismatch("not permitted"))
+                Err(mismatch("not allowed"))
             };
         }
         if !s.is_object() {

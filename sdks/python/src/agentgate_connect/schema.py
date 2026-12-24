@@ -125,7 +125,7 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
         nonlocal pattern_budget, pattern_source
         charge(depth)
         if isinstance(s, bool):
-            return None if s else path + ": not permitted"
+            return None if s else path + ": not allowed"
         if not isinstance(s, dict):
             raise ValueError("invalid schema")
         if "type" in s:

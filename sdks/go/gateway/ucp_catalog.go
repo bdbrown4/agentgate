@@ -266,7 +266,7 @@ func (g *UCPGateway) runCatalog(ctx context.Context, op ucpOperation, b Object) 
 	}
 	if e := Validate(op.schema, b, false); e != nil {
 		text := e.Error()
-		if strings.HasSuffix(text, ": not permitted") {
+		if strings.HasSuffix(text, ": not allowed") {
 			text = "Unexpected catalog field."
 		}
 		return nil, invalid(strings.NewReplacer(": anyOf", ": must match at least one schema in anyOf", ": pattern mismatch", ": does not match pattern").Replace(text))

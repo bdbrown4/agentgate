@@ -225,7 +225,7 @@ impl Engine {
             ));
         }
         if let Err(msg) = schema::validate(&op.schema, b, false) {
-            let text = if msg.ends_with(": not permitted") {
+            let text = if msg.ends_with(": not allowed") {
                 "Unexpected catalog field.".into()
             } else {
                 msg.replace(": anyOf", ": must match at least one schema in anyOf")

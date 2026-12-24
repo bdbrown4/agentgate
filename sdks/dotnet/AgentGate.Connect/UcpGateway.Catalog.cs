@@ -139,7 +139,7 @@ public sealed partial class UcpGateway
         var lookup=op.Name=="lookup_catalog";
         if(lookup&&data["ids"] is JsonArray{Count:>50})throw new UcpError(400,"request_too_large","Provide at most 50 identifiers.");
         if(GatewaySchema.Validate(op.Schema!,data) is string issue)
-            throw Invalid(issue.EndsWith(": not permitted",StringComparison.Ordinal)?"Unexpected catalog field.":
+            throw Invalid(issue.EndsWith(": not allowed",StringComparison.Ordinal)?"Unexpected catalog field.":
                 issue.Replace(": anyOf",": must match at least one schema in anyOf").Replace(": pattern mismatch",": does not match pattern"));
         var filters=data["filters"] as JsonObject;var price=filters?["price"] as JsonObject;
         var min=price?["min"] is {} floor?Amount(floor):0;

@@ -244,7 +244,7 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 			if ok {
 				return nil
 			}
-			return fail("not permitted")
+			return fail("not allowed")
 		}
 		s := obj(node)
 		if s == nil {

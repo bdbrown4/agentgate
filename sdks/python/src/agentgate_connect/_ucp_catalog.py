@@ -169,7 +169,7 @@ async def run_catalog(catalog,op,body):
     if lookup and isinstance(body.get("ids"),list) and len(body["ids"])>50:
         raise UcpError(400,"request_too_large","Provide at most 50 identifiers.")
     if issue:=validate_json_schema(op["schema"],body):
-        if issue.endswith(": not permitted"):
+        if issue.endswith(": not allowed"):
             _invalid("Unexpected catalog field.")
         _invalid(issue.replace(": pattern mismatch",": does not match pattern")
                   .replace(": anyOf",": must match at least one schema in anyOf"))

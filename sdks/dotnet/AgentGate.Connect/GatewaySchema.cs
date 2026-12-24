@@ -127,7 +127,7 @@ public static class GatewaySchema
         string? Visit(JsonNode? contract, JsonNode? value, int depth, string path)
         {
             Charge(depth);
-            if (contract is JsonValue b && b.TryGetValue<bool>(out var allowed)) return allowed ? null : path + ": not permitted";
+            if (contract is JsonValue b && b.TryGetValue<bool>(out var allowed)) return allowed ? null : path + ": not allowed";
             if (contract is not JsonObject s) throw new InvalidDataException("invalid schema");
             var numeric = Number(value, out var number);
             if (s.ContainsKey("type"))
