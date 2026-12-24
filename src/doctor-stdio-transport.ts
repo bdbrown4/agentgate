@@ -65,6 +65,10 @@ export class StdioTransport {
   private closed: Promise<void>;
   private legacy = false;
   private closing = false;
+  private calls = 0;
+
+  /** Count submitted requests even if the server disconnects or times out. */
+  get toolCalls() { return this.calls; }
 
   constructor(command: string, args: string[], names: string[], timeout: number) {
     this.timeout = timeout;
@@ -156,7 +160,7 @@ export class StdioTransport {
     this.send({ method: 'notifications/initialized' });
   }
 
-  async request(method: 'server/discover' | 'initialize' | 'tools/list', params: object): Promise<Reply | undefined> {
+  async request(method: 'server/discover' | 'initialize' | 'tools/list' | 'tools/call', params: object): Promise<Reply | undefined> {
     if (this.failed) throw this.failed;
     if (this.child.stdout.readableEnded || this.child.exitCode !== null) throw interrupted();
     const budget = Math.min(this.deadline - performance.now(), this.timeout);
@@ -175,6 +179,7 @@ export class StdioTransport {
       const reply = await new Promise<Reply | undefined>((resolve, reject) => {
         this.pending = { id, resolve, reject };
         this.send({ id, method, params });
+        if (method === 'tools/call') this.calls++;
       });
       if (this.failed) throw this.failed;
       return reply;

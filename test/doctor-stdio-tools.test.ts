@@ -26,11 +26,23 @@ test('one complete listing returns names only, checks expectations and preserves
     ['vendor:docs/search']);
 });
 
-test('missing guidance and conflicting hints warn, malformed fields fail', () => {
+test('omitted hints use defaults, including title-only annotations and empty objects', () => {
+  const raw = [undefined, {}, { title: 'Label' }, { openWorldHint: false }, { readOnlyHint: false }, tool.annotations]
+    .map((annotations, i) => ({ ...tool, name: 'tool' + i, annotations }));
+  const check = checkStdioTools(raw, []).checks.find(c => c.id === 'mcp.annotations');
+  assert.equal(check?.status, 'pass');
+  assert.equal(check.observed, '1 marked read-only, 2 with other hints, 3 using MCP defaults');
+  assert.equal(check.remediation, undefined);
+});
+
+test('missing descriptions and conflicting hints warn, malformed fields fail', () => {
   const bare = [{ name: 'open', inputSchema: tool.inputSchema }];
   assert.equal(status('descriptions', bare, []), 'warn');
-  assert.equal(status('annotations', bare, []), 'warn');
-  assert.equal(status('annotations', [{ ...tool, annotations: { readOnlyHint: true, destructiveHint: true } }], []), 'warn');
+  assert.equal(status('annotations', bare, []), 'pass');
+  const conflict = { ...tool, annotations: { readOnlyHint: true, destructiveHint: true } };
+  const check = checkStdioTools([...bare, conflict], []).checks.find(c => c.id === 'mcp.annotations');
+  assert.equal(check?.status, 'warn');
+  assert.equal(check.observed, tool.name + ' has conflicting hints');
   for (const key of Object.keys(tool.annotations)) {
     const annotations = { [key]: key === 'title' ? false : 'yes' };
     assert.equal(status('annotations', [{ ...tool, annotations }], []), 'fail', key);

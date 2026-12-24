@@ -200,7 +200,7 @@ on Stripe, with Link where available. The assistant never needs card data.
 ## Verify your own integration
 
 Run [Doctor](doctor.md) against your public URL to check discovery, the
-MCP handshake and tool listing. Doctor makes no business tool calls.
+MCP handshake and tool listing. This URL check makes no business tool calls.
 
 ```sh
 npx @bdbrown4/agentgate doctor https://shop.example/ --front-door

@@ -3,7 +3,7 @@ import { compactGuidance, isRecord } from './doctor-tools.ts';
 
 // Some hosts prefix tools with a namespace. Keep safe names useful for
 // --expect-tools and flag the portability issue separately from duplicates.
-const namePattern = /^[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}$/;
+export const stdioToolName = /^[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}$/;
 const hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 const types = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 const maps = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
@@ -80,10 +80,11 @@ export function checkStdioTools(raw: unknown[], expected: string[], instructions
   };
   const tools = new Map<string, Record<string, unknown>>();
   const names: string[] = [], schemas: string[] = [], text: string[] = [], annotations: string[] = [];
-  const nonportable: string[] = [], missing: string[] = [], guidance: string[] = [];
+  const nonportable: string[] = [], missing: string[] = [], conflicts: string[] = [];
+  let readOnly = 0, otherHints = 0, defaults = 0;
   const budget = { left: 100_000 };
   for (const [index, tool] of raw.entries()) {
-    if (!isRecord(tool) || typeof tool.name !== 'string' || !namePattern.test(tool.name)) {
+    if (!isRecord(tool) || typeof tool.name !== 'string' || !stdioToolName.test(tool.name)) {
       names.push('invalid tools[' + index + '].name');
       continue;
     }
@@ -116,8 +117,12 @@ export function checkStdioTools(raw: unknown[], expected: string[], instructions
       for (const key of hints) {
         if (a?.[key] !== undefined && typeof a[key] !== 'boolean') annotations.push(name + '.annotations.' + key);
       }
-      if (!a || !hints.some(key => Object.hasOwn(a, key))) guidance.push(name + ' lacks hints');
-      else if (a.readOnlyHint === true && a.destructiveHint === true) guidance.push(name + ' has conflicting hints');
+      // Hints are optional. Count only explicit claims when looking for conflicts.
+      if (a?.readOnlyHint === true) {
+        readOnly++;
+        if (a.destructiveHint === true) conflicts.push(name + ' has conflicting hints');
+      } else if (a && hints.some(key => Object.hasOwn(a, key))) otherHints++;
+      else defaults++;
     }
   }
   const listed = [...tools.keys()];
@@ -134,8 +139,10 @@ export function checkStdioTools(raw: unknown[], expected: string[], instructions
       'Use type "object" for inputs and pre-2026 outputs. Check nested schema keyword types.', schemas);
     check('descriptions', 'Tool titles and descriptions', 'Every tool has a description',
       'Use text for titles and describe each tool in a nonempty string.', text, missing);
-    check('annotations', 'Tool annotations', 'Checked declared hints for ' + listed.length + ' tool(s)',
-      'Use a text title and boolean hints. Review tools with missing or contradictory hints.', annotations, guidance);
+    check('annotations', 'Tool annotations',
+      readOnly + ' marked read-only, ' + otherHints + ' with other hints, ' + defaults + ' using MCP defaults',
+      'Use a text title and boolean hints. Avoid declaring both readOnlyHint and destructiveHint true.',
+      annotations, conflicts);
     const compact = compactGuidance(tools, instructions);
     if (compact) check('compact-guidance', 'Compact responses are explained to agents',
       'Compact guidance found for ' + compact.count + ' tool(s)',
@@ -145,7 +152,7 @@ export function checkStdioTools(raw: unknown[], expected: string[], instructions
   if (expected.length) {
     check('expected-tools', 'Expected tools are listed', 'All present',
       'Check the server configuration and tool visibility.',
-      expected.filter(name => !tools.has(name)).map(name => namePattern.test(name) ? 'missing ' + name : 'invalid expected name'));
+      expected.filter(name => !tools.has(name)).map(name => stdioToolName.test(name) ? 'missing ' + name : 'invalid expected name'));
   }
   return { checks, listed };
 }

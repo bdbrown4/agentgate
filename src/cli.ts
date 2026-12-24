@@ -40,9 +40,11 @@ Usage:
                          --registry checks an exact name in the official MCP Registry
                          Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
   agentgate doctor --stdio [--json] [--timeout <ms>] [--legacy]
-                         [--env NAME] [--expect-tools a,b] -- <command> [args...]
+                         [--env NAME] [--expect-tools a,b]
+                         [--cases <file.json> --allow-tools a,b] -- <command> [args...]
                          Start a trusted local MCP process and inspect its tools.
-                         Runs code with your account permissions. No tools/call.
+                         Runs code with your account permissions. No calls by default.
+                         Both case flags authorize real calls with possible side effects.
                          Use --legacy to skip the server/discover probe.
   agentgate baseline capture <url> --profile NAME --out FILE
                          Save a new private candidate from Doctor's MCP listing
@@ -406,6 +408,10 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
 }
 
 async function doctor(args: string[]): Promise<number> {
+  if (args.some(arg => /^--(?:cases|allow-tools)(?:=|$)/.test(arg))) {
+    process.stderr.write('Functional checks require doctor --stdio and a trusted local command.\n');
+    return 2;
+  }
   const flag = (name: string): string | undefined => {
     const index = args.indexOf(`--${name}`);
     return index >= 0 ? args[index + 1] : undefined;

@@ -14,7 +14,8 @@ accounts and no analytics. Here is exactly what it does send, and where.
 | OAuth token validation against an external IdP | the `authorizationServer` you configured | only what your `authenticators` send |
 | The demo’s optional model-backed chat | SubQ API | Conversation when configured with a model key. The public Pages demo defaults to local keyword search. |
 | Federated MCP and A2A services | Operator-configured destinations | Upstream discovery and calls for the selected integrations. See [federation](federation.md) for restrictions. |
-| Doctor | The site you pass on the command line and permitted discovery destinations | The public discovery and handshake requests described in [Doctor](doctor.md). No business tools run. |
+| Doctor website checks | The site you specify and permitted discovery destinations | [Discovery, handshake and listing requests](doctor.md). No business tools run. |
+| Doctor with `--stdio` | The local server you start with your permissions | Doctor sends handshake and listing requests by default. [Functional cases](doctor.md#run-functional-cases-over-stdio) send the authorized tool names and arguments. Expected values stay in Doctor for comparison. The server can contact other services even at startup. |
 | Doctor with `--registry` | `registry.modelcontextprotocol.io` | One anonymous lookup of the server name you supplied. No site headers or tool calls. [Registry export and validation](mcp-registry.md) in AgentGate read local files offline. |
 | The whole-corpus example (`demo/contextmax/`, not the library) | SubQ API | the entire corpus you point it at plus your question, on every ask - that is the design; keep non-public corpora off the API |
 

@@ -7,6 +7,11 @@ Choose the check that matches how your client connects.
 | A public HTTPS page | [Run a hosted check](#run-a-hosted-check) |
 | A local HTTP endpoint or private website | [Run Doctor locally](#run-doctor-locally) with the site URL |
 | A command and arguments in your MCP client | [Check a local stdio server](#check-a-local-stdio-server) with the CLI |
+| An expected result from a local tool | [Run functional cases over stdio](#run-functional-cases-over-stdio) with CLI 3.11.0 or later |
+
+Website checks, the hosted browser form and `probeSite` only inspect
+discovery and metadata. The local stdio CLI also defaults to zero tool calls.
+Only the combination of `--stdio`, `--cases` and `--allow-tools` enables calls.
 
 ## Run a hosted check
 
@@ -56,7 +61,7 @@ historical schema or verify the gateway's private policy.
 
 ## Check a local stdio server
 
-Available in the Node CLI starting with 3.10.0. A desktop client can start
+The Node CLI has supported local metadata checks since 3.10.0. A desktop client can start
 an MCP server as a subprocess and exchange JSON-RPC over its standard
 input and output. Its project website may have no remote MCP endpoint.
 Checking the website tells you about that page. To inspect the local
@@ -65,7 +70,7 @@ server, use its startup command.
 **Only run a program you trust.** This starts real code under your OS
 account, in your current directory. A package runner may download software,
 and the server itself may open a browser, access files or contact a network
-on startup. Doctor sends no `tools/call`. It cannot isolate the executable.
+on startup. Doctor sends no `tools/call` by default. It cannot isolate the executable.
 Use an installed copy and a disposable environment for first-time checks.
 Never paste an unreviewed command from a website or a server response.
 
@@ -73,7 +78,7 @@ For a client configured with `"command": "node"` and
 `"args": ["./server.mjs", "--profile", "demo"]`, run
 
 ```sh
-npx @bdbrown4/agentgate@3.10.0 doctor --stdio -- node ./server.mjs --profile demo
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio -- node ./server.mjs --profile demo
 ```
 
 Put Doctor flags **before** the separator. Every argument **after** it
@@ -81,7 +86,7 @@ belongs to the server. The following check requires two tools and prints a
 machine-readable report.
 
 ```sh
-agentgate doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
 ```
 
 | Option | Effect |
@@ -89,8 +94,10 @@ agentgate doctor --stdio --json --expect-tools search,lookup -- node ./server.mj
 | `--legacy` | Start with `initialize` when older servers close on an unknown first request. |
 | `--timeout 10000` | Set a per-request timeout in milliseconds, including startup on the first request. The default is 5000. Allowed values are 1 through 120000. |
 | `--env NAME` | Pass an existing environment variable by name. Repeat for each extra variable. Keep secrets out of command arguments. |
-| `--expect-tools a,b` | Fail if any required name is absent from the complete list. |
-| `--json` | Return a local report with `transport` set to `stdio`, checks, counts, tool names and `toolCalls` set to zero. |
+| `--expect-tools a,b` | Require those names in the complete listing. This grants no permission to call them. |
+| `--cases ./cases.json` | Load [functional cases](#run-functional-cases-over-stdio) from a local file. Requires `--allow-tools` and CLI 3.11.0 or later. |
+| `--allow-tools a,b` | Authorize only the exact set of names in the case file. Requires `--cases` and CLI 3.11.0 or later. |
+| `--json` | Return a local report with `transport` set to `stdio`, checks, tool names and the number of `tools/call` requests sent in `toolCalls`. |
 
 Doctor launches the command directly without a shell. Pass literal arguments
 individually. On Windows, bare `npx` and `npx.cmd` use the npm JavaScript
@@ -108,12 +115,18 @@ command to the hosted service.
    `notifications/initialized` on success. `--legacy` skips the probe.
 2. If the server advertises tools, Doctor follows listing cursors and checks
    names, input and output schema structure, descriptions, annotation
-   types and compact-response guidance. Missing optional hints are advisory.
+   types and compact-response guidance.
    An absent tools capability skips listing and fails an explicit expectation.
-3. A pass confirms what the server advertises to this caller. Doctor does
-   no website discovery in this mode. It cannot establish that a tool works,
-   that its declared hints are accurate or that its outputs match its
-   schema. Structural checks leave schema references and patterns unevaluated.
+3. A metadata pass confirms what the server advertises to this caller.
+   It cannot establish that a tool works, that its declared hints are accurate
+   or that its outputs match its schema. Structural checks leave schema
+   references and patterns unevaluated.
+
+Starting in 3.11.0, Doctor groups local tools by their declared hints. For example,
+`7 marked read-only, 0 with other hints, 25 using MCP defaults` passes.
+Omitting optional hints uses MCP's conservative defaults. Explicitly
+setting both `readOnlyHint` and `destructiveHint` to true raises a warning.
+Malformed annotation fields fail the check. A hint never authorizes a call.
 
 Local reports omit command arguments, environment values, stderr, raw error
 messages and schema bodies. Tool names can still be sensitive. Review them
@@ -127,11 +140,107 @@ budget is the greater of 30 seconds and twice the per-request timeout.
 Doctor closes stdin and gives the process a short grace period before
 attempting termination. A server can start independent background programs.
 
+## Run functional cases over stdio
+
+**Requires AgentGate CLI 3.11.0 or later.** Version 3.10.0 checks the
+handshake and tool listing only. A functional case supplies the arguments
+for a real `tools/call` request and the result you expect.
+
+**Review the command, case file and arguments before running.** Use a
+disposable profile and test account. A tool can change files, send data
+or take other actions with the server's permissions. A timeout can leave
+the outcome unknown. Check the target before running the case again.
+
+### Try a local lookup
+
+In an empty directory, install the two dependencies for the sample server.
+The Doctor commands below use the published CLI through `npx`.
+
+```sh
+npm init -y
+npm install --save-dev --save-exact @modelcontextprotocol/sdk@1.32.2 zod@4.6.7
+```
+
+Save this as `server.mjs`. It looks up a single in-memory record.
+
+```js
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const server = new McpServer({ name: 'sample', version: '1.0.0' });
+server.registerTool('lookup', {
+  description: 'Find a sample record by ID.',
+  inputSchema: { id: z.string() },
+  annotations: { readOnlyHint: true },
+}, ({ id }) => ({
+  content: [{ type: 'text', text: id === 'sample' ? 'Sample found' : 'Unknown ID' }],
+}));
+await server.connect(new StdioServerTransport());
+```
+
+Save this as `cases.json` alongside the server.
+
+```json
+{
+  "cases": [
+    {
+      "tool": "lookup",
+      "arguments": { "id": "sample" },
+      "expect": { "textIncludes": "Sample found" }
+    }
+  ]
+}
+```
+
+Run both commands in that directory. The first checks the listing. The second
+authorizes one lookup and checks its result.
+
+```sh
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@3.11.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
+```
+
+The first report should show zero business tool calls. The second should
+show one call and `pass mcp.case.1  lookup · expectations matched`.
+To see a failure, change only `textIncludes` to `Different record` and run
+the second command again. Doctor reports a text mismatch and exits with
+code 1.
+
+### Authorize and check the results
+
+Put both flags before `--`. The comma-separated allowlist must equal the
+distinct tool names in the file. For cases using `lookup` and `search`,
+pass `--allow-tools lookup,search`. Wildcards, missing names and extra
+names are rejected. Review every case, including repeated calls to one tool.
+
+- Use a regular local UTF-8 JSON file up to 64 KiB with 1 to 20 cases.
+  Symlinks, URLs and stdin are rejected. Use only the `cases` key at the
+  top level. Each case must contain exactly `tool`, `arguments` and `expect`.
+  Use an empty object for `arguments` when the tool takes no inputs.
+  Integer values must be within JavaScript's safe integer range. Pass
+  larger identifiers as strings when the tool's schema permits it.
+- `textIncludes` requires a nonblank, case-sensitive literal within a single
+  text part. `structuredContent` requires an exact match to a nonempty JSON
+  object, including array order and all fields. Specify either or both.
+  If you supply both, both must match.
+- Doctor checks the file and allowlist before starting the server. It then
+  checks the complete listing, any `--expect-tools` requirements and every
+  case's arguments against the advertised input schema with the
+  [built-in validator](validation.md). A failed check here prevents all calls.
+- Cases run in file order. Doctor stops at the first error, mismatch or
+  timeout and never retries automatically. Each case reports `pass`, `fail`
+  or `skip`. A skipped case sent no request.
+- Add `--json` before `--` to read `toolCalls` and the individual checks
+  in CI. The count includes requests sent even when a reply never arrives.
+  Reports omit arguments, expected values and tool output. The server
+  receives the arguments and may log them.
+
 ## Three MCP assessments
 
 For website checks, the terminal report, `--json` and `probeSite(url, options?)` answer three
 questions about the same endpoint. Each assessment uses responses Doctor
-already collected. **Doctor never calls a business tool.**
+already collected. **Website checks never call a business tool.**
 
 | Assessment | What to look for |
 | --- | --- |
@@ -210,7 +319,7 @@ The detailed checks still determine `ok` and the CLI exit code.
 | --- | --- |
 | `0` | The run completed and no check failed (warnings and skips are fine) |
 | `1` | The run completed but at least one check failed |
-| `2` | Invalid usage, or an incomplete run (the site could not be probed) |
+| `2` | Invalid usage or an incomplete run, including a transport timeout |
 
 `--json` prints one versioned JSON document (`schemaVersion: 1`) and nothing
 else on stdout. Problems with the invocation go to stderr.
@@ -240,7 +349,7 @@ else on stdout. Problems with the invocation go to stderr.
    guide names only tools that exist. The connection card advertises the
    selected endpoint and supports the negotiated protocol.
 
-Doctor sends MCP requests only for the handshake and `tools/list`. The
+For URL checks, Doctor sends MCP requests only for the handshake and `tools/list`. The
 report records `toolCalls: 0` and the HTTP fixture counts actual handler
 invocations.
 

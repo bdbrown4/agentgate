@@ -80,6 +80,12 @@ input.on('line', line => {
     return send({ id, result: { ...metadata, protocolVersion: mode === 'version' ? '2099-12-31' : '2025-11-25' } });
   }
   if (method === 'tools/list') {
+    if (mode === 'browser-hints') {
+      const tools = Array.from({ length: 32 }, (_, index) => ({
+        ...tool('browser_' + index), annotations: index < 7 ? { readOnlyHint: true } : undefined,
+      }));
+      return send({ id, result: { tools } });
+    }
     if (mode === 'modern' || mode === 'cache') {
       return send({ id, result: { resultType: 'complete', tools: [tool('find')], ttlMs: mode === 'cache' ? -1 : 0, cacheScope: 'private' } });
     }

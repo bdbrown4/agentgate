@@ -15,6 +15,7 @@ The [quickstart](/docs/quickstart/) builds this path on localhost. You need Node
 | I want to… | Start here |
 | --- | --- |
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
+| Check a local MCP tool's response | [Run functional cases over stdio](/doctor/#run-functional-cases-over-stdio) |
 | Choose a protocol and check its test coverage | [Compare protocols and adoption criteria](/docs/protocol-adoption/) |
 | Connect an existing function | [Register a tool](/docs/quickstart/) |
 | Help an agent find the endpoint from my homepage | [Add discovery links](/docs/discovery/) |
@@ -41,6 +42,6 @@ Start with a public lookup. Before offering account data or changes, establish [
 
 ## Verify what you publish
 
-Can a client **find** the endpoint? Can the intended caller **use** it? Does your application return **the right result**? Doctor checks discovery and advertised contracts. The [integration test recipe](/examples/verification/) exercises behavior against your own fixture.
+Can a client **find** the endpoint? Can the intended caller **use** it? Does your application return **the right result**? Website checks cover discovery and advertised contracts. Use the [integration test recipe](/examples/verification/) to exercise your own fixture or [test a local MCP tool](/doctor/#run-functional-cases-over-stdio) with CLI 3.11.0 or later.
 
 Before deploying, check the [support policy](/docs/support/), [protocol matrix](/docs/compatibility/) and [deployment checklist](/docs/deployment/). Browser capabilities and payment integrations have different maturity levels from the core gateway.

@@ -1478,7 +1478,7 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
 
   add(state, {
     id: 'doctor.never-calls-tools',
-    title: 'Doctor never calls business tools',
+    title: 'Website checks never call business tools',
     status: 'pass',
     observed: '0 tools/call requests',
   });
