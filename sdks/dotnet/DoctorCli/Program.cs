@@ -1,6 +1,7 @@
 using AgentGate.Connect;
 using System.Globalization;
 
+if (args.FirstOrDefault() == "efficiency") return EfficiencyCommand.Run(args[1..]);
 if (args.FirstOrDefault() == "baseline") return await BaselineCommand.Run(args[1..]);
 
 const string Help = """

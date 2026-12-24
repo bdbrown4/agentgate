@@ -39,7 +39,13 @@ from .a2a import (
     a2a_reply_modes, a2a_reply_parts, StateTaskStore
 )
 
+from .efficiency import (
+    analyze_tool_result, pick_fields, select_response
+)
+
 __all__ = [
+    "analyze_tool_result", "pick_fields", "select_response",
+
     "a2a_reply_modes", "a2a_reply_parts", "StateTaskStore",
 
     "OAuthServer",

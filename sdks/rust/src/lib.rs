@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod doctor;
+pub mod efficiency;
 pub mod gateway;
 pub mod operations;
 pub mod policy;

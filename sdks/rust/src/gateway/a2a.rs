@@ -47,7 +47,9 @@ pub fn a2a_reply_parts(value: &Value, accepted: &[String]) -> Vec<Value> {
         };
     }
     if !modes.supported {
-        return vec![json!({"kind":"text","text":"Please request text/plain or application/json."})];
+        return vec![
+            json!({"kind":"text","text":"Please request text/plain or application/json."}),
+        ];
     }
     let mut parts = vec![];
     if modes.text {

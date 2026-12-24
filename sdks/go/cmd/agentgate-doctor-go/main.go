@@ -25,6 +25,9 @@ Only launch trusted programs. Only reviewed local cases execute tools.`
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "efficiency" {
+		return efficiencyCommand(args[1:])
+	}
 	if len(args) > 0 && args[0] == "baseline" {
 		return baseline(args[1:])
 	}

@@ -1,5 +1,7 @@
 #[path = "commands/baseline.rs"]
 mod baseline;
+#[path = "commands/efficiency.rs"]
+mod efficiency;
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
 use clap::{ArgAction, Parser, error::ErrorKind};
 use std::{path::PathBuf, process::ExitCode};
@@ -120,6 +122,12 @@ async fn run(a: Args) -> Result<Report, OptionsError> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "efficiency")
+    {
+        return efficiency::main();
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
         return baseline::main().await;
     }

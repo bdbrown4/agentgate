@@ -10,6 +10,9 @@ from .doctor import Doctor
 
 
 def main():
+    if sys.argv[1:2] == ["efficiency"]:
+        from ._efficiency_cli import run
+        return run(sys.argv[2:])
     if sys.argv[1:2] == ["baseline"]:
         from ._baseline_cli import run
         return asyncio.run(run(sys.argv[2:]))

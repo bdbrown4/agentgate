@@ -130,6 +130,8 @@ jobs:
         run: python connect/oauth-conformance.py --external
       - name: Check task owners and history across mixed A2A workers
         run: python connect/tasks-conformance.py --external
+      - name: Compare all five efficiency commands including privacy and byte limits
+        run: python connect/efficiency-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers
