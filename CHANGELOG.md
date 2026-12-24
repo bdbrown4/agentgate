@@ -8,6 +8,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Authentication errors now give callers the two supported credential headers
+  without the malformed placeholder in the previous message.
+
 - Browser clients can send the required `Mcp-Method` and `Mcp-Name` headers
   through the gateway's CORS preflight for stateless MCP requests. The configured
   host and origin checks still apply.

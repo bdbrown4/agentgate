@@ -44,7 +44,7 @@ export function unauthorized(resourceMetadata?: string): Response {
     ? `Bearer realm="agentgate", resource_metadata="${resourceMetadata}"`
     : 'Bearer realm="agentgate"';
   return json(
-    { error: 'unauthorized', message: 'Provide an API key: Authorization: Bearer *** or X-Api-Key: ***>' },
+    { error: 'unauthorized', message: 'Send a bearer token in Authorization or an API key in X-Api-Key.' },
     401,
     { 'www-authenticate': challenge },
   );

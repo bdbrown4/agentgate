@@ -401,6 +401,65 @@ async function federation(c) {
   }
 }
 
+async function shopping(c) {
+  const {createUcpGateway, ucpCatalogPlatform, UcpError} = require('@bdbrown4/agentgate/ucp');
+  if(c.action === 'platform') return ucpCatalogPlatform();
+  const events = [], saved = new Map();
+  let deferred;
+  const merchant = ctx => {
+    events.push({step:ctx.operation, principal:ctx.principal, body:ctx.body, approved:ctx.approvedCheckout});
+    if(c.mode === 'merchantError') throw Error('private details');
+    if(c.mode === 'publicError') throw new UcpError(409, 'out_of_stock', 'Item unavailable');
+    return c.outputs[ctx.operation];
+  };
+  const lifecycle = {create:merchant,get:merchant,update:merchant,cancel:merchant};
+  const commerce = {
+    authorize: ctx => {
+      events.push({step:'authorize', operation:ctx.operation, platform:ctx.platform, transport:ctx.transport, id:ctx.id,
+        key:ctx.idempotencyKey, bytes:ctx.rawBody.length, body:structuredClone(ctx.body), method:ctx.request.method,
+        url:ctx.request.url, signature:ctx.request.headers.get('signature')});
+      if (c.mode === 'tamper') ctx.body.changed = true;
+      if (c.mode === 'raw') ctx.rawBody[0] ^= 1;
+      return c.mode === 'deny' ? null : 'alice';
+    },
+    executeOnce: async (key, run) => {
+      events.push({step:'journal', key});
+      if(c.mode==='replay') return c.replay;
+      if(c.mode==='late') {deferred=run;return c.replay;}
+      const prev=saved.get(key.idempotencyKey);
+      if(prev) {
+        if(prev.fingerprint!==key.fingerprint) throw new UcpError(409,'conflict','Replay conflict');
+        return prev.value;
+      }
+      const value=c.mode==='double' ? (await Promise.all([run(), run()]))[0] : await run();
+      saved.set(key.idempotencyKey,{value, fingerprint:key.fingerprint});
+      return value;
+    },
+    approveCompletion: (ctx,current) => {
+      events.push({step:'consent', id:current.id, principal:ctx.principal});
+      if(c.mode==='mutateTerms') current.currency='JPY';
+      if(c.mode==='mutateInput') ctx.body.changed=true;
+      return c.mode!=='noConsent';
+    },
+  };
+  if(c.cart) commerce.cart=c.cart==='handoff'?{create:merchant}:c.cart==='partial'?{get:merchant,create:merchant}:lifecycle;
+  if(c.checkout) commerce.checkout={...lifecycle,complete:merchant};
+  if(c.order) commerce.order={get:merchant};
+  if(c.omit) delete commerce[c.omit];
+  let g;
+  try {
+    g=createUcpGateway({site:c.site??fixtureUrl, platforms:c.platforms,
+      catalog:c.catalog?(q=>{events.push({step:'catalog',request:q});return c.products;}):undefined,
+      commerce:(c.cart||c.checkout||c.order||c.emptyCommerce)?commerce:undefined,
+      paymentHandlers:c.handlers, mcpAuth:c.auth?{keys:[{key:'fixture'}],required:true}:undefined});
+  } catch { return {invalid:true}; }
+  if(c.unpin) for(const p of Object.values(c.platforms)) p.ucp.version='changed';
+  const replies=[];
+  for(const r of c.requests??[]) replies.push(await exchange(g,r));
+  if(deferred) try {await deferred();events.push({step:'unexpected'});} catch {events.push({step:'closed'});}
+  return {replies,events};
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -421,6 +480,7 @@ async function command(call) {
     case 'routing': return routing(call);
     case 'governance': return governance(call);
     case 'federation': return federation(call);
+    case 'ucp': return shopping(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

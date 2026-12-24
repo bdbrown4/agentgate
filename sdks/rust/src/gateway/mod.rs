@@ -9,6 +9,7 @@ pub mod federation;
 pub mod governance;
 pub mod oauth;
 pub mod openapi;
+pub mod ucp;
 pub use oauth::{OAuthOptions, OAuthServer};
 mod discovery;
 mod guides;
@@ -1075,7 +1076,10 @@ impl AgentGateway {
                 json!({"error":"rate_limited","message":"Too many requests","retryAfterMs":retry}),
             )
         } else if protected && caller.is_none() {
-            let mut out = json_response(401, json!({"error":"unauthorized"}));
+            let mut out = json_response(
+                401,
+                json!({"error":"unauthorized","message":"Send a bearer token in Authorization or an API key in X-Api-Key."}),
+            );
             if path == discovery::TOOLS {
                 set(out.headers_mut(), "cache-control", "private, no-store");
                 set(out.headers_mut(), "vary", "authorization, x-api-key");

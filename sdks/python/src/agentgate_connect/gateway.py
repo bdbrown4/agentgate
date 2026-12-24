@@ -477,7 +477,7 @@ class AgentGateway:
                 challenge += ', resource_metadata="' + self.absolute("/.well-known/oauth-protected-resource") + '"'
             if path == discovery.TOOLS:
                 quota.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})
-            return JSONResponse({"error": "unauthorized"}, 401, headers={**quota, "www-authenticate": challenge})
+            return JSONResponse({"error": "unauthorized", "message":"Send a bearer token in Authorization or an API key in X-Api-Key."}, 401, headers={**quota, "www-authenticate": challenge})
         if custom:
             response = await invoke(custom[0], req, principal) if custom[1] else await invoke(custom[0], req)
         elif path == "/health" and verb == "GET":

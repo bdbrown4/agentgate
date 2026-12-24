@@ -22,6 +22,14 @@ pub async fn exchange(g: AgentGateway, c: &Value) -> StoreResult<Value> {
     exchange_shared(Arc::new(g), c).await
 }
 pub async fn exchange_shared(g: Arc<AgentGateway>, c: &Value) -> StoreResult<Value> {
+    exchange_using(c, |request| g.handle(request)).await
+}
+
+pub async fn exchange_using<F, Fut>(c: &Value, serve: F) -> StoreResult<Value>
+where
+    F: FnOnce(axum::extract::Request) -> Fut,
+    Fut: std::future::Future<Output = axum::response::Response>,
+{
     use axum::{
         body::{Body, to_bytes},
         extract::ConnectInfo,
@@ -45,9 +53,7 @@ pub async fn exchange_shared(g: Arc<AgentGateway>, c: &Value) -> StoreResult<Val
         let ip = c["remote"].as_str().unwrap_or("127.0.0.1").parse()?;
         builder = builder.extension(ConnectInfo(std::net::SocketAddr::new(ip, 1234)))
     }
-    let r = g
-        .handle(builder.body(Body::from(text(c, "body").to_owned()))?)
-        .await;
+    let r = serve(builder.body(Body::from(text(c, "body").to_owned()))?).await;
     let mut headers = json!({});
     for (key, val) in r.headers() {
         headers[key.as_str()] = json!(val.to_str()?);

@@ -155,7 +155,8 @@ const orderQuantity = {
 };
 const statuses = ['incomplete', 'requires_escalation', 'ready_for_complete', 'complete_in_progress', 'completed', 'canceled'];
 
-function outputSchema(resource: Resource, handoff: boolean): JsonSchema {
+/** @internal Shared data contract, exported here only for the native package build check. */
+export function outputSchema(resource: Resource, handoff: boolean): JsonSchema {
   const order = resource === 'order';
   const checkout = resource === 'checkout';
   const lines = {
@@ -204,7 +205,8 @@ function invalidResponse(): never {
   throw new TypeError('Invalid merchant UCP response.');
 }
 
-const privateFields = new Set([
+/** @internal Denied field names, compared after case and separator normalization. */
+export const privateFields = new Set([
   'credential', 'credentials', 'paymentcredential', 'paymentcredentials', 'signals', 'authorization',
   'token', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'bearertoken', 'paymenttoken',
   'paymentmethodtoken', 'cardtoken', 'networktoken', 'bankaccountnumber', 'routingnumber', 'iban',

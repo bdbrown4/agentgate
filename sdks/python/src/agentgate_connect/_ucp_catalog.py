@@ -1,0 +1,227 @@
+"""Public projection of an operator's ranked snapshot. Keep host-only fields out of responses."""
+from __future__ import annotations
+
+from copy import deepcopy
+from importlib.resources import files
+import json
+import math
+import re
+
+from ._ucp import _secure
+from .gateway import invoke
+from .schema import dumps, validate_json_schema
+
+CONTRACT = json.loads(files(__package__).joinpath("ucp.schema.json").read_text("utf-8"))
+UCP_VERSION = CONTRACT["version"]
+MAX_PRODUCT = 4 << 20
+
+
+class UcpError(Exception):
+    """An intentionally public error. Other exceptions are masked on both bindings."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def _invalid(message):
+    raise UcpError(400,"invalid_request",message)
+
+
+def public_condition(valid):
+    if not valid:
+        raise ValueError("Invalid merchant response")
+
+
+def _label(text, limit=256):
+    public_condition(isinstance(text,str) and text.strip() and len(text.encode("utf-16-le"))<=limit*2)
+
+
+def _snapshot(products):
+    public_condition(isinstance(products,(list,tuple)))
+    seen=set()
+    def identify(key):
+        _label(key)
+        public_condition(key==key.strip() and key not in seen)
+        seen.add(key)
+
+    for p in products:
+        identify(p["id"])
+        _label(p["title"],1024)
+        if "description" in p:
+            _label(p["description"],16384)
+        for key in ("image","url"):
+            if key in p:
+                _label(p[key],8192)
+                public_condition(_secure(p[key]))
+        cats=p.get("categories",[])
+        public_condition(isinstance(cats,(list,tuple)) and len(cats)<=50)
+        for category in cats:
+            _label(category)
+        vs=p["variants"]
+        public_condition(isinstance(vs,(list,tuple)) and 0<len(vs)<=250)
+        axes=set()
+        for v in vs:
+            identify(v["id"])
+            _label(v["title"],1024)
+            amount=v["amount"]
+            public_condition(type(amount) in (int,float) and 0<=amount<2**53 and math.trunc(amount)==amount
+                             and type(v["available"]) is bool and re.fullmatch("[A-Z]{3}",v["currency"])
+                             and v["currency"]==vs[0]["currency"])
+            fields=v.get("options",[])
+            public_condition(isinstance(fields,(list,tuple)) and len(fields)<=16)
+            keys=set()
+            for option in fields:
+                _label(option["name"])
+                _label(option["label"])
+                public_condition(option["name"] not in keys)
+                keys.add(option["name"])
+            axes.update(keys)
+            public_condition(len(axes)<=16)
+
+
+def _matches(v,selected):
+    return all(any(o["name"]==s["name"] and o["label"]==s["label"] for o in v.get("options",[])) for s in selected)
+
+
+def _axes(p,selected):
+    axes={}
+    for v in p["variants"]:
+        for o in v.get("options",[]):
+            axes.setdefault(o["name"],{})[o["label"]]=None
+    output=[]
+    for name,labels in axes.items():
+        values=[dict(label=k) for k in labels]
+        if selected is not None:
+            stock={}
+            rest=[s for s in selected if s["name"]!=name]
+            for v in p["variants"]:
+                for o in v.get("options",[]):
+                    if o["name"]==name and _matches(v,rest):
+                        label=o["label"]
+                        stock[label]=stock.get(label,False) or v["available"]
+            for value in values:
+                label=value["label"]
+                value.update(exists=label in stock,available=stock.get(label,False))
+        output.append(dict(name=name,values=values))
+    return output
+
+
+def _labels(options):
+    return [dict(name=o["name"],label=o["label"]) for o in options]
+
+
+def _project(p,variants,selected=None,ids=None):
+    def money(amount):
+        return dict(amount=int(amount),currency=p["variants"][0]["currency"])
+
+    amounts=[v["amount"] for v in p["variants"]]
+    result=dict(id=p["id"],title=p["title"],description=dict(plain=p.get("description",p["title"])),
+                price_range=dict(min=money(min(amounts)),max=money(max(amounts))),variants=[])
+    if "url" in p:
+        result["url"]=p["url"]
+    if "image" in p:
+        result["media"]=[dict(type="image",url=p["image"],alt_text=p["title"])]
+    if p.get("categories"):
+        result["categories"]=[dict(value=item) for item in p["categories"]]
+    if axes:=_axes(p,selected):
+        result["options"]=axes
+    if selected is not None:
+        result["selected"]=_labels(selected)
+    size=len(dumps(result).encode())
+    public_condition(size<=MAX_PRODUCT)
+    for i,v in enumerate(variants):
+        item=dict(id=v["id"],title=v["title"],description=dict(plain=p.get("description",v["title"])),
+                  price=money(v["amount"]),availability=dict(available=v["available"]))
+        if v.get("options"):
+            item["options"]=_labels(v["options"])
+        if ids is not None:
+            item["inputs"]=[]
+            if not i and p["id"] in ids:
+                item["inputs"].append(dict(id=p["id"],match="featured"))
+            if v["id"] in ids:
+                item["inputs"].append(dict(id=v["id"],match="exact"))
+        size+=len(dumps(item).encode())+bool(i)
+        public_condition(size<=MAX_PRODUCT)
+        result["variants"].append(item)
+    return result,size
+
+
+def _detail(p,items,body):
+    exact=next((v for v in items if v["id"]==body["id"]),None)
+    if exact:
+        selected=exact.get("options",[])
+        matches=[exact]+[v for v in items if v!=exact and _matches(v,selected)]
+    else:
+        selected=list(body.get("selected",items[0].get("options",[])))
+        order=dict.fromkeys(body.get("preferences",[])+[s["name"] for s in selected])
+        matches=[v for v in items if _matches(v,selected)]
+        for name in reversed(order):
+            if matches:
+                break
+            selected=[s for s in selected if s["name"]!=name]
+            matches=[v for v in items if _matches(v,selected)]
+    return {"product":_project(p,matches,selected)[0]}
+
+
+async def run_catalog(catalog,op,body):
+    lookup=op["name"]=="lookup_catalog"
+    if lookup and isinstance(body.get("ids"),list) and len(body["ids"])>50:
+        raise UcpError(400,"request_too_large","Provide at most 50 identifiers.")
+    if issue:=validate_json_schema(op["schema"],body):
+        if issue.endswith(": not permitted"):
+            _invalid("Unexpected catalog field.")
+        _invalid(issue.replace(": pattern mismatch",": does not match pattern")
+                  .replace(": anyOf",": must match at least one schema in anyOf"))
+    filters=body.get("filters",{})
+    price=filters.get("price",{})
+    low,high=price.get("min",0),price.get("max",math.inf)
+    if low>high:
+        _invalid("Minimum price exceeds maximum price.")
+    selected=body.get("selected",[])
+    if len({s["name"] for s in selected})!=len(selected):
+        _invalid("Select each option name at most once.")
+    products=deepcopy(await invoke(catalog,{"query":body["query"].strip()} if "query" in body else {}))
+    _snapshot(products)
+    page=body.get("pagination",{})
+    offset=int(page.get("cursor","p0")[1:])
+    limit=min(50,page.get("limit",10))
+    ids=set(body.get("ids",[]))
+    count,remaining,results=0,MAX_PRODUCT,[]
+    for p in products:
+        if "categories" in filters and not set(filters["categories"]).intersection(p.get("categories",[])):
+            continue
+        currency=body.get("context",{}).get("currency")
+        if price and currency and currency!=p["variants"][0]["currency"]:
+            _invalid("Price filters require the catalog currency.")
+        vs=[v for v in p["variants"] if low<=v["amount"]<=high]
+        if not vs:
+            continue
+        if op["name"]=="get_product":
+            if p["id"]==body["id"] or any(v["id"]==body["id"] for v in vs):
+                return _detail(p,vs,body)
+            continue
+        if lookup:
+            vs=[v for i,v in enumerate(vs) if v["id"] in ids or (not i and p["id"] in ids)]
+            if not vs:
+                continue
+            item,size=_project(p,vs,ids=ids)
+        else:
+            count+=1
+            if count<=offset or remaining<=0 or len(results)>=limit:
+                continue
+            item,size=_project(p,vs[:1])
+        remaining-=size+bool(results)
+        if remaining>=0:
+            results.append(item)
+        elif lookup:
+            raise UcpError(400,"request_too_large","Request fewer catalog identifiers.")
+    if op["name"]=="get_product":
+        raise UcpError(200,"not_found","Product not found.")
+    if lookup:
+        return dict(products=results)
+    end=offset+len(results)
+    pagination=dict(has_next_page=end<count,total_count=count)
+    if end<count:
+        pagination["cursor"]="p"+str(end)
+    return dict(products=results,pagination=pagination)

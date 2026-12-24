@@ -80,7 +80,13 @@ from .federation import (
     FederationInventory, plan_federation, create_federated_gateway, compare_federation_inventories
 )
 
+from .ucp import (
+    UCP_VERSION, UcpCommerce, UcpError, UcpGateway, UcpRequest, create_ucp_gateway, ucp_catalog_platform
+)
+
 __all__ = [
+    "UCP_VERSION", "UcpCommerce", "UcpError", "UcpGateway", "UcpRequest", "create_ucp_gateway", "ucp_catalog_platform",
+
     "FederationInventory", "plan_federation", "create_federated_gateway", "compare_federation_inventories",
 
     "GovernanceCounter", "build_governance_report", "read_governance_report", "summarize_governance_report", "compare_governance_reports",

@@ -14,6 +14,7 @@ mod rate;
 mod routing;
 mod tasks;
 mod traffic;
+mod ucp;
 use agentgate_connect::state::{
     MemoryStore, PostgresStore, RedisStore, SharedStore, SqliteStore, StoreResult,
 };
@@ -75,6 +76,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "routing" => routing::run(store, c).await?,
         "governance" => governance::run(store, c).await?,
         "federation" => federation::run(store, c).await?,
+        "ucp" => ucp::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

@@ -548,7 +548,7 @@ public sealed partial class AgentGateway
         {
             h.WWWAuthenticate = "Bearer realm=\"agentgate\"" + (HasIssuer
                 ? $", resource_metadata=\"{Absolute("/.well-known/oauth-protected-resource")}\"" : "");
-            await JsonAsync(c, new JsonObject { ["error"] = "unauthorized" }, 401);
+            await JsonAsync(c, new JsonObject { ["error"] = "unauthorized", ["message"]="Send a bearer token in Authorization or an API key in X-Api-Key." }, 401);
             return;
         }
         caller ??= Principal.Guest();

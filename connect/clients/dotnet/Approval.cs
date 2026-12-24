@@ -8,7 +8,9 @@ sealed partial class Consumer
     private static Principal? Reviewer(string? name) => string.IsNullOrEmpty(name) ? null : new(name,name,
         name == "admin" ? ["approvals:admin"] : [], Tenant:name == "outside" ? "other" : "bakery");
 
-    private static async Task<object> Exchange(AgentGateway g, JsonObject c)
+    private static Task<object> Exchange(AgentGateway g, JsonObject c)=>Exchange(g.HandleAsync,c);
+
+    private static async Task<object> Exchange(RequestDelegate handle, JsonObject c)
     {
         var h = new DefaultHttpContext();
         var target = new Uri(Site + (string)c["path"]!);
@@ -24,7 +26,7 @@ sealed partial class Consumer
         h.Request.ContentLength = content.Length;
         using var response = new MemoryStream();
         h.Response.Body = response;
-        await g.HandleAsync(h);
+        await handle(h);
         return new {status=h.Response.StatusCode, body=Encoding.UTF8.GetString(response.ToArray()),
             headers=h.Response.Headers.ToDictionary(x=>x.Key.ToLowerInvariant(), x=>x.Value.ToString())};
     }

@@ -17,7 +17,7 @@ fn named(v: &Value) -> bool {
     v.as_str().is_some_and(|s| NAME.is_match(s))
 }
 
-fn dated(v: &str) -> bool {
+pub(crate) fn dated(v: &str) -> bool {
     v.len() == 10
         && v.bytes().enumerate().all(|(i, c)| {
             if i == 4 || i == 7 {
@@ -28,7 +28,7 @@ fn dated(v: &str) -> bool {
         })
         && NaiveDate::parse_from_str(v, "%Y-%m-%d").is_ok()
 }
-fn secure(v: &Value, namespace: Option<&str>, local: Option<&Url>) -> bool {
+pub(crate) fn secure(v: &Value, namespace: Option<&str>, local: Option<&Url>) -> bool {
     let Some(raw) = v.as_str() else { return false };
     if raw
         .chars()

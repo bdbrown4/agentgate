@@ -790,7 +790,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			challenge += `, resource_metadata="` + g.Absolute("/.well-known/oauth-protected-resource") + `"`
 		}
 		h.Set("WWW-Authenticate", challenge)
-		jsonResponse(w, 401, Object{"error": "unauthorized"})
+		jsonResponse(w, 401, Object{"error": "unauthorized", "message": "Send a bearer token in Authorization or an API key in X-Api-Key."})
 		return
 	}
 	if caller == nil {

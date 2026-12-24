@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
@@ -30,8 +31,22 @@ def run(lang, code, folder, packed):
         write("snippet.py", code)
         check(folder, sys.executable, "-I", "snippet.py")
     if lang == "go":
+        module = ROOT / "sdks/go"
+        if packed:
+            # Use the bytes shipped to reviewers, even when a local checkout is available.
+            prefix = "github.com/bdbrown4/agentgate/sdks/go@v0.1.0/"
+            module = folder / "package"
+            with ZipFile(ARTIFACTS / "agentgate-connect-go-v0.1.0.zip") as package:
+                for item in package.infolist():
+                    if not item.filename.startswith(prefix):
+                        raise ValueError("Unexpected module path in Go candidate")
+                    target = (module / item.filename[len(prefix):]).resolve()
+                    if not target.is_relative_to(module.resolve()):
+                        raise ValueError("Go archive entry outside the module")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(package.read(item))
         write("go.mod", template("go", "go.mod").replace("=> " + (ROOT / "sdks/go").as_posix(),
-              '=> "' + (ROOT / "sdks/go").as_posix() + '"'))
+              '=> "' + module.as_posix() + '"'))
         write("go.sum", template("go", "go.sum"))
         write("snippet.go", code)
         check(folder, "go", "test", "-mod=readonly", "./...")

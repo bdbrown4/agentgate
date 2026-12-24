@@ -9,11 +9,11 @@ public sealed partial class Doctor
     private static readonly Regex ComponentName = new(
         @"\A[a-z](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]*[a-z0-9_])?)+\z", RegexOptions.NonBacktracking);
 
-    private static bool Revision(string? value) =>
+    internal static bool Revision(string? value) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
     // Never dereference a URL supplied by a profile, even when checking authority.
-    private static bool ProfileUrl(JsonNode? value, string? name = null, Uri? local = null)
+    internal static bool ProfileUrl(JsonNode? value, string? name = null, Uri? local = null)
     {
         var raw = Text(value);
         if (string.IsNullOrEmpty(raw) || raw.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\') ||

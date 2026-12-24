@@ -11,7 +11,13 @@ mod markup;
 mod protocol;
 mod site;
 mod transport;
-mod ucp;
+pub(crate) mod ucp;
+
+pub(crate) fn decode_object(data: &[u8]) -> Option<serde_json::Value> {
+    cases::decode(data)
+        .ok()
+        .filter(serde_json::Value::is_object)
+}
 
 use cases::plan;
 use protocol::inspect;
