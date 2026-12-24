@@ -2,6 +2,25 @@
 
 The [Connect workflow](../.github/workflows/connect.yml) builds and tests the native packages. It has read-only repository access and no package publishing credentials. The gateway ships in the existing [npm package](https://www.npmjs.com/package/@bdbrown4/agentgate). The container is a [source build](Dockerfile).
 
+## Check the bundled validation data
+
+Run `node connect/schema-unicode.mjs --check` from the repository root to
+verify all four copies of the Unicode tables offline. The native validators
+use the aliases and code point intervals directly. The
+[schema comparison](schema-conformance.py) exercises installed packages,
+including property aliases, combining characters, astral code points and
+invalid patterns. It compares accept/reject decisions against TypeScript.
+
+To regenerate the data, use a Node build reporting `17.0` for
+`process.versions.unicode`. Put the Unicode 17.0.0
+[property aliases](https://www.unicode.org/Public/17.0.0/ucd/PropertyAliases.txt),
+[property value aliases](https://www.unicode.org/Public/17.0.0/ucd/PropertyValueAliases.txt)
+and [license](https://www.unicode.org/license.txt) under
+`connect/artifacts/unicode/` with their original filenames. Run
+`node connect/schema-unicode.mjs`. The [generator](schema-unicode.mjs)
+checks each source digest and embeds the license. Review changes to
+the inputs, resulting digest and all four packages together.
+
 ## Inspect the candidates
 
 1. Find the successful [Connect run on main](https://github.com/bdbrown4/agentgate/actions/workflows/connect.yml) for the reviewed commit. Check both the Docker and native jobs. Download its `agentgate-connect-0.1.0-<commit>` artifact within 30 days.

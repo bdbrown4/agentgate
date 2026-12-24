@@ -10,6 +10,33 @@ caller omits `arguments` or sends `null`, the gateway validates `{}`. Nested
 apply property defaults. The standalone `validateJsonSchema` function also
 accepts arrays and primitives at the root.
 
+## Validate a value before registering a tool
+
+Each gateway ships its own JSON Schema validator. To test the same input
+outside a request, pass the JSON schema and the decoded value. These examples
+turn on strict format checking. Leave `strictFormats` off to treat unknown
+format names as annotations.
+
+| SDK | Standalone input check | Success |
+| --- | --- | --- |
+| TypeScript | `validateJsonSchema(schema, value, '$', { strictFormats: true })` | `null` |
+| Python | `validate_json_schema(schema, value, strict_formats=True)` | `None` |
+| .NET | `GatewaySchema.Validate(schema, value, output: false, strictFormats: true)` | `null` |
+| Go | `gateway.ValidateWithOptions(schema, value, false, true)` | `nil` |
+| Rust | `agentgate_connect::gateway::schema::validate_with_options(&schema, &value, false, true)` | `Ok(())` |
+
+In the last three rows, `false` selects the input budget of 50,000 steps.
+Use `true` in that position for output or `output=True` in Python. Compare
+the outcome across runtimes. The wording and path formatting of the first
+error can vary.
+
+Python, .NET, Go and Rust ship Unicode 17.0 character tables inside their
+packages. Each parses and matches the supported pattern subset in its own
+runtime. No JavaScript engine, network lookup or external regex service is
+needed. TypeScript uses the host's Unicode data for individual characters.
+If your schema relies on a newly assigned character, test it on the runtime
+versions you deploy.
+
 ## Structured tool results
 
 AgentGate 3 can [generate compact responses](efficiency.md#automatic-compact-responses)

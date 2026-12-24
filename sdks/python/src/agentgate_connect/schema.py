@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 from copy import deepcopy
 import datetime as dt
-from functools import lru_cache
 import ipaddress
 import json
 import math
@@ -12,7 +11,7 @@ import re
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-import re2
+from ._pattern import compile_pattern, units
 
 _UNSUPPORTED = frozenset(
     "not if then else dependentRequired dependentSchemas dependencies minProperties maxProperties "
@@ -31,22 +30,24 @@ def _is_number(v):
     return type(v) in (int, float) and math.isfinite(v)
 
 
-def _equal(a, b):
+def _equal(a, b, depth=0, charge=None):
+    if charge:
+        charge(depth)
     if _is_number(a) and _is_number(b):
         return a == b
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(_equal(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(_equal(a[k], b[k], depth + 1, charge) for k in a)
     if isinstance(a, list):
-        return len(a) == len(b) and all(_equal(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(_equal(x, y, depth + 1, charge) for x, y in zip(a, b))
     return a == b
 
 
 def _format(s: str, fmt: str, strict: bool):
     try:
         if fmt == "date":
-            return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s) and dt.date.fromisoformat(s))
+            return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s) and dt.date.fromisoformat("2000" + s[4:] if s.startswith("0000-") else s))
         if fmt == "date-time":
             return len(s) > 10 and s[10] in "Tt" and _format(s[:10], "date", strict) and _format(s[11:], "time", strict)
         if fmt == "time":
@@ -66,71 +67,67 @@ def _format(s: str, fmt: str, strict: bool):
         if fmt == "byte":
             return base64.b64encode(base64.b64decode(s, validate=True)).decode() == s
         if fmt in ("uri", "uri-reference", "url"):
-            parts = urlsplit(s)
-            _ = parts.port
-            if re.search(r"[\s\\\x00-\x1f\x7f]|%(?![\da-fA-F]{2})", s):
+            if re.search(r"[\s\\\x00-\x1f\x7f\ufeff]|%(?![0-9a-fA-F]{2})", s):
                 return False
-            if parts.scheme in ("http", "https"):
-                return bool(parts.hostname)
+            if fmt == "url" and not re.match(r"^https?://", s, re.ASCII | re.I):
+                return False
+            # Mirror the special-scheme parsing used by URL.canParse. No requests are made.
+            text = re.sub(r"^(https?|wss?|ftp):/*", r"\1://", s, flags=re.ASCII | re.I)
+            parts = urlsplit(text)
+            _ = parts.port
+            if fmt == "uri" and not parts.scheme:
+                return False
+            if parts.scheme in ("http", "https", "ws", "wss", "ftp") or text.startswith("//"):
+                host = parts.hostname
+                if not host:
+                    return False
+                if ":" not in host and re.fullmatch(r"[0-9]+", host.rstrip(".").split(".")[-1]):
+                    labels = host.removesuffix(".").split(".")
+                    if not 1 <= len(labels) <= 4 or any(not re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]*", n) for n in labels):
+                        return False
+                    octets = [int(n if n.lower() != "0x" else "0",
+                                  16 if n.lower().startswith("0x") else 8 if n.startswith("0") else 10)
+                              for n in labels]
+                    return all(n < 256 for n in octets[:-1]) and octets[-1] < 256 ** (5 - len(octets))
+                return True
             return fmt == "uri-reference" or fmt == "uri" and bool(parts.scheme)
-        return fmt == "password" or not strict
+        if fmt != "password" and strict:
+            return None
+        return True
     except (ValueError, OverflowError):
         return False
-
-
-@lru_cache(maxsize=128)
-def _pattern(p):
-    if len(p) > 512 or re.search(r"\\(?:[1-9]|k<)|\(\?[=!<]", p):
-        raise ValueError("unsupported pattern")
-    options = re2.Options()
-    options.log_errors = False
-    options.max_mem = 1 << 20
-    try:
-        return re2.compile(p, options)
-    except re2.error as exc:
-        raise ValueError("unsupported pattern") from exc
 
 
 def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                          strict_formats: bool = False) -> str | None:
     """Return the first error, or None. Remote references never trigger I/O."""
     remaining = 500_000 if output else 50_000
-    pattern_budget = 8_000_000
+    pattern_budget = 4_000_000
+    pattern_source = 32_768
+    patterns = {}
 
-    def check(s, v, path="$", depth=0):
-        nonlocal remaining, pattern_budget
+    def charge(depth):
+        nonlocal remaining
         remaining -= 1
         if depth > 64 or remaining < 0:
             raise ValueError("schema validation exceeds the work limit")
+
+    def item_key(item, depth):
+        charge(depth)
+        if isinstance(item, list):
+            return (list, tuple(item_key(el, depth + 1) for el in item))
+        if isinstance(item, dict):
+            return (dict, frozenset((k, item_key(v, depth + 1)) for k, v in item.items()))
+        # 1 and 1.0 are equal JSON numbers. true and 1 are different types.
+        return (float if _is_number(item) else type(item), item)
+
+    def check(s, v, path="$", depth=0):
+        nonlocal pattern_budget, pattern_source
+        charge(depth)
         if isinstance(s, bool):
             return None if s else path + ": not permitted"
-        if not isinstance(s, dict) or s.keys() & _UNSUPPORTED:
-            raise ValueError("unsupported or invalid schema")
-        if "$ref" in s:
-            ref = s["$ref"]
-            if not isinstance(ref, str) or not ref.startswith("#"):
-                raise ValueError("only local $ref pointers are supported")
-            target = schema
-            pointer = unquote(ref[1:], errors="strict")
-            if pointer and (not pointer.startswith("/") or re.search(r"~(?![01])", pointer)):
-                raise ValueError("invalid reference")
-            for token in pointer.split("/")[1:]:
-                key = token.replace("~1", "/").replace("~0", "~")
-                if isinstance(target, list) and key.isdecimal():
-                    target = target[int(key)]
-                else:
-                    target = target[key]
-            if error := check(target, v, path, depth + 1):
-                return error
-        for keyword in ("anyOf", "oneOf", "allOf"):
-            if keyword not in s:
-                continue
-            nodes = s[keyword]
-            if not isinstance(nodes, list) or not nodes:
-                raise ValueError("invalid alternatives")
-            matches = sum(check(branch, v, path, depth + 1) is None for branch in nodes)
-            if not matches or (keyword == "oneOf" and matches != 1) or (keyword == "allOf" and matches != len(nodes)):
-                return path + ": " + keyword
+        if not isinstance(s, dict):
+            raise ValueError("invalid schema")
         if "type" in s:
             types = s["type"] if isinstance(s["type"], list) else [s["type"]]
             kinds = {"null": v is None, "string": isinstance(v, str), "object": isinstance(v, dict),
@@ -140,9 +137,47 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                 raise ValueError("invalid schema type")
             if not any(kinds[t] for t in types):
                 return f"{path}: expected {' or '.join(types)}"
-        if "const" in s and not _equal(s["const"], v):
+        if s.keys() & _UNSUPPORTED:
+            raise ValueError("unsupported or invalid schema")
+        if any(k in s and not _is_number(s[k]) for k in ("exclusiveMinimum", "exclusiveMaximum")):
+            raise ValueError("invalid exclusive bound")
+        if "$ref" in s:
+            ref = s["$ref"]
+            if not isinstance(ref, str) or not ref.startswith("#"):
+                raise ValueError("only local $ref pointers are supported")
+            target = schema
+            if re.search(r"%(?![0-9a-fA-F]{2})", ref):
+                raise ValueError("malformed reference")
+            pointer = unquote(ref[1:], errors="strict")
+            if pointer and (not pointer.startswith("/") or re.search(r"~(?![01])", pointer)):
+                raise ValueError("invalid reference")
+            for token in pointer.split("/")[1:]:
+                key = token.replace("~1", "/").replace("~0", "~")
+                if isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]*", key):
+                    target = target[int(key)]
+                else:
+                    target = target[key]
+            if error := check(target, v, path, depth + 1):
+                return error
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            if keyword not in s:
+                continue
+            nodes = s[keyword]
+            if not isinstance(nodes, list) or not nodes:
+                raise ValueError("invalid alternatives")
+            matches = 0
+            for branch in nodes:
+                if check(branch, v, path, depth + 1) is None:
+                    matches += 1
+                elif keyword == "allOf":
+                    return path + ": allOf"
+            if not matches or (keyword == "oneOf" and matches != 1) or (keyword == "allOf" and matches != len(nodes)):
+                return path + ": " + keyword
+        if "const" in s and not _equal(s["const"], v, depth, charge):
             return path + ": unexpected value"
-        if "enum" in s and not any(_equal(item, v) for item in s["enum"]):
+        if "enum" in s and not isinstance(s["enum"], list):
+            raise ValueError("invalid enum")
+        if "enum" in s and not any(_equal(item, v, depth, charge) for item in s["enum"]):
             return path + ": value outside enum"
         if isinstance(v, dict):
             for key in s.get("required", []):
@@ -150,14 +185,26 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                     return f"{path}.{key}: required"
             props = s.get("properties", {})
             for key, item in v.items():
-                child = props.get(key, s.get("additionalProperties", True))
+                if key not in props:
+                    if s.get("additionalProperties", True) is True:
+                        continue
+                    if s["additionalProperties"] is False:
+                        return f"{path}.{key}: not allowed"
+                child = props.get(key, s.get("additionalProperties"))
                 if error := check(child, item, f"{path}.{key}", depth + 1):
                     return error
         if isinstance(v, list):
             if not s.get("minItems", 0) <= len(v) <= s.get("maxItems", math.inf):
                 return path + ": array size outside bounds"
-            if s.get("uniqueItems") and len({dumps(item, sort=True) for item in v}) != len(v):
-                return path + ": duplicate items"
+            if "uniqueItems" in s and not isinstance(s["uniqueItems"], bool):
+                raise ValueError("invalid uniqueItems")
+            if s.get("uniqueItems"):
+                distinct = set()
+                for item in v:
+                    key = item_key(item, depth + 1)
+                    if key in distinct:
+                        return path + ": duplicate items"
+                    distinct.add(key)
             if "items" in s:
                 for idx, item in enumerate(v):
                     if error := check(s["items"], item, f"{path}[{idx}]", depth + 1):
@@ -167,13 +214,27 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                 return path + ": string length outside bounds"
             if "pattern" in s:
                 p = s["pattern"]
-                pattern_budget -= (len(p) + 1) * (len(v) + 1)
-                if len(v) > 4096 or pattern_budget < 0:
+                if not isinstance(p, str) or len(p) > 512 or len(v) > 4096:
                     raise ValueError("schema pattern exceeds the work limit")
-                if not _pattern(p).search(v):
+                width, size = units(p), units(v)
+                pattern_budget -= (width + 1) * (size + 1)
+                if size > 4096 or pattern_budget < 0:
+                    raise ValueError("schema pattern exceeds the work limit")
+                if p not in patterns:
+                    pattern_source -= width + 1
+                    if pattern_source < 0:
+                        raise ValueError("schema compilation exceeds the work limit")
+                    patterns[p] = compile_pattern(p)
+                if not patterns[p](v):
                     return path + ": pattern mismatch"
-            if "format" in s and not _format(v, s["format"], strict_formats):
-                return path + ": invalid format"
+            if "format" in s:
+                if not isinstance(s["format"], str):
+                    raise ValueError("invalid format")
+                known = _format(v, s["format"], strict_formats)
+                if known is None:
+                    raise ValueError("unsupported format")
+                if not known:
+                    return path + ": invalid format"
         if _is_number(v):
             for field in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
                 if field not in s:

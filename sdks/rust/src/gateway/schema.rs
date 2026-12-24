@@ -1,7 +1,8 @@
 //! Local-only validation with bounded recursion, evaluation work and regex compilation.
+use super::schema_pattern::Pattern;
 use super::{GatewayError, GatewayResult};
 use base64::prelude::*;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use url::Url;
@@ -10,6 +11,20 @@ const UNSUPPORTED: &str = "not if then else dependentRequired dependentSchemas d
 
 fn has(v: &Value, keys: &str) -> bool {
     keys.split_whitespace().any(|k| v.get(k).is_some())
+}
+
+fn valid_escapes(text: &str, byte: u8) -> bool {
+    let b = text.as_bytes();
+    b.iter().enumerate().all(|(i, x)| {
+        *x != byte
+            || match byte {
+                b'%' => {
+                    b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                        && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+                }
+                _ => matches!(b.get(i + 1), Some(b'0' | b'1')),
+            }
+    })
 }
 
 fn format_ok(key: &str, s: &str) -> bool {
@@ -62,6 +77,12 @@ fn format_ok(key: &str, s: &str) -> bool {
             {
                 return false;
             }
+            if !valid_escapes(s, b'%')
+                || s.contains('\u{feff}')
+                || (key == "url" && !matches("(?i)^https?://"))
+            {
+                return false;
+            }
             let u = if key == "uri-reference" {
                 Url::parse("https://example.org/").and_then(|base| base.join(s))
             } else {
@@ -80,17 +101,67 @@ enum Failure {
 struct Work<'a> {
     root: &'a Value,
     remaining: usize,
+    strict_formats: bool,
     pattern_budget: usize,
-    patterns: HashMap<String, Regex>,
+    patterns: HashMap<String, Pattern>,
+    source_budget: usize,
 }
 impl Work<'_> {
-    fn visit(&mut self, s: &Value, v: &Value, depth: usize, path: &str) -> Result<(), Failure> {
-        let mismatch = |msg: &str| Failure::Mismatch(format!("{path}: {msg}"));
-        let invalid = || Failure::Schema("invalid or unsupported schema");
+    fn charge(&mut self, depth: usize) -> Result<(), Failure> {
         if self.remaining == 0 || depth > 64 {
             return Err(Failure::Schema("schema validation exceeds the work limit"));
         }
         self.remaining -= 1;
+        Ok(())
+    }
+    fn charge_tree(&mut self, v: &Value, depth: usize) -> Result<(), Failure> {
+        self.charge(depth)?;
+        match v {
+            Value::Object(map) => {
+                for item in map.values() {
+                    self.charge_tree(item, depth + 1)?
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    self.charge_tree(item, depth + 1)?
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn equal(&mut self, a: &Value, b: &Value, depth: usize) -> Result<bool, Failure> {
+        self.charge(depth)?;
+        Ok(match (a, b) {
+            (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+            (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
+                for (x, y) in left.iter().zip(right) {
+                    if !self.equal(x, y, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Value::Object(left), Value::Object(right)) if left.len() == right.len() => {
+                for (k, x) in left {
+                    let Some(y) = right.get(k) else {
+                        return Ok(false);
+                    };
+                    if !self.equal(x, y, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => a == b,
+        })
+    }
+
+    fn visit(&mut self, s: &Value, v: &Value, depth: usize, path: &str) -> Result<(), Failure> {
+        let mismatch = |msg: &str| Failure::Mismatch(format!("{path}: {msg}"));
+        let invalid = || Failure::Schema("invalid or unsupported schema");
+        self.charge(depth)?;
         if let Some(allowed) = s.as_bool() {
             return if allowed {
                 Ok(())
@@ -98,43 +169,13 @@ impl Work<'_> {
                 Err(mismatch("not permitted"))
             };
         }
-        if !s.is_object() || has(s, UNSUPPORTED) {
+        if !s.is_object() {
             return Err(invalid());
         }
-        if let Some(reference) = s.get("$ref") {
-            let raw = reference
-                .as_str()
-                .and_then(|s| s.strip_prefix('#'))
-                .ok_or_else(invalid)?;
-            let pointer = percent_encoding::percent_decode_str(raw)
-                .decode_utf8()
-                .map_err(|_| invalid())?;
-            let resolved = self.root.pointer(&pointer).ok_or_else(invalid)?;
-            self.visit(resolved, v, depth + 1, path)?;
-        }
-        for k in ["oneOf", "anyOf", "allOf"] {
-            if let Some(set) = s.get(k) {
-                let choices = set
-                    .as_array()
-                    .filter(|a| !a.is_empty())
-                    .ok_or_else(invalid)?;
-                let mut count = 0;
-                for item in choices {
-                    match self.visit(item, v, depth + 1, path) {
-                        Ok(()) => count += 1,
-                        Err(Failure::Mismatch(_)) => (),
-                        Err(e) => return Err(e),
-                    }
-                }
-                if count == 0
-                    || k == "oneOf" && count != 1
-                    || k == "allOf" && count != choices.len()
-                {
-                    return Err(mismatch(k));
-                }
-            }
-        }
         if let Some(t) = s.get("type") {
+            if t.as_array().is_some_and(Vec::is_empty) {
+                return Err(invalid());
+            }
             let mut accepted = false;
             for kind in t.as_array().map_or(std::slice::from_ref(t), Vec::as_slice) {
                 accepted |= match kind.as_str().unwrap_or_default() {
@@ -152,21 +193,86 @@ impl Work<'_> {
                 return Err(mismatch(&format!("expected {t}")));
             }
         }
-        if s.get("const").is_some_and(|x| x != v)
-            || s.get("enum")
-                .is_some_and(|items| !items.as_array().is_some_and(|a| a.contains(v)))
+        if has(s, UNSUPPORTED) {
+            return Err(invalid());
+        }
+        for key in ["exclusiveMinimum", "exclusiveMaximum"] {
+            if let Some(raw) = s.get(key) {
+                let limit = raw.as_f64().ok_or_else(invalid)?;
+                if v.as_f64().is_some_and(|n| {
+                    if key == "exclusiveMinimum" {
+                        n <= limit
+                    } else {
+                        n >= limit
+                    }
+                }) {
+                    return Err(mismatch(key));
+                }
+            }
+        }
+        if let Some(reference) = s.get("$ref") {
+            let raw = reference
+                .as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .ok_or_else(invalid)?;
+            if !valid_escapes(raw, b'%') {
+                return Err(invalid());
+            }
+            let pointer = percent_encoding::percent_decode_str(raw)
+                .decode_utf8()
+                .map_err(|_| invalid())?;
+            if !valid_escapes(&pointer, b'~') {
+                return Err(invalid());
+            }
+            let resolved = self.root.pointer(&pointer).ok_or_else(invalid)?;
+            self.visit(resolved, v, depth + 1, path)?;
+        }
+        for k in ["allOf", "anyOf", "oneOf"] {
+            if let Some(set) = s.get(k) {
+                let choices = set
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(invalid)?;
+                let mut count = 0;
+                for item in choices {
+                    match self.visit(item, v, depth + 1, path) {
+                        Ok(()) => count += 1,
+                        Err(Failure::Mismatch(_)) if k != "allOf" => (),
+                        Err(e) => return Err(e),
+                    }
+                }
+                if count == 0
+                    || k == "oneOf" && count != 1
+                    || k == "allOf" && count != choices.len()
+                {
+                    return Err(mismatch(k));
+                }
+            }
+        }
+        if let Some(expected) = s.get("const")
+            && !self.equal(expected, v, depth)?
         {
             return Err(mismatch("unexpected value"));
         }
+        if let Some(items) = s.get("enum") {
+            let mut matched = false;
+            for item in items.as_array().ok_or_else(invalid)? {
+                if self.equal(item, v, depth)? {
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                return Err(mismatch("outside enum"));
+            }
+        }
         if let Some(n) = v.as_f64() {
-            for k in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
+            for k in ["minimum", "maximum"] {
                 if let Some(limit) = s.get(k) {
                     let number = limit.as_f64().ok_or_else(invalid)?;
                     if match k {
                         "minimum" => n < number,
-                        "maximum" => n > number,
-                        "exclusiveMinimum" => n <= number,
-                        _ => n >= number,
+                        _ => n > number,
                     } {
                         return Err(mismatch(k));
                     }
@@ -175,11 +281,11 @@ impl Work<'_> {
         }
         let outside = |n: usize, key: &str| {
             s[format!("min{key}")]
-                .as_u64()
-                .is_some_and(|min| (n as u64) < min)
+                .as_f64()
+                .is_some_and(|min| (n as f64) < min)
                 || s[format!("max{key}")]
-                    .as_u64()
-                    .is_some_and(|max| n as u64 > max)
+                    .as_f64()
+                    .is_some_and(|max| n as f64 > max)
         };
         if let Some(map) = v.as_object() {
             if let Some(list) = s["required"].as_array() {
@@ -191,10 +297,16 @@ impl Work<'_> {
                 }
             }
             for (key, item) in map {
-                if let Some(rule) = s["properties"]
-                    .get(key)
-                    .or_else(|| s.get("additionalProperties"))
-                {
+                let rule = if let Some(child) = s["properties"].get(key) {
+                    Some(child)
+                } else {
+                    match s.get("additionalProperties") {
+                        Some(Value::Bool(true)) | None => None,
+                        Some(Value::Bool(false)) => return Err(mismatch("not allowed")),
+                        other => other,
+                    }
+                };
+                if let Some(rule) = rule {
                     self.visit(rule, item, depth + 1, &format!("{path}.{key}"))?
                 }
             }
@@ -203,13 +315,23 @@ impl Work<'_> {
             if outside(items.len(), "Items") {
                 return Err(mismatch("array size outside bounds"));
             }
-            let mut seen = HashSet::new();
-            for (i, item) in items.iter().enumerate() {
-                if s["uniqueItems"] == true && !seen.insert(item.to_string()) {
-                    return Err(mismatch("duplicate items"));
+            if let Some(unique) = s.get("uniqueItems") {
+                if !unique.is_boolean() {
+                    return Err(invalid());
                 }
-                if let Some(rule) = s.get("items") {
-                    self.visit(rule, item, depth + 1, &format!("{path}[{i}]"))?
+                if unique == true {
+                    let mut seen = HashSet::new();
+                    for item in items {
+                        self.charge_tree(item, depth + 1)?;
+                        if !seen.insert(crate::operations::stable_stringify(item)) {
+                            return Err(mismatch("duplicate items"));
+                        }
+                    }
+                }
+            }
+            if let Some(rule) = s.get("items") {
+                for (i, item) in items.iter().enumerate() {
+                    self.visit(rule, item, depth + 1, &format!("{path}[{i}]"))?;
                 }
             }
         }
@@ -220,29 +342,52 @@ impl Work<'_> {
             }
             if let Some(pattern) = s.get("pattern") {
                 let p = pattern.as_str().ok_or_else(invalid)?;
-                if size > 4096 || p.len() > 512 {
+                let size = text.encode_utf16().count();
+                let width = p.encode_utf16().count();
+                if size > 4096 || width > 512 {
                     return Err(invalid());
                 }
                 self.pattern_budget = self
                     .pattern_budget
-                    .checked_sub((size + 1) * (p.len() + 1))
+                    .checked_sub((size + 1) * (width + 1))
                     .ok_or_else(invalid)?;
                 if !self.patterns.contains_key(p) {
-                    let compiled = RegexBuilder::new(p)
-                        .size_limit(1 << 20)
-                        .build()
-                        .map_err(|_| invalid())?;
+                    self.source_budget = self
+                        .source_budget
+                        .checked_sub(width + 1)
+                        .ok_or_else(invalid)?;
+                    let compiled = Pattern::compile(p).map_err(|_| invalid())?;
                     self.patterns.insert(p.into(), compiled);
                 }
                 if !self.patterns[p].is_match(text) {
                     return Err(mismatch("pattern mismatch"));
                 }
             }
-            if s["format"]
-                .as_str()
-                .is_some_and(|fmt| !format_ok(fmt, text))
-            {
-                return Err(mismatch("invalid format"));
+            if let Some(raw) = s.get("format") {
+                let fmt = raw.as_str().ok_or_else(invalid)?;
+                if self.strict_formats
+                    && !matches!(
+                        fmt,
+                        "password"
+                            | "byte"
+                            | "date"
+                            | "time"
+                            | "date-time"
+                            | "email"
+                            | "hostname"
+                            | "ipv4"
+                            | "ipv6"
+                            | "uuid"
+                            | "uri"
+                            | "uri-reference"
+                            | "url"
+                    )
+                {
+                    return Err(invalid());
+                }
+                if !format_ok(fmt, text) {
+                    return Err(mismatch("invalid format"));
+                }
             }
         }
         Ok(())
@@ -251,10 +396,22 @@ impl Work<'_> {
 
 /// Returns a validation failure, without exposing input values or following remote references.
 pub fn validate(schema: &Value, data: &Value, output: bool) -> Result<(), String> {
+    validate_with_options(schema, data, output, false)
+}
+
+/// As in validate(), optionally treat unrecognized string formats as a schema error.
+pub fn validate_with_options(
+    schema: &Value,
+    data: &Value,
+    output: bool,
+    strict_formats: bool,
+) -> Result<(), String> {
     let mut work = Work {
+        strict_formats,
         root: schema,
         remaining: if output { 500_000 } else { 50_000 },
-        pattern_budget: 8_000_000,
+        pattern_budget: 4_000_000,
+        source_budget: 32_768,
         patterns: HashMap::new(),
     };
     work.visit(schema, data, 0, "$").map_err(|e| match e {

@@ -119,6 +119,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.ap2(ctx, call)
 	case "mpp":
 		return c.mpp(ctx, call)
+	case "schema":
+		return c.schema(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

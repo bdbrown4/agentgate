@@ -172,6 +172,10 @@ jobs:
         run: python connect/standalone-conformance.py
       - name: Run first-use portable projects with all installed commands
         run: python connect/starter-conformance.py
+      - name: Compare native schema decisions with the installed TypeScript validator
+        run: |
+          node connect/schema-unicode.mjs --check
+          python connect/schema-conformance.py
       - name: Match findings, assessments and discovery evidence across all five Doctors
         run: python connect/doctor-matrix.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH

@@ -619,6 +619,13 @@ async function mppTest(c) {
   } catch(e) { return {refused:true,code:e.code??'invalid'}; }
 }
 
+function schema(c) {
+  return c.rows.map(([contract,value,strictFormats]) => {
+    try { return sdk.validateJsonSchema(contract,value,'$', { strictFormats }) === null; }
+    catch { return 'threw'; }
+  });
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -645,6 +652,7 @@ async function command(call) {
     case 'acp': return acpTest(call);
     case 'ap2': return ap2Test(call);
     case 'mpp': return mppTest(call);
+    case 'schema': return schema(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);
