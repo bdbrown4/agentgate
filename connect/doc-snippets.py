@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
-GUIDES = ("native-identity",)
+GUIDES = ("native-identity", "native-discovery")
 
 
 def check(folder, *args):
@@ -56,10 +56,11 @@ def run(lang, code, folder, packed):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--packed", action="store_true")
+    parser.add_argument("--guide", choices=GUIDES)
     parser.add_argument("languages", nargs="*")
     args = parser.parse_args()
     ARTIFACTS.mkdir(exist_ok=True)
-    for name in GUIDES:
+    for name in ([args.guide] if args.guide else GUIDES):
         source = (ROOT / "docs" / (name + ".md")).read_text(encoding="utf-8")
         for lang in args.languages or LANGUAGES:
             assert lang in LANGUAGES

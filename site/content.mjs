@@ -12,6 +12,7 @@ const list = [
     ['a2a-reply','A2A reply formats','Respond with text, structured data or both based on client preferences.'],
     ['federation','Federation','Publish selected tools and skills from external MCP and A2A services.'],
     ['guides','Discovery links','Announce endpoints through links and HTTP headers.'],
+    ['native-discovery','Native discovery','Publish guides, negotiate Markdown and count public requests from ASGI, ASP.NET Core, Go and Axum.'],
     ['public-documents','Public documents','Serve Markdown, express content preferences and count requests.'],
     ['storefront','Catalogs & forms','Publish product metadata and shopper-reviewed forms.']],
   ['Security',
@@ -113,7 +114,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({connect:'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({connect:'Preview','native-discovery':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();
