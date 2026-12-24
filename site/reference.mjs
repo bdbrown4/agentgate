@@ -662,7 +662,7 @@ function modulePage(slug, entries, pkg) {
 
 function indexPage({ entries, byModule }, pkg, version) {
   const title = 'API reference';
-  const description = 'Browse ' + entries.size + ' public exports across ' + byModule.size + ' package entry points in AgentGate ' + version + '.';
+  const description = 'Browse ' + entries.size + ' public exports across ' + byModule.size + ' package entry points in the AgentGate TypeScript SDK ' + version + '.';
   const tasks = [
     ['Create a gateway', 'createAgentGateway', 'GatewayOptions'],
     ['Register a tool', 'McpTool', 'ToolContext', 'McpToolResult'],
@@ -673,6 +673,7 @@ function indexPage({ entries, byModule }, pkg, version) {
     ['Review a release', 'compareBaseline', 'buildGovernanceReport', 'planFederation'],
   ];
   const content = ['# ' + title, description,
+    'For Python, .NET, Go or Rust, [choose your SDK](/docs/languages/) or see the [native Doctor APIs](/docs/native-doctor/#use-the-library).',
     '## Start with a task', tasks.map(([task, ...names]) =>
       '- **' + task + '** — ' + names.map(name => link(entries.get(name))).join(' · ')).join('\n'),
     '## Package entry points',

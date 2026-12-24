@@ -1,6 +1,6 @@
 # AgentGate documentation
 
-**Define your capabilities once. Expose them through the protocols agents already use.**
+**[Choose your language](/docs/languages/)** to embed the gateway in TypeScript or serve tools written in Python, .NET, Go or Rust through AgentGate Connect. All five languages have an independent Doctor.
 
 Choose the operations in your application, describe their inputs and decide who can call them. AgentGate serves discovery documents, routes requests and checks tool policies. Your application supplies the answer.
 
@@ -8,7 +8,7 @@ Choose the operations in your application, describe their inputs and decide who 
 
 Imagine a reader asks, “What time does the library close on Saturday?” An assistant can follow a link from the library homepage to its MCP server, read the schema for `get_hours` and request Saturday’s hours. A reader can understand the sentence it returns and a calendar app can use the structured time and time zone.
 
-The [quickstart](/docs/quickstart/) builds this path on localhost. You need Node.js 22.6 or later and npm. You can also [try the playground](/playground/) without installing anything.
+The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost with Node.js 22.6 or later and npm. To run the same two-loaf quote in any of the five languages, use the [Connect example](/docs/connect/#run-a-two-loaf-quote). You can also [try the playground](/playground/) without installing anything.
 
 ## Start with your goal
 

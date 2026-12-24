@@ -42,12 +42,47 @@ fn entry(catalog: &Value) -> Option<&Value> {
     })
 }
 
-fn view(text: &str, endpoint: Option<&Url>, linked: bool) -> &'static str {
+fn view(text: &str, endpoint: Option<&Url>, mut linked: bool, markdown: bool) -> &'static str {
+    static DEFINITION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^ {0,3}\[[^\[\]\r\n]+\]:[ \t]*([^\r\n]*)").unwrap());
+    static LINK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"!?\[([^\[\]\r\n]*)\]\(([^()\r\n]*)\)").unwrap());
     if text.is_empty() {
-        "unavailable"
-    } else if endpoint.is_some_and(|u| text.contains(u.as_str())) {
-        "url"
-    } else if endpoint.is_some_and(|u| u.path().len() > 1 && text.contains(u.path())) {
+        return "unavailable";
+    }
+    let Some(u) = endpoint else { return "none" };
+    let path = &u[url::Position::BeforePath..];
+    let visible;
+    let text = if markdown {
+        let mut mark = |raw: &str| {
+            if let Some(target) = raw.split_whitespace().next() {
+                let target = target.trim_matches(['<', '>']);
+                linked |= target == u.as_str() || target == path;
+            }
+        };
+        let stripped = DEFINITION.replace_all(text, |m: &regex::Captures| {
+            mark(&m[1]);
+            " "
+        });
+        visible = LINK
+            .replace_all(&stripped, |m: &regex::Captures| {
+                mark(&m[2]);
+                format!(" {} ", &m[1])
+            })
+            .into_owned();
+        &visible
+    } else {
+        text
+    };
+    let mut relative = false;
+    for token in text.split(|ch: char| ch.is_whitespace() || "\"'`*()<>{}[]".contains(ch)) {
+        let bare = token.trim_end_matches(['.', ',', ';', '!']);
+        if token == u.as_str() || bare == u.as_str() {
+            return "url";
+        }
+        relative |= path.len() > 1 && (token == path || bare == path);
+    }
+    if relative {
         "path"
     } else if linked {
         "link"
@@ -157,8 +192,13 @@ async fn compare(r: &mut Report, h: &Http, o: &SiteOptions, path: &str, label: &
     let cors = h.page(path, true, false, None, Some(origin)).await;
     let allowed = cors.header("access-control-allow-origin");
     let readable = super::resolve(None, origin).is_some_and(|u| u.origin() == h.base.origin())
-        || allowed == "*"
-        || allowed == origin;
+        || (cors
+            .headers
+            .get_all("access-control-allow-origin")
+            .iter()
+            .count()
+            == 1
+            && (allowed == "*" || allowed == origin));
     r.add(
         &format!("origin.{label}"),
         status(
@@ -427,6 +467,13 @@ pub(super) async fn inspect_site(
             .is_some_and(|u| u.origin() != h.base.origin())
         {
             r.add("mcp.handshake", "skip", "Off-origin endpoint");
+            if o.registry.is_some() {
+                r.add(
+                    "registry.mcp",
+                    "fail",
+                    "Cannot verify an off-origin endpoint",
+                );
+            }
             if !expected.is_empty() {
                 r.add("mcp.expected-tools", "fail", "")
             }
@@ -489,16 +536,17 @@ pub(super) async fn inspect_site(
         doc.links
             .iter()
             .any(|l| l.source == "body-link" && Some(l.href.as_str()) == direct),
+        false,
     );
     let md_view = if o.front_door {
-        view(&md, endpoint.as_ref(), false)
+        view(&md, endpoint.as_ref(), false, true)
     } else {
         "skip"
     };
     let machine = advisory(!signals.is_empty());
     r.assessments = json!({
     "machineReadable":{"signals":signals,"status":machine},
-    "textOnly":{"html":html,"markdown":md_view,"llmsTxt":view(&llms,endpoint.as_ref(),false),"status":advisory(html=="url"||md_view=="url")},
+    "textOnly":{"html":html,"markdown":md_view,"llmsTxt":view(&llms,endpoint.as_ref(),false,true),"status":advisory(html=="url"||md_view=="url")},
     "connection":{"outcome":outcome,"status":if outcome=="off-origin"{"skip"}else{status(outcome=="ready")}},
     "clientNote":"Discovery cannot prove a client will use a tool."
     });

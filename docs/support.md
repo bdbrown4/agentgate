@@ -6,6 +6,11 @@ we recommend and what qualifies a protocol for inclusion. The
 [protocol matrix](compatibility.md) names the revisions and clients tested.
 The [changelog](../CHANGELOG.md) records release changes.
 
+The 3.x version identifies the TypeScript gateway and npm CLI. The Python,
+.NET, Go and Rust Connect SDKs and their native Doctors start at 0.1.0
+preview. Each ships separately. [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
+for source instructions and the boundary between the gateway and a private service.
+
 ## Maturity in 3.x
 
 | Area | Status | What an application can rely on |

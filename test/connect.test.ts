@@ -187,16 +187,50 @@ test('Connect allowlists existing API operations, enforces scopes and bounds ups
   assert.equal(requests.length, 6);
 });
 
+test('Connect checks the final OpenAPI route against scoped and unselected operations', async t => {
+  const write = await fixture(t);
+  const requests: string[] = [];
+  const url = await listen(t, (req, res) => {
+    requests.push(req.url!);
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+  });
+  await write({ ...api, paths: { ...api.paths,
+    '/items/stock': { get: { operationId: 'stock' } },
+    '/items/summary/': { get: {} },
+    '/{group}/report': { get: { operationId: 'report' } },
+    '/items/reserve': { post: { operationId: 'reserve' } },
+  } }, 'openapi.json');
+  const source = { namespace: 'shop', document: 'openapi.json', url: url + '/api', allowLoopback: true,
+    tokenEnv: 'AGENTGATE_SERVICE', operations: { item: { public: true }, stock: { scopes: ['read'] } } };
+  const gateway = await connectGateway(await connectPlan(await write({ ...config, clients: [client], openapi: [source] }), env));
+  const call = (name: string, args: object, key?: string) =>
+    post(gateway, '/mcp', 'tools/call', { name: 'shop__' + name, arguments: args }, key);
+  assert.ok((await call('stock', {})).error);
+  for (const id of ['stock', 'Stock', 'summary', 'report']) {
+    assert.equal((await call('item', { id, option: 'preview' })).result.isError, true, id);
+  }
+  assert.deepEqual(requests, []);
+  assert.deepEqual((await call('item', { id: 'reserve' })).result.structuredContent, { ok: true });
+  assert.deepEqual((await call('stock', {}, env.AGENTGATE_READER)).result.structuredContent, { ok: true });
+  assert.deepEqual(requests, ['/api/items/reserve', '/api/items/stock']);
+});
+
 test('Connect rejects missing, ambiguous or unsupported API contracts offline', async t => {
   const write = await fixture(t);
   const source = { namespace: 'shop', document: 'api.json', url: 'https://service.example',
     operations: { item: { public: true } } };
   const path = await write({ ...config, openapi: [source] });
   const get = { operationId: 'item' };
+  const tags = { type: 'array', items: { type: 'string' } };
   for (const paths of [
     {}, { '/a': { delete: get } }, { '/a': { get }, '/b': { get } }, { '/a/{x}': { get } },
     { '/b/../a': { get } }, { '/a': { get: { ...get, parameters: [{ in: 'header', name: 'X-Secret' }] } } },
     { '/a': { get: { ...get, requestBody: {} } } },
+    ...[
+      { style: 'deepObject', schema: { type: 'object' } }, { schema: { type: 'object' } },
+      { style: 'form', explode: false, schema: tags }, { style: 'pipeDelimited', schema: tags },
+      { schema: { type: 'array', items: { type: 'object' } } }, { allowReserved: true }, { content: {} },
+    ].map(p => ({ '/a': { get: { ...get, parameters: [{ name: 'filter', in: 'query', ...p }] } } })),
   ]) {
     await write({ openapi: '3.1.0', paths }, 'api.json');
     await assert.rejects(connectPlan(path, {}, true));

@@ -306,20 +306,35 @@ func accepts(schema, v any) bool {
 	return !has(m, "type") || slices.ContainsFunc(schemaTypes(m["type"]), func(t any) bool { return t == kind || t == "integer" && integer(v) })
 }
 
-func matches(result, expect object) bool {
+func validPart(part object) bool {
+	switch str(part["type"]) {
+	case "text":
+		return hasString(part, "text")
+	case "image", "audio":
+		return hasString(part, "data") && hasString(part, "mimeType")
+	case "resource_link":
+		return hasString(part, "name") && hasString(part, "uri")
+	case "resource":
+		resource := obj(part["resource"])
+		return hasString(resource, "uri") && (hasString(resource, "text") || hasString(resource, "blob"))
+	}
+	return false
+}
+
+func matches(result, expect object, current bool) bool {
+	if !current && has(result, "structuredContent") && obj(result["structuredContent"]) == nil {
+		return false
+	}
 	if arr(result["content"]) == nil || has(result, "error") || has(result, "isError") && result["isError"] != false || has(result, "resultType") && result["resultType"] != "complete" {
 		return false
 	}
 	found := !has(expect, "textIncludes")
 	for _, raw := range arr(result["content"]) {
 		part := obj(raw)
-		if !nonblank(part["type"]) {
+		if !validPart(part) {
 			return false
 		}
 		if part["type"] == "text" {
-			if !hasString(part, "text") {
-				return false
-			}
 			if strings.Contains(str(part["text"]), str(expect["textIncludes"])) {
 				found = true
 			}

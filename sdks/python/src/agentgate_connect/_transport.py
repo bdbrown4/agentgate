@@ -10,7 +10,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from ._protocol import MODERN, strict_json
+from ._protocol import LEGACY, MODERN, strict_json
 
 
 def unpack(message, expected: int):
@@ -21,8 +21,14 @@ def unpack(message, expected: int):
     if "error" in message:
         if not isinstance(message["error"], dict) or "result" in message:
             raise ValueError()
-        if message["error"].get("code") in (-32600, -32601):
+        error = message["error"]
+        if error.get("code") in (-32600, -32601):
             raise NotImplementedError()
+        if error.get("code") == -32022 and isinstance(error.get("data"), dict):
+            versions = error["data"].get("supported")
+            if (isinstance(versions, list) and all(isinstance(v, str) and v < MODERN for v in versions)
+                    and any(v in LEGACY for v in versions)):
+                raise NotImplementedError()
         raise ValueError()
     if not isinstance(message.get("result"), dict):
         raise ValueError()
@@ -65,7 +71,16 @@ class Stdio:
                 self.messages += 1
                 if self.messages > 2048 or self.size > 8 << 20 or len(raw) > 1 << 20 or not raw.endswith(b"\n"):
                     raise ValueError()
-                result = unpack(strict_json(raw), self.count)
+                msg = strict_json(raw)
+                if isinstance(msg, dict) and "method" in msg and "id" in msg:
+                    if (msg.get("jsonrpc") != "2.0" or type(msg["id"]) not in (int, str)
+                            or not isinstance(msg["method"], str) or "result" in msg or "error" in msg):
+                        raise ValueError()
+                    reply = {"result": {}} if msg["method"] == "ping" else {
+                        "error": {"code": -32601, "message": "Method not found"}}
+                    await self._send({"jsonrpc": "2.0", "id": msg["id"], **reply})
+                    continue
+                result = unpack(msg, self.count)
                 if result is not None:
                     return result
 

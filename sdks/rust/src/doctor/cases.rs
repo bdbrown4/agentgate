@@ -202,6 +202,23 @@ pub(super) fn schema(v: &Value, nested: bool) -> bool {
     })
 }
 
+// JSON Schema numeric equality ignores representation (1 and 1.0). Case
+// files are bounded to the interoperable numeric range in decode/plan.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(i, j)| same(i, j))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, i)| y.get(key).is_some_and(|j| same(i, j)))
+        }
+        _ => a == b,
+    }
+}
+
 pub(super) fn accepts(s: &Value, x: &Value) -> bool {
     if let Some(b) = s.as_bool() {
         return b;
@@ -255,8 +272,10 @@ pub(super) fn accepts(s: &Value, x: &Value) -> bool {
             return false;
         }
     }
-    if s.get("const").is_some_and(|c| c != x)
-        || s["enum"].as_array().is_some_and(|a| !a.contains(x))
+    if s.get("const").is_some_and(|c| !same(c, x))
+        || s["enum"]
+            .as_array()
+            .is_some_and(|a| !a.iter().any(|item| same(item, x)))
     {
         return false;
     }
@@ -298,19 +317,31 @@ pub(super) fn accepts(s: &Value, x: &Value) -> bool {
     }
 }
 
-pub(super) fn matches(out: &Value, expect: &Value) -> bool {
+fn valid_part(p: &Value) -> bool {
+    match p["type"].as_str() {
+        Some("text") => p["text"].is_string(),
+        Some("image" | "audio") => p["data"].is_string() && p["mimeType"].is_string(),
+        Some("resource_link") => p["name"].is_string() && p["uri"].is_string(),
+        Some("resource") => {
+            let r = &p["resource"];
+            r["uri"].is_string() && (r["text"].is_string() || r["blob"].is_string())
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn matches(out: &Value, expect: &Value, modern: bool) -> bool {
     if out.get("isError").is_some_and(|v| v != false)
         || out.get("error").is_some()
         || out.get("resultType").is_some_and(|v| v != "complete")
+        || !modern && out.get("structuredContent").is_some_and(|v| !v.is_object())
     {
         return false;
     }
     let Some(parts) = out["content"].as_array() else {
         return false;
     };
-    parts
-        .iter()
-        .all(|p| nonblank(&p["type"]) && (p["type"] != "text" || p["text"].is_string()))
+    parts.iter().all(valid_part)
         && expect["textIncludes"].as_str().is_none_or(|text| {
             parts.iter().any(|p| {
                 p["type"] == "text" && p["text"].as_str().is_some_and(|s| s.contains(text))
@@ -318,5 +349,5 @@ pub(super) fn matches(out: &Value, expect: &Value) -> bool {
         })
         && expect
             .get("structuredContent")
-            .is_none_or(|v| v == &out["structuredContent"])
+            .is_none_or(|v| same(v, &out["structuredContent"]))
 }

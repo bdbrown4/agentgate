@@ -204,6 +204,8 @@ def accepts(schema: Any, v: Any) -> bool:
     types = schema.get("type")
     actual = {int: "integer", float: "number", str: "string", bool: "boolean",
               list: "array", dict: "object", type(None): "null"}[type(v)]
+    if actual == "number" and v.is_integer():
+        actual = "integer"
     if isinstance(types, str):
         types = [types]
     if types and actual not in types and not (actual == "integer" and "number" in types):
@@ -226,11 +228,26 @@ def accepts(schema: Any, v: Any) -> bool:
     return True
 
 
-def _matches(result: dict, expect: dict) -> bool:
+def _valid_part(part: Any) -> bool:
+    if not isinstance(part, dict):
+        return False
+    kind = part.get("type")
+    if kind == "text":
+        return isinstance(part.get("text"), str)
+    if kind in ("image", "audio"):
+        return isinstance(part.get("data"), str) and isinstance(part.get("mimeType"), str)
+    if kind == "resource_link":
+        return isinstance(part.get("uri"), str) and isinstance(part.get("name"), str)
+    resource = part.get("resource")
+    return (kind == "resource" and isinstance(resource, dict) and isinstance(resource.get("uri"), str)
+            and (isinstance(resource.get("text"), str) or isinstance(resource.get("blob"), str)))
+
+
+def _matches(result: dict, expect: dict, modern: bool) -> bool:
     parts = result.get("content")
     if (result.get("isError", False) is not False or "error" in result or result.get("resultType", "complete") != "complete"
-            or not isinstance(parts, list) or not all(isinstance(p, dict) and isinstance(p.get("type"), str)
-                                                     for p in parts)):
+            or not isinstance(parts, list) or not all(map(_valid_part, parts))
+            or (not modern and "structuredContent" in result and not isinstance(result["structuredContent"], dict))):
         return False
     if "textIncludes" in expect and not any(p.get("type") == "text" and isinstance(p.get("text"), str)
                                            and expect["textIncludes"] in p["text"] for p in parts):
@@ -361,7 +378,7 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
                     args["_meta"] = META
                 sent = i
                 result = await channel.request("tools/call", args)
-                ok = _matches(result, case["expect"])
+                ok = _matches(result, case["expect"], modern)
                 report.add(stage, ok, "Expectations matched" if ok else "Result mismatch or tool error")
                 if not ok:
                     break

@@ -38,7 +38,12 @@ public sealed partial class Doctor
             if (msg.ContainsKey("method") || Number(msg["id"]) != expectedId) return null;
             if (msg.ContainsKey("error"))
             {
-                if (!msg.ContainsKey("result") && msg["error"] is JsonObject error && Number(error["code"]) is -32601 or -32600)
+                if (msg.ContainsKey("result") || msg["error"] is not JsonObject error) throw new InvalidDataException();
+                if (Number(error["code"]) is -32601 or -32600 ||
+                    Number(error["code"]) == -32022 && error["data"] is JsonObject dataObject &&
+                    dataObject["supported"] is JsonArray versions &&
+                    versions.All(v => Text(v) is string s && string.CompareOrdinal(s, Modern) < 0) &&
+                    versions.Any(v => Revisions.Contains(Text(v))))
                     throw new DiscoveryUnsupported();
                 throw new InvalidDataException();
             }
@@ -188,7 +193,7 @@ public sealed partial class Doctor
                 {
                     ["name"] = c.Name, ["arguments"] = c.Args.DeepClone()
                 }, token);
-                bool pass = Matches(result, c.Expect);
+                bool pass = Matches(result, c.Expect, modern);
                 report.Add(stage, Status(pass), pass ? "Expectations matched" : "Result mismatch or tool error");
                 if (!pass) break;
             }

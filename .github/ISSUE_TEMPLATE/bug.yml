@@ -1,5 +1,5 @@
 name: Bug report
-description: Something the gateway did that it should not have
+description: Report a problem with the gateway, a Connect SDK or Doctor
 labels: [bug]
 body:
   - type: markdown
@@ -9,22 +9,22 @@ body:
   - type: input
     id: version
     attributes:
-      label: AgentGate version
-      placeholder: 2.0.0 (npm ls @bdbrown4/agentgate)
+      label: Package or CLI and version
+      placeholder: AgentGate.Connect 0.1.0 or @bdbrown4/agentgate 3.12.1
     validations:
       required: true
   - type: dropdown
     id: surface
     attributes:
       label: Surface
-      options: [MCP, A2A, llms.txt, AI catalog, WebMCP, approvals, auth, CLI, StateStore, other]
+      options: [Connect, Doctor, OpenAPI, MCP, A2A, llms.txt, AI catalog, WebMCP, approvals, auth, CLI, StateStore, other]
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
       label: Minimal reproduction
-      description: Config snippet, request (curl) and what happened.
+      description: Include a small example and the result. Remove keys, tokens, private URLs and personal data.
       render: shell
     validations:
       required: true
@@ -37,5 +37,5 @@ body:
   - type: input
     id: env
     attributes:
-      label: Node version and OS
-      placeholder: node 22.14.0, macOS 15
+      label: Language, runtime or compiler version and OS
+      placeholder: Python 3.12 on Windows 11 or Node.js 22 on Linux

@@ -1,6 +1,6 @@
 # AgentGate documentation site
 
-The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Pages project. The repository root owns the SDK. The private `site/package.json` owns the Markdown compiler, syntax highlighting, fonts, icons and browser tests. No site dependency is installed by SDK consumers.
+The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Pages project. The repository root contains the TypeScript gateway, and `sdks/` contains the Python, .NET, Go and Rust implementations. The generated API reference covers TypeScript exports. The private `site/package.json` owns the Markdown compiler, syntax highlighting, fonts, icons and browser tests. No site dependency is installed by SDK consumers.
 
 ## Preview a change
 

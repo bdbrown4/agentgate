@@ -23,10 +23,41 @@ pub(super) struct Document {
     automatic: bool,
 }
 
+fn split_link(value: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut close, mut escaped) = (0, None, false);
+    for (pos, ch) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if close == Some('"') && ch == '\\' {
+            escaped = true;
+        } else if let Some(stop) = close {
+            if ch == stop {
+                close = None;
+            }
+        } else if ch == '"' || ch == '<' {
+            close = Some(if ch == '<' { '>' } else { '"' });
+        } else if ch == separator {
+            parts.push(value[start..pos].trim());
+            start = pos + ch.len_utf8();
+        }
+    }
+    if close.is_none() {
+        parts.push(value[start..].trim());
+    }
+    parts
+}
+
+fn link_media(value: &str) -> String {
+    value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
 pub(super) fn header_links(p: &Page) -> Vec<Link> {
-    static TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([^>]+)>").unwrap());
-    static REL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)\brel\s*=\s*"?([\w-]+)"#).unwrap());
     let mut links = Vec::new();
     for header in p
         .headers
@@ -34,13 +65,33 @@ pub(super) fn header_links(p: &Page) -> Vec<Link> {
         .iter()
         .filter_map(|h| h.to_str().ok())
     {
-        for field in header.split(',') {
-            if let (Some(href), Some(rel)) = (TARGET.captures(field), REL.captures(field)) {
+        for field in split_link(header, ',') {
+            let mut parts = split_link(field, ';').into_iter();
+            let Some(href) = parts
+                .next()
+                .and_then(|v| v.strip_prefix('<')?.strip_suffix('>'))
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+            let (mut rel, mut media) = (None, None);
+            for part in parts {
+                if let Some((name, raw)) = part.split_once('=') {
+                    let value = raw.trim().trim_matches('"');
+                    if name.trim().eq_ignore_ascii_case("rel") {
+                        rel.get_or_insert(value);
+                    }
+                    if name.trim().eq_ignore_ascii_case("type") {
+                        media.get_or_insert(value);
+                    }
+                }
+            }
+            for relation in rel.unwrap_or_default().split_whitespace() {
                 links.push(Link {
-                    rel: rel[1].to_lowercase(),
-                    href: href[1].to_owned(),
+                    rel: relation.to_ascii_lowercase(),
+                    href: href.to_owned(),
                     source: "http-header",
-                    media: String::new(),
+                    media: link_media(media.unwrap_or_default()),
                 });
             }
         }
@@ -115,6 +166,9 @@ impl Document {
     }
 
     pub fn parse(p: &Page) -> Self {
+        static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b").unwrap()
+        });
         let mut forms = BTreeSet::new();
         let mut d = Self {
             links: header_links(p),
@@ -123,13 +177,18 @@ impl Document {
         let dom = Html::parse_document(&p.body);
         let controls = Selector::parse("input,select,textarea,button").unwrap();
         for node in dom.tree.root().descendants() {
-            if node.ancestors().take(65).any(|parent| {
-                parent.value().as_element().is_some_and(|e| {
-                    matches!(
-                        e.name(),
-                        "script" | "style" | "template" | "noscript" | "title"
-                    )
-                })
+            if node.ancestors().enumerate().any(|(depth, parent)| {
+                depth >= 64
+                    || parent.value().as_element().is_some_and(|e| {
+                        matches!(
+                            e.name(),
+                            "script" | "style" | "template" | "noscript" | "title"
+                        ) || e.attr("hidden").is_some()
+                            || e.attr("inert").is_some()
+                            || e.attr("aria-hidden")
+                                .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+                            || e.attr("style").is_some_and(|s| HIDDEN.is_match(s))
+                    })
             }) {
                 continue;
             }
@@ -170,7 +229,7 @@ impl Document {
                         rel: rel.into(),
                         href: href.into(),
                         source,
-                        media: el.attr("type").unwrap_or_default().into(),
+                        media: link_media(el.attr("type").unwrap_or_default()),
                     });
                 }
             }

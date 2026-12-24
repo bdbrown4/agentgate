@@ -74,12 +74,29 @@ public sealed partial class Doctor
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             limit.CancelAfter(timeout);
             var stream = process.StandardInput.BaseStream;
-            await stream.WriteAsync(Encoding.UTF8.GetBytes(msg.ToJsonString() + "\n"), limit.Token);
-            await stream.FlushAsync(limit.Token);
+            async Task Write(JsonObject message)
+            {
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(message.ToJsonString() + "\n"), limit.Token);
+                await stream.FlushAsync(limit.Token);
+            }
+            await Write(msg);
             if (id == null) return null;
             while (true)
             {
-                var result = Unpack(await ReadMessage(limit.Token), id.Value);
+                var frame = await ReadMessage(limit.Token);
+                if (frame is JsonObject request && request.ContainsKey("method") && request.ContainsKey("id"))
+                {
+                    var method = Text(request["method"]);
+                    Require(Text(request["jsonrpc"]) == "2.0" && method != null &&
+                        (Text(request["id"]) != null || Number(request["id"]) is double n && n == Math.Truncate(n)) &&
+                        !request.ContainsKey("result") && !request.ContainsKey("error"));
+                    var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone() };
+                    if (method == "ping") reply["result"] = new JsonObject();
+                    else reply["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Method not found" };
+                    await Write(reply);
+                    continue;
+                }
+                var result = Unpack(frame, id.Value);
                 if (result != null) return result;
             }
         }

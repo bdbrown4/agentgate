@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.12.1] - 2026-12-24
+
+### Fixed
+
+- The OpenAPI importer verifies that each request resolves to its intended
+  operation before accessing upstream credentials. Keep the complete set of
+  upstream paths in the document, including operations you leave out of the
+  tool list. Unsupported parameter encodings now fail explicitly. See the
+  [OpenAPI guide](docs/openapi.md) before upgrading an existing import.
+- The four [native Doctor previews](docs/native-doctor.md) handle compatible
+  legacy negotiation and local server requests during inspection. They check
+  each result block, reject ambiguous CLI options, honor Markdown alternates
+  from HTTP Link headers and distinguish visible addresses from link targets.
+  The native packages are versioned separately from the npm gateway.
+
+### Documentation
+
+- [Choose a language](https://bdbrown4.github.io/agentgate/docs/languages/)
+  for an embedded gateway, a private tool service or a standalone Doctor.
+  The TypeScript API reference covers the npm package.
+
 ## [3.12.0] - 2026-12-24
 
 ### Added

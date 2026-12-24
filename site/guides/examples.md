@@ -6,7 +6,8 @@ Pick a result you want to see. The library examples use small, predictable fixtu
 
 | Example | How to use it |
 | --- | --- |
-| [Interactive playground](/playground/) | Inspect requests, change inputs and compare results in the browser. |
+| [Two-loaf quote](/docs/languages/#try-the-same-quote) | Start with TypeScript, Python, .NET, Go or Rust. Check public pricing and reader-only inventory through the same gateway. |
+| [Interactive playground](/playground/) | Inspect TypeScript gateway requests, change inputs and compare results in the browser. |
 | [Remote MCP catalog](https://agentgate-mentor-catalog.vercel.app/) | Copy a public Streamable HTTP URL and use your own client to search 12 products. No sign-in is required. |
 | [Mentor Kitchen Supply](/demo/) | Try quotes and simulated checkout in the storefront and Agent Console. This gateway runs inside the page. |
 | [Library quickstart](/docs/quickstart/) | Run a local HTTP endpoint you can connect to from another process. |

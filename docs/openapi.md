@@ -62,6 +62,14 @@ const tools = importOpenApiTools({
 - One MCP tool per operation (`get`/`post`/`put`/`patch`/`delete`).
 - Path, query and header parameters plus the request body become one flat
   JSON Schema input.
+- Use scalar path and header values, scalar queries or repeated scalar
+  query keys (`style: form` with `explode: true`). For object filters,
+  custom serialization or composite path values, write a typed handler.
+- Keep the complete route table in the import and use `filter` to select
+  operations. A templated request must resolve to a unique operation.
+  The importer checks the final path against documented routes of the
+  same HTTP method before looking up credentials. Protect undisclosed
+  routes in the upstream service and scope its service account narrowly.
 - Local `$ref`s (`#/components/...`) are inlined; cycles break to `{}`.
 - The tool calls the upstream URL with `fetch` and returns the response body
   as text (JSON pretty-printed), marking 4xx/5xx as `isError`.

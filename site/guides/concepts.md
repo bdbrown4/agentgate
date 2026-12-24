@@ -7,8 +7,10 @@ A gateway combines application operations with the rules for discovering and cal
 1. A client learns the MCP URL from a [discovery document](/docs/discovery/) or a connection configured by the user.
 2. The gateway resolves the caller’s identity. `tools/list` returns operations visible to that caller.
 3. The client sends `tools/call` with a name and arguments. AgentGate checks access before validating the input. A configured approval can pause the action here.
-4. The handler checks application rules and performs the work. Use `ctx.principal` for ownership checks and pass `ctx.signal` to cancellable operations.
+4. The handler checks application rules and performs the work. In the TypeScript gateway, use `ctx.principal` for ownership checks and pass `ctx.signal` to cancellable operations.
 5. The gateway checks successful structured results against any declared output schema and returns the response in the negotiated format.
+
+With [AgentGate Connect](/docs/connect/), the gateway verifies the public caller and uses a separate service credential to reach a private MCP handler in [your language](/docs/languages/). That credential identifies the gateway. A private handler that needs a shopper’s identity must establish it separately before returning account data.
 
 Create a gateway once per worker. Rebuilding it on every request loses local sessions, rate counters and other in-memory state. See [multi-instance deployments](/docs/multi-instance/) for storage choices when requests reach different workers.
 

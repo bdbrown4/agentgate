@@ -22,7 +22,11 @@ for line in sys.stdin:
         continue
     out = {"jsonrpc": "2.0", "id": msg["id"]}
     if method == "server/discover":
-        if mode == "legacy":
+        if mode in ("legacy-version", "unsupported", "mixed-revisions", "invalid-revisions"):
+            supported = {"legacy-version": ["2025-11-25"], "unsupported": ["2023-01-01"],
+                         "mixed-revisions": ["2025-11-25", modern], "invalid-revisions": ["2025-11-25", None]}
+            out["error"] = {"code": -32022, "message": "Unsupported protocol", "data": {"supported": supported[mode]}}
+        elif mode == "legacy":
             out["error"] = {"code": -32601, "message": "private-rpc-marker"}
         else:
             out["result"] = {"supportedVersions": [modern], "capabilities": {"tools": {}},
@@ -31,11 +35,24 @@ for line in sys.stdin:
         out["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
                          "serverInfo": {"name": "test", "version": "1"}}
     elif method == "tools/list":
+        if mode == "conversation" and "cursor" not in msg["params"]:
+            for request_id, name in [("health", "ping"), (msg["id"], "roots/list")]:
+                print(json.dumps({"jsonrpc": "2.0", "method": name, "id": request_id}), flush=True)
+                reply = json.loads(sys.stdin.readline())
+                assert reply["jsonrpc"] == "2.0" and reply["id"] == request_id
+                if name == "ping":
+                    assert reply["result"] == {}
+                else:
+                    assert reply["error"]["code"] == -32601
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}), flush=True)
         value = dict(tool)
         if mode == "bad-hint":
             value["annotations"] = {"readOnlyHint": "true"}
         if mode == "bad-schema":
             value["inputSchema"] = {"type": "object", "properties": {"nested": {"type": "nonsense"}}}
+        if mode == "integer":
+            value["inputSchema"] = {"type": "object", "properties": {
+                "id": {"type": "integer", "enum": [1], "const": 1}}}
         if mode == "conflict":
             value["annotations"] = {"readOnlyHint": True, "destructiveHint": True}
         if mode == "compact":
@@ -52,7 +69,18 @@ for line in sys.stdin:
         out["result"] = result
     elif method == "tools/call":
         assert msg["params"]["name"] == "lookup"
-        assert msg["params"]["arguments"] == {"id": "private-case-marker"}
+        assert msg["params"]["arguments"] == {"id": 1 if mode == "integer" else "private-case-marker"}
         out["result"] = {"content": [{"type": "text", "text": "private-result-marker"}],
                          "structuredContent": {"ok": True, "rows": [1, 2]}}
+        if mode.startswith("malformed-"):
+            out["result"]["content"].append({"type": mode.removeprefix("malformed-")})
+        if mode == "mixed":
+            out["result"]["content"].extend([
+                {"type": "image", "mimeType": "image/png", "data": "AA=="},
+                {"type": "audio", "mimeType": "audio/wav", "data": "AA=="},
+                {"type": "resource_link", "uri": "file:///local", "name": "Local"},
+                {"type": "resource", "resource": {"uri": "file:///local", "text": "example"}},
+            ])
+        if mode == "array-result":
+            out["result"]["structuredContent"] = [1]
     print(json.dumps(out), flush=True)

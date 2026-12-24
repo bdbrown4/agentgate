@@ -142,14 +142,25 @@ public sealed partial class Doctor
             n <= Number(s["exclusiveMinimum"]) || n >= Number(s["exclusiveMaximum"]));
     }
 
-    private static bool Matches(JsonObject result, JsonObject expect)
+    private static bool ValidPart(JsonObject part) => Text(part["type"]) switch
+    {
+        "text" => Text(part["text"]) != null,
+        "image" or "audio" => Text(part["data"]) != null && Text(part["mimeType"]) != null,
+        "resource_link" => Text(part["uri"]) != null && Text(part["name"]) != null,
+        "resource" => part["resource"] is JsonObject r && Text(r["uri"]) != null &&
+            (Text(r["text"]) != null || Text(r["blob"]) != null),
+        _ => false
+    };
+
+    private static bool Matches(JsonObject result, JsonObject expect, bool modern)
     {
         if ((result.ContainsKey("isError") && Flag(result["isError"]) != false) || result.ContainsKey("error")
-            || !Optional(result, "resultType", "complete") || result["content"] is not JsonArray parts) return false;
+            || !Optional(result, "resultType", "complete") || result["content"] is not JsonArray parts
+            || !modern && result.ContainsKey("structuredContent") && result["structuredContent"] is not JsonObject) return false;
         bool match = !expect.ContainsKey("textIncludes");
         foreach (var part in parts)
         {
-            if (part is not JsonObject p || !Nonblank(p["type"])) return false;
+            if (part is not JsonObject p || !ValidPart(p)) return false;
             if (Text(p["type"]) != "text") continue;
             if (Text(p["text"]) is not string text) return false;
             if (text.Contains(Text(expect["textIncludes"]) ?? "", StringComparison.Ordinal)) match = true;

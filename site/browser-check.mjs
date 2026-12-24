@@ -48,7 +48,7 @@ try{
     .hero{height:630px;padding:0;width:1060px;grid-template-columns:1fr 1.1fr}
     .intro h1{font-size:75px;margin:33px 0 25px}.intro p{font-size:20px;max-width:447px}
     .intro .brand{font-size:33px;letter-spacing:-1.6px}.intro .brand svg{width:44px;height:44px}
-    .install{margin-top:32px;background:transparent;border:none;padding:0;font-size:17px;color:var(--warm)}
+    .intro .languages{margin-top:29px;gap:12px;font-size:19px;color:var(--warm)}
     .copy{display:none}.diagram{margin-right:-6%}.node{font-size:15px}`});
     await page.evaluate(()=>document.querySelector('.intro').prepend(document.querySelector('.top .brand').cloneNode(true)));
     await page.screenshot({path:fileURLToPath(new URL('assets/share.png',import.meta.url)),animations:'disabled'});
@@ -56,7 +56,13 @@ try{
   } else {
     await open('');await fit();
     await has('.release',version);
-    await click('.install .copy');await copied('npm install '+pkg.name);
+    assert.deepEqual(await page.locator('.languages a').allTextContents(),['TypeScript','Python','.NET','Go','Rust']);
+    await click('.languages a[href$="#net"]');
+    await page.waitForURL('**/docs/languages/#net');
+    await has('h2#net','.NET');
+    await open('');
+    await click('.sample .install .copy');await copied('npm install '+pkg.name);
+    await page.evaluate(()=>window.scrollTo(0,0));
     for(const node of await page.locator('.node').all()){
       await node.click();
       assert.equal(await page.locator('.node-detail:visible a').count(),1);
@@ -64,6 +70,12 @@ try{
     }
     await click('.theme');
     await page.keyboard.press('Control+k');
+    for (const language of ['TypeScript','python','dotnet','C#','go','Golang','Rust']) {
+      await page.fill('#query',language);
+      await has('#match-0 b','Choose your language');
+      await page.fill('#query',language+' doctor');
+      await has('#match-0 b',language==='TypeScript'?'AgentGate Doctor':'Native Doctor');
+    }
     await page.fill('#query','createAgentGateway');
     await has('#match-0 b','createAgentGateway');
     await page.keyboard.press('Enter');
@@ -132,7 +144,7 @@ try{
     console.log('PASS local SDK execution, A2A, discovery previews, byte comparison and configuration');
     for(const width of [320,390,768,1024,1440]){
       await page.setViewportSize({width,height:848});
-      for(const path of ['', 'docs/mcp/','docs/connect/','docs/native-doctor/','docs/protocol-adoption/','reference/core/GatewayOptions/','doctor/','playground/#compare']){
+      for(const path of ['', 'docs/mcp/','docs/languages/','docs/connect/','docs/native-doctor/','docs/protocol-adoption/','reference/core/GatewayOptions/','doctor/','playground/#compare']){
         await open(path);await fit();
         if(width===390&&path==='docs/mcp/'){
           await click('.side-btn');assert.ok(await page.isVisible('.sidebar'));await click('.side-btn');

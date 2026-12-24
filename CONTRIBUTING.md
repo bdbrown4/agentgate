@@ -1,8 +1,9 @@
 # Contributing to AgentGate
 
-Thanks for helping. AgentGate is a small, dependency-free gateway: the bar for
-a change is that it makes the agent-facing surfaces more correct, more
-observable or more compatible without adding a runtime dependency.
+AgentGate includes the TypeScript gateway, AgentGate Connect SDKs for Python,
+.NET, Go and Rust, and a Doctor in each language. Start with the
+[language guide](https://bdbrown4.github.io/agentgate/docs/languages/) and
+run the checks for the part you change.
 
 ## Setup
 
@@ -24,6 +25,19 @@ export AGENTGATE_TEST_POSTGRES_URL=postgres://user:***@127.0.0.1:5432/postgres
 npm test
 ```
 
+## Connect and native Doctor
+
+The [Connect guide](docs/connect.md) walks through the same quote in all five
+languages. Each native package has its own setup and tests in
+[Python](sdks/python/README.md), [.NET](sdks/dotnet/README.md),
+[Go](sdks/go/README.md) and [Rust](sdks/rust/README.md).
+
+For a change to the shared contract, add a case to
+[Doctor conformance](connect/doctor-conformance.py) or the
+[service matrix](connect/conformance.mjs). The [Connect workflow](.github/workflows/connect.yml)
+shows how to build the CLIs and run both suites from packaged artifacts.
+Keep tests local and use synthetic data. Do not point cases at a live business.
+
 ## What to work on
 
 - Bugs: open an issue with the version, the surface (MCP, A2A, llms.txt, ...)
@@ -35,8 +49,8 @@ npm test
 
 ## Ground rules
 
-- **Zero runtime dependencies** in the core. SDKs belong in devDependencies
-  (tests) or examples.
+- **Zero runtime dependencies** in the TypeScript gateway. The native SDKs
+  use their own manifests and language-specific MCP libraries.
 - **Fail closed.** If authorization state is unavailable, refuse the call and
   write nothing.
 - **Never log secrets.** Key values, tokens and approval codes stay out of

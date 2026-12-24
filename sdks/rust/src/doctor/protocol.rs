@@ -19,11 +19,22 @@ pub(super) fn unpack(msg: &Value, id: usize) -> Probe<Option<Value>> {
     }
     if let Some(e) = msg.get("error") {
         require(e.is_object() && msg.get("result").is_none())?;
-        return Err(if matches!(e["code"].as_i64(), Some(-32601 | -32600)) {
-            Fault::Legacy
-        } else {
-            Fault::Protocol
-        });
+        let legacy_only = e["code"].as_i64() == Some(-32022)
+            && e["data"]["supported"].as_array().is_some_and(|versions| {
+                versions
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| s < MODERN))
+                    && versions
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|s| LEGACY.contains(&s)))
+            });
+        return Err(
+            if legacy_only || matches!(e["code"].as_i64(), Some(-32601 | -32600)) {
+                Fault::Legacy
+            } else {
+                Fault::Protocol
+            },
+        );
     }
     require(msg["result"].is_object())?;
     Ok(Some(msg["result"].clone()))
@@ -252,7 +263,7 @@ pub(super) async fn inspect(
    r.tool_calls+=1;
    stage=format!("mcp.case.{}",r.tool_calls);
    let out=rpc.request("tools/call",json!({"name":c["tool"],"arguments":c["arguments"]})).await?;
-   if !matches(&out,&c["expect"]){r.add(&stage,"fail","Result mismatch or tool error");break}
+   if !matches(&out,&c["expect"],modern){r.add(&stage,"fail","Result mismatch or tool error");break}
    r.add(&stage,"pass","Expectations matched")
   }
   Ok(tools)
