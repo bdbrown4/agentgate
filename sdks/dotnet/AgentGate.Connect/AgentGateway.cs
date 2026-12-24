@@ -350,7 +350,12 @@ public sealed partial class AgentGateway
 
     internal void Emit(JsonObject data)
     {
-        try { options.OnEvent?.Invoke(data); }
+        if (options.OnEvent == null) return;
+        try
+        {
+            data["ts"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            options.OnEvent(data);
+        }
         catch (Exception ex) { Trace.TraceError("AgentGate audit hook failed: {0}", ex.GetType().Name); }
     }
 
@@ -411,7 +416,8 @@ public sealed partial class AgentGateway
         finally
         {
             if (body != null) context.Response.Body = body;
-            Emit(new JsonObject { ["type"] = "request", ["path"] = context.Request.Path.Value,
+            if (context.Request.Method != "OPTIONS" || context.Response.StatusCode != 204)
+                Emit(new JsonObject { ["type"] = "request", ["path"] = FixedPath(context.Request.Path.Value ?? "/"),
                 ["method"] = context.Request.Method, ["status"] = context.Response.StatusCode,
                 ["durationMs"] = (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds });
         }

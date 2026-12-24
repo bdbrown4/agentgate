@@ -298,6 +298,8 @@ class McpServer:
         name = params.get(field)
         entry = g._entries[kind + "s"].get(name) if isinstance(name, str) else None
         if not entry or not principal.permits(entry.scopes):
+            if entry and kind == "tool":
+                await g.emit("tool_call", tool=name, agent=principal.name, ok=False)
             return error(rid, -32602, f"Unknown {kind}: {name}")
         if kind != "tool":
             try:
@@ -307,7 +309,7 @@ class McpServer:
                 log.exception("Resource or prompt handler failed")
                 return error(rid, -32603, str(exc) if g.expose_errors else "Internal error")
         info = entry.info
-        args = params.get("arguments", {})
+        args = {} if params.get("arguments") is None else params["arguments"]
         if not isinstance(args, dict):
             return error(rid, -32602, "Expected an object")
         if issue := g.validator(info["inputSchema"], args):
@@ -355,10 +357,18 @@ class McpServer:
             if notice is not None:
                 return notice
         hook = {"tool": info["name"], "args": args, "principal": ctx.principal}
-        early = await invoke(g.before, hook) if g.before else None
+        try:
+            early = await invoke(g.before, hook) if g.before else None
+        except Exception as exc:
+            log.exception("Before-tool hook failed")
+            return failed(str(exc) if g.expose_errors else "Hook failed")
         value = early if early is not None else await invoke(entry.handler, args, ctx)
         if g.after:
-            changed = await invoke(g.after, hook, value)
+            try:
+                changed = await invoke(g.after, hook, value)
+            except Exception as exc:
+                log.exception("After-tool hook failed")
+                return failed(str(exc) if g.expose_errors else "Hook failed")
             if changed is not None:
                 value = changed
         wire = json.loads(dumps(value))

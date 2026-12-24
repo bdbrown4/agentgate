@@ -7,7 +7,8 @@ import (
 )
 
 func (c *consumer) plugin(ctx context.Context, r obj) (any, error) {
-	g, err := gateway.New(gateway.Options{Name: "Plugins", URL: site, Keys: []gateway.APIKey{{Key: "trusted", Scopes: []string{"read"}}}})
+	var events []obj
+	g, err := gateway.New(gateway.Options{Name: "Plugins", URL: site, Keys: []gateway.APIKey{{Key: "trusted", Scopes: []string{"read"}}}, OnEvent: func(event obj) { events = append(events, event) }})
 	if err != nil {
 		return nil, err
 	}
@@ -77,5 +78,6 @@ func (c *consumer) plugin(ctx context.Context, r obj) (any, error) {
 	reg.Get(key)["scopes"] = nil
 	out["scoped"] = replies()
 	out["revisions"] = append(rev, reg.Revision())
+	out["events"] = events
 	return out, nil
 }

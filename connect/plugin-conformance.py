@@ -1,6 +1,7 @@
 """Named plugins remain live after startup. Removal and re-registration must recheck access."""
 import json
 import sys
+from datetime import datetime
 from consumer import COMMANDS, sessions
 
 
@@ -47,6 +48,16 @@ def exercise(p,c):
         assert response(k,6)["error"]["code"]==-32602
     assert response("open",6)["result"]["content"][0]["text"]=="old"
     assert response("scoped",8)["result"]["content"][0]["text"]=="new"
+    logged = r["events"]
+    assert "trusted" not in json.dumps(logged)
+    assert all(datetime.fromisoformat(v["ts"]).tzinfo for v in logged)
+    calls=[v for v in logged if v["type"]=="tool_call"]
+    visits=[v for v in logged if v["type"]=="request"]
+    assert len(visits)==len(c["requests"])*4 and all(
+        v["status"]==200 and v["durationMs"]>=0 for v in visits), (p.name,visits)
+    assert len(calls)==4 and sum(x["ok"] for x in calls)==3, (p.name,calls)
+    assert all(x["tool"]==key and set(x)=={"ts","type","tool","agent","ok"} for x in calls)
+    assert [x["agent"] for x in calls if not x["ok"]]==["anonymous"]
     return len(c["requests"])*4
 
 

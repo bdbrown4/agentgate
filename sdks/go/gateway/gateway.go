@@ -441,9 +441,35 @@ func (g *Gateway) MatchesPath(pathname string) bool {
 	return false
 }
 
-type headWriter struct{ http.ResponseWriter }
+// Unwrap preserves streaming through http.ResponseController.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+	head   bool
+}
 
-func (w headWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *statusWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = 200
+	}
+	if w.head {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+func (w *statusWriter) FlushError() error {
+	if w.status == 0 {
+		w.status = 200
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
 
 func (g *Gateway) register(owner, kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
 	if handle == nil || key == "" {
@@ -558,6 +584,7 @@ func (g *Gateway) emit(event Object) {
 		}
 	}()
 	if g.opts.OnEvent != nil {
+		event["ts"] = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 		g.opts.OnEvent(event)
 	}
 }
@@ -620,16 +647,22 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.started = true
 	g.mu.Unlock()
-	if r.Method == "HEAD" {
-		w = headWriter{w}
-	}
+	tracked := &statusWriter{ResponseWriter: w, head: r.Method == "HEAD"}
+	w = tracked
 	start := time.Now()
 	defer func() {
 		if recover() != nil {
 			log.Print("agentgate: handler failed")
-			jsonResponse(w, 500, Object{"error": "internal_error"})
+			if tracked.status == 0 {
+				jsonResponse(w, 500, Object{"error": "internal_error"})
+			}
 		}
-		g.emit(Object{"type": "request", "method": r.Method, "path": r.URL.Path, "durationMs": time.Since(start).Milliseconds()})
+		if tracked.status == 0 {
+			tracked.status = 200
+		}
+		if r.Method != "OPTIONS" || tracked.status != 204 {
+			g.emit(Object{"type": "request", "method": r.Method, "path": fixedPath(r.URL.Path), "status": tracked.status, "durationMs": time.Since(start).Milliseconds()})
+		}
 	}()
 	unknown := func() { jsonResponse(w, 404, Object{"error": "not_found"}) }
 	routePath := fixedPath(r.URL.Path)

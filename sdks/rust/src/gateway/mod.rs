@@ -266,6 +266,10 @@ pub type Authenticator = Arc<
         + Sync,
 >;
 pub type Audit = Arc<dyn Fn(Value) + Send + Sync>;
+fn audit_time() -> String {
+    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
 pub type Validator = Arc<dyn Fn(&Value, &Value, bool) -> Result<(), String> + Send + Sync>;
 
 #[async_trait]
@@ -803,8 +807,9 @@ impl AgentGateway {
         }
         body
     }
-    fn emit(&self, event: Value) {
+    fn emit(&self, mut event: Value) {
         if let Some(f) = &self.opts.on_event {
+            event["ts"] = audit_time().into();
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| f(event)));
         }
     }
@@ -887,7 +892,9 @@ impl AgentGateway {
                 ),
             )
         }
-        self.emit(json!({"type":"request","path":path,"method":method.as_str(),"status":reply.status().as_u16(),"durationMs":started.elapsed().as_millis()}));
+        if method != Method::OPTIONS || reply.status().as_u16() != 204 {
+            self.emit(json!({"type":"request","path":Self::fixed(&path),"method":method.as_str(),"status":reply.status().as_u16(),"durationMs":started.elapsed().as_millis()}));
+        }
         reply
     }
     async fn dispatch(self: &Arc<Self>, request: Request, allowed: bool) -> Response {

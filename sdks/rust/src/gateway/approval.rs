@@ -135,7 +135,7 @@ impl ApprovalGate {
         format!("{base}/{id}")
     }
     fn emit(&self, row: &Value, agent: &str, ok: bool) {
-        let event = json!({"type":"approval","tool":row["tool"],"approvalId":row["id"],"agent":agent,"ok":ok});
+        let event = json!({"type":"approval","ts":super::audit_time(),"tool":row["tool"],"approvalId":row["id"],"agent":agent,"ok":ok});
         for handler in [
             self.opts.on_event.as_ref(),
             self.mounted.get().and_then(|s| s.1.as_ref()),

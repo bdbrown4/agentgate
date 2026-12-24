@@ -9,7 +9,10 @@ async fn replies(g: &Arc<AgentGateway>, c: &Value) -> StoreResult<Value> {
     Ok(json!(rows))
 }
 pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = events.clone();
     let g = Arc::new(AgentGateway::new(Options {
+        on_event: Some(Arc::new(move |v| log.lock().unwrap().push(v))),
         keys: vec![ApiKey {
             key: "trusted".into(),
             name: None,
@@ -81,5 +84,6 @@ pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
     r["scoped"] = replies(&g, c).await?;
     rev.push(reg.revision());
     r["revisions"] = json!(rev);
+    r["events"] = json!(events.lock().unwrap().clone());
     Ok(r)
 }

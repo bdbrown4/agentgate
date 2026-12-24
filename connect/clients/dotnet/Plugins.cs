@@ -5,7 +5,8 @@ sealed partial class Consumer
 {
     private static async Task<object> Plugins(JsonObject c)
     {
-        var g=new AgentGateway(new("Plugins",Site,Keys:[new("trusted",Scopes:["read"])]));
+        List<JsonObject> events=[];
+        var g=new AgentGateway(new("Plugins",Site,Keys:[new("trusted",Scopes:["read"])], OnEvent:events.Add));
         var prefix=(string)c["prefix"]!;
         var key=(prefix==""?"":prefix+"__")+"list";
         var t=g.Provider();
@@ -51,6 +52,6 @@ sealed partial class Consumer
         t.Get(key)!["scopes"]!.AsArray().Clear();
         var scoped=await Replies();
         revisions.Add(t.Revision);
-        return new {before,revisions,owners,removed,missing,duplicate,blocked,open,deleted,scoped};
+        return new {before,revisions,owners,removed,missing,duplicate,blocked,open,deleted,scoped,events};
     }
 }

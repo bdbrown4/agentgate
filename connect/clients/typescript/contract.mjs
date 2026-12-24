@@ -279,7 +279,9 @@ async function openapi(c) {
 }
 
 async function plugins(c) {
+  const events=[];
   const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Plugins'},rateLimit:false,
+    onEvent:e=>events.push(e),
     auth:{keys:[{key:'trusted',scopes:['read']}]}});
   const replies=()=>Promise.all(c.requests.map(r=>exchange(g,r)));
   const key=(c.prefix?c.prefix+'__':'')+'list';
@@ -305,6 +307,7 @@ async function plugins(c) {
   r.revisions.push(t.revision);add('private',true);
   r.scoped=await replies();
   r.revisions.push(t.revision);
+  r.events=events;
   return r;
 }
 

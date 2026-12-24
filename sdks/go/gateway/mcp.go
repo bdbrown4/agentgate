@@ -425,10 +425,13 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 		name := str(params[key])
 		e, _ := g.entries[kind].Get(name)
 		if e == nil || !p.Has(e.scopes...) {
+			if e != nil && kind == "tools" {
+				g.emit(Object{"type": "tool_call", "tool": name, "agent": p.Name, "ok": false})
+			}
 			return rpcError(id, -32602, "Unknown "+strings.TrimSuffix(kind, "s")+": "+name)
 		}
 		args := obj(params["arguments"])
-		if !has(params, "arguments") {
+		if params["arguments"] == nil {
 			args = Object{}
 		}
 		meta := obj(params["_meta"])

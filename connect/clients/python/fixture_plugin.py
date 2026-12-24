@@ -3,7 +3,8 @@ from fixture_approval import SITE, exchange
 
 
 async def run(c):
-    g=AgentGateway(name="Plugins",url=SITE,keys=[dict(key="trusted",scopes=["read"])])
+    events=[]
+    g=AgentGateway(name="Plugins",url=SITE,keys=[dict(key="trusted",scopes=["read"])],on_event=events.append)
     key=(c["prefix"]+"__" if c["prefix"] else "")+"list"
     reg=g.provider()
     async def replies():
@@ -40,4 +41,4 @@ async def run(c):
     reg.get(key)["scopes"].clear()
     r["scoped"]=await replies()
     r["revisions"].append(reg.revision)
-    return r
+    return dict(r,events=events)

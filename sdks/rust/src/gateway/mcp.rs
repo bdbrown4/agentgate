@@ -413,7 +413,11 @@ impl AgentGateway {
             "tools/call" | "prompts/get" | "resources/read" => {
                 let kind = method.split('/').next().unwrap();
                 let name = str_field(params, if kind == "resources" { "uri" } else { "name" });
-                let Some(entry) = self.entries[kind].get(name).filter(|e| p.has(&e.scopes)) else {
+                let selected = self.entries[kind].get(name);
+                if kind == "tools" && selected.as_ref().is_some_and(|e| !p.has(&e.scopes)) {
+                    self.emit(json!({"type":"tool_call","tool":name,"agent":p.name,"ok":false}));
+                }
+                let Some(entry) = selected.filter(|e| p.has(&e.scopes)) else {
                     return Some(error(
                         &rid,
                         -32602,
@@ -422,6 +426,7 @@ impl AgentGateway {
                 };
                 let mut args = params
                     .get("arguments")
+                    .filter(|v| !v.is_null())
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 let mut call =
@@ -546,15 +551,28 @@ impl AgentGateway {
         {
             return Ok(out);
         }
+        let hook_failure = |err: GatewayError| {
+            failure(if self.opts.expose_errors {
+                &err.message
+            } else {
+                "Hook failed"
+            })
+        };
         let mut value = match &self.opts.before {
-            Some(run) => run(args.clone(), call.clone()).await?,
+            Some(run) => match run(args.clone(), call.clone()).await {
+                Ok(value) => value,
+                Err(err) => return Ok(hook_failure(err)),
+            },
             None => Value::Null,
         };
         if value.is_null() {
             value = (entry.run)(args.clone(), call.clone()).await?
         }
         if let Some(run) = &self.opts.after {
-            let next = run(json!({"arguments":args,"result":value}), call).await?;
+            let next = match run(json!({"arguments":args,"result":value}), call).await {
+                Ok(value) => value,
+                Err(err) => return Ok(hook_failure(err)),
+            };
             if !next.is_null() {
                 value = next
             }

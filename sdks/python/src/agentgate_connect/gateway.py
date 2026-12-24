@@ -8,6 +8,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import inspect
@@ -324,7 +325,8 @@ class AgentGateway:
     async def emit(self, kind, **data):
         if self.on_event:
             try:
-                await invoke(self.on_event, {"type": kind, **data})
+                timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                await invoke(self.on_event, {"type": kind, "ts": timestamp, **data})
             except Exception:
                 log.exception("Audit hook failed")
 
@@ -385,8 +387,9 @@ class AgentGateway:
             response = head
         headers["access-control-expose-headers"] = (
             "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
-        await self.emit("request", method=request.method, path=request.url.path, status=response.status_code,
-                        durationMs=round((time.monotonic() - start) * 1000))
+        if request.method != "OPTIONS" or response.status_code != 204:
+            await self.emit("request", method=request.method, path=request.url.path.rstrip("/") or "/",
+                            status=response.status_code, durationMs=round((time.monotonic() - start) * 1000))
         return response
 
     async def _route(self, req, allowed):

@@ -304,8 +304,13 @@ public sealed partial class AgentGateway
         }
         var kind = method.Split('/')[0];
         var name = Str(parameters[kind == "resources" ? "uri" : "name"]) ?? "";
-        if (entries[kind].Get(name) is not Entry item || !p.Has(item.Scopes))
+        var item = entries[kind].Get(name);
+        if (item == null || !p.Has(item.Scopes))
+        {
+            if (item != null && kind == "tools")
+                Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name, ["ok"] = false });
             return RpcError(id, -32602, $"Unknown {kind[..^1]}: {name}");
+        }
         var args = parameters["arguments"] as JsonObject ?? new();
         var call = new CallContext(this, c, p, id?.DeepClone(), c.RequestAborted, name, meta,
             modern ? meta[CapabilitiesKey] as JsonObject : null);
@@ -315,7 +320,7 @@ public sealed partial class AgentGateway
             catch (Exception ex) { return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error"); }
         }
         var validate = options.Validator ?? GatewaySchema.Validate;
-        if (parameters.ContainsKey("arguments") && parameters["arguments"] is not JsonObject)
+        if (parameters["arguments"] is not (null or JsonObject))
             return RpcError(id, -32602, "Expected an object");
         if (validate(item.Info["inputSchema"]!.AsObject(), args, false) is { } issue)
             return RpcError(id, -32602, $"Invalid arguments for {name}: {issue}");
@@ -370,9 +375,17 @@ public sealed partial class AgentGateway
     {
         if (options.Approvals != null && await options.Approvals.AuthorizeAsync(call, Copy(entry.Info), args,
             parameters, modern) is { } notice) return notice;
-        var early = options.BeforeToolCall == null ? null : await options.BeforeToolCall(args, call);
+        JsonObject HookFailure(Exception ex)
+        {
+            Trace.TraceError("AgentGate hook failed: {0}", ex.GetType().Name);
+            return Failed(options.ExposeErrors ? ex.Message : "Hook failed");
+        }
+        JsonObject? early;
+        try { early = options.BeforeToolCall == null ? null : await options.BeforeToolCall(args, call); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return HookFailure(ex); }
         var reply = early ?? await entry.Handler(args, call);
-        if (options.AfterToolCall != null) reply = await options.AfterToolCall(args, call, reply) ?? reply;
+        try { if (options.AfterToolCall != null) reply = await options.AfterToolCall(args, call, reply) ?? reply; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return HookFailure(ex); }
         var wire = Copy(reply);
         if (!new[] { "content", "error", "isError", "structuredContent" }.Any(wire.ContainsKey))
             wire = new() { ["content"] = TextContent(wire.ToJsonString()), ["structuredContent"] = wire };
