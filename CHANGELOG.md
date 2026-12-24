@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- OpenAPI operation parameters now override path defaults after local reference
+  resolution. Imported tools preserve special property names, bound reference
+  expansion, apply host headers case-insensitively and only send declared bodies.
+  Set the final upstream URL directly. Requests omit ambient credentials and
+  refuse redirects to keep host-provided headers on their intended endpoint.
+
 - The discovery parser now distinguishes relation parameters from quoted
   titles and handles escaped quotes and commas without losing later links.
   The gateway includes the catalog media type so merging the default

@@ -364,3 +364,60 @@ test('a path parameter cannot walk the upstream path with .. segments', async ()
   });
   await assert.rejects(async () => { await tools[0]!.handler({ petId: '../admin/keys' }, ctx()); }, /must not contain \. or \.\. segments/);
 });
+
+test('the operation overrides a shared parameter in place after local references resolve', () => {
+  const [tool] = importOpenApiTools({ document: {
+    openapi: '3.1.0',
+    components: { parameters: { count: { name: 'size', in: 'query', required: true, schema: { type: 'integer', maximum: 3 } } } },
+    paths: { '/orders': {
+      parameters: [{ name: 'size', in: 'query', schema: { type: 'integer', maximum: 100 } }, { name:'q', in:'query', required:true }],
+      get: { parameters: [{ $ref: '#/components/parameters/count' }] },
+    } },
+  } });
+  const schema = tool.inputSchema as JsonSchema;
+  assert.deepEqual(schema.required, ['size','q']);
+  assert.deepEqual(schema.properties!.size, { type: 'integer', maximum: 3 });
+});
+
+test('host headers win case-insensitively and only a declared request body is sent', async () => {
+  const { calls, fetch } = fakeFetch();
+  const [tool] = importOpenApiTools({
+    document: { paths: { '/orders': { post: { parameters: [{ name: 'X-Api-Key', in: 'header' }] } } } },
+    headers: { 'X-API-KEY': 'configured' }, fetch,
+  });
+  await tool.handler({ 'X-Api-Key': 'unused', body: { unused: true } }, ctx());
+  const request = calls[0].init;
+  assert.equal(new Headers(request.headers).get('x-api-key'), 'configured');
+  assert.equal(request.body, undefined);
+});
+
+test('an explicitly named __proto__ parameter is a normal own schema property', () => {
+  const [tool] = importOpenApiTools({ document: {
+    paths: { '/orders': { get: { parameters: [{ name:'__proto__', in:'query', schema: { type:'string' } }] } } },
+  } });
+  const schema = tool.inputSchema as JsonSchema;
+  assert.equal(Object.hasOwn(schema.properties!, '__proto__'), true);
+  assert.deepEqual(schema.properties!['__proto__'], {type:'string'});
+});
+
+test('the default HTTP policy omits ambient credentials and refuses redirects', async () => {
+  const { calls, fetch } = fakeFetch();
+  const [tool] = importOpenApiTools({ document: doc, fetch });
+  await tool.handler({ petId: 'abc' }, ctx());
+  assert.equal(calls[0].init.credentials, 'omit');
+  assert.equal(calls[0].init.redirect, 'error');
+});
+
+test('schema expansion has a depth bound and recursive local references still terminate', () => {
+  const make = (schema: unknown) => importOpenApiTools({document: {
+    openapi: '3.1.0', components: { schemas: { Value: schema } },
+    paths: { '/tree': { post: { requestBody: { content: {
+      'application/json': { schema: { $ref: '#/components/schemas/Value' } },
+    } } } } },
+  }});
+  const [tool] = make({type:'object', properties: { child: { $ref: '#/components/schemas/Value' } }});
+  assert.deepEqual((tool.inputSchema as JsonSchema).properties!.body, { type:'object', properties: { child: {} } });
+  let schema: unknown = { type:'integer' };
+  for (let i=0; i<70; ++i) schema = {type:'array', items:schema};
+  assert.throws(() => make(schema), /import limit/);
+});
