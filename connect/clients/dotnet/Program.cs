@@ -86,6 +86,7 @@ sealed partial class Consumer : IDisposable
             case "guides": return Guides(c);
             case "openapi": return await ImportApi(c);
             case "plugin": return await Plugins(c);
+            case "routing": return await Routing(c);
             case "open": return await Open((string)c["store"]!, (string)c["namespace"]!);
             case "race":
                 var commands = Enumerable.Range(0, (int)c["count"]!).Select(_ => c["request"]!.DeepClone().AsObject()).ToArray();

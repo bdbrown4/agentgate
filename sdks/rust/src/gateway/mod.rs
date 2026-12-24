@@ -326,6 +326,7 @@ pub struct Options {
     pub server_card_url: Option<String>,
     pub allowed_hosts: Vec<String>,
     pub origins: Vec<String>,
+    pub allow_private_network: bool,
     pub disabled: Vec<String>,
     pub keys: Vec<ApiKey>,
     pub required: bool,
@@ -373,7 +374,7 @@ fn normalized(raw: &str) -> Option<Url> {
     {
         return None;
     }
-    let mut u = Url::parse(raw).ok()?;
+    let u = Url::parse(raw).ok()?;
     if !matches!(u.scheme(), "http" | "https")
         || u.query().is_some()
         || u.fragment().is_some()
@@ -383,8 +384,7 @@ fn normalized(raw: &str) -> Option<Url> {
     {
         return None;
     }
-    let h = u.host_str()?.trim_end_matches('.').to_owned();
-    u.set_host(Some(&h)).ok()?;
+    u.host_str()?;
     Some(u)
 }
 fn valid_scopes(v: &[String]) -> bool {
@@ -402,12 +402,14 @@ pub struct AgentGateway {
     keys: Vec<([u8; 32], Principal)>,
     entries: HashMap<&'static str, Registry<Entry>>,
     skills: Registry<Value>,
-    routes: HashMap<(Method, String), (bool, RouteHandler)>,
+    routes: HashMap<(Method, String), (bool, RouteHandler, bool)>,
     route_order: Vec<(Method, String)>,
     pub mcp: McpRuntime,
     agent: a2a::Runtime,
 }
 
+#[derive(Clone)]
+struct McpDenied;
 impl AgentGateway {
     pub fn new(mut opts: Options) -> GatewayResult<Self> {
         let origin = normalized(&opts.url)
@@ -451,7 +453,7 @@ impl AgentGateway {
         ) {
             return Err(GatewayError::internal("Invalid WebMCP transport"));
         }
-        let mut origins = HashSet::from([opts.url.clone()]);
+        let mut origins = HashSet::new();
         for item in &opts.origins {
             let value = if item == "*" {
                 "*".to_string()
@@ -461,10 +463,16 @@ impl AgentGateway {
                     .origin()
                     .ascii_serialization()
             };
+            if &value != item {
+                return Err(GatewayError::internal("Expected a serialized origin"));
+            }
             origins.insert(value);
         }
         let mut hosts = HashSet::from([origin.authority().to_owned()]);
         for authority in &opts.allowed_hosts {
+            if authority.contains(['/', '?', '#']) {
+                return Err(GatewayError::internal("Invalid authority"));
+            }
             let value = normalized(&format!("{}://{authority}", origin.scheme()))
                 .ok_or_else(|| GatewayError::internal("Invalid authority"))?;
             hosts.insert(value.authority().into());
@@ -572,18 +580,98 @@ impl AgentGateway {
         F: Fn(Arc<AgentGateway>, Arc<HttpRequest>, Principal) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Response> + Send + 'static,
     {
-        let k = (method, path.to_owned());
-        if !path.starts_with('/') || self.routes.contains_key(&k) || discovery::reserved(path) {
+        self.mount(
+            &[method],
+            path,
+            protected,
+            false,
+            Arc::new(move |g, r, p| Box::pin(run(g, r, p))),
+        )
+    }
+    /// Mount a renderer for both GET and HEAD under the same policy.
+    pub fn document<F, Fut>(
+        &mut self,
+        path: &str,
+        protected: bool,
+        run: F,
+    ) -> GatewayResult<&mut Self>
+    where
+        F: Fn(Arc<AgentGateway>, Arc<HttpRequest>, Principal) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response> + Send + 'static,
+    {
+        self.mount(
+            &[Method::GET, Method::HEAD],
+            path,
+            protected,
+            true,
+            Arc::new(move |g, r, p| Box::pin(run(g, r, p))),
+        )
+    }
+    fn fixed(path: &str) -> &str {
+        match path.trim_end_matches('/') {
+            "" => "/",
+            v => v,
+        }
+    }
+    fn mount(
+        &mut self,
+        methods: &[Method],
+        path: &str,
+        protected: bool,
+        document: bool,
+        run: RouteHandler,
+    ) -> GatewayResult<&mut Self> {
+        let fixed = Self::fixed(path);
+        if !path.starts_with('/')
+            || discovery::reserved(fixed)
+            || methods
+                .iter()
+                .any(|m| self.routes.contains_key(&(m.clone(), fixed.to_owned())))
+        {
             return Err(GatewayError::internal(
                 "Invalid, reserved or duplicate route",
             ));
         }
-        self.route_order.push(k.clone());
-        self.routes.insert(
-            k,
-            (protected, Arc::new(move |g, r, p| Box::pin(run(g, r, p)))),
-        );
+        for method in methods {
+            let key = (method.clone(), fixed.to_owned());
+            self.route_order.push(key.clone());
+            self.routes.insert(key, (protected, run.clone(), document));
+        }
         Ok(self)
+    }
+    fn match_route(&self, verb: &Method, path: &str) -> Option<&(bool, RouteHandler, bool)> {
+        self.route_order
+            .iter()
+            .find(|(method, pattern)| {
+                (method == verb || method.as_str() == "ANY")
+                    && (pattern == path
+                        || pattern.ends_with("/*")
+                            && path.starts_with(&pattern[..pattern.len() - 1]))
+            })
+            .and_then(|k| self.routes.get(k))
+    }
+    /// Check whether an adapter should forward a request. Includes the configured base path.
+    pub fn matches_path(&self, pathname: &str) -> bool {
+        let Ok(url) = self.origin.join(pathname) else {
+            return false;
+        };
+        let raw = Self::fixed(url.path());
+        if self.oauth_metadata_path(raw).is_some() {
+            return true;
+        }
+        let Some(path) = raw
+            .strip_prefix(&self.opts.base_path)
+            .filter(|p| p.starts_with('/'))
+        else {
+            return false;
+        };
+        self.builtin_document(raw)
+            || path == "/health"
+            || path == "/mcp" && self.enabled("mcp")
+            || path == "/a2a" && self.enabled("a2a")
+            || [Method::GET, Method::POST, Method::DELETE]
+                .iter()
+                .any(|v| self.match_route(v, path).is_some())
     }
     fn register(
         &mut self,
@@ -763,19 +851,25 @@ impl AgentGateway {
         let path = request.uri().path().to_owned();
         let method = request.method().clone();
         let from = header(request.headers(), "origin").to_owned();
-        let allowed = from.is_empty()
-            || normalized(&from)
-                .is_some_and(|u| self.origins.contains(&u.origin().ascii_serialization()));
+        let allowed = !request.headers().contains_key("origin")
+            || from == self.opts.url
+            || from != "*" && self.origins.contains(&from);
         let mut reply = AssertUnwindSafe(self.dispatch(request, allowed))
             .catch_unwind()
             .await
             .unwrap_or_else(|_| json_response(500, json!({"error":"internal_error"})));
+        if method == Method::HEAD {
+            *reply.body_mut() = Body::empty()
+        }
+        let denied = reply.extensions().get::<McpDenied>().is_some();
         let h = reply.headers_mut();
         discovery::vary(h, "Origin");
-        if !from.is_empty() && allowed {
-            set(h, "access-control-allow-origin", &from)
-        } else if self.origins.contains("*") {
-            set(h, "access-control-allow-origin", "*")
+        if !h.contains_key("access-control-allow-origin") && !denied {
+            if self.origins.contains("*") {
+                set(h, "access-control-allow-origin", "*")
+            } else if self.origins.contains(&from) {
+                set(h, "access-control-allow-origin", &from)
+            }
         }
         set(
             h,
@@ -799,13 +893,12 @@ impl AgentGateway {
     async fn dispatch(self: &Arc<Self>, request: Request, allowed: bool) -> Response {
         let unknown = || json_response(404, json!({"error":"not_found"}));
         let (parts, body) = request.into_parts();
-        let Some(path) = parts
-            .uri
-            .path()
+        let raw = Self::fixed(parts.uri.path());
+        let Some(path) = raw
             .strip_prefix(&self.opts.base_path)
             .filter(|v| v.starts_with('/'))
             .map(str::to_owned)
-            .or_else(|| self.oauth_metadata_path(parts.uri.path()))
+            .or_else(|| self.oauth_metadata_path(raw))
         else {
             return unknown();
         };
@@ -822,34 +915,77 @@ impl AgentGateway {
         {
             return empty(400);
         }
-        if path == "/mcp" {
-            let host = parts
-                .uri
-                .authority()
-                .map_or_else(|| header(h, "host"), |u| u.as_str());
-            let addr = normalized(&format!("{}://{host}", self.origin.scheme()));
-            if !allowed || !addr.is_some_and(|u| self.hosts.contains(u.authority())) {
-                return empty(403);
+        if path == "/mcp" && self.enabled("mcp") {
+            let origin_host = parts.uri.authority().map(|v| v.as_str());
+            let host = origin_host.unwrap_or_else(|| header(h, "host"));
+            let parse = |v: &str| normalized(&format!("{}://{v}", self.origin.scheme()));
+            let addr = parse(host);
+            if !allowed
+                || host.contains(['/', '?', '#'])
+                || !addr
+                    .as_ref()
+                    .is_some_and(|u| self.hosts.contains(u.authority()))
+                || h.contains_key("host")
+                    && (header(h, "host").contains(['/', '?', '#'])
+                        || parse(header(h, "host")) != addr)
+            {
+                let mut reply = empty(403);
+                set(reply.headers_mut(), "cache-control", "no-store");
+                reply.extensions_mut().insert(McpDenied);
+                return reply;
             }
         }
         if parts.method == Method::OPTIONS {
-            if !allowed && !self.origins.contains("*") {
-                return empty(403);
-            }
             let mut reply = empty(204);
-            let h = reply.headers_mut();
-            let verbs = if path == "/a2a" {
-                "POST, OPTIONS"
+            let out = reply.headers_mut();
+            let (verbs, fields) = if self.enabled("a2a") {
+                match path.as_str() {
+                    "/a2a" => (
+                        "POST, OPTIONS",
+                        "accept, content-type, authorization, x-api-key, a2a-version",
+                    ),
+                    "/.well-known/agent-card.json" => (
+                        "GET, HEAD, OPTIONS",
+                        "accept, content-type, authorization, x-api-key, a2a-version",
+                    ),
+                    "/.well-known/agent.json" => (
+                        "GET, HEAD, OPTIONS",
+                        "accept, content-type, authorization, x-api-key",
+                    ),
+                    _ => (
+                        "GET, POST, DELETE, OPTIONS",
+                        "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
+                    ),
+                }
             } else {
-                "GET, HEAD, POST, DELETE, OPTIONS"
+                (
+                    "GET, POST, DELETE, OPTIONS",
+                    "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
+                )
             };
-            set(h, "allow", verbs);
-            set(h, "access-control-allow-methods", verbs);
+            set(out, "allow", verbs);
+            set(out, "access-control-allow-methods", verbs);
+            set(out, "access-control-allow-headers", fields);
+            set(out, "access-control-max-age", "86400");
             set(
-                h,
-                "access-control-allow-headers",
-                "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, a2a-version, last-event-id",
+                out,
+                "vary",
+                "Origin, Access-Control-Request-Method, Access-Control-Request-Private-Network",
             );
+            let origin = header(h, "origin");
+            if self.opts.allow_private_network
+                && origin != "*"
+                && self.origins.contains(origin)
+                && !header(h, "access-control-request-method").is_empty()
+                && h.get_all("access-control-request-private-network")
+                    .iter()
+                    .count()
+                    == 1
+                && header(h, "access-control-request-private-network") == "true"
+            {
+                set(out, "access-control-allow-origin", origin);
+                set(out, "access-control-allow-private-network", "true");
+            }
             return reply;
         }
         let Ok(data) = to_bytes(body, self.opts.max_body_bytes).await else {
@@ -861,20 +997,13 @@ impl AgentGateway {
             .map(|v| v.0);
         let verb = parts.method;
         let custom = if discovery::reserved(&path)
-            || matches!(verb, Method::GET | Method::HEAD) && self.is_document(parts.uri.path())
+            || matches!(verb, Method::GET | Method::HEAD) && self.builtin_document(raw)
         {
             None
         } else {
-            self.route_order
-                .iter()
-                .find(|(method, pattern)| {
-                    (method == verb || method.as_str() == "ANY")
-                        && (pattern == &path
-                            || pattern.ends_with("/*")
-                                && path.starts_with(&pattern[..pattern.len() - 1]))
-                })
-                .and_then(|k| self.routes.get(k))
+            self.match_route(&verb, &path)
         };
+        let built_in_card = path == discovery::TOOLS && self.builtin_document(raw);
         let request = Arc::new(HttpRequest {
             method: verb.clone(),
             uri: parts.uri,
@@ -883,8 +1012,10 @@ impl AgentGateway {
             remote_addr,
         });
         let protected = path == "/mcp"
-            || path == discovery::TOOLS
-            || path == "/a2a" && verb == Method::POST
+            && self.enabled("mcp")
+            && matches!(verb, Method::GET | Method::POST | Method::DELETE)
+            || built_in_card && matches!(verb, Method::GET | Method::HEAD)
+            || path == "/a2a" && self.enabled("a2a") && verb == Method::POST
             || custom.is_some_and(|r| r.0);
         let (caller, ok, mut quota) = if let Some(q) = &self.opts.quota {
             q.admit(self, request.clone(), protected).await
@@ -929,7 +1060,7 @@ impl AgentGateway {
             out
         } else {
             let p = caller.unwrap_or_else(|| Principal::guest(""));
-            if let Some((_, handler)) = custom {
+            if let Some((_, handler, _)) = custom {
                 handler(self.clone(), request, p).await
             } else if path == "/health" && verb == Method::GET {
                 json_response(200, json!({"ok":true,"name":self.opts.name}))
@@ -941,15 +1072,13 @@ impl AgentGateway {
             } else if path == "/a2a" && verb == Method::POST && self.enabled("a2a") {
                 self.a2a_handle(request, p).await
             } else if verb == Method::GET || verb == Method::HEAD {
-                self.document(&path, &request, &p).unwrap_or_else(unknown)
+                self.render_document(&path, &request, &p)
+                    .unwrap_or_else(unknown)
             } else {
                 unknown()
             }
         };
         reply.headers_mut().extend(quota);
-        if verb == Method::HEAD {
-            *reply.body_mut() = Body::empty()
-        }
         reply
     }
 }

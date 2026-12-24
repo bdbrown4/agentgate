@@ -70,7 +70,7 @@ public sealed record GatewayOptions(string Name, string Url, string Description 
     Func<JsonObject, CallContext, ValueTask<JsonObject?>>? BeforeToolCall = null,
     Func<JsonObject, CallContext, JsonObject, ValueTask<JsonObject?>>? AfterToolCall = null,
     IQuota? RateLimit = null, IApprovalService? Approvals = null, IAuthorizationServer? OAuth = null,
-    string[]? Audience = null, string[]? AuthorizationServers = null);
+    string[]? Audience = null, string[]? AuthorizationServers = null, bool AllowPrivateNetwork = false);
 
 /// <summary>Quota hooks can add response headers. A false result returns 429.</summary>
 public interface IQuota
@@ -98,7 +98,7 @@ public interface IApprovalService
         JsonObject parameters, bool modern);
 }
 
-/// <summary>In-process ASP.NET Core gateway. Registrations are sealed on the first request.</summary>
+/// <summary>In-process ASP.NET Core gateway. HTTP routes are sealed on the first request.</summary>
 public sealed partial class AgentGateway
 {
     internal const string Current = "2026-07-28";
@@ -109,13 +109,13 @@ public sealed partial class AgentGateway
     internal string[] Audience => [.. options.Audience ?? []];
     private bool HasIssuer => options.OAuth != null || options.AuthorizationServers?.Length > 0;
     private readonly Uri origin;
-    private readonly HashSet<string> origins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> origins = new(StringComparer.Ordinal);
     private readonly HashSet<string> hosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(byte[] Hash, Principal Identity)> keys = [];
     private readonly string[] versions;
     private readonly JsonObject info;
     private readonly bool hasIdentity;
-    private readonly Dictionary<(string, string), (GatewayRoute Handler, bool Protected)> routes = [];
+    private readonly Dictionary<(string, string), (GatewayRoute Handler, bool Protected, bool Document)> routes = [];
     private readonly object registration = new();
     private bool started;
 
@@ -138,7 +138,7 @@ public sealed partial class AgentGateway
         if (!Uri.TryCreate(text, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https") ||
             u.UserInfo != "" || u.AbsolutePath != "/" || u.Query != "" || u.Fragment != "" ||
             text.Any(char.IsWhiteSpace) || text.IndexOfAny(['\\', '%', '@']) >= 0) return null;
-        return new UriBuilder(u) { Host = u.Host.TrimEnd('.') }.Uri;
+        return u;
     }
     private static string[] Scopes(string[]? scopes)
     {
@@ -180,13 +180,18 @@ public sealed partial class AgentGateway
             configuration.Authenticators?.Length > 0;
         if (!hasIdentity && (configuration.Required || agent.Scopes?.Length > 0))
             throw new ArgumentException("An identity source is required.");
-        origins.Add(options.Url);
         foreach (var url in options.Origins ?? [])
-            origins.Add(url == "*" ? "*" : Origin(url)?.GetLeftPart(UriPartial.Authority)
-                ?? throw new ArgumentException("Invalid allowed origin."));
+        {
+            if (url != "*" && Origin(url)?.GetLeftPart(UriPartial.Authority) != url)
+                throw new ArgumentException("Invalid allowed origin.");
+            origins.Add(url);
+        }
         hosts.Add(origin.Authority);
         foreach (var authority in options.AllowedHosts ?? [])
+        {
+            if (authority.IndexOfAny(['/', '?', '#']) >= 0) throw new ArgumentException("Invalid allowed host.");
             hosts.Add(Origin(origin.Scheme + "://" + authority)?.Authority ?? throw new ArgumentException("Invalid allowed host."));
+        }
         versions = [.. configuration.ProtocolVersions ?? [], .. ProtocolVersions];
         info = new() { ["name"] = options.ServerName ?? options.Name, ["version"] = options.Version };
         if (options.OAuth != null) options.OAuth.Mount(this);
@@ -219,15 +224,52 @@ public sealed partial class AgentGateway
     }
 
     /// <summary>Register a route relative to the configured base path. Authenticated routes use standard identity resolution.</summary>
-    public AgentGateway Route(string method, string path, GatewayRoute handler, bool authenticated = false)
+    public AgentGateway Route(string method, string path, GatewayRoute handler, bool authenticated = false) =>
+        Mount([method.ToUpperInvariant()], path, handler, authenticated, false);
+
+    /// <summary>Register a GET and HEAD renderer under one access policy, relative to BasePath.</summary>
+    public AgentGateway Document(string path, GatewayRoute handler, bool authenticated = false) =>
+        Mount(["GET", "HEAD"], path, handler, authenticated, true);
+
+    private static string FixedPath(string path) => path.TrimEnd('/') is { Length: > 0 } value ? value : "/";
+    private AgentGateway Mount(string[] methods, string path, GatewayRoute handler, bool authenticated, bool document)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        var fixedPath = FixedPath(path);
+        lock (registration)
+        {
+            if (started || !path.StartsWith('/') || Reserved.Contains(fixedPath) ||
+                methods.Any(method => routes.ContainsKey((method, fixedPath))))
+                throw new ArgumentException("Late, invalid or duplicate route.");
+            foreach (var method in methods) routes.Add((method, fixedPath), (handler, authenticated, document));
+            return this;
+        }
+    }
+
+    private (GatewayRoute? Handler, bool Protected, bool Document) MatchRoute(string method, string path)
     {
         lock (registration)
         {
-            if (started || !path.StartsWith('/') || Reserved.Contains(path) ||
-                !routes.TryAdd((method.ToUpperInvariant(), path), (handler, authenticated)))
-                throw new ArgumentException("Late, invalid or duplicate route.");
-            return this;
+            foreach (var ((verb, pattern), entry) in routes)
+                if ((verb == method || verb == "ANY") && (pattern == path ||
+                    pattern.EndsWith("/*", StringComparison.Ordinal) && path.StartsWith(pattern[..^1], StringComparison.Ordinal)))
+                    return entry;
         }
+        return default;
+    }
+
+    /// <summary>Use the full request path, including BasePath. Query strings do not affect routing.</summary>
+    public bool MatchesPath(string pathname)
+    {
+        if (!Uri.TryCreate(origin, pathname, out var url)) return false;
+        var raw = FixedPath(url.AbsolutePath);
+        if (options.BasePath.Length > 0 && (HasIssuer && raw == OAuthServer.ProtectedPath + options.BasePath ||
+            options.OAuth != null && raw == OAuthServer.MetadataPath + options.BasePath)) return true;
+        if (!raw.StartsWith(options.BasePath + "/", StringComparison.Ordinal)) return false;
+        var path = raw[options.BasePath.Length..];
+        return BuiltinDocument(raw) || path == "/health" || path == "/mcp" && Enabled("mcp") ||
+            path == "/a2a" && Enabled("a2a") ||
+            new[] { "GET", "POST", "DELETE", "ANY" }.Any(v => MatchRoute(v, path).Handler != null);
     }
 
     private AgentGateway Register(string kind, string owner, Entry value)
@@ -355,6 +397,9 @@ public sealed partial class AgentGateway
     {
         lock (registration) started = true;
         var start = Stopwatch.GetTimestamp();
+        var head = HttpMethods.IsHead(context.Request.Method);
+        var body = head ? context.Response.Body : null;
+        if (head) context.Response.Body = Stream.Null;
         try { await DispatchAsync(context); }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
         catch (Exception ex)
@@ -365,6 +410,7 @@ public sealed partial class AgentGateway
         }
         finally
         {
+            if (body != null) context.Response.Body = body;
             Emit(new JsonObject { ["type"] = "request", ["path"] = context.Request.Path.Value,
                 ["method"] = context.Request.Method, ["status"] = context.Response.StatusCode,
                 ["durationMs"] = (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds });
@@ -381,7 +427,7 @@ public sealed partial class AgentGateway
     private async Task DispatchAsync(HttpContext c)
     {
         var r = c.Request;
-        var path = r.Path.Value ?? "/";
+        var path = FixedPath(r.Path.Value ?? "/");
         var h = c.Response.Headers;
         if (options.BasePath.Length > 0 && HasIssuer)
         {
@@ -401,24 +447,41 @@ public sealed partial class AgentGateway
             return;
         }
         var from = r.Headers.Origin.ToString();
-        var allowed = from == "" || Origin(from) is { } parsed && origins.Contains(parsed.GetLeftPart(UriPartial.Authority));
-        if (path == "/mcp" && (!allowed || Origin(origin.Scheme + "://" + r.Host.Value) is not { } address ||
-            !hosts.Contains(address.Authority)))
+        var allowed = !r.Headers.ContainsKey("Origin") || from == options.Url || from != "*" && origins.Contains(from);
+        if (path == "/mcp" && Enabled("mcp") && (!allowed || !r.Host.HasValue || r.Host.Value!.IndexOfAny(['/', '?', '#']) >= 0 ||
+            Origin(origin.Scheme + "://" + r.Host.Value) is not { } address || !hosts.Contains(address.Authority)))
         {
+            h.CacheControl = "no-store";
+            h.Vary = "Origin";
             c.Response.StatusCode = 403;
             return;
         }
         h.Vary = "Origin";
         h.AccessControlExposeHeaders = "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset";
-        if (from != "" && allowed) h.AccessControlAllowOrigin = from;
-        else if (origins.Contains("*")) h.AccessControlAllowOrigin = "*";
+        if (origins.Contains("*")) h.AccessControlAllowOrigin = "*";
+        else if (origins.Contains(from)) h.AccessControlAllowOrigin = from;
         if (Enabled("aiCatalog") && h.Link.Count == 0)
             h.Link = $"<{Absolute(CatalogPath)}>; rel=\"ai-catalog\"; type=\"{CatalogType}\"";
         if (r.Method == "OPTIONS")
         {
-            if (!allowed && !origins.Contains("*")) { c.Response.StatusCode = 403; return; }
-            h.Allow = h.AccessControlAllowMethods = path == "/a2a" ? "POST, OPTIONS" : "GET, HEAD, POST, DELETE, OPTIONS";
-            h.AccessControlAllowHeaders = "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, a2a-version, last-event-id";
+            var methods = "GET, POST, DELETE, OPTIONS";
+            var fields = "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id";
+            if (Enabled("a2a") && path is "/a2a" or AgentCardPath or OldAgent)
+            {
+                methods = path == "/a2a" ? "POST, OPTIONS" : "GET, HEAD, OPTIONS";
+                fields = "accept, content-type, authorization, x-api-key" + (path == OldAgent ? "" : ", a2a-version");
+            }
+            h.Allow = h.AccessControlAllowMethods = methods;
+            h.AccessControlAllowHeaders = fields;
+            h.AccessControlMaxAge = "86400";
+            h.Vary = "Origin, Access-Control-Request-Method, Access-Control-Request-Private-Network";
+            if (options.AllowPrivateNetwork && from != "*" && origins.Contains(from) &&
+                !string.IsNullOrEmpty(r.Headers.AccessControlRequestMethod) &&
+                r.Headers["Access-Control-Request-Private-Network"].ToString() == "true")
+            {
+                h.AccessControlAllowOrigin = from;
+                h["Access-Control-Allow-Private-Network"] = "true";
+            }
             c.Response.StatusCode = 204;
             return;
         }
@@ -437,20 +500,11 @@ public sealed partial class AgentGateway
             body.Position = 0;
             r.Body = body;
         }
-        (GatewayRoute Handler, bool Protected) route = default;
-        var custom = false;
-        if (!Reserved.Contains(path) && !(r.Method is "GET" or "HEAD" && IsDocument(options.BasePath+path)))
-            foreach (var ((method, pattern), entry) in routes)
-            {
-                if ((method == r.Method || method == "ANY") && (pattern == path ||
-                    pattern.EndsWith("/*", StringComparison.Ordinal) && path.StartsWith(pattern[..^1], StringComparison.Ordinal)))
-                {
-                    route = entry;
-                    custom = true;
-                    break;
-                }
-            }
-        var gated = path is "/mcp" or ToolCardPath || path == "/a2a" && r.Method == "POST" || route.Protected;
+        var route = Reserved.Contains(path) || r.Method is "GET" or "HEAD" && BuiltinDocument(options.BasePath + path)
+            ? default : MatchRoute(r.Method, path);
+        var gated = path == "/mcp" && Enabled("mcp") && r.Method is "GET" or "POST" or "DELETE" ||
+            path == ToolCardPath && BuiltinDocument(options.BasePath + path) && r.Method is "GET" or "HEAD" ||
+            path == "/a2a" && Enabled("a2a") && r.Method == "POST" || route.Protected;
         Principal? caller;
         if (options.RateLimit is RateLimiter limiter)
         {
@@ -490,7 +544,7 @@ public sealed partial class AgentGateway
             return;
         }
         caller ??= Principal.Guest();
-        if (custom) await route.Handler!(c, caller);
+        if (route.Handler != null) await route.Handler(c, caller);
         else if (path == "/health" && r.Method == "GET")
             await JsonAsync(c, new JsonObject { ["ok"] = true, ["name"] = options.Name });
         else if (path == "/mcp" && Enabled("mcp") && r.Method is "POST" or "GET" or "DELETE")

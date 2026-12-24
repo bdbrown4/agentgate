@@ -104,6 +104,7 @@ type Options struct {
 	Audience, AuthorizationServers                   []string
 	Required, AllowImplicitPolicy, ExposeErrors      bool
 	Origins, AllowedHosts                            []string
+	AllowPrivateNetwork                              bool
 	MaxBodyBytes                                     int64
 	Disabled                                         []string
 	Guides                                           Guides
@@ -161,8 +162,8 @@ type keyRecord struct {
 	principal Principal
 }
 type route struct {
-	protected bool
-	handle    Route
+	protected, document bool
+	handle              Route
 }
 type Gateway struct {
 	opts           Options
@@ -227,7 +228,7 @@ func origin(raw string) *url.URL {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") || strings.ContainsAny(raw, "\\% \r\n\t") {
 		return nil
 	}
-	name := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	name := strings.ToLower(u.Hostname())
 	if strings.Contains(name, ":") {
 		name = "[" + name + "]"
 	}
@@ -287,7 +288,7 @@ func New(o Options) (*Gateway, error) {
 	o.AuthorizationServers = slices.Clone(o.AuthorizationServers)
 	o.A2A.Scopes = slices.Clone(o.A2A.Scopes)
 	g := &Gateway{url: root, info: Object{"name": o.ServerName, "version": o.Version},
-		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{o.URL: true}, hosts: map[string]bool{root.Host: true},
+		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{}, hosts: map[string]bool{root.Host: true},
 		skills: newEntries(), entries: map[string]*Registry[*entry]{"tools": newEntries(), "resources": newEntries(), "prompts": newEntries()}, routes: map[string]route{}}
 	for _, s := range o.Origins {
 		if s == "*" {
@@ -295,14 +296,14 @@ func New(o Options) (*Gateway, error) {
 			continue
 		}
 		u := origin(s)
-		if u == nil {
+		if u == nil || u.String() != s {
 			return nil, errors.New("invalid allowed origin")
 		}
 		g.origins[u.String()] = true
 	}
 	for _, s := range o.AllowedHosts {
 		u := origin(root.Scheme + "://" + s)
-		if u == nil {
+		if u == nil || strings.ContainsAny(s, "/?#") {
 			return nil, errors.New("invalid allowed host")
 		}
 		g.hosts[u.Host] = true
@@ -369,16 +370,81 @@ func (g *Gateway) Absolute(path string) string { return g.opts.URL + g.Path(path
 func (g *Gateway) enabled(surface string) bool { return !slices.Contains(g.opts.Disabled, surface) }
 func (g *Gateway) Use(plugin Plugin) error     { return plugin(g) }
 func (g *Gateway) Route(method, path string, protected bool, handle Route) error {
+	return g.mount([]string{strings.ToUpper(method)}, path, protected, false, handle)
+}
+
+// Document registers one renderer and the same policy for GET and HEAD.
+func (g *Gateway) Document(path string, protected bool, handle Route) error {
+	return g.mount([]string{"GET", "HEAD"}, path, protected, true, handle)
+}
+func fixedPath(path string) string {
+	path = strings.TrimRight(path, "/")
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+func (g *Gateway) mount(methods []string, path string, protected, document bool, handle Route) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	key := strings.ToUpper(method) + " " + path
-	if _, ok := g.routes[key]; ok || g.started || handle == nil || !strings.HasPrefix(path, "/") || reserved[path] {
-		return errors.New("late, duplicate or reserved route")
+	if g.started || handle == nil || !strings.HasPrefix(path, "/") || reserved[fixedPath(path)] {
+		return errors.New("late, invalid or reserved route")
 	}
-	g.routes[key] = route{protected, handle}
-	g.routeOrder = append(g.routeOrder, key)
+	path = fixedPath(path)
+	for _, method := range methods {
+		if _, ok := g.routes[method+" "+path]; ok {
+			return errors.New("duplicate route")
+		}
+	}
+	for _, method := range methods {
+		key := method + " " + path
+		g.routes[key] = route{protected, document, handle}
+		g.routeOrder = append(g.routeOrder, key)
+	}
 	return nil
 }
+func (g *Gateway) matchRoute(verb, path string) (route, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, key := range g.routeOrder {
+		method, pattern, _ := strings.Cut(key, " ")
+		if (method == verb || method == "ANY") && (pattern == path || strings.HasSuffix(pattern, "/*") && strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))) {
+			return g.routes[key], true
+		}
+	}
+	return route{}, false
+}
+
+// MatchesPath includes the configured base path and ignores query strings.
+func (g *Gateway) MatchesPath(pathname string) bool {
+	url, err := url.Parse(pathname)
+	if err != nil {
+		return false
+	}
+	raw := fixedPath(url.Path)
+	if g.opts.BasePath != "" && ((g.opts.OAuth != nil || len(g.opts.AuthorizationServers) > 0) && raw == resourceMetadataPath+g.opts.BasePath ||
+		g.opts.OAuth != nil && raw == authorizationMetadataPath+g.opts.BasePath) {
+		return true
+	}
+	if !strings.HasPrefix(raw, g.opts.BasePath+"/") {
+		return false
+	}
+	path := strings.TrimPrefix(raw, g.opts.BasePath)
+	if g.builtinDocument(raw) || path == "/health" || path == "/a2a" && g.enabled("a2a") || path == "/mcp" && g.enabled("mcp") {
+		return true
+	}
+	for _, v := range []string{"GET", "POST", "DELETE", "ANY"} {
+		if _, ok := g.matchRoute(v, path); ok {
+			return true
+		}
+	}
+	return false
+}
+
+type headWriter struct{ http.ResponseWriter }
+
+func (w headWriter) Write(p []byte) (int, error) { return len(p), nil }
+
 func (g *Gateway) register(owner, kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
 	if handle == nil || key == "" {
 		return errors.New("invalid entry")
@@ -554,6 +620,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.started = true
 	g.mu.Unlock()
+	if r.Method == "HEAD" {
+		w = headWriter{w}
+	}
 	start := time.Now()
 	defer func() {
 		if recover() != nil {
@@ -563,7 +632,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.emit(Object{"type": "request", "method": r.Method, "path": r.URL.Path, "durationMs": time.Since(start).Milliseconds()})
 	}()
 	unknown := func() { jsonResponse(w, 404, Object{"error": "not_found"}) }
-	routePath := r.URL.Path
+	routePath := fixedPath(r.URL.Path)
 	if g.opts.BasePath != "" && (g.opts.OAuth != nil || len(g.opts.AuthorizationServers) > 0) {
 		for _, doc := range []string{resourceMetadataPath, authorizationMetadataPath} {
 			if routePath == doc+g.opts.BasePath {
@@ -586,21 +655,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	raw := r.Header.Get("Origin")
-	allowed := raw == ""
-	if o := origin(raw); o != nil {
-		allowed = g.origins[o.String()]
-	}
-	if path == "/mcp" {
+	allowed := len(r.Header.Values("Origin")) == 0 || raw == g.opts.URL || raw != "*" && g.origins[raw]
+	if path == "/mcp" && g.enabled("mcp") {
 		u := origin(g.url.Scheme + "://" + r.Host)
-		if !allowed || u == nil || !g.hosts[u.Host] {
+		if !allowed || u == nil || strings.ContainsAny(r.Host, "/?#") || !g.hosts[u.Host] {
+			h.Set("Cache-Control", "no-store")
+			h.Set("Vary", "Origin")
 			w.WriteHeader(403)
 			return
 		}
 	}
-	if raw != "" && allowed {
-		h.Set("Access-Control-Allow-Origin", raw)
-	} else if g.origins["*"] {
+	if g.origins["*"] {
 		h.Set("Access-Control-Allow-Origin", "*")
+	} else if g.origins[raw] {
+		h.Set("Access-Control-Allow-Origin", raw)
 	}
 	h.Set("Vary", "Origin")
 	h.Set("Access-Control-Expose-Headers", "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
@@ -608,17 +676,26 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Link", "<"+g.Absolute(CatalogPath)+`>; rel="ai-catalog"; type="`+CatalogType+`"`)
 	}
 	if verb == "OPTIONS" {
-		if !allowed && !g.origins["*"] {
-			w.WriteHeader(403)
-			return
-		}
-		methods := "GET, HEAD, POST, DELETE, OPTIONS"
-		if path == "/a2a" {
-			methods = "POST, OPTIONS"
+		methods, fields := "GET, POST, DELETE, OPTIONS", "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
+		if g.enabled("a2a") && (path == "/a2a" || path == AgentCardPath || path == LegacyAgentPath) {
+			methods, fields = "GET, HEAD, OPTIONS", "accept, content-type, authorization, x-api-key"
+			if path == "/a2a" {
+				methods = "POST, OPTIONS"
+			}
+			if path != LegacyAgentPath {
+				fields += ", a2a-version"
+			}
 		}
 		h.Set("Allow", methods)
 		h.Set("Access-Control-Allow-Methods", methods)
-		h.Set("Access-Control-Allow-Headers", "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, a2a-version, last-event-id")
+		h.Set("Access-Control-Allow-Headers", fields)
+		h.Set("Access-Control-Max-Age", "86400")
+		h.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Private-Network")
+		private := r.Header.Values("Access-Control-Request-Private-Network")
+		if g.opts.AllowPrivateNetwork && g.origins[raw] && raw != "*" && r.Header.Get("Access-Control-Request-Method") != "" && len(private) == 1 && private[0] == "true" {
+			h.Set("Access-Control-Allow-Origin", raw)
+			h.Set("Access-Control-Allow-Private-Network", "true")
+		}
 		w.WriteHeader(204)
 		return
 	}
@@ -632,17 +709,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var custom route
 	found := false
-	if !reserved[path] && !((verb == "GET" || verb == "HEAD") && g.IsDocument(routePath)) {
-		for _, key := range g.routeOrder {
-			method, pattern, _ := strings.Cut(key, " ")
-			if (method == verb || method == "ANY") && (pattern == path || strings.HasSuffix(pattern, "/*") && strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))) {
-				custom = g.routes[key]
-				found = true
-				break
-			}
-		}
+	if !reserved[path] && !((verb == "GET" || verb == "HEAD") && g.builtinDocument(routePath)) {
+		custom, found = g.matchRoute(verb, path)
 	}
-	gated := path == "/mcp" || path == ToolCardPath || path == "/a2a" && verb == "POST" || custom.protected
+	gated := path == "/mcp" && g.enabled("mcp") && (verb == "GET" || verb == "POST" || verb == "DELETE") ||
+		path == ToolCardPath && g.builtinDocument(routePath) && (verb == "GET" || verb == "HEAD") ||
+		path == "/a2a" && g.enabled("a2a") && verb == "POST" || custom.protected
 	var caller *Principal
 	if limiter, ok := g.opts.RateLimit.(*RateLimiter); ok {
 		var d RateDecision

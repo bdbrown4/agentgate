@@ -93,7 +93,7 @@ def _origin(url: str) -> str:
         if (u.scheme not in ("http", "https") or not u.hostname or u.username is not None or not u.netloc
                 or u.query or u.fragment or u.path not in ("", "/") or re.search(r"[\s\\%]", url)):
             return ""
-        host = u.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        host = u.hostname.encode("idna").decode("ascii").lower()
         port = u.port
         if ":" in host:
             host = "[" + host + "]"
@@ -113,7 +113,7 @@ class AgentGateway:
                  authenticators: Iterable[Callable] = (), required: bool = False, oauth=None,
                  audience: Sequence[str] = (), authorization_servers: Sequence[str] = (),
                  require_explicit_policy: bool = True, origins: Sequence[str] = (),
-                 allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
+                 allow_private_network: bool = False, allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
                  ai_catalog: _JSON | None = None, web_mcp: _JSON | None = None, a2a: _JSON | None = None,
                  expose_errors: bool = False, before_tool_call=None, after_tool_call=None, on_event=None,
                  rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 4 << 20):
@@ -142,8 +142,8 @@ class AgentGateway:
             if not isinstance(value, str) or not value.strip():
                 raise ConfigurationError("Empty API key")
             digest = hashlib.sha256(value.encode()).digest()
-            if any(hmac.compare_digest(digest, d) for d, _ in self.keys):
-                raise ConfigurationError("Duplicate API key")
+            if any(hmac.compare_digest(digest[:4], d[:4]) for d, _ in self.keys):
+                raise ConfigurationError("Duplicate API key identity")
             short_id = digest.hex()[:8]
             self.keys.append((digest, Principal("key:" + short_id, k.get("name") or "key-" + short_id,
                                                  _scopes(k.get("scopes", ("*",))))))
@@ -154,12 +154,13 @@ class AgentGateway:
         self.has_identity = bool(self.keys or oauth or verify or self.authenticators)
         if (required or (a2a or {}).get("scopes")) and not self.has_identity:
             raise ConfigurationError("An identity source is required")
-        self.origins = frozenset(o for o in map(_origin, origins) if o)
+        self.origins = frozenset(o for o in origins if o and _origin(o) == o)
+        self.allow_private_network = allow_private_network is True
         self.wildcard = "*" in origins
         self.authorities = {urlsplit(self.url).netloc}
         for extra in allowed_hosts:
             normalized = _origin(urlsplit(self.url).scheme + "://" + extra)
-            if not normalized:
+            if not normalized or "/" in extra or "?" in extra or "#" in extra:
                 raise ConfigurationError("Invalid allowed authority")
             self.authorities.add(urlsplit(normalized).netloc)
         self.expose_errors, self.on_event = expose_errors, on_event
@@ -175,7 +176,7 @@ class AgentGateway:
         self._skills = Registry(lambda skill:skill["id"])
         for skill in (a2a or {}).get("skills", ()):
             self.skill(skill, _owner="config")
-        self._routes: dict[tuple[str, str], tuple[Callable, bool]] = {}
+        self._routes: dict[tuple[str, str], tuple[Callable, bool, bool]] = {}
         self._started = False
         self.mcp = McpServer(self)
         self.a2a = A2AServer(self, a2a or {})
@@ -220,20 +221,55 @@ class AgentGateway:
     def unregister(self, kind, key) -> bool:
         return (self._skills if kind=="skills" else self._entries[kind]).unregister(key)
 
-    def is_document(self, pathname: str) -> bool:
-        """Return whether a fixed path is a mounted GET/HEAD document, including scoped tool cards."""
-        from .traffic import document_enabled
-        path = pathname.rstrip("/")
-        return path.startswith(self.base_path + "/") and document_enabled(self, path[len(self.base_path):])
+    def _custom(self, method, path):
+        for (verb, pattern), target in self._routes.items():
+            if verb in ("ANY", method) and (pattern == path or
+                    (pattern.endswith("/*") and path.startswith(pattern[:-1]))):
+                return target
+        return None
 
-    def route(self, method: str, path: str, *, authenticated: bool = False):
+    def is_document(self, pathname: str) -> bool:
+        """Check the first matching GET and HEAD registrations. This does not grant access."""
+        from .traffic import document_enabled
+        raw = pathname.rstrip("/") or "/"
+        if not raw.startswith(self.base_path + "/"):
+            return False
+        path = raw[len(self.base_path):]
+        return document_enabled(self, path) or all(
+            (selected := self._custom(verb, path)) and selected[2] for verb in ("GET", "HEAD")
+        )
+
+    def matches_path(self, pathname: str) -> bool:
+        """True when an HTTP adapter should dispatch a path to this gateway."""
+        raw = urlsplit(pathname).path.rstrip("/") or "/"
+        if self.base_path and ((self.oauth or self.authorization_servers)
+                               and raw == "/.well-known/oauth-protected-resource" + self.base_path
+                               or self.oauth and raw == "/.well-known/oauth-authorization-server" + self.base_path):
+            return True
+        if not raw.startswith(self.base_path + "/"):
+            return False
+        path = raw[len(self.base_path):]
+        return (self.is_document(raw) or path == "/health"
+                or path in ("/mcp", "/a2a") and self.surfaces[path[1:]]
+                or any(self._custom(method, path) for method in ("GET", "POST", "DELETE", "ANY")))
+
+    def _mount(self, methods, path, authenticated, document):
         def register(fn):
-            key = method.upper(), path
-            if self._started or key in self._routes or not path.startswith("/") or path in discovery.BUILTINS:
+            fixed = path.rstrip("/") or "/"
+            if (self._started or not path.startswith("/") or fixed in discovery.BUILTINS or
+                    any((method, fixed) in self._routes for method in methods)):
                 raise ConfigurationError("Late, conflicting or invalid route")
-            self._routes[key] = fn, authenticated
+            for method in methods:
+                self._routes[method, fixed] = fn, authenticated, document
             return fn
         return register
+
+    def route(self, method: str, path: str, *, authenticated: bool = False):
+        return self._mount((method.upper(),), path, authenticated, False)
+
+    def document(self, path: str, *, authenticated: bool = False):
+        """Register one renderer and access policy for both GET and HEAD."""
+        return self._mount(("GET", "HEAD"), path, authenticated, True)
 
     def _register(self, collection, key, info, scopes, project=None, owner="gateway"):
         scopes = _scopes(scopes)
@@ -331,7 +367,7 @@ class AgentGateway:
         self._started = True
         start = time.monotonic()
         origin = request.headers.get("origin")
-        allowed = not origin or _origin(origin) in self.origins | {self.url}
+        allowed = origin is None or origin == self.url or origin in self.origins
         try:
             response = await self._route(request, allowed)
         except Exception as exc:
@@ -341,8 +377,12 @@ class AgentGateway:
         if self.surfaces["aiCatalog"]:
             headers.setdefault("link", f'<{self.absolute(discovery.CATALOG)}>; rel="ai-catalog"; type="{discovery.CATALOG_TYPE}"')
         headers["vary"] = discovery.merge_vary(headers.get("vary", ""), "Origin")
-        if origin and (allowed or self.wildcard):
-            headers["access-control-allow-origin"] = "*" if self.wildcard else origin
+        if not getattr(response, "_denied_origin", False) and (self.wildcard or origin in self.origins):
+            headers.setdefault("access-control-allow-origin", "*" if self.wildcard else origin)
+        if request.method == "HEAD":
+            head = Response(status_code=response.status_code, background=response.background)
+            head.raw_headers = response.raw_headers
+            response = head
         headers["access-control-expose-headers"] = (
             "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
         await self.emit("request", method=request.method, path=request.url.path, status=response.status_code,
@@ -351,7 +391,7 @@ class AgentGateway:
 
     async def _route(self, req, allowed):
         unknown = JSONResponse({"error": "not_found"}, 404)
-        raw = req.scope["path"]
+        raw = req.scope["path"].rstrip("/") or "/"
         root = req.scope.get("root_path", "")
         if root and raw.startswith(root + "/"):
             raw = raw[len(root):]
@@ -365,17 +405,31 @@ class AgentGateway:
         path, verb = raw[len(self.base_path):], req.method
         if any(len(req.headers.getlist(h)) > 1 for h in ("host", "origin", "authorization", "x-api-key", "mcp-session-id")):
             return Response(status_code=400)
-        if path == "/mcp":
+        if path == "/mcp" and self.surfaces["mcp"]:
             actual = _origin(urlsplit(self.url).scheme + "://" + req.headers.get("host", ""))
-            if not allowed or not actual or urlsplit(actual).netloc not in self.authorities:
-                return Response(status_code=403)
+            if (not allowed or not actual or urlsplit(actual).netloc not in self.authorities
+                    or re.search(r"[/#?]", req.headers.get("host", ""))):
+                denied = Response(status_code=403, headers={"cache-control": "no-store", "vary": "Origin"})
+                denied._denied_origin = True
+                return denied
         if verb == "OPTIONS":
-            if not allowed and not self.wildcard:
-                return Response(status_code=403)
-            methods = "POST, OPTIONS" if path == "/a2a" else "GET, HEAD, POST, DELETE, OPTIONS"
-            return Response(status_code=204, headers={"allow": methods, "access-control-allow-methods": methods,
-                "access-control-allow-headers": ("content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, "
-                                                 "mcp-method, mcp-name, a2a-version, last-event-id")})
+            methods = "GET, POST, DELETE, OPTIONS"
+            fields = "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
+            if self.surfaces["a2a"] and path in ("/a2a", discovery.AGENT, discovery.LEGACY):
+                methods = "POST, OPTIONS" if path == "/a2a" else "GET, HEAD, OPTIONS"
+                fields = "accept, content-type, authorization, x-api-key"
+                if path != discovery.LEGACY:
+                    fields += ", a2a-version"
+            headers = {"allow": methods, "access-control-allow-methods": methods,
+                       "access-control-allow-headers": fields, "access-control-max-age": "86400",
+                       "vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Private-Network"}
+            origin = req.headers.get("origin")
+            if (self.allow_private_network and origin in self.origins
+                    and req.headers.get("access-control-request-method")
+                    and req.headers.getlist("access-control-request-private-network") == ["true"]):
+                headers["access-control-allow-origin"] = origin
+                headers["access-control-allow-private-network"] = "true"
+            return Response(status_code=204, headers=headers)
         if verb not in ("GET", "HEAD"):
             size = 0
             chunks = []
@@ -386,14 +440,13 @@ class AgentGateway:
                 chunks.append(block)
             req._body = b"".join(chunks)
         # Keep SDK routes authoritative and match custom routes in registration order.
-        custom = None
-        if path not in discovery.BUILTINS and not (verb in ('GET', 'HEAD') and self.is_document(raw)):
-            for (method, pattern), target in self._routes.items():
-                if method in ("ANY", verb) and (pattern == path or
-                        (pattern.endswith("/*") and path.startswith(pattern[:-1]))):
-                    custom = target
-                    break
-        needs_auth = (path == "/mcp" or path == discovery.TOOLS or path == "/a2a" and verb == "POST"
+        from .traffic import document_enabled
+        custom = None if path in discovery.BUILTINS or (
+            verb in ("GET", "HEAD") and document_enabled(self, path)
+        ) else self._custom(verb, path)
+        needs_auth = (path == "/mcp" and self.surfaces["mcp"] and verb in ("GET", "POST", "DELETE")
+                      or path == discovery.TOOLS and document_enabled(self, path) and verb in ("GET", "HEAD")
+                      or path == "/a2a" and self.surfaces["a2a"] and verb == "POST"
                       or custom and custom[1])
         quota = {}
         if isinstance(self.rate_limit, RateLimiter):
@@ -427,8 +480,6 @@ class AgentGateway:
             response = await self.a2a.handle(req, principal)
         elif verb in ("GET", "HEAD"):
             response = discovery.document(self, path, req, principal) or unknown
-            if verb == "HEAD":
-                response = Response(headers=dict(response.headers), status_code=response.status_code)
         else:
             response = unknown
         response.headers.update(quota)

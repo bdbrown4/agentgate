@@ -146,6 +146,8 @@ jobs:
         run: python connect/openapi-conformance.py
       - name: Compare dynamic plugin ownership, namespace and replacement rules
         run: python connect/plugin-conformance.py
+      - name: Verify route precedence, HEAD, host policy and browser preflight
+        run: python connect/routing-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

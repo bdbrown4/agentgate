@@ -241,7 +241,7 @@ impl AgentGateway {
             .replace('\u{2029}', "\\u2029");
         include_str!("webmcp.js").replacen("__AGENTGATE_PUBLIC_CONFIG__", &data, 1)
     }
-    pub(super) fn document(
+    pub(super) fn render_document(
         &self,
         path: &str,
         req: &HttpRequest,

@@ -169,6 +169,19 @@ func (c *AgentCounter) Snapshot() []AgentCount {
 
 // IsDocument includes caller-sensitive tool cards. PublicDocumentHandler excludes those cards.
 func (g *Gateway) IsDocument(path string) bool {
+	if g.builtinDocument(path) {
+		return true
+	}
+	if !strings.HasPrefix(path, g.opts.BasePath+"/") {
+		return false
+	}
+	path = fixedPath(strings.TrimPrefix(path, g.opts.BasePath))
+	get, _ := g.matchRoute("GET", path)
+	head, _ := g.matchRoute("HEAD", path)
+	return get.document && head.document
+}
+
+func (g *Gateway) builtinDocument(path string) bool {
 	if !strings.HasPrefix(path, g.opts.BasePath+"/") {
 		return false
 	}

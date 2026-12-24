@@ -1,0 +1,50 @@
+use super::*;
+use agentgate_connect::gateway::{AgentGateway, ApiKey, Options};
+use axum::{
+    http::Method,
+    response::{IntoResponse, Response},
+};
+
+fn render(label: &'static str) -> Response {
+    ([("x-renderer", label)], label).into_response()
+}
+
+pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
+    let mut g = AgentGateway::new(Options {
+        base_path: "/api".into(),
+        origins: serde_json::from_value(c["origins"].clone())?,
+        allow_private_network: c["private"] == true,
+        required: true,
+        keys: vec![ApiKey {
+            key: "read".into(),
+            name: None,
+            scopes: vec!["*".into()],
+        }],
+        ..Options::site("Routes", approval::SITE)
+    })?;
+    g.route(Method::GET, "/stock/*", false, |_, _, _| async {
+        render("first")
+    })?
+    .document("/stock/today", false, |_, _, _| async {
+        render("shadowed")
+    })?
+    .document("/notice/", false, |_, _, _| async { render("shared") })?
+    .document("/report", true, |_, _, _| async { render("private") })?
+    .route(
+        Method::from_bytes(b"ANY")?,
+        "/v1/*",
+        false,
+        |_, _, _| async { render("any") },
+    )?;
+    let g = Arc::new(g);
+    let mut paths = vec![];
+    for path in c["paths"].as_array().unwrap() {
+        let p = path.as_str().unwrap();
+        paths.push([g.matches_path(p), g.is_document(p)]);
+    }
+    let mut replies = vec![];
+    for item in c["requests"].as_array().unwrap() {
+        replies.push(approval::exchange_shared(g.clone(), item).await?)
+    }
+    Ok(json!({"paths":paths,"replies":replies}))
+}

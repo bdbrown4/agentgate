@@ -15,6 +15,10 @@ const site = "https://review.example"
 func exchange(ctx context.Context, g http.Handler, r obj) (any, error) {
 	req := httptest.NewRequestWithContext(ctx, str(r["method"]), site+str(r["path"]), strings.NewReader(str(r["body"])))
 	for k, v := range r["headers"].(obj) {
+		if strings.EqualFold(k, "host") {
+			req.Host = str(v)
+			continue
+		}
 		req.Header.Set(k, str(v))
 	}
 	req.RemoteAddr = "127.0.0.1:1234"

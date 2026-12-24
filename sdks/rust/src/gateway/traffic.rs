@@ -207,6 +207,21 @@ pub struct PublicDocumentHandler {
 impl AgentGateway {
     /// Includes the tool card even when that document requires authorization.
     pub fn is_document(&self, path: &str) -> bool {
+        if self.builtin_document(path) {
+            return true;
+        }
+        let Some(path) = path
+            .strip_prefix(&self.opts.base_path)
+            .filter(|p| p.starts_with('/'))
+        else {
+            return false;
+        };
+        [Method::GET, Method::HEAD].iter().all(|verb| {
+            self.match_route(verb, Self::fixed(path))
+                .is_some_and(|r| r.2)
+        })
+    }
+    pub(super) fn builtin_document(&self, path: &str) -> bool {
         let Some(path) = path.strip_prefix(&self.opts.base_path) else {
             return false;
         };

@@ -308,6 +308,22 @@ async function plugins(c) {
   return r;
 }
 
+async function routing(c) {
+  const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:"Routes"},basePath:"/api",rateLimit:false,
+    cors:{origins:c.origins,allowPrivateNetwork:c.private},auth:{keys:[{key:"read"}],required:true}});
+  const output=label=>new Response(label,{headers:{"x-renderer":label}});
+  g.route("GET",g.path("/stock/*"),()=>output("first"));
+  g.document(g.path("/stock/today"),()=>output("shadowed"));
+  g.document(g.path("/notice/"),()=>output("shared"));
+  g.document(g.path("/report"),async(_,auth)=>{
+    const checked=await auth();
+    return checked.response??output("private")
+  },true);
+  g.route("ANY",g.path("/v1/*"),()=>output("any"));
+  return {paths:c.paths.map(p=>[g.matchesPath(p),g.isDocument(p)]),
+    replies:await Promise.all(c.requests.map(r=>exchange(g,r)))};
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -325,6 +341,7 @@ async function command(call) {
     case 'guides': return guides(call);
     case 'openapi': return openapi(call);
     case 'plugin': return plugins(call);
+    case 'routing': return routing(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

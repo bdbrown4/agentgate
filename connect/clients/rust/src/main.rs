@@ -9,6 +9,7 @@ mod openapi;
 mod plugin;
 mod policy;
 mod rate;
+mod routing;
 mod tasks;
 mod traffic;
 use agentgate_connect::state::{
@@ -69,6 +70,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "guides" => guides::run(store, c).await?,
         "openapi" => openapi::run(store, c).await?,
         "plugin" => plugin::run(store, c).await?,
+        "routing" => routing::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

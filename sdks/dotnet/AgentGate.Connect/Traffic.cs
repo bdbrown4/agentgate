@@ -112,7 +112,15 @@ public sealed partial class AgentGateway
     };
 
     /// <summary>Whether the path is a mounted GET/HEAD document. The tool card can still require credentials.</summary>
-    public bool IsDocument(string path) => path.StartsWith(options.BasePath+"/", StringComparison.Ordinal) &&
+    public bool IsDocument(string path)
+    {
+        if (BuiltinDocument(path)) return true;
+        if (!path.StartsWith(options.BasePath + "/", StringComparison.Ordinal)) return false;
+        var fixedPath = FixedPath(path[options.BasePath.Length..]);
+        return MatchRoute("GET", fixedPath).Document && MatchRoute("HEAD", fixedPath).Document;
+    }
+
+    private bool BuiltinDocument(string path) => path.StartsWith(options.BasePath+"/", StringComparison.Ordinal) &&
         path[options.BasePath.Length..].TrimEnd('/') switch
         {
             "/agents" => options.Guides!.Agents,
