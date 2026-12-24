@@ -8,6 +8,38 @@ import traceback
 from agentgate_connect import MemoryStore, SQLiteStore, RedisStore, PostgresStore
 
 
+from agentgate_connect import (Principal, OperationJournal, OperationTransitionError, OperationOwnershipError,
+                               OperationConflictError, hash_arguments, stable_stringify, migrate_operations)
+
+
+def identity(name):
+    return Principal(name, name, ("operations:admin",) if name == "admin" else ()) if name else None
+
+
+async def journal(store, c):
+    j = OperationJournal(store)
+    who, ident = identity(c.get("caller")), c.get("id")
+    try:
+        match c["action"]:
+            case "begin":
+                return await j.begin(c["tool"], c["args"], who, id=ident, upstream_idempotent=c.get("safe", False))
+            case "get" | "status" | "cancel":
+                return await getattr(j, c["action"])(ident, who)
+            case "start": return await j.start(ident)
+            case "fenceLegacyId": return await j.fence_legacy_id(ident)
+            case "markUnknown": return await j.mark_unknown(ident, c.get("detail"))
+            case "fail" | "succeed": return await getattr(j, c["action"])(ident, c.get("detail"))
+            case "retry": return await j.retry(ident, caller=who, force=c.get("force", False))
+            case "reconcile":
+                o = c["outcome"]
+                return await j.reconcile(ident, o["status"], result_ref=o.get("resultRef"), note=o.get("note"))
+            case "stable": return dict(encoded=stable_stringify(c["args"]), hash=hash_arguments(c["args"]))
+            case "migrate": return await migrate_operations(store, c["to"], apply=c.get("apply", False))
+            case _: raise ValueError("Unknown journal action")
+    except (OperationConflictError, OperationTransitionError, OperationOwnershipError) as exc:
+        return {"error": type(exc).__name__}
+
+
 class Consumer:
     def __init__(self):
         self.store = None
@@ -43,6 +75,7 @@ class Consumer:
         op, key, value = call["op"], call.get("key", ""), call.get("value")
         ttl = call["ttlMs"] / 1000 if "ttlMs" in call else None
         match op:
+            case "journal": return await journal(self.store, call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

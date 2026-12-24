@@ -35,10 +35,32 @@ async function open(kind, table) {
   return store.takeIsAtomic;
 }
 
+const principal = c => c && ({ id:c, name:c, scopes:c === 'admin' ? ['operations:admin'] : [], anonymous:false });
+async function journal(c) {
+  const j = new sdk.OperationJournal({store});
+  const who = principal(c.caller);
+  try {
+    switch (c.action) {
+      case 'begin': return await j.begin({id:c.id,tool:c.tool,principal:who,args:c.args,upstreamIdempotent:c.safe});
+      case 'get': case 'status': case 'cancel': return await j[c.action](c.id,who);
+      case 'start': case 'fenceLegacyId': return await j[c.action](c.id);
+      case 'markUnknown': case 'fail': case 'succeed': return await j[c.action](c.id,c.detail);
+      case 'reconcile': return await j.reconcile(c.id,c.outcome);
+      case 'retry': return await j.retry(c.id,{caller:who,force:c.force});
+      case 'stable': return {encoded:sdk.stableStringify(c.args),hash:sdk.hashArguments(c.args)};
+      default: throw Error('Unknown journal action');
+    }
+  } catch (e) {
+    if (['OperationConflictError','OperationTransitionError','OperationOwnershipError'].includes(e.name)) return {error:e.name};
+    throw e;
+  }
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
   switch (op) {
+    case 'journal': return journal(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

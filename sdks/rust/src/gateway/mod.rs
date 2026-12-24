@@ -43,7 +43,7 @@ const CURRENT: &str = VERSIONS[0];
 fn uuid() -> String {
     Uuid::new_v4().to_string()
 }
-fn digest(raw: &str) -> String {
+pub(crate) fn digest(raw: &str) -> String {
     use std::fmt::Write as _;
     Sha256::digest(raw.as_bytes())
         .iter()
@@ -120,6 +120,7 @@ pub struct Principal {
     pub name: String,
     pub scopes: Vec<String>,
     pub anonymous: bool,
+    pub tenant: Option<String>,
 }
 impl Principal {
     pub fn has(&self, scopes: &[String]) -> bool {
@@ -136,6 +137,7 @@ impl Principal {
             name: "anonymous".into(),
             scopes: vec![],
             anonymous: true,
+            tenant: None,
         }
     }
 }
@@ -418,6 +420,7 @@ impl AgentGateway {
                     name: value.name.unwrap_or_else(|| format!("key-{short}")),
                     scopes: value.scopes,
                     anonymous: false,
+                    tenant: None,
                 },
             ));
         }

@@ -76,7 +76,7 @@ fn fixed(value: &str) -> Result<Url, BaselineError> {
 fn ordinal(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
-fn canonical(v: &Value, context: &str) -> String {
+pub(crate) fn canonical(v: &Value, context: &str) -> String {
     match v {
         Value::Object(map) => {
             let mut keys: Vec<_> = map.keys().collect();

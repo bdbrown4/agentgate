@@ -35,6 +35,7 @@ type Principal struct {
 	ID, Name  string
 	Scopes    []string
 	Anonymous bool
+	Tenant    string
 }
 
 func (p Principal) Has(scopes ...string) bool {
@@ -315,7 +316,7 @@ func New(o Options) (*Gateway, error) {
 		if k.Scopes == nil {
 			k.Scopes = []string{"*"}
 		}
-		g.keys = append(g.keys, keyRecord{d, Principal{"key:" + short, k.Name, slices.Clone(k.Scopes), false}})
+		g.keys = append(g.keys, keyRecord{d, Principal{ID: "key:" + short, Name: k.Name, Scopes: slices.Clone(k.Scopes)}})
 	}
 	o.Keys = nil
 	g.opts = o

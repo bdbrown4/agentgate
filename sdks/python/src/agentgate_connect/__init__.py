@@ -11,7 +11,13 @@ from .discovery import agent_head_tags, agent_discovery_headers, markdown_page, 
 from .doctor import Doctor, DoctorReport
 from .baseline import BaselineError, capture_baseline, compare_baseline
 
-__all__ = ["StateStore", "MemoryStore", "SQLiteStore", "PostgresStore", "RedisStore",
+from .operations import (
+    OperationJournal, OperationConflictError, OperationTransitionError, OperationOwnershipError, migrate_operations, stable_stringify, hash_arguments
+)
+
+__all__ = [
+    "OperationJournal", "OperationConflictError", "OperationTransitionError", "OperationOwnershipError", "migrate_operations", "stable_stringify", "hash_arguments",
+    "StateStore", "MemoryStore", "SQLiteStore", "PostgresStore", "RedisStore",
            "AgentGateway", "Principal", "CallContext", "ConfigurationError", "MCP_VERSIONS",
            "A2ARequestError", "MemoryTaskStore", "validate_json_schema", "agent_head_tags", "agent_discovery_headers",
            "markdown_page", "prefers_markdown", "web_mcp_script", "Connect", "Doctor", "DoctorReport", "BaselineError", "capture_baseline", "compare_baseline"]

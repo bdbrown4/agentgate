@@ -114,6 +114,8 @@ jobs:
           cargo build --locked --manifest-path "$client/Cargo.toml"
       - name: Test atomics and expiry across all five installed consumers
         run: python connect/state-conformance.py --external
+      - name: Verify journal ownership and single-winner transitions across workers
+        run: python connect/operations-conformance.py --external
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

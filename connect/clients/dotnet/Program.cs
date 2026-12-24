@@ -73,6 +73,7 @@ sealed partial class Consumer : IDisposable
         var ttl = c["ttlMs"] == null ? (TimeSpan?)null : TimeSpan.FromMilliseconds(c["ttlMs"]!.GetValue<int>());
         switch ((string?)c["op"])
         {
+            case "journal": return await Journal(c);
             case "open": return await Open((string)c["store"]!, (string)c["namespace"]!);
             case "race":
                 var commands = Enumerable.Range(0, (int)c["count"]!).Select(_ => c["request"]!.DeepClone().AsObject()).ToArray();

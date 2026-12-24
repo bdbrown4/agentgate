@@ -83,7 +83,7 @@ public sealed partial class Doctor
         return n < 0 ? "-" + result : result;
     }
 
-    private static string Canonical(JsonNode? value, string context, int depth = 0)
+    internal static string Canonical(JsonNode? value, string context, int depth = 0)
     {
         CheckContract(depth <= 128);
         if (value is JsonObject map)
@@ -98,7 +98,7 @@ public sealed partial class Doctor
         }
         if (value == null) return "null";
         if (Text(value) is string s) return Quoted(s);
-        return value.GetValueKind() == JsonValueKind.Number ? NumberText(value.GetValue<double>()) : value.ToJsonString();
+        return value.GetValueKind() == JsonValueKind.Number ? NumberText(double.Parse(value.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture)) : value.ToJsonString();
     }
 
     private static string Digest(JsonNode? value, string context = "data") =>

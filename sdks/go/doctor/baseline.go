@@ -3,8 +3,8 @@ package doctor
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 	"maps"
 	"net/http"
 	"net/url"
@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf16"
 )
 
 // BaselineOptions identifies one caller profile. Authenticated capture requires
@@ -66,75 +65,8 @@ func pinnedURL(raw string) string {
 }
 
 // Compare UTF-16 code units so supplementary characters sort exactly as in JS.
-func ordinal(a, b string) int {
-	return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
-}
-func quote(s string) string {
-	var out strings.Builder
-	out.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"', '\\':
-			out.WriteByte('\\')
-			out.WriteRune(r)
-		case '\n':
-			out.WriteString(`\n`)
-		case '\t':
-			out.WriteString(`\t`)
-		case '\r':
-			out.WriteString(`\r`)
-		case '\f':
-			out.WriteString(`\f`)
-		case '\b':
-			out.WriteString(`\b`)
-		default:
-			if r < 32 {
-				fmt.Fprintf(&out, `\u%04x`, r)
-			} else {
-				out.WriteRune(r)
-			}
-		}
-	}
-	out.WriteByte('"')
-	return out.String()
-}
-
-// inputs come from bounded, validated JSON decoding; schema keyword sets are
-// unordered, whereas arrays inside const and prefixItems preserve order.
-func canonical(v any, kind string) string {
-	switch value := v.(type) {
-	case string:
-		return quote(value)
-	case object:
-		parts := make([]string, 0, len(value))
-		for _, key := range slices.SortedFunc(maps.Keys(value), ordinal) {
-			parts = append(parts, quote(key)+":"+canonical(value[key], contractContext(kind, key)))
-		}
-		return "{" + strings.Join(parts, ",") + "}"
-	case []any:
-		child := "data"
-		if kind == "schema" || kind == "schemas" {
-			child = "schema"
-		}
-		parts := make([]string, len(value))
-		for i, item := range value {
-			parts[i] = canonical(item, child)
-		}
-		if kind == "schemas" || kind == "values" {
-			slices.SortFunc(parts, ordinal)
-		}
-		return "[" + strings.Join(parts, ",") + "]"
-	case float64:
-		if value == 0 {
-			return "0"
-		}
-	}
-	raw, _ := json.Marshal(v)
-	return string(raw)
-}
-
 func digest(v any, kind string) string {
-	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(canonical(v, kind))))
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(jsonwire.Canonical(v, kind, contractContext))))
 }
 func textDigest(m object, key string) any {
 	if !has(m, key) {

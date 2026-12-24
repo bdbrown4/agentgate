@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.Routing;
 namespace AgentGate.Connect;
 
 /// <summary>Caller identity. Authorization uses the id and scopes, never a display name.</summary>
-public sealed record Principal(string Id, string Name, IReadOnlyList<string> Scopes, bool Anonymous = false)
+public sealed record Principal(string Id, string Name, IReadOnlyList<string> Scopes, bool Anonymous = false, string? Tenant = null)
 {
     /// <summary>All listed scopes must be available. An explicit wildcard grants all scopes.</summary>
     public bool Has(params string[] scopes) => Scopes.Contains("*") || scopes.All(Scopes.Contains);

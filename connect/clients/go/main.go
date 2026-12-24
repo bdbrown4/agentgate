@@ -75,6 +75,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 	key, v := str(call["key"]), call["value"]
 	ttl := time.Duration(integer(call["ttlMs"])) * time.Millisecond
 	switch str(call["op"]) {
+	case "journal":
+		return c.journal(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

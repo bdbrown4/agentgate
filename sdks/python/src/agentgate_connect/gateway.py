@@ -37,6 +37,7 @@ class Principal:
     name: str
     scopes: tuple[str, ...] = ()
     anonymous: bool = False
+    tenant: str | None = None
 
     def permits(self, scopes: Iterable[str]) -> bool:
         return "*" in self.scopes or all(s in self.scopes for s in scopes)

@@ -2,7 +2,7 @@
 //! Only pass trusted executables to [Doctor::check_stdio]. Starting a process
 //! runs its code even when Doctor does not call any tools.
 
-mod baseline;
+pub(crate) mod baseline;
 pub use baseline::{BaselineError, BaselineOptions};
 mod assessments;
 mod cases;
