@@ -6,6 +6,8 @@ pub(crate) mod baseline;
 pub use baseline::{BaselineError, BaselineOptions};
 mod assessments;
 mod cases;
+mod compact;
+mod display;
 mod guidance;
 mod markup;
 mod protocol;
@@ -148,6 +150,10 @@ pub struct Report {
     pub engine: &'static str,
     pub agentgate: &'static str,
     pub transport: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub ok: bool,
     pub incomplete: bool,
     pub duration_ms: u128,
@@ -169,6 +175,8 @@ impl Report {
             engine: "rust",
             agentgate: VERSION,
             transport,
+            url: None,
+            origin: None,
             ok: true,
             incomplete: false,
             duration_ms: 0,
@@ -242,7 +250,7 @@ impl Doctor {
         }
         Ok(Duration::from_millis(self.timeout_ms))
     }
-    /// Inspect one operator-selected site, following only same-origin links.
+    /// Inspect one operator-selected site. Off-origin public HTTPS reads require opt-in.
     pub async fn check(&self, url: &str, mut opts: SiteOptions) -> Result<Report, OptionsError> {
         let per = self.validate()?;
         let base = resolve(None, url).ok_or(OptionsError)?;
@@ -273,6 +281,8 @@ impl Doctor {
         }
         let start = Instant::now();
         let mut r = Report::new("http");
+        r.url = Some(base.to_string());
+        r.origin = Some(base.origin().ascii_serialization());
         let mut http = Http::new(base, per, &opts.headers)?;
         http.cross_origin = opts.allow_cross_origin;
         http.max_redirects = opts.max_redirects.unwrap_or(3);
@@ -293,6 +303,28 @@ impl Doctor {
             Err(_) => r.failure("doctor.transport", Fault::Timeout),
             Ok(Err(e)) => r.failure("doctor.transport", e),
             _ => {}
+        }
+        if opts.domain_root && !r.checks.iter().any(|c| c.id == "domain-root.mcp") {
+            r.add("domain-root.mcp", "skip", "");
+            r.add("domain-root.alias", "skip", "");
+        }
+        if opts.registry.is_some() && !r.checks.iter().any(|c| c.id == "registry.mcp") {
+            r.add("registry.mcp", "skip", "")
+        }
+        r.add(
+            "doctor.never-calls-tools",
+            "pass",
+            "No business tools called",
+        );
+        if http
+            .origin_violation
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            r.add(
+                "network.origin-bound",
+                "fail",
+                "Redirect left the allowed origin",
+            );
         }
         if r.assessments.is_null() {
             let outcome = if r.incomplete {

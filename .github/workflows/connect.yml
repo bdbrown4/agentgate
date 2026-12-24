@@ -172,6 +172,8 @@ jobs:
         run: python connect/standalone-conformance.py
       - name: Run first-use portable projects with all installed commands
         run: python connect/starter-conformance.py
+      - name: Match findings, assessments and discovery evidence across all five Doctors
+        run: python connect/doctor-matrix.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

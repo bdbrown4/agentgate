@@ -111,11 +111,7 @@ def main():
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=True))
     else:
-        for c in report.checks:
-            print(c.status, c.id, c.observed)
-            if c.remediation:
-                print("   ", c.remediation)
-        print(f"{len(report.listed)} tools listed, {report.tool_calls} calls")
+        print(report.format())
     return report.exit_code
 
 

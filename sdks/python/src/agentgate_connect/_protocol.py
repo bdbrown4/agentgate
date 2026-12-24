@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ._guidance import GUIDANCE
+from ._compact import compact_guidance
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -89,6 +90,8 @@ class DoctorReport:
     incomplete: bool = False
     duration_ms: int = 0
     _start: float = field(default_factory=time.monotonic, repr=False)
+    url: str | None = None
+    origin: str | None = None
 
     def add(self, key: str, status: str | bool, detail: str = "") -> None:
         state = status if isinstance(status, str) else ("pass" if status else "fail")
@@ -106,10 +109,41 @@ class DoctorReport:
         self.duration_ms = round((time.monotonic() - self._start) * 1000)
         return self
 
+    def format(self) -> str:
+        """Render a human report without printing process arguments or the contents of a case."""
+        lines = ["agentgate doctor " + (self.url or "- local MCP over stdio")]
+        counts = {s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")}
+        if self.assessments:
+            lines.extend([f"origin {self.origin}", "", "MCP assessments (advisory)"])
+            for key, title in (("machineReadable", "Machine-readable discovery"),
+                               ("textOnly", "Text-only discoverability"),
+                               ("connection", "Connection readiness")):
+                section = self.assessments[key]
+                lines.append(f"{section['status']:<5} {title} - {section['summary']}")
+                if section.get("guidance"):
+                    lines.append("      " + section["guidance"])
+            lines.extend([self.assessments["clientNote"], ""])
+        lines.append("Checks")
+        for check in self.checks:
+            line = f"{check.status:<5} {check.id} - {check.title}"
+            if check.observed != check.status:
+                line += " - " + check.observed
+            lines.append(line)
+            if check.remediation:
+                lines.extend(["      Expected " + check.expected, "      " + check.remediation])
+        if self.listed:
+            lines.append("Tools  " + ", ".join(self.listed[:20]) + (" ... (see --json)" if len(self.listed) > 20 else ""))
+        status = "INCOMPLETE" if self.incomplete else "PASS" if self.ok else "FAIL"
+        plural = "" if self.tool_calls == 1 else "s"
+        lines.append(f"{status} - {counts['pass']} passed, {counts['warn']} warning(s), {counts['fail']} failed, "
+                     f"{counts['skip']} skipped - {self.tool_calls} business tool call{plural} - {self.duration_ms} ms")
+        return "\n".join(lines)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schemaVersion": 1, "tool": "agentgate-doctor", "agentgate": "0.1.0", "engine": "python",
             "transport": self.transport, "ok": self.ok, "incomplete": self.incomplete,
+            **({"url": self.url, "origin": self.origin} if self.url else {}),
             "checks": [dict(asdict(c), title=c.title, expected=c.expected,
                             **({"discoverySource": c.discovery_source} if c.discovery_source else {}),
                             **({"remediation": c.remediation} if c.remediation else {})) for c in self.checks],
@@ -287,13 +321,16 @@ def _matches(result: dict, expect: dict, modern: bool) -> bool:
 
 def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], info: dict, modern: bool) -> dict:
     named: dict[str, dict] = {}
-    bad_schema = bad_desc = bad_hints = conflict = missing_desc = compact = False
+    stdio = report.transport == "stdio"
+    bad_name = bad_schema = bad_desc = bad_hints = conflict = missing_desc = False
     readonly = hints = 0
     for t in tools:
-        if (not isinstance(t, dict) or not isinstance(t.get("name"), str) or not TOOL.fullmatch(t["name"])
-                or t["name"] in named):
-            raise ValueError()
-        named[t["name"]] = t
+        name = t.get("name") if isinstance(t, dict) else None
+        if (not isinstance(name, str) or not name or name in named or
+                (not TOOL.fullmatch(name) if stdio else re.search(r"[\s\x00-\x1f\x7f]", name))):
+            bad_name = True
+            continue
+        named[name] = t
         for key in ("inputSchema", "outputSchema"):
             if key == "outputSchema" and key not in t:
                 continue
@@ -311,20 +348,20 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
             conflict |= h.get("destructiveHint", False)
         elif any(k in h for k in HINTS):
             hints += 1
-        if not bad_schema:
-            mode = t["inputSchema"].get("properties", {}).get("responseMode")
-            if isinstance(mode, dict) and "compact" in mode.get("enum", []):
-                compact |= "compact" not in (str(desc) + " " + info.get("instructions", "")).lower()
+    if not stdio and (bad_name or bad_schema or bad_desc or bad_hints):
+        # HTTP discovery is a contract. A malformed page invalidates the inventory.
+        raise ValueError()
     report.listed = list(named)
-    state = "warn" if any(":" in n or "/" in n for n in named) else "pass"
-    report.add("mcp.tools-list", "fail" if bad_schema or bad_desc or bad_hints else state, f"{len(named)} tools")
-    if named and report.transport == "stdio":
+    state = "warn" if stdio and any(":" in n or "/" in n for n in named) else "pass"
+    report.add("mcp.tools-list", "fail" if bad_name else state, f"{len(named)} tools")
+    if named and stdio:
         report.add("mcp.schemas", not bad_schema)
         report.add("mcp.descriptions", "fail" if bad_desc else "warn" if missing_desc else "pass")
         report.add("mcp.annotations", "fail" if bad_hints else "warn" if conflict else "pass",
                    f"{readonly} marked read-only, {hints} with other hints, {len(named)-readonly-hints} using MCP defaults")
-    if named:
-        report.add("mcp.compact-guidance", "warn" if compact else "pass")
+    guidance = compact_guidance(named, info.get("instructions", ""))
+    if guidance is not None:
+        report.add("mcp.compact-guidance", "pass" if guidance else "warn")
     if expected:
         report.add("mcp.expected-tools", set(expected).issubset(named))
     return named
@@ -371,7 +408,11 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         if not modern:
             await channel.initialized()
         report.handshake = {"method": "server/discover" if modern else "initialize",
-                            "protocolVersion": channel.version, "session": bool(channel.session)}
+                            "protocolVersion": channel.version}
+        if report.transport != "stdio":
+            report.handshake["session"] = bool(channel.session)
+            if server and len(server["name"]) <= 128 and server["name"].isprintable():
+                report.handshake["serverName"] = server["name"]
         report.add(stage, True, channel.version)
         stage = "mcp.tools-list"
         if "tools" not in capabilities:
@@ -401,13 +442,12 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         else:
             raise ValueError()
         names = inspect_tools(report, raw, expected, info, modern)
-        if cases:
+        if cases and report.ok:
             stage = "mcp.preflight"
-            if not report.ok or not all(c["tool"] in names and accepts(names[c["tool"]]["inputSchema"], c["arguments"])
+            if not all(c["tool"] in names and accepts(names[c["tool"]]["inputSchema"], c["arguments"])
                                         for c in cases):
                 report.add(stage, False, "No calls sent")
                 return names
-            report.add(stage, True, "All cases validated")
             for i, case in enumerate(cases, 1):
                 stage = f"mcp.case.{i}"
                 args = {"name": case["tool"], "arguments": case["arguments"]}

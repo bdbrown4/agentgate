@@ -149,12 +149,24 @@ fn inspect_tools(
 ) -> Probe<Tools> {
     let mut tools = Tools::new();
     let mut names = vec![];
-    let (mut schemas, mut descriptions, mut hints, mut compact) = (true, true, true, true);
+    let (mut schemas, mut descriptions, mut hints, mut valid_names) = (true, true, true, true);
+    let stdio = r.transport == "stdio";
     let (mut conflict, mut missing, mut unusual) = (false, false, false);
     let (mut read, mut other) = (0, 0);
     for t in raw {
-        let name = t["name"].as_str().ok_or(Fault::Protocol)?;
-        require(NAME.is_match(name) && !tools.contains_key(name))?;
+        let name = t["name"].as_str().unwrap_or_default();
+        let valid = if stdio {
+            NAME.is_match(name)
+        } else {
+            !name.is_empty()
+                && !name
+                    .chars()
+                    .any(|c| c.is_whitespace() || c < ' ' || c as u32 == 127)
+        };
+        if !valid || tools.contains_key(name) {
+            valid_names = false;
+            continue;
+        }
         unusual |= name.contains(['/', ':']);
         schemas &= schema(&t["inputSchema"], false) && t["inputSchema"]["type"] == "object";
         if let Some(s) = t.get("outputSchema") {
@@ -181,25 +193,17 @@ fn inspect_tools(
                 other += 1
             }
         }
-        if contains(
-            &t["inputSchema"]["properties"]["responseMode"]["enum"],
-            "compact",
-        ) {
-            compact &= [&t["description"], &info["instructions"]].iter().any(|s| {
-                s.as_str()
-                    .is_some_and(|x| x.to_lowercase().contains("compact"))
-            });
-        }
         names.push(name.to_owned());
         tools.insert(name.to_owned(), t);
     }
+    require(stdio || (valid_names && schemas && descriptions && hints))?;
     let len = names.len();
     r.tools.listed = names;
     r.tools.count = len;
     r.add(
         "mcp.tools-list",
-        if schemas && descriptions && hints {
-            advisory(!unusual)
+        if valid_names {
+            advisory(!stdio || !unusual)
         } else {
             "fail"
         },
@@ -225,7 +229,9 @@ fn inspect_tools(
             ),
         );
     }
-    if len != 0 {
+    if let Some(compact) =
+        super::compact::guidance(&tools, info["instructions"].as_str().unwrap_or_default())
+    {
         r.add("mcp.compact-guidance", advisory(compact), "");
     }
     if !expected.is_empty() {
@@ -254,7 +260,14 @@ pub(super) async fn inspect(
     let result:Probe<Tools>=async{
   let info=rpc.handshake(legacy).await?;
   let modern=rpc.version==MODERN;
-  r.handshake=json!({"method":if modern{"server/discover"}else{"initialize"},"protocolVersion":rpc.version,"session":rpc.channel.session()});
+  r.handshake=json!({"method":if modern{"server/discover"}else{"initialize"},"protocolVersion":rpc.version});
+  if r.transport!="stdio"{
+      r.handshake["session"]=json!(rpc.channel.session());
+      let server = info.get("serverInfo").unwrap_or(&info["_meta"]["io.modelcontextprotocol/serverInfo"]);
+      if let Some(name) = server["name"].as_str().filter(|s| s.chars().count() <= 128 && !s.chars().any(|c| c.is_control() || matches!(c,'\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))) {
+          r.handshake["serverName"]=json!(name);
+      }
+  }
   r.add(&stage,"pass",&rpc.version);
   stage="mcp.tools-list".into();
   if info["capabilities"].get("tools").is_none(){
@@ -263,12 +276,11 @@ pub(super) async fn inspect(
    return Ok(Tools::new())
   }
   let tools=inspect_tools(r,rpc.list().await?,&info,expected,modern)?;
-  if cases.is_empty(){return Ok(tools)}
-  if !r.ok||!cases.iter().all(|c|tools.get(c["tool"].as_str().unwrap_or("")).is_some_and(|t|accepts(&t["inputSchema"],&c["arguments"]))){
+  if cases.is_empty()||!r.ok{return Ok(tools)}
+  if !cases.iter().all(|c|tools.get(c["tool"].as_str().unwrap_or("")).is_some_and(|t|accepts(&t["inputSchema"],&c["arguments"]))){
    r.add("mcp.preflight","fail","No calls sent");
    return Ok(tools)
   }
-  r.add("mcp.preflight","pass","All cases validated");
   for c in cases{
    r.tool_calls+=1;
    stage=format!("mcp.case.{}",r.tool_calls);

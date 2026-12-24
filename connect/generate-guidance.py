@@ -4,7 +4,19 @@ from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[1]
-messages = json.loads((root / "connect/doctor-guidance.json").read_text())
+
+def unique(entries):
+    result = {}
+    for key, texts in entries:
+        if key in result:
+            raise ValueError(f"Duplicate Doctor check id {key}")
+        if not isinstance(texts, list) or len(texts) != 3 or not all(isinstance(t, str) and t.strip() for t in texts):
+            raise ValueError(f"Missing Doctor title, expected result or remediation for {key}")
+        result[key] = texts
+    return result
+
+
+messages = json.loads((root / "connect/doctor-guidance.json").read_text(encoding="utf-8"), object_pairs_hook=unique)
 check = "--check" in sys.argv
 form = {
     "python/src/agentgate_connect/_guidance.py": ("#", "GUIDANCE = {", "    {key}: ({values}),", "}"),

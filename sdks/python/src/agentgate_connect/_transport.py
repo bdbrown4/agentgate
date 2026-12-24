@@ -159,6 +159,7 @@ class Http:
     max_redirects = 0
     max_bytes = 524288
     cross_origin = False
+    origin_violation = False
 
     def __init__(self, client: httpx.AsyncClient, url: str, timeout: float, headers: dict[str, str]):
         self.client, self.url, self.timeout = client, url, timeout
@@ -181,7 +182,8 @@ class Http:
                 return page
             target = absolute(url, page.headers["location"])
             if origin(target) != self.origin and not self.cross_origin:
-                return page
+                self.origin_violation = True
+                raise PermissionError()
             if origin(url) != origin(target) and "mcp-session-id" in request.headers:
                 raise PermissionError()
             url = target
@@ -194,7 +196,9 @@ class Http:
                 response = await client.send(request, stream=True, follow_redirects=False)
                 page = Page(response.status_code, "", response.headers)
                 try:
-                    if request.method == "HEAD" or response.status_code != 200:
+                    # Error pages can still carry diagnostic discovery links. Never read an RPC error body here.
+                    inspect_html = request.method == "GET" and "html" in page.media and page.status >= 400
+                    if request.method == "HEAD" or (response.status_code != 200 and not inspect_html):
                         return page
                     raw = bytearray()
                     line, data = bytearray(), bytearray()

@@ -196,13 +196,7 @@ func run(args []string) int {
 			return 2
 		}
 	} else {
-		for _, f := range r.Checks {
-			fmt.Println(f.Status, f.ID, f.Observed)
-			if f.Remediation != "" {
-				fmt.Println("   ", f.Remediation)
-			}
-		}
-		fmt.Printf("%d tools listed, %d calls\n", r.Tools.Count, r.ToolCalls)
+		fmt.Println(r.String())
 	}
 	return r.ExitCode()
 }

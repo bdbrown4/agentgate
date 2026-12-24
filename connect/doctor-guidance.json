@@ -1,4 +1,9 @@
 {
+  "network.origin-bound": [
+    "Requests stay on the allowed origin",
+    "Redirects remain on the site being inspected",
+    "Check the redirect destination. Allow cross-origin inspection only for intentional public HTTPS destinations."
+  ],
   "front-door.ucp": [
     "UCP business profile at the domain root",
     "A valid supported business profile or no advertised profile",
@@ -11,8 +16,8 @@
   ],
   "front-door.links": [
     "HTTP discovery links",
-    "The same MCP target in HTML, GET and HEAD",
-    "Return the same MCP Link header on GET and HEAD and use that target in the initial HTML."
+    "Matching discovery targets and one Markdown alternate in HTML, GET and HEAD",
+    "Serve matching discovery links, media types and Markdown alternates on GET and HEAD. Vary HTML by Accept."
   ],
   "front-door.tokens": [
     "Markdown size estimate",
@@ -169,10 +174,25 @@
     "Equivalent anonymous responses and an allowed requesting origin",
     "Check Access-Control-Allow-Origin and Vary for the configured origin without sending credentials."
   ],
-  "guide.tools-match": [
-    "Guide tool names",
-    "Advertised names visible to the same caller",
-    "Update the guide from the caller-visible tools/list inventory."
+  "home.reachable": [
+    "Homepage is reachable",
+    "An HTTP response within the request budget",
+    "Check the starting address, DNS, certificate and redirect chain."
+  ],
+  "home.status": [
+    "Homepage returns HTTP 200",
+    "HTTP 200",
+    "Serve the homepage at the address you pass to Doctor."
+  ],
+  "home.content-type": [
+    "Homepage is HTML",
+    "An HTML media type",
+    "Set the Content-Type of the initial page to text/html so clients can identify discovery links."
+  ],
+  "front-door.document": [
+    "Discovery document is usable",
+    "HTTP 200 and a readable document matching the advertised format",
+    "Fetch the advertised address directly. Check the status, media type and document structure before client-side rendering."
   ],
   "fallback": [
     "Doctor finding",

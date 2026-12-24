@@ -12,6 +12,8 @@ import (
 	"golang.org/x/net/html"
 )
 
+var checkoutHint = regexp.MustCompile(`\b(?:before (?:you )?check ?out|check ?out (?:requires?|requirements|prerequisites)|to check out|before (?:you )?(?:place|placing) (?:an |your )?order)\b.{0,240}\b(?:cart|account|sign in|log in|stock|e-?mail|address|payment|pickup|delivery|shipping|confirm|review|minimum)\b`)
+
 type link struct{ rel, href, source, media string }
 type document struct {
 	links                      []link
@@ -293,7 +295,7 @@ func (d *document) storefront(r *Report, md string, broken bool) {
 		inMD = "fail"
 	}
 	r.add("storefront.markdown", inMD, "")
-	ready := slices.ContainsFunc([]string{"before checkout", "to check out", "before you pay", "before you check out"}, func(s string) bool { return strings.Contains(body, s) })
+	ready := checkoutHint.MatchString(strings.Join(strings.Fields(body), " "))
 	r.add("storefront.checkout", result(ready, "warn"), "")
 	r.add("storefront.webmcp", result(d.forms > 0 && d.complete == d.forms && d.automatic == 0, "warn"), "")
 }

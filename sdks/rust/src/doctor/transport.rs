@@ -233,6 +233,7 @@ impl Events {
 pub(super) struct Http {
     pub base: Url,
     pub cross_origin: bool,
+    pub origin_violation: std::sync::atomic::AtomicBool,
     pub max_redirects: usize,
     pub max_bytes: usize,
     per: Duration,
@@ -274,6 +275,7 @@ impl Http {
             endpoint: None,
             per,
             cross_origin: false,
+            origin_violation: std::sync::atomic::AtomicBool::new(false),
             max_redirects: 0,
             max_bytes: 524288,
             denied: 0,
@@ -343,7 +345,8 @@ impl Http {
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        if head || page.status != 200 {
+        let html_error = id.is_none() && page.media.contains("html") && page.status >= 400;
+        if head || (page.status != 200 && !html_error) {
             return Ok(page);
         }
         let sse = id.filter(|_| page.media == "text/event-stream");
@@ -416,7 +419,9 @@ impl Http {
                 return Page::default();
             };
             if next.origin() != self.base.origin() && !self.cross_origin {
-                return page;
+                self.origin_violation
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                return Page::default();
             }
             target = next;
         }

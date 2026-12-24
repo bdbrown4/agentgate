@@ -30,7 +30,7 @@ public sealed record DoctorFinding(string Id, string Status, string Title, strin
 }
 
 /// <summary>A redacted inspection. Does not retain raw packets, arguments, credentials or server output.</summary>
-public sealed class DoctorReport
+public sealed partial class DoctorReport
 {
     private readonly List<DoctorFinding> checks = [];
     private readonly long start = Stopwatch.GetTimestamp();
@@ -38,6 +38,10 @@ public sealed class DoctorReport
 
     /// <summary>Either http or stdio.</summary>
     public string Transport { get; }
+    /// <summary>Normalized, operator-selected HTTP target. Absent in local stdio mode.</summary>
+    public string? Url { get; internal init; }
+    /// <summary>Original scheme, host and non-default port for the HTTP run.</summary>
+    public string? Origin { get; internal init; }
     /// <summary>Ordered observations.</summary>
     public IReadOnlyList<DoctorFinding> Checks => checks.AsReadOnly();
     /// <summary>Tool names in pagination order.</summary>
@@ -75,10 +79,15 @@ public sealed class DoctorReport
     public string ToJson() => JsonSerializer.Serialize(new
     {
         schemaVersion = 1, tool = "agentgate-doctor", engine = "dotnet", agentgate = Doctor.Version,
-        Transport, Ok, Incomplete, DurationMs, Checks,
+        Transport, Url, Origin, Ok, Incomplete, DurationMs, Checks,
         summary = new[] { "pass", "warn", "fail", "skip" }.ToDictionary(s => s, s => checks.Count(c => c.Status == s)),
         tools = new { count = Listed.Count, Listed }, ToolCalls, Handshake, Assessments
-    }, JsonSerializerOptions.Web);
+    }, ReportOptions);
+
+    private static readonly JsonSerializerOptions ReportOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
 }
 
 /// <summary>Independent .NET Doctor for operator-selected sites and trusted local executables.</summary>
@@ -149,7 +158,7 @@ public sealed partial class Doctor
                 if (k.ToLowerInvariant() is not ("authorization" or "x-api-key") || string.IsNullOrWhiteSpace(v)
                     || v.Any(char.IsControl) || !auth.TryAdd(k, v))
                     throw new ArgumentException("Use Authorization or X-API-Key.");
-        var report = new DoctorReport("http");
+        var report = new DoctorReport("http") { Url = target.AbsoluteUri, Origin = target.GetLeftPart(UriPartial.Authority) };
         using var deadline = Deadline(cancellationToken);
         deadline.CancelAfter(options.MaxDurationMs);
         using var site = new Site(target, timeout, auth) { Limits = options };
@@ -159,6 +168,14 @@ public sealed partial class Doctor
             report.Incomplete = ex is OperationCanceledException or IOException or HttpRequestException;
             report.Add("doctor.transport", "fail", "Unable to complete same-origin inspection");
         }
+        if (options.DomainRoot && !report.Checks.Any(c => c.Id == "domain-root.mcp"))
+        {
+            report.Add("domain-root.mcp", "skip");
+            report.Add("domain-root.alias", "skip");
+        }
+        if (options.Registry != null && !report.Checks.Any(c => c.Id == "registry.mcp")) report.Add("registry.mcp", "skip");
+        report.Add("doctor.never-calls-tools", "pass", "No business tools called");
+        if (site.OriginViolation) report.Add("network.origin-bound", "fail", "Redirect left the allowed origin");
         if (report.Assessments == null) Assess(report, report.Incomplete ? "incomplete" : "no-endpoint");
         report.End();
         return report;

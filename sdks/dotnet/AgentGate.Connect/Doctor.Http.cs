@@ -35,6 +35,7 @@ public sealed partial class Doctor
     private sealed class Site(Uri target, int timeout, Dictionary<string, string> auth) : Channel, IDisposable
     {
         internal Uri Base { get; } = target;
+        internal bool OriginViolation { get; private set; }
         internal Evidence? Contract { get; init; }
         internal Uri? Endpoint { get; set; }
         private readonly HttpClient client = new(new SocketsHttpHandler
@@ -134,7 +135,10 @@ public sealed partial class Doctor
             {
                 var next = Resolve(uri, location.OriginalString) ?? throw new InvalidDataException();
                 if (!Same(next, Base) && !Limits.AllowCrossOrigin)
-                    return new((int)response.StatusCode, Headers: response.Headers);
+                {
+                    OriginViolation = true;
+                    return new();
+                }
                 if (rpc != null && Session != null && !Same(uri, next)) throw new InvalidDataException();
                 response.Dispose();
                 return await Fetch(next, stop, anonymous, accept, origin, head, registry, rpc, id, hops + 1);
@@ -146,7 +150,8 @@ public sealed partial class Doctor
             }
             var media = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
             string body = "";
-            if (!head && (int)response.StatusCode == 200 && (rpc == null || id != null))
+            bool htmlError = rpc == null && media.Contains("html", StringComparison.Ordinal) && (int)response.StatusCode >= 400;
+            if (!head && ((int)response.StatusCode == 200 || htmlError) && (rpc == null || id != null))
             {
                 using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
                 body = await Read(stream, media == "text/event-stream" ? id : null, limit.Token);

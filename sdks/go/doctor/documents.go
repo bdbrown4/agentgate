@@ -110,7 +110,7 @@ func (s *site) checkEntries(r *Report, catalog object, path string) (map[string]
 		}
 		p, ok := cached[address]
 		if !ok {
-			p = s.get(address, true)
+			p = s.get(address, false)
 			cached[address] = p
 		}
 		r.add(key, result(p.status == 200 && p.media == media, "fail"), fmt.Sprintf("HTTP %d", p.status))

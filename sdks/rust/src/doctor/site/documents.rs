@@ -138,7 +138,7 @@ pub(super) async fn entries(
         }
         let p = match cached.entry(address.clone()) {
             std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(h.get(address.as_str(), true).await)
+                e.insert(h.get(address.as_str(), false).await)
             }
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
         };

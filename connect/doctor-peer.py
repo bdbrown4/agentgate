@@ -31,6 +31,14 @@ for line in sys.stdin:
         else:
             out["result"] = {"supportedVersions": [modern], "capabilities": {"tools": {}},
                              "protocolVersion": modern, "resultType": "complete"}
+            if mode.startswith("compact-"):
+                out["result"]["instructions"] = {
+                    "compact-named": 'For lookup, set responseMode to "compact".',
+                    "compact-unrelated": 'For second, use compact unless you need images.',
+                    "compact-both": 'lookup: prefer compact. For second, use compact when possible.',
+                    "compact-implicit": "Use compact when possible.",
+                    "compact-ambiguous": "Use compact when possible.",
+                }.get(mode, "")
             if mode == "mixed-success":
                 out["result"]["supportedVersions"].append(None)
             if mode == "null-info":
@@ -65,8 +73,23 @@ for line in sys.stdin:
                 "id": {"type": "integer", "enum": [1], "const": 1}}}
         if mode == "conflict":
             value["annotations"] = {"readOnlyHint": True, "destructiveHint": True}
-        if mode == "compact":
-            value["inputSchema"] = {"type": "object", "properties": {"responseMode": {"enum": ["compact", "full"]}}}
+        if mode.startswith("compact"):
+            choice = [{"const":"full"}, {"const":"compact"}]
+            spec = {
+                "compact-not-string": {"type":"object","enum":["full","compact"]},
+                "compact-no-choice": {"enum":["compact"]},
+                "compact-named": {"oneOf": choice},
+                "compact-any": {"anyOf": choice},
+            }.get(mode, {"enum": ["compact", "full"]})
+            value["inputSchema"] = {"type": "object", "properties": {"responseMode": spec}}
+            if mode=="compact-unrelated-word":
+                value["description"] = "A drawer for compact cars."
+            if mode=="compact-any":
+                value["description"] = "Choose compact output for smaller replies."
+        if mode=="bad-title":
+            value["title"]=False
+        if mode=="unknown-name":
+            value["name"]="two words"
         result = {"tools": [value], "ttlMs": 10, "cacheScope": "private"}
         if mode in ("integral-values", "fractional-length"):
             value["inputSchema"]["properties"]["id"]["minLength"] = 1.0 if mode == "integral-values" else 1.5
@@ -75,6 +98,8 @@ for line in sys.stdin:
             result["nextCursor"] = "next"
         else:
             result["tools"] = [{"name": "second", "inputSchema": {"type": "object"}, "description": "Another tool."}]
+            if mode in ("compact-both","compact-ambiguous"):
+                result["tools"][0]["inputSchema"] = value["inputSchema"]
             if mode == "loop":
                 result["nextCursor"] = "next"
             if mode == "duplicate":

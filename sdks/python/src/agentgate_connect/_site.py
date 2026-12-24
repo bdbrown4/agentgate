@@ -16,6 +16,49 @@ from ._ucp import check_profile
 _COMMENTS = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 
 
+def _varies(page):
+    return bool({"accept", "*"} & {v.strip().lower() for v in page.headers.get("vary", "").split(",")})
+
+
+def _front_links(url, home, head, doc, disabled):
+    if (home.media != "text/html" or head.media != "text/html" or head.status != 200
+            or not _varies(home) or not _varies(head)):
+        return False
+    areas = {"ai-catalog": "aiCatalog", "llms-txt": "llmsTxt", "service-doc": "guides", "mcp": "mcp", "a2a": "a2a"}
+
+    def records(page, source):
+        result = set()
+        for rel, href, src, media in page.links:
+            if src != source or (media != "text/markdown" if rel == "alternate"
+                                 else rel not in areas or areas[rel] in disabled):
+                continue
+            try:
+                result.add((rel, media, absolute(url, href)))
+            except ValueError:
+                continue
+        return result
+
+    initial = records(doc, "head-metadata")
+    if (sum(rel == "alternate" for rel, _, _ in initial) != 1 or initial != records(doc, "http-header")
+            or initial != records(Document(head), "http-header")):
+        return False
+    for rel, path, mime in (
+        ("ai-catalog", "/.well-known/ai-catalog.json", "application/ai-catalog+json"),
+        ("llms-txt", "/llms.txt", "text/markdown"), ("service-doc", "/agents", "text/html"),
+        ("service-doc", "/agents.md", "text/markdown"), ("mcp", "/mcp", ""),
+    ):
+        if areas[rel] in disabled:
+            continue
+        link, _ = doc.link("-" if rel == "service-doc" else rel, path)
+        if link:
+            try:
+                if (rel, mime, absolute(url, link)) not in initial:
+                    return False
+            except ValueError:
+                return False
+    return True
+
+
 def _same_url(base, href, target):
     try:
         return isinstance(href, str) and absolute(base, href) == absolute(base, target)
@@ -223,7 +266,7 @@ class Document(HTMLParser):
             words = _words(text)
             state = "skip" if not sample else "pass" if all(n in words for n in sample) else "warn"
             report.add("storefront." + label, "fail" if label == "markdown" and broken else state)
-        report.add("storefront.checkout", "pass" if re.search(r"before checkout|to check out|before you (?:pay|check out)", body) else "warn")
+        report.add("storefront.checkout", "pass" if re.search(r"\b(?:before (?:you )?check ?out|check ?out (?:requires?|requirements|prerequisites)|to check out|before (?:you )?(?:place|placing) (?:an |your )?order)\b.{0,240}\b(?:cart|account|sign in|log in|stock|e-?mail|address|payment|pickup|delivery|shipping|confirm|review|minimum)\b", " ".join(body.split()), re.ASCII) else "warn")
         report.add("storefront.webmcp", "pass" if self.forms and self.forms == self.complete and not self.automatic else "warn")
 
 
@@ -320,15 +363,19 @@ def _entry_allowed(path, media, disabled):
 async def inspect_site(report: DoctorReport, http: Http, options):
     url = http.url
     base = http.origin
-    home = await http.fetch(url, headers={"accept": "text/html"})
+    try:
+        home = await http.fetch(url, headers={"accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"})
+        if 300 <= home.status < 400 and home.headers.get("location"):
+            raise ValueError()
+    except (OSError, ValueError, TimeoutError):
+        report.incomplete = True
+        report.add("home.reachable", False)
+        return
     report.add("home.reachable", True)
     report.add("home.status", home.status == 200, f"HTTP {home.status}")
-    report.add("home.content-type", home.media in ("text/html", "application/xhtml+xml"))
-    if home.status != 200:
-        return
+    report.add("home.content-type", "pass" if "html" in home.media else "warn")
     doc = Document(home)
     disabled = set(options.disable)
-    links = [source for rel, _, source, _ in doc.links if rel == "mcp" and source != "body-link"]
 
     async def get(ref, *, method="GET", headers=None, anonymous=False):
         try:
@@ -407,25 +454,23 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     markdown = ""
     if options.front_door:
         md = await get(url, headers={"accept": "text/markdown"})
-        markdown = md.body if md.media == "text/markdown" else ""
+        markdown = md.body if _valid_document(md, "guides.agents-md") else ""
         head = await get(url, method="HEAD", headers={"accept": "text/html"})
-        head_mcp = [ref for kind, ref, _, _ in Document(head).links if kind == "mcp"]
-        get_mcp = [ref for kind, ref, src, _ in doc.links if kind == "mcp" and src != "body-link"]
-        head_matches = bool(head_mcp) and len({absolute(url, ref) for ref in head_mcp + get_mcp}) == 1
-        report.add("front-door.links", head.status == 200 and bool(head.headers.get("link")) and
-                   ("mcp" in disabled or {"head-metadata", "http-header"}.issubset(links) and head_matches))
+        report.add("front-door.links", _front_links(url, home, head, doc, disabled))
         md_head = await get(url, method="HEAD", headers={"accept": "text/markdown"})
-        vary = all("accept" in {v.strip().lower() for v in p.headers.get("vary", "").split(",")}
-                   for p in (home, head, md, md_head))
-        report.add("front-door.markdown", md.status == md_head.status == 200 and bool(_COMMENTS.sub("", markdown).strip()) and
-                   md_head.media == "text/markdown" and vary)
-        tokens = [p.headers.get("x-markdown-tokens") for p in (md, md_head)]
-        report.add("front-door.tokens", "warn" if tokens == [None, None] else
-                   tokens[0] == tokens[1] and bool(re.fullmatch(r"[1-9]\d*", tokens[0] or "")))
+        ok = (bool(markdown) and md_head.status == 200 and md_head.media == "text/markdown"
+              and _varies(md) and _varies(md_head))
+        report.add("front-door.markdown", ok)
+        if ok:
+            tokens = [p.headers.get("x-markdown-tokens") for p in (md, md_head)]
+            count = tokens[0] or ""
+            report.add("front-door.tokens", "warn" if tokens == [None, None] else
+                       count == tokens[1] and bool(re.fullmatch(r"[1-9][0-9]{0,15}", count))
+                       and int(count) <= 2**53-1)
     if options.storefront:
         alternate, _ = doc.link("alternate", media="text/markdown")
-        linked = await get(alternate, anonymous=True) if alternate else None
-        content = linked.body if linked and linked.status == 200 and linked.media == "text/markdown" else ""
+        linked = await get(alternate, anonymous=True, headers={"accept": "text/markdown"}) if alternate else None
+        content = linked.body if linked and _valid_document(linked, "guides.agents-md") else ""
         doc.storefront(report, content, bool(alternate and not content.strip()))
 
     catalog_link, catalog_source = doc.link("ai-catalog", "/.well-known/ai-catalog.json")
@@ -464,7 +509,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
             if not _entry_allowed(urlsplit(address).path, media, disabled):
                 continue
             if address not in fetched:
-                fetched[address] = await get(address, anonymous=True, headers={"accept": "*/*"})
+                fetched[address] = await get(address, headers={"accept": "*/*"})
             item = fetched[address]
             report.add(key, item.status == 200 and item.media == media, f"HTTP {item.status}")
             if media == _DOCUMENT_TYPES["mcp.connection-card"]:
@@ -485,7 +530,6 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         report.add("discovery.mcp.tool-card", "skip", "Surface disabled")
         report.add("mcp.handshake", "skip")
         assess(report, "disabled")
-        report.add("doctor.never-calls-tools", True)
         return
     selected, source = doc.link("mcp", "/mcp")
     entries = catalog.get("entries")
@@ -551,7 +595,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         discovery("mcp.endpoint", source, probe, via=via)
         missing = not source and not via and not 0 < probe.status < 400
     else:
-        report.add("discovery.mcp.endpoint", "warn", source or via)
+        report.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
     if options.domain_root:
         root = await document("/.well-known/ai-catalog.json", anonymous=True) if "aiCatalog" not in disabled else {}
         urls: set[str] = set()
@@ -633,8 +677,11 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     if outcome == "off-origin" and options.expect_tools:
         report.add("mcp.expected-tools", False)
     body = _view(" ".join(doc.visible), endpoint, source == "body-link")
+    if home.status != 200:
+        signals.clear()
+    if home.status != 200 or "html" not in home.media:
+        body = "unavailable"
     md_view = _view(markdown, endpoint, markdown=True) if options.front_door else "skip"
     assess(report, outcome, signals=signals, html=body, markdown=md_view,
            llms="skip" if "llmsTxt" in disabled else _view(llms, endpoint, markdown=True),
            expected=bool(options.expect_tools))
-    report.add("doctor.never-calls-tools", True, "No business tools called")

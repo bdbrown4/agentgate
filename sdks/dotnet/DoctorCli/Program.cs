@@ -112,15 +112,7 @@ try
             List("--disable"), Value("--registry"), Value("--origin"), Has("--allow-cross-origin")), headers, stop.Token);
     }
     if (Has("--json")) Console.WriteLine(report.ToJson());
-    else
-    {
-        foreach (var c in report.Checks)
-        {
-            Console.WriteLine($"{c.Status} {c.Id} {c.Observed}");
-            if (c.Remediation != null) Console.WriteLine($"    {c.Remediation}");
-        }
-        Console.WriteLine($"{report.Listed.Count} tools listed, {report.ToolCalls} calls");
-    }
+    else Console.WriteLine(report.Format());
     return report.ExitCode;
 }
 catch (ArgumentException)

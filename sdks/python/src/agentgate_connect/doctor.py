@@ -11,7 +11,7 @@ import httpx
 
 from ._protocol import TOOL, DoctorReport, case_plan, inspect_mcp
 from ._site import inspect_site
-from ._transport import Http, absolute, launch
+from ._transport import Http, absolute, launch, origin
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,8 @@ class Doctor:
         target = httpx.URL(url)
         if auth and target.scheme != "https" and target.host not in ("127.0.0.1", "::1"):
             raise ValueError("Credentials require HTTPS or a literal loopback address")
-        report = DoctorReport("http")
+        report = DoctorReport("http", url=url if url != origin(url).rstrip("/") else url + "/", origin=origin(url).rstrip("/"))
+        http = None
         try:
             async with asyncio.timeout(self.max_duration_ms / 1000):
                 async with httpx.AsyncClient(trust_env=False, timeout=self.timeout_ms / 1000) as client:
@@ -71,6 +72,14 @@ class Doctor:
         except Exception:
             report.incomplete = True
             report.add("doctor.transport", False, "Could not complete bounded same-origin inspection")
+        if self.domain_root and not any(c.id == "domain-root.mcp" for c in report.checks):
+            report.add("domain-root.mcp", "skip")
+            report.add("domain-root.alias", "skip")
+        if self.registry and not any(c.id == "registry.mcp" for c in report.checks):
+            report.add("registry.mcp", "skip")
+        report.add("doctor.never-calls-tools", True, "No business tools called")
+        if http is not None and http.origin_violation:
+            report.add("network.origin-bound", False, "Redirect left the allowed origin")
         if not report.assessments:
             from ._assessments import assess
             assess(report, "incomplete" if report.incomplete else "no-endpoint")

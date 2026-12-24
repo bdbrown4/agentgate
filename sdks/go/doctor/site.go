@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -205,12 +206,77 @@ func (s *site) cors(r *Report, ref, label string) {
 	r.add("origin."+label, result(validDocument(plain, label) && validDocument(comparison, label) && bytes.Equal(plain.body, comparison.body) && readable, "fail"), "")
 }
 
-func (s *site) front(r *Report, d *document, signals []string, home page) string {
+func variesByAccept(p page) bool {
+	for _, field := range p.headers.Values("Vary") {
+		for _, v := range strings.Split(field, ",") {
+			name := strings.TrimSpace(v)
+			if name == "*" || strings.EqualFold(name, "accept") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *site) linkParity(home, head page, d *document) bool {
+	if home.media != "text/html" || head.status != 200 || head.media != "text/html" || !variesByAccept(home) || !variesByAccept(head) {
+		return false
+	}
+	areas := map[string]string{"ai-catalog": "aiCatalog", "llms-txt": "llmsTxt", "service-doc": "guides", "mcp": "mcp", "a2a": "a2a"}
+	type entry struct{ rel, media, target string }
+	records := func(links []link, source string) map[entry]bool {
+		all := map[entry]bool{}
+		for _, l := range links {
+			if l.source != source {
+				continue
+			}
+			if l.rel == "alternate" {
+				if l.media != "text/markdown" {
+					continue
+				}
+			} else if area, known := areas[l.rel]; !known || s.disabled(area) {
+				continue
+			}
+			if target := resolve(s.base, l.href); target != "" {
+				all[entry{l.rel, l.media, target}] = true
+			}
+		}
+		return all
+	}
+	initial := records(d.links, "head-metadata")
+	alternates := 0
+	for l := range initial {
+		if l.rel == "alternate" {
+			alternates++
+		}
+	}
+	if alternates != 1 || !reflect.DeepEqual(initial, records(d.links, "http-header")) || !reflect.DeepEqual(initial, records(headerLinks(head.headers), "http-header")) {
+		return false
+	}
+	for _, item := range []entry{
+		{"ai-catalog", "application/ai-catalog+json", catalogPath}, {"llms-txt", "text/markdown", "/llms.txt"},
+		{"service-doc", "text/html", "/agents"}, {"service-doc", "text/markdown", "/agents.md"}, {"mcp", "", "/mcp"},
+	} {
+		if s.disabled(areas[item.rel]) {
+			continue
+		}
+		rel := item.rel
+		if rel == "service-doc" {
+			rel = "-"
+		}
+		if ref := d.find(rel, item.target, "").href; ref != "" && !initial[entry{item.rel, item.media, resolve(s.base, ref)}] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *site) front(r *Report, d *document, home page) string {
 	if s.options.Storefront {
 		ref := d.find("alternate", "", "text/markdown").href
-		alt := s.get(ref, true)
+		alt, _ := s.fetch(resolve(s.base, ref), "GET", http.Header{"Accept": {"text/markdown"}}, true, false, nil, 0)
 		linked := ""
-		if alt.status == 200 && alt.media == "text/markdown" {
+		if validDocument(alt, "guides.agents-md") {
 			linked = string(alt.body)
 		}
 		d.storefront(r, linked, ref != "" && strings.TrimSpace(linked) == "")
@@ -221,29 +287,22 @@ func (s *site) front(r *Report, d *document, signals []string, home page) string
 	md, _ := s.fetch(s.base, "GET", http.Header{"Accept": {"text/markdown"}}, false, false, nil, 0)
 	head, _ := s.fetch(s.base, "HEAD", http.Header{"Accept": {"text/html"}}, false, false, nil, 0)
 	text := ""
-	if md.media == "text/markdown" {
+	if validDocument(md, "guides.agents-md") {
 		text = string(md.body)
 	}
-	headLinks := headerLinks(head.headers)
-	endpoint := resolve(s.base, d.find("mcp", "", "").href)
-	headMCP := slices.ContainsFunc(headLinks, func(l link) bool { return l.rel == "mcp" })
-	allMatch := endpoint != "" && !slices.ContainsFunc(append(headLinks, d.links...), func(l link) bool {
-		return l.rel == "mcp" && l.source != "body-link" && resolve(s.base, l.href) != endpoint
-	})
-	r.add("front-door.links", result(head.status == 200 && head.headers.Get("Link") != "" && (s.disabled("mcp") || headMCP && allMatch && slices.Contains(signals, "head-metadata") && slices.Contains(signals, "http-header")), "fail"), "")
+	r.add("front-door.links", result(s.linkParity(home, head, d), "fail"), "")
 	mdHead, _ := s.fetch(s.base, "HEAD", http.Header{"Accept": {"text/markdown"}}, false, false, nil, 0)
-	varies := true
-	for _, p := range []page{home, head, md, mdHead} {
-		vary := strings.Split(strings.ToLower(strings.Join(p.headers.Values("Vary"), ",")), ",")
-		varies = varies && slices.ContainsFunc(vary, func(v string) bool { return strings.TrimSpace(v) == "accept" })
+	ok := text != "" && mdHead.status == 200 && mdHead.media == "text/markdown" && variesByAccept(md) && variesByAccept(mdHead)
+	r.add("front-door.markdown", result(ok, "fail"), "")
+	if ok {
+		count, other := md.headers.Get("X-Markdown-Tokens"), mdHead.headers.Get("X-Markdown-Tokens")
+		state := "warn"
+		if len(md.headers.Values("X-Markdown-Tokens")) != 0 || len(mdHead.headers.Values("X-Markdown-Tokens")) != 0 {
+			_, err := strconv.ParseUint(count, 10, 53)
+			state = result(err == nil && count == other && tokens.MatchString(count) && len(md.headers.Values("X-Markdown-Tokens")) == 1 && len(mdHead.headers.Values("X-Markdown-Tokens")) == 1, "fail")
+		}
+		r.add("front-door.tokens", state, "")
 	}
-	r.add("front-door.markdown", result(md.status == 200 && mdHead.status == 200 && mdHead.media == "text/markdown" && strings.TrimSpace(comments.ReplaceAllString(text, "")) != "" && varies, "fail"), "")
-	count, other := md.headers.Get("X-Markdown-Tokens"), mdHead.headers.Get("X-Markdown-Tokens")
-	state := "warn"
-	if count != "" || other != "" {
-		state = result(count == other && tokens.MatchString(count), "fail")
-	}
-	r.add("front-door.tokens", state, "")
 	return text
 }
 
@@ -390,27 +449,34 @@ func (s *site) domain(r *Report, alias page) {
 }
 
 func (s *site) inspect(r *Report) {
-	home, e := s.fetch(s.base, "GET", http.Header{"Accept": {"text/html"}}, false, false, nil, 0)
-	if e != nil {
-		r.Incomplete = e != errProtocol
+	defer func() {
+		hasCheck := func(name string) bool {
+			return slices.ContainsFunc(r.Checks, func(c Finding) bool { return c.ID == name })
+		}
+		if s.options.DomainRoot && !hasCheck("domain-root.mcp") {
+			r.add("domain-root.mcp", "skip", "")
+			r.add("domain-root.alias", "skip", "")
+		}
+		if s.options.Registry != "" && !hasCheck("registry.mcp") {
+			r.add("registry.mcp", "skip", "")
+		}
+		r.add("doctor.never-calls-tools", "pass", "No business tools called")
+		if s.originViolation {
+			r.add("network.origin-bound", "fail", "Redirect left the allowed origin")
+		}
+	}()
+	home, e := s.fetch(s.base, "GET", http.Header{"Accept": {"text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"}}, false, false, nil, 0)
+	if e != nil || home.status >= 300 && home.status < 400 && home.headers.Get("Location") != "" {
+		r.Incomplete = true
 		r.add("home.reachable", "fail", "Unable to read a bounded response")
 		return
 	}
 	r.add("home.reachable", "pass", "")
 	r.add("home.status", result(home.status == 200, "fail"), fmt.Sprintf("HTTP %d", home.status))
-	r.add("home.content-type", result(home.media == "text/html" || home.media == "application/xhtml+xml", "fail"), "")
-	if home.status != 200 {
-		return
-	}
+	r.add("home.content-type", result(strings.Contains(home.media, "html"), "warn"), "")
 	d := parse(home)
-	signals := []string{}
-	for _, l := range d.links {
-		if l.rel == "mcp" && l.source != "body-link" && !slices.Contains(signals, l.source) {
-			signals = append(signals, l.source)
-		}
-	}
 	llms, guide := s.guides(r, d)
-	markdown := s.front(r, d, signals, home)
+	markdown := s.front(r, d, home)
 	var catalog object
 	var cards map[string]page
 	var advertisedProfile bool
@@ -447,7 +513,6 @@ func (s *site) inspect(r *Report) {
 		r.add("discovery.mcp.tool-card", "skip", "Surface disabled")
 		r.add("mcp.handshake", "skip", "")
 		r.assess("disabled", nil, "", "", "", false)
-		r.add("doctor.never-calls-tools", "pass", "No business tools called")
 		return
 	}
 	direct := d.find("mcp", "/mcp", "")
@@ -501,7 +566,7 @@ func (s *site) inspect(r *Report) {
 		choice = "/mcp"
 	}
 	s.endpoint = resolve(s.base, choice)
-	signals = signals[:0]
+	signals := []string{}
 	for _, source := range []string{"head-metadata", "http-header"} {
 		if slices.ContainsFunc(d.links, func(l link) bool {
 			return l.rel == "mcp" && l.source == source && resolve(s.base, l.href) == s.endpoint
@@ -529,10 +594,7 @@ func (s *site) inspect(r *Report) {
 		r.discovery("mcp.endpoint", direct.source, probe, via)
 		missing = direct.source == "" && via == "" && (probe.status == 0 || probe.status >= 400)
 	} else {
-		if direct.source != "" {
-			via = direct.source
-		}
-		r.add("discovery.mcp.endpoint", "warn", via)
+		r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
 	}
 	if s.options.DomainRoot {
 		s.domain(r, aliasPage)
@@ -593,6 +655,12 @@ func (s *site) inspect(r *Report) {
 		}
 	}
 	html, md := view(d.text, s.endpoint, direct.source == "body-link", false), "skip"
+	if home.status != 200 {
+		signals = []string{}
+	}
+	if home.status != 200 || !strings.Contains(home.media, "html") {
+		html = "unavailable"
+	}
 	if s.options.FrontDoor {
 		md = view(markdown, s.endpoint, false, true)
 	}
@@ -601,5 +669,4 @@ func (s *site) inspect(r *Report) {
 		llmsView = "skip"
 	}
 	r.assess(outcome, signals, html, md, llmsView, len(s.options.ExpectTools) > 0)
-	r.add("doctor.never-calls-tools", "pass", "No business tools called")
 }

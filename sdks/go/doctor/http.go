@@ -17,6 +17,7 @@ import (
 )
 
 type site struct {
+	originViolation         bool
 	contract                *evidence
 	ctx                     context.Context
 	base, endpoint, session string
@@ -104,6 +105,10 @@ func (s *site) fetch(target, method string, headers http.Header, anonymous, regi
 		if next == "" || origin(next) != origin(target) && headers.Get("Mcp-Session-Id") != "" {
 			return page{}, errProtocol
 		}
+		if origin(next) != origin(s.base) && !s.options.AllowCrossOrigin {
+			s.originViolation = true
+			return page{}, errProtocol
+		}
 		target = next
 	}
 }
@@ -158,7 +163,8 @@ func (s *site) fetchOne(target, method string, headers http.Header, anonymous, r
 	}
 	media, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
 	p := page{res.StatusCode, res.Header, strings.ToLower(strings.TrimSpace(media)), nil}
-	if method == "HEAD" || p.status != 200 {
+	inspectHTML := method == "GET" && strings.Contains(p.media, "html") && p.status >= 400
+	if method == "HEAD" || (p.status != 200 && !inspectHTML) {
 		return p, nil
 	}
 	limit := s.options.MaxResponseBytes

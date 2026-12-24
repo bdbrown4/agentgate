@@ -75,13 +75,16 @@ type Inventory struct {
 	Listed []string `json:"listed"`
 }
 
-// Report omits URLs, headers, session IDs, child stderr, arguments and results.
+// Report includes the requested HTTP target but omits discovered URLs, headers,
+// session IDs, child stderr, arguments and results.
 type Report struct {
 	SchemaVersion int            `json:"schemaVersion"`
 	Tool          string         `json:"tool"`
 	Engine        string         `json:"engine"`
 	AgentGate     string         `json:"agentgate"`
 	Transport     string         `json:"transport"`
+	URL           string         `json:"url,omitempty"`
+	Origin        string         `json:"origin,omitempty"`
 	OK            bool           `json:"ok"`
 	Incomplete    bool           `json:"incomplete"`
 	Checks        []Finding      `json:"checks"`
@@ -165,8 +168,8 @@ func (o *Options) init(ctx context.Context, transport string) (context.Context, 
 	}, r, nil
 }
 
-// Check inspects a trusted starting URL without following redirects or
-// cross-origin references. This is a local CLI/library, not a public URL proxy.
+// Check inspects an operator-selected URL with bounded redirects. Off-origin
+// public HTTPS reads require explicit opt-in and never carry caller headers.
 func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
 	return inspectSite(ctx, target, o, nil)
 }
@@ -216,6 +219,7 @@ func inspectSite(ctx context.Context, target string, o SiteOptions, contract *ev
 		return nil, err
 	}
 	defer done()
+	r.URL, r.Origin = u, origin(u)
 	h := newSite(ctx, u, o, headers)
 	h.contract = contract
 	defer h.client.CloseIdleConnections()

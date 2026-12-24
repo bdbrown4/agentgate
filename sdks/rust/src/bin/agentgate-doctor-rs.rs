@@ -221,13 +221,7 @@ async fn main() -> ExitCode {
                 };
                 println!("{body}")
             } else {
-                for c in &r.checks {
-                    println!("{} {} {}", c.status, c.id, c.observed);
-                    if let Some(hint) = c.remediation {
-                        println!("    {hint}");
-                    }
-                }
-                println!("{} tools listed, {} calls", r.tools.count, r.tool_calls)
+                println!("{r}")
             }
             ExitCode::from(r.exit_code())
         }

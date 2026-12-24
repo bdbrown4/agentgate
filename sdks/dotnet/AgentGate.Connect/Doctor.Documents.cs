@@ -71,7 +71,7 @@ public sealed partial class Doctor
                 disabled.Contains("guides") && (Ends("/agents") || Ends("/agents.md"))) continue;
             var target = address.AbsoluteUri;
             if (!cache.TryGetValue(target, out var page))
-                cache[target] = page = await site.Get(target, token, anonymous: true, accept: "*/*");
+                cache[target] = page = await site.Get(target, token, accept: "*/*");
             r.Add(key, Status(page.Status == 200 && page.Media == media), $"HTTP {page.Status}");
             if (media == CardType)
             {

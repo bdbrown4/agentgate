@@ -177,7 +177,7 @@ public sealed partial class Doctor
             report.Add("storefront.offers", products.Count == 0 ? "skip" : Status(products.All(p => Offer(p["offers"])), "warn"));
             report.Add("storefront.text", Coverage(Body));
             report.Add("storefront.markdown", badAlternate ? "fail" : Coverage(markdown));
-            report.Add("storefront.checkout", Status(Regex.IsMatch(Body, "before checkout|to check out|before you (?:pay|check out)",
+            report.Add("storefront.checkout", Status(Regex.IsMatch(Regex.Replace(Body, @"\s+", " "), @"\b(?:before (?:you )?check ?out|check ?out (?:requires?|requirements|prerequisites)|to check out|before (?:you )?(?:place|placing) (?:an |your )?order)\b.{0,240}\b(?:cart|account|sign in|log in|stock|e-?mail|address|payment|pickup|delivery|shipping|confirm|review|minimum)\b",
                 RegexOptions.IgnoreCase | RegexOptions.NonBacktracking), "warn"));
             report.Add("storefront.webmcp", Status(forms > 0 && complete == forms && automatic == 0, "warn"));
         }
