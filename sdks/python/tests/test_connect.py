@@ -56,3 +56,33 @@ def test_service_boundary(monkeypatch):
         reply = client.post("/mcp", headers=[auth, ("Accept", "application/json, text/event-stream")],
                             json={"jsonrpc": "2.0", "method": "tools/list", "id": 1})
         assert reply.json()["result"]["tools"][0]["name"] == "ping"
+
+
+def test_unknown_arguments_rejected_before_listing_and_execution(monkeypatch):
+    monkeypatch.setenv(ENV, TOKEN)
+    service = Connect("store", token_env=ENV)
+    calls = []
+    with pytest.raises(ValueError):
+        service.tool(public=True, reject_unknown_arguments="false")
+
+    @service.tool(public=True, reject_unknown_arguments=True)
+    def quote(quantity: int) -> dict[str, int]:
+        """Quote a basket."""
+        calls.append(quantity)
+        return {"total": 10 * quantity}
+
+    service.tool(public=True)(ping)
+    headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream"}
+    with TestClient(service.asgi(), base_url="http://127.0.0.1:9000") as client:
+        def rpc(method, **params):
+            return client.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "method": method, "params": params, "id": 1,
+            }).json()["result"]
+
+        bad = rpc("tools/call", name="quote", arguments={"quantity": 2, "flavor": "private-marker"})
+        assert bad["isError"] and "private-marker" not in json.dumps(bad) and not calls
+        tools = {t["name"]: t["inputSchema"] for t in rpc("tools/list")["tools"]}
+        assert tools["quote"]["additionalProperties"] is False
+        assert tools["ping"].get("additionalProperties") is not False
+        assert rpc("tools/call", name="quote", arguments={"quantity": 2})["structuredContent"] == {"total": 20}
+        assert calls == [2]

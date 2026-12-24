@@ -151,6 +151,11 @@ def case_plan(path: Path | None, allow: tuple[str, ...]) -> list[dict]:
         raise ValueError("Review the local case file and exact allowlist") from None
 
 
+def _count(v: Any) -> bool:
+    # JSON numbers like 2 and 2.0 denote the same whole number. bool is not a count.
+    return (type(v) is int or (type(v) is float and v.is_integer())) and 0 <= v <= 9007199254740991
+
+
 def valid_schema(schema: Any, depth: int = 0) -> bool:
     if depth > 48:
         return False
@@ -183,8 +188,7 @@ def valid_schema(schema: Any, depth: int = 0) -> bool:
             return False
         if k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum") and type(v) not in (float, int):
             return False
-        if k in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties") and (
-                type(v) is not int or v < 0):
+        if k in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties") and not _count(v):
             return False
         if k == "enum" and (not isinstance(v, list) or not v):
             return False
@@ -286,7 +290,8 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
             if isinstance(mode, dict) and "compact" in mode.get("enum", []):
                 compact |= "compact" not in (str(desc) + " " + info.get("instructions", "")).lower()
     report.listed = list(named)
-    report.add("mcp.tools-list", "warn" if any(":" in n or "/" in n for n in named) else "pass", f"{len(named)} tools")
+    state = "warn" if any(":" in n or "/" in n for n in named) else "pass"
+    report.add("mcp.tools-list", "fail" if bad_schema or bad_desc or bad_hints else state, f"{len(named)} tools")
     if named:
         report.add("mcp.schemas", not bad_schema)
         report.add("mcp.descriptions", "fail" if bad_desc else "warn" if missing_desc else "pass")
@@ -314,6 +319,7 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         modern = info is not None
         if modern:
             if (not isinstance(info.get("supportedVersions"), list) or MODERN not in info["supportedVersions"]
+                    or not all(isinstance(v, str) and v.strip() for v in info["supportedVersions"])
                     or info.get("protocolVersion", MODERN) != MODERN or info.get("resultType", "complete") != "complete"):
                 raise ValueError()
             channel.version = MODERN
@@ -327,8 +333,12 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         if (not isinstance(capabilities, dict) or not isinstance(capabilities.get("tools", {}), dict)
                 or not isinstance(info.get("instructions", ""), str)):
             raise ValueError()
-        server = info.get("serverInfo", info.get("_meta", {}).get("io.modelcontextprotocol/serverInfo"))
-        if (not modern or server is not None) and (not isinstance(server, dict) or not isinstance(server.get("name"), str)
+        meta = info.get("_meta", {})
+        if not isinstance(meta, dict):
+            raise ValueError()
+        server = info.get("serverInfo", meta.get("io.modelcontextprotocol/serverInfo"))
+        supplied = "serverInfo" in info or "io.modelcontextprotocol/serverInfo" in meta
+        if (not modern or supplied) and (not isinstance(server, dict) or not isinstance(server.get("name"), str)
                 or not server["name"].strip() or not isinstance(server.get("version"), str)):
             raise ValueError()
         if not modern:
@@ -350,7 +360,7 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
             if (not isinstance(result.get("tools"), list) or result.get("resultType", "complete") != "complete"
                     or len(raw) + len(result["tools"]) > 4096):
                 raise ValueError()
-            if modern and (type(result.get("ttlMs")) is not int or result["ttlMs"] < 0
+            if modern and (not _count(result.get("ttlMs"))
                            or result.get("cacheScope") not in ("private", "public")):
                 raise ValueError()
             raw.extend(result["tools"])

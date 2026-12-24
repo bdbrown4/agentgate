@@ -62,7 +62,8 @@ public sealed partial class Doctor
         }
         if (info is not null)
         {
-            Require(Contains(info["supportedVersions"], Modern) && Optional(info, "protocolVersion", Modern)
+            Require(info["supportedVersions"] is JsonArray versions && versions.All(Nonblank) &&
+                Contains(versions, Modern) && Optional(info, "protocolVersion", Modern)
                 && Optional(info, "resultType", "complete"));
             channel.Protocol = Modern;
         }
@@ -78,8 +79,10 @@ public sealed partial class Doctor
         }
         Require(info["capabilities"] is JsonObject c && (!c.ContainsKey("tools") || c["tools"] is JsonObject)
             && (!info.ContainsKey("instructions") || Text(info["instructions"]) is not null));
-        var server = info["serverInfo"] ?? (info["_meta"] as JsonObject)?["io.modelcontextprotocol/serverInfo"];
-        if (channel.Protocol != Modern || server != null || info.ContainsKey("serverInfo"))
+        Require(!info.ContainsKey("_meta") || info["_meta"] is JsonObject);
+        var meta = info["_meta"] as JsonObject;
+        var server = info.ContainsKey("serverInfo") ? info["serverInfo"] : meta?["io.modelcontextprotocol/serverInfo"];
+        if (channel.Protocol != Modern || info.ContainsKey("serverInfo") || meta?.ContainsKey("io.modelcontextprotocol/serverInfo") == true)
             Require(server is JsonObject obj && Nonblank(obj["name"]) && Text(obj["version"]) != null);
         if (channel.Protocol != Modern) await channel.Initialized(token);
         return info;
@@ -142,8 +145,9 @@ public sealed partial class Doctor
                 compact &= $"{Text(info["instructions"])} {Text(t["description"])}".Contains("compact", StringComparison.OrdinalIgnoreCase);
         }
         report.Listed = tools.Keys.ToArray();
-        report.Add("mcp.tools-list", Status(!tools.Keys.Any(n => n.Contains('/') || n.Contains(':')), "warn"),
-            $"{tools.Count} tools");
+        var listing = schemas && descriptions && hints
+            ? Status(!tools.Keys.Any(n => n.Contains('/') || n.Contains(':')), "warn") : "fail";
+        report.Add("mcp.tools-list", listing, $"{tools.Count} tools");
         if (tools.Count > 0)
         {
             report.Add("mcp.schemas", Status(schemas));

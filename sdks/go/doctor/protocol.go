@@ -83,13 +83,15 @@ func (p *rpc) handshake(legacy bool) (object, error) {
 			return nil, errProtocol
 		}
 	} else {
-		if !slices.Contains(arr(info["supportedVersions"]), any(modern)) || has(info, "protocolVersion") && info["protocolVersion"] != modern || has(info, "resultType") && info["resultType"] != "complete" {
+		versions := arr(info["supportedVersions"])
+		if !slices.Contains(versions, any(modern)) || slices.ContainsFunc(versions, func(v any) bool { return !nonblank(v) }) ||
+			has(info, "protocolVersion") && info["protocolVersion"] != modern || has(info, "resultType") && info["resultType"] != "complete" {
 			return nil, errProtocol
 		}
 		p.version = modern
 	}
 	caps := obj(info["capabilities"])
-	if caps == nil || has(caps, "tools") && obj(caps["tools"]) == nil || has(info, "instructions") && !hasString(info, "instructions") {
+	if caps == nil || has(caps, "tools") && obj(caps["tools"]) == nil || has(info, "_meta") && obj(info["_meta"]) == nil || has(info, "instructions") && !hasString(info, "instructions") {
 		return nil, errProtocol
 	}
 	server, ok := info["serverInfo"]
@@ -189,7 +191,11 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 		}
 	}
 	r.Tools = Inventory{len(names), names}
-	r.add("mcp.tools-list", result(!legacyName, "warn"), fmt.Sprintf("%d tools", len(names)))
+	listStatus := result(!legacyName, "warn")
+	if badSchema || badDesc || invalid {
+		listStatus = "fail"
+	}
+	r.add("mcp.tools-list", listStatus, fmt.Sprintf("%d tools", len(names)))
 	if len(names) > 0 {
 		r.add("mcp.schemas", result(!badSchema, "fail"), "")
 		desc := result(!missingDesc, "warn")

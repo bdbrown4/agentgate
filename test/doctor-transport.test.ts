@@ -22,8 +22,8 @@ function capture(t: TestContext, redirect?: string) {
         });
         reply(response);
         if (redirect) return;
-        const result = message?.method === 'server/discover' ? { capabilities: {} } :
-          { tools: [{ name: 'list_orders', inputSchema: { type: 'object' } }] };
+        const result = message?.method === 'server/discover' ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } } :
+          { tools: [{ name: 'list_orders', inputSchema: { type: 'object' } }], ttlMs: 0, cacheScope: 'private' };
         response.end(JSON.stringify({ jsonrpc: '2.0', id: message?.id, result }));
       },
     });

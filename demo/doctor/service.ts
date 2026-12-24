@@ -5,7 +5,7 @@ import { publicHttpsRequest, PublicDestinationError } from '../../src/public-htt
 type Transport = Parameters<typeof probePublishedSite>[1];
 type Report = Awaited<ReturnType<typeof probePublishedSite>>;
 const publicPage = /^https:\/\/[a-z0-9.-]+(?::443)?(?:\/[a-z0-9._~/-]*)?$/i;
-const permittedRpc = new Set(['initialize', 'server/discover', 'tools/list']);
+const permittedRpc = new Set(['initialize', 'notifications/initialized', 'server/discover', 'tools/list']);
 
 // Accept literal public web page addresses. DNS is checked for every actual
 // connection by publicHttpsRequest, including the initial page.

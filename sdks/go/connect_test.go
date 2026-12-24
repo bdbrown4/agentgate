@@ -5,10 +5,31 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 func ping(context.Context, struct{}) (map[string]bool, error) {
 	return map[string]bool{"ok": true}, nil
+}
+
+func TestExplicitSchemaStillRequiresPolicyAndObject(t *testing.T) {
+	s, err := New("store", "AGENTGATE_TEST_TOKEN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, schema := range []*jsonschema.Schema{nil, {Type: "array"}} {
+		if AddToolWithInputSchema(s, "ping", "Ping", Policy{Public: true}, schema, ping) == nil {
+			t.Fatal("expected object schema")
+		}
+	}
+	schema := &jsonschema.Schema{Type: "object"}
+	if AddToolWithInputSchema(s, "ping", "Ping", Policy{}, schema, ping) == nil {
+		t.Fatal("missing policy")
+	}
+	if err := AddToolWithInputSchema(s, "ping", "Ping", Policy{Public: true}, schema, ping); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPolicyAndLifecycle(t *testing.T) {

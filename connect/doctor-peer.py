@@ -26,15 +26,25 @@ for line in sys.stdin:
             supported = {"legacy-version": ["2025-11-25"], "unsupported": ["2023-01-01"],
                          "mixed-revisions": ["2025-11-25", modern], "invalid-revisions": ["2025-11-25", None]}
             out["error"] = {"code": -32022, "message": "Unsupported protocol", "data": {"supported": supported[mode]}}
-        elif mode == "legacy":
+        elif mode in ("legacy", "conversation", "long-request", "bad-params"):
             out["error"] = {"code": -32601, "message": "private-rpc-marker"}
         else:
             out["result"] = {"supportedVersions": [modern], "capabilities": {"tools": {}},
                              "protocolVersion": modern, "resultType": "complete"}
+            if mode == "mixed-success":
+                out["result"]["supportedVersions"].append(None)
+            if mode == "null-info":
+                out["result"]["serverInfo"] = None
     elif method == "initialize":
         out["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
                          "serverInfo": {"name": "test", "version": "1"}}
     elif method == "tools/list":
+        if mode in ("modern-request", "long-request", "bad-params"):
+            request = {"jsonrpc": "2.0", "method": "ping", "id": "x" * 257 if mode == "long-request" else "health"}
+            if mode == "bad-params":
+                request["params"] = []
+            print(json.dumps(request), flush=True)
+            continue
         if mode == "conversation" and "cursor" not in msg["params"]:
             for request_id, name in [("health", "ping"), (msg["id"], "roots/list")]:
                 print(json.dumps({"jsonrpc": "2.0", "method": name, "id": request_id}), flush=True)
@@ -58,6 +68,9 @@ for line in sys.stdin:
         if mode == "compact":
             value["inputSchema"] = {"type": "object", "properties": {"responseMode": {"enum": ["compact", "full"]}}}
         result = {"tools": [value], "ttlMs": 10, "cacheScope": "private"}
+        if mode in ("integral-values", "fractional-length"):
+            value["inputSchema"]["properties"]["id"]["minLength"] = 1.0 if mode == "integral-values" else 1.5
+            result["ttlMs"] = 10.0
         if "cursor" not in msg["params"]:
             result["nextCursor"] = "next"
         else:
@@ -68,7 +81,7 @@ for line in sys.stdin:
                 result["tools"] = [value]
         out["result"] = result
     elif method == "tools/call":
-        assert msg["params"]["name"] == "lookup"
+        assert msg["params"]["name"] in (("lookup", "second") if mode == "two-tools" else ("lookup",))
         assert msg["params"]["arguments"] == {"id": 1 if mode == "integer" else "private-case-marker"}
         out["result"] = {"content": [{"type": "text", "text": "private-result-marker"}],
                          "structuredContent": {"ok": True, "rows": [1, 2]}}

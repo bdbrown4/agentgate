@@ -15,7 +15,14 @@ const ALIAS: &str = "/.well-known/mcp/server-card.json";
 const CARD: &str = "/.well-known/mcp-server-card.json";
 const UCP: &str = "/.well-known/ucp";
 
-fn remote(card: &Value) -> Option<(&str, Option<&Value>)> {
+fn remote<'a>(
+    card: &'a Value,
+    http: &Http,
+    preferred: Option<&str>,
+) -> Option<(&'a str, Option<&'a Value>)> {
+    let target = preferred.and_then(|s| http.resolve(s));
+    let mut fallback = None;
+    let mut local = false;
     let choices = card["remotes"]
         .as_array()
         .filter(|a| !a.is_empty())
@@ -24,23 +31,44 @@ fn remote(card: &Value) -> Option<(&str, Option<&Value>)> {
         if entry.get("type").is_none_or(|t| t == "streamable-http")
             && let Some(url) = entry["url"].as_str().filter(|s| !s.is_empty())
         {
-            return Some((
+            let Some(address) = http.resolve(url) else {
+                continue;
+            };
+            let candidate = Some((
                 url,
                 entry
                     .get("supportedProtocolVersions")
                     .or_else(|| card.get("supportedProtocolVersions")),
             ));
+            if target.as_ref() == Some(&address) {
+                return candidate;
+            }
+            let on_site = address.origin() == http.base.origin();
+            if fallback.is_none() || !local && on_site {
+                fallback = candidate;
+                local = on_site;
+            }
         }
     }
-    None
+    fallback
 }
-fn entry(catalog: &Value) -> Option<&Value> {
-    catalog["entries"].as_array()?.iter().find(|e| {
-        e["type"]
-            .as_str()
-            .is_some_and(|s| s.to_lowercase().contains("mcp"))
-    })
+fn catalog_cards(catalog: &Value) -> impl Iterator<Item = &Value> {
+    catalog["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e["type"].as_str().is_some_and(|s| {
+                s.split(';').next().is_some_and(|v| {
+                    v.trim()
+                        .eq_ignore_ascii_case("application/mcp-server-card+json")
+                })
+            })
+        })
+        .take(8)
 }
+
+static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)").unwrap());
 
 fn view(text: &str, endpoint: Option<&Url>, mut linked: bool, markdown: bool) -> &'static str {
     static DEFINITION: LazyLock<Regex> =
@@ -60,7 +88,8 @@ fn view(text: &str, endpoint: Option<&Url>, mut linked: bool, markdown: bool) ->
                 linked |= target == u.as_str() || target == path;
             }
         };
-        let stripped = DEFINITION.replace_all(text, |m: &regex::Captures| {
+        let without_comments = COMMENTS.replace_all(text, " ");
+        let stripped = DEFINITION.replace_all(&without_comments, |m: &regex::Captures| {
             mark(&m[1]);
             " "
         });
@@ -91,6 +120,72 @@ fn view(text: &str, endpoint: Option<&Url>, mut linked: bool, markdown: bool) ->
     }
 }
 
+// Normalize only known schema sets. The same key inside literal JSON or
+// a property-name map isn't a schema keyword.
+fn contract_context(parent: &str, key: &str) -> &'static str {
+    match (parent, key) {
+        ("map", _) => "schema",
+        ("dependentRequired", _) => "values",
+        (
+            "schema",
+            "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas",
+        ) => "map",
+        ("schema", "dependentRequired") => "dependentRequired",
+        ("schema", "allOf" | "anyOf" | "oneOf") => "schemas",
+        ("schema", "type" | "required" | "enum") => "values",
+        (
+            "schema",
+            "additionalProperties"
+            | "unevaluatedProperties"
+            | "propertyNames"
+            | "items"
+            | "prefixItems"
+            | "additionalItems"
+            | "unevaluatedItems"
+            | "contains"
+            | "not"
+            | "if"
+            | "then"
+            | "else"
+            | "contentSchema",
+        ) => "schema",
+        _ => "data",
+    }
+}
+
+fn normalize_contract(value: &mut Value, kind: &str) {
+    match value {
+        Value::Object(fields) => {
+            fields.sort_keys();
+            for (key, item) in fields {
+                normalize_contract(item, contract_context(kind, key));
+            }
+        }
+        Value::Array(items) => {
+            let child = if matches!(kind, "schemas" | "schema") {
+                "schema"
+            } else {
+                "data"
+            };
+            for item in items.iter_mut() {
+                normalize_contract(item, child);
+            }
+            if matches!(kind, "schemas" | "values") {
+                items.sort_by_cached_key(Value::to_string);
+            }
+        }
+        Value::Number(n) if n.is_f64() => {
+            if let Some(v) = n
+                .as_f64()
+                .filter(|v| v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0)
+            {
+                *value = Value::from(v as i64);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn matches_card(card: &Value, tools: &Tools) -> bool {
     let mut seen = BTreeSet::new();
     card["tools"].as_array().is_some_and(|entries| {
@@ -101,15 +196,26 @@ fn matches_card(card: &Value, tools: &Tools) -> bool {
                 };
                 seen.insert(name)
                     && tools.get(name).is_some_and(|live| {
-                        [
-                            "inputSchema",
-                            "outputSchema",
-                            "annotations",
-                            "title",
-                            "description",
-                        ]
-                        .iter()
-                        .all(|k| e.get(k) == live.get(k))
+                        ["inputSchema", "outputSchema", "annotations"]
+                            .iter()
+                            .all(|k| match (e.get(k), live.get(k)) {
+                                (Some(a), Some(b)) => {
+                                    if a == b {
+                                        return true;
+                                    }
+                                    let (mut left, mut right) = (a.clone(), b.clone());
+                                    let kind = if *k == "annotations" {
+                                        "data"
+                                    } else {
+                                        "schema"
+                                    };
+                                    normalize_contract(&mut left, kind);
+                                    normalize_contract(&mut right, kind);
+                                    left == right
+                                }
+                                (None, None) => true,
+                                _ => false,
+                            })
                     })
             })
     })
@@ -272,7 +378,7 @@ async fn front(
     r.add(
         "front-door.markdown",
         status(
-            !text.trim().is_empty()
+            !COMMENTS.replace_all(text, "").trim().is_empty()
                 && vary
                 && md_head.status == 200
                 && md_head.media == "text/markdown",
@@ -417,31 +523,48 @@ pub(super) async fn inspect_site(
         return Ok(());
     }
     let direct = doc.find("mcp", "/mcp");
-    let item = entry(&catalog).unwrap_or(&Value::Null);
-    let card_ref = item["url"].as_str();
-    let card = if let Some(path) = card_ref {
-        h.get(path, false).await.document()
-    } else {
-        item["data"].clone()
-    };
-    if let Some(path) = card_ref
-        && card.is_object()
-    {
-        compare(r, h, o, path, "connection-card").await
+    let mut card_ref = None;
+    let mut card = Value::Null;
+    let mut local = false;
+    let preferred = direct.and_then(|s| h.resolve(s));
+    // A local package can precede the HTTP server in a catalog.
+    for item in catalog_cards(&catalog) {
+        let candidate = if let Some(path) = item["url"].as_str().filter(|s| !s.is_empty()) {
+            card_ref = Some(path);
+            let document = h.get(path, false).await.document();
+            if document.is_object() {
+                compare(r, h, o, path, "connection-card").await;
+            }
+            document
+        } else {
+            item["data"].clone()
+        };
+        let Some(address) = remote(&candidate, h, direct).and_then(|(s, _)| h.resolve(s)) else {
+            continue;
+        };
+        let exact = preferred.as_ref() == Some(&address);
+        let on_site = address.origin() == h.base.origin();
+        if exact || card.is_null() || !local && on_site {
+            card = candidate;
+            local = on_site;
+        }
+        if exact || preferred.is_none() && local {
+            break;
+        }
     }
-    let mut address = remote(&card);
+    let mut address = remote(&card, h, direct);
     if address.is_some() && catalog_link.is_some() {
         signals.push("ai-catalog")
     }
     let alias_page = h.get(ALIAS, true).await;
     let alias = alias_page.document();
-    let alias_url = remote(&alias);
+    let alias_url = remote(&alias, h, direct);
     if address.is_none() && card_ref.is_none() {
         address = alias_url
     }
     let tool_link = doc.find("", CARD);
     let tool_card = h.get(tool_link.unwrap_or(CARD), false).await.document();
-    let tool_url = remote(&tool_card).map(|p| p.0);
+    let tool_url = remote(&tool_card, h, direct.or(address.map(|p| p.0))).map(|p| p.0);
     if tool_link.is_some() && tool_url.is_some() {
         signals.push("server-card")
     }
@@ -454,82 +577,92 @@ pub(super) async fn inspect_site(
     if o.domain_root {
         domain(r, h, &alias_page, enabled(o, "aiCatalog")).await
     }
-    let outcome =
-        if endpoint.is_none() || direct.is_none() && card_ref.is_some() && address.is_none() {
+    let outcome = if endpoint.is_none()
+        || direct.is_none() && card_ref.is_some() && address.is_none()
+    {
+        r.add(
+            "mcp.handshake",
+            "fail",
+            "Invalid or unavailable advertised server card or endpoint",
+        );
+        "handshake-failed"
+    } else if endpoint
+        .as_ref()
+        .is_some_and(|u| u.origin() != h.base.origin())
+    {
+        r.add("mcp.handshake", "skip", "Off-origin endpoint");
+        if o.registry.is_some() {
             r.add(
-                "mcp.handshake",
+                "registry.mcp",
                 "fail",
-                "Invalid or unavailable advertised server card or endpoint",
+                "Cannot verify an off-origin endpoint",
             );
-            "handshake-failed"
-        } else if endpoint
-            .as_ref()
-            .is_some_and(|u| u.origin() != h.base.origin())
-        {
-            r.add("mcp.handshake", "skip", "Off-origin endpoint");
-            if o.registry.is_some() {
-                r.add(
-                    "registry.mcp",
-                    "fail",
-                    "Cannot verify an off-origin endpoint",
-                );
-            }
-            if !expected.is_empty() {
-                r.add("mcp.expected-tools", "fail", "")
-            }
-            "off-origin"
-        } else {
-            let tools = inspect(r, h, expected, false, &[]).await;
-            let listed = r
-                .checks
-                .iter()
-                .any(|c| c.id == "mcp.tools-list" && matches!(c.status, "pass" | "warn"));
-            if card_ref.is_some() || address.is_some() {
-                let ok = address.is_some_and(|(url, vers)| {
-                    h.resolve(url) == endpoint
-                        && vers.is_none_or(|a| {
-                            a.as_array().is_some_and(|a| a.is_empty())
-                                || contains(
-                                    a,
-                                    r.handshake["protocolVersion"].as_str().unwrap_or_default(),
-                                )
+        }
+        if !expected.is_empty() {
+            r.add("mcp.expected-tools", "fail", "")
+        }
+        "off-origin"
+    } else {
+        let tools = inspect(r, h, expected, false, &[]).await;
+        let listed = r
+            .checks
+            .iter()
+            .any(|c| c.id == "mcp.tools-list" && matches!(c.status, "pass" | "warn"));
+        if card_ref.is_some() || address.is_some() {
+            let ok = address.is_some_and(|(url, vers)| {
+                h.resolve(url) == endpoint
+                    && vers.is_none_or(|a| {
+                        a.as_array().is_some_and(|list| {
+                            list.iter().all(super::nonblank)
+                                && (list.is_empty()
+                                    || contains(
+                                        a,
+                                        r.handshake["protocolVersion"].as_str().unwrap_or_default(),
+                                    ))
                         })
-                });
-                r.add("mcp.connection-card", status(ok), "")
-            }
-            if listed && (tool_card.is_object() || tool_link.is_some()) {
-                r.add(
-                    "mcp.tool-card-matches",
-                    status(
-                        matches_card(&tool_card, &tools)
-                            && tool_url.is_none_or(|u| h.resolve(u) == endpoint),
-                    ),
-                    "",
-                )
-            }
-            if let Some(name) = &o.registry {
-                let listing = h.registry(name).await?;
-                let server = &listing["server"];
-                let meta = &listing["_meta"]["io.modelcontextprotocol.registry/official"];
-                let ok = server["name"].as_str() == Some(name.as_str())
-                    && super::nonblank(&server["version"])
-                    && meta["status"] == "active"
-                    && meta.get("isLatest").is_none_or(|v| v == true)
-                    && has_remote(server, endpoint.as_ref());
-                r.add("registry.mcp", status(ok), "");
-            }
-            if listed {
-                "ready"
-            } else if h.denied == 401 {
-                "unauthorized"
-            } else if h.denied == 403 {
-                "forbidden"
-            } else if !r.handshake.is_null() {
-                "listing-failed"
-            } else {
-                "handshake-failed"
-            }
-        };
+                    })
+            });
+            r.add("mcp.connection-card", status(ok), "")
+        }
+        if listed && (tool_card.is_object() || tool_link.is_some()) {
+            r.add(
+                "mcp.tool-card-matches",
+                status(
+                    matches_card(&tool_card, &tools)
+                        && tool_url.is_none_or(|u| h.resolve(u) == endpoint),
+                ),
+                "",
+            )
+        }
+        if let Some(name) = &o.registry {
+            let listing = h.registry(name).await?;
+            let server = &listing["server"];
+            let meta = &listing["_meta"]["io.modelcontextprotocol.registry/official"];
+            let ok = server["name"].as_str() == Some(name.as_str())
+                && super::nonblank(&server["version"])
+                && meta["status"] == "active"
+                && meta.get("isLatest").is_none_or(|v| v == true)
+                && has_remote(server, endpoint.as_ref());
+            r.add("registry.mcp", status(ok), "");
+        }
+        if listed {
+            "ready"
+        } else if r
+            .checks
+            .iter()
+            .any(|c| c.id == "mcp.tools-list" && c.status == "skip")
+        {
+            "no-tools"
+        } else if h.denied == 401 {
+            "unauthorized"
+        } else if h.denied == 403 {
+            "forbidden"
+        } else if !r.handshake.is_null() {
+            "listing-failed"
+        } else {
+            "handshake-failed"
+        }
+    };
     let html = view(
         &doc.body,
         endpoint.as_ref(),
@@ -547,7 +680,7 @@ pub(super) async fn inspect_site(
     r.assessments = json!({
     "machineReadable":{"signals":signals,"status":machine},
     "textOnly":{"html":html,"markdown":md_view,"llmsTxt":view(&llms,endpoint.as_ref(),false,true),"status":advisory(html=="url"||md_view=="url")},
-    "connection":{"outcome":outcome,"status":if outcome=="off-origin"{"skip"}else{status(outcome=="ready")}},
+    "connection":{"outcome":outcome,"status":if outcome=="off-origin"||outcome=="no-tools"&&expected.is_empty(){"skip"}else{status(outcome=="ready")}},
     "clientNote":"Discovery cannot prove a client will use a tool."
     });
     r.add("discovery.mcp.endpoint", machine, "");

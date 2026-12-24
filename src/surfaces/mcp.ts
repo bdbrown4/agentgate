@@ -181,15 +181,8 @@ export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardS
 
 // ── Version negotiation ──────────────────────────────────────────────
 
-export const MCP_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
-export const MCP_DEFAULT_VERSION = MCP_PROTOCOL_VERSIONS[0];
-/** First revision with the stateless, per-request-metadata core (no initialize, no sessions). */
-export const MCP_MODERN_VERSION = '2026-07-28';
-
-/** Modern ("2026-07-28" and later) protocol versions sort after every legacy date. */
-export function isModernMcpVersion(version: string): boolean {
-  return version >= MCP_MODERN_VERSION;
-}
+import { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion } from '../mcp-versions.ts';
+export { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion };
 
 const PROTOCOL_VERSION_META = 'io.modelcontextprotocol/protocolVersion';
 const CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';

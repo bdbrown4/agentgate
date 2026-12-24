@@ -18,6 +18,9 @@ const json = async file => JSON.parse(await readFile(new URL(file, import.meta.u
 const contract = await json('contract.json');
 const source = await json('examples/bakery.json');
 const config = await json('examples/agentgate.json');
+// The cross-language suite shares one loopback address across its probes.
+// Leave the shipped example's rate limit unchanged.
+config.rateLimit = { max: 500, windowMs: 60000 };
 const exe = process.platform === 'win32' ? '.exe' : '';
 const node = process.execPath;
 const installedGateway = process.argv.includes('--installed');
@@ -177,6 +180,13 @@ async function exercise(base, reader, service) {
     const publicList = (await rpc('tools/list', {}, undefined, modern)).result.tools;
     assert.deepEqual(publicList.map(t => t.name), [contract.public]);
     assert.equal(publicList[0].annotations.readOnlyHint, true);
+    const basket = publicList[0].inputSchema;
+    assert.deepEqual([...basket.required].sort(), ['quantity', 'sliced']);
+    assert.equal(basket.additionalProperties, false);
+    assert.equal(basket.properties.quantity.minimum, 1);
+    assert.equal(basket.properties.quantity.maximum, 12);
+    assert.equal(basket.properties.quantity.type, 'integer');
+    assert.equal(basket.properties.sliced.type, 'boolean');
     const scopedList = (await rpc('tools/list', {}, reader, modern)).result.tools;
     assert.deepEqual(scopedList.map(t => t.name).sort(), [contract.public, contract.scoped].sort());
     const denied = await call(contract.scoped, {}, undefined, modern);
@@ -188,10 +198,11 @@ async function exercise(base, reader, service) {
       const quote = await call(contract.public, sample.arguments, undefined, modern);
       assert.deepEqual(quote.result?.structuredContent, sample.expected, JSON.stringify(quote));
     }
-  }
-  for (const args of contract.invalid) {
-    const reply = await call(contract.public, args);
-    assert.ok(reply.error?.code === -32602 || reply.result?.isError === true, 'Invalid basket accepted: ' + JSON.stringify(args));
+    for (const args of contract.invalid) {
+      const reply = await call(contract.public, args, undefined, modern);
+      assert.ok(reply.error?.code === -32602 || reply.result?.isError === true, 'Invalid basket accepted: ' + JSON.stringify(args));
+      assert.equal(reply.result?.structuredContent, undefined);
+    }
   }
   const refused = await fetch(base + '/mcp', { method: 'POST', headers: { accept, 'content-type': 'application/json',
     authorization: 'Bearer ' + service }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });

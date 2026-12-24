@@ -17,7 +17,7 @@ class Quote(BaseModel):
     sliced: bool
 
 
-@service.tool(public=True, read_only=True)
+@service.tool(public=True, read_only=True, reject_unknown_arguments=True)
 def quote_cart(quantity: Annotated[int, Field(ge=1, le=12)], sliced: bool) -> Quote:
     """Quote sourdough loaves without reserving stock or taking payment."""
     return Quote(totalCents=1000 * quantity, currency="USD", sliced=sliced)

@@ -9,19 +9,34 @@ public sealed partial class Doctor
     private const string Catalog = "/.well-known/ai-catalog.json", Alias = "/.well-known/mcp/server-card.json",
         CardPath = "/.well-known/mcp-server-card.json", Ucp = "/.well-known/ucp";
 
-    private static (string? Url, JsonNode? Versions) Remote(JsonObject? card)
+    private static readonly Regex HtmlComments = new(@"<!--.*?(?:-->|\z)", RegexOptions.Singleline | RegexOptions.NonBacktracking);
+
+    private static (string? Url, JsonNode? Versions) Remote(JsonObject? card, Uri root, string? preferred)
     {
         if (card == null) return default;
+        var target = Resolve(root, preferred);
+        Uri? fallback = null;
+        JsonNode? fallbackVersions = null;
         IEnumerable<JsonNode?> entries = card["remotes"] is JsonArray { Count: > 0 } remotes
             ? remotes : new[] { card["transport"] };
         foreach (var item in entries.OfType<JsonObject>())
-            if (Optional(item, "type", "streamable-http") && Nonblank(item["url"]))
-                return (Text(item["url"]), item["supportedProtocolVersions"] ?? card["supportedProtocolVersions"]);
-        return default;
+        {
+            if (!Optional(item, "type", "streamable-http") || Resolve(root, Text(item["url"])) is not Uri address)
+                continue;
+            var source = item.ContainsKey("supportedProtocolVersions") ? item : card;
+            var versions = source.TryGetPropertyValue("supportedProtocolVersions", out var value)
+                ? value ?? JsonValue.Create(false) : null;
+            if (address == target) return (address.AbsoluteUri, versions);
+            if (fallback == null || (!Same(root, fallback) && Same(root, address)))
+                (fallback, fallbackVersions) = (address, versions);
+        }
+        return (fallback?.AbsoluteUri, fallbackVersions);
     }
 
-    private static JsonObject? Entry(JsonObject? catalog) => (catalog?["entries"] as JsonArray)?.OfType<JsonObject>()
-        .FirstOrDefault(e => Text(e["type"])?.Contains("mcp", StringComparison.OrdinalIgnoreCase) == true);
+    private static IEnumerable<JsonObject> CatalogCards(JsonObject? catalog) =>
+        (catalog?["entries"] as JsonArray)?.OfType<JsonObject>().Where(e =>
+            string.Equals(Text(e["type"])?.Split(';', 2)[0].Trim(),
+                "application/mcp-server-card+json", StringComparison.OrdinalIgnoreCase)).Take(8) ?? [];
 
     private static string View(string text, Uri? endpoint, bool linked = false, bool markdown = false)
     {
@@ -29,6 +44,7 @@ public sealed partial class Doctor
         if (endpoint == null) return "none";
         if (markdown)
         {
+            text = HtmlComments.Replace(text, " ");
             // A plain text reader sees the label but may discard the destination.
             void Mark(string raw)
             {
@@ -50,6 +66,46 @@ public sealed partial class Doctor
         return relative ? "path" : linked ? "link" : "none";
     }
 
+    // Only schema keywords denote sets. Preserve tuple order, literal JSON
+    // arrays and property names that happen to look like schema keywords.
+    private static string ContractContext(string context, string key) => (context, key) switch
+    {
+        ("map", _) => "schema",
+        ("dependentRequired", _) => "values",
+        ("schema", "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas") => "map",
+        ("schema", "dependentRequired") => key,
+        ("schema", "allOf" or "anyOf" or "oneOf") => "schemas",
+        ("schema", "type" or "required" or "enum") => "values",
+        ("schema", "additionalProperties" or "unevaluatedProperties" or "propertyNames" or "items" or "prefixItems"
+            or "additionalItems" or "unevaluatedItems" or "contains" or "not" or "if" or "then" or "else" or "contentSchema") => "schema",
+        _ => "data"
+    };
+
+    private static JsonNode? ContractValue(JsonNode? value, string context)
+    {
+        if (value is JsonObject obj)
+        {
+            var result = new JsonObject();
+            foreach (var (key, item) in obj.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                result[key] = ContractValue(item, ContractContext(context, key));
+            return result;
+        }
+        if (value is JsonArray array)
+        {
+            var child = context is "schema" or "schemas" ? "schema" : "data";
+            var items = array.Select(item => ContractValue(item, child));
+            if (context is "values" or "schemas")
+                items = items.OrderBy(item => item?.ToJsonString() ?? "null", StringComparer.Ordinal);
+            return new JsonArray(items.ToArray());
+        }
+        if (value is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.TryGetValue<decimal>(out var d))
+        {
+            var number = JsonNode.Parse(d.ToString("G29", System.Globalization.CultureInfo.InvariantCulture));
+            if (JsonNode.DeepEquals(number, v)) return number;
+        }
+        return value?.DeepClone();
+    }
+
     private static bool ToolMatch(JsonObject? card, Dictionary<string, JsonObject> tools)
     {
         if (card?["tools"] is not JsonArray entries || entries.Count != tools.Count) return false;
@@ -58,8 +114,13 @@ public sealed partial class Doctor
         {
             if (entry is not JsonObject t || Text(t["name"]) is not string n || !seen.Add(n)
                 || !tools.TryGetValue(n, out var live)) return false;
-            foreach (var key in new[] { "inputSchema", "outputSchema", "annotations", "description", "title" })
-                if (t.ContainsKey(key) != live.ContainsKey(key) || !JsonNode.DeepEquals(t[key], live[key])) return false;
+            foreach (var key in new[] { "inputSchema", "outputSchema", "annotations" })
+            {
+                if (t.ContainsKey(key) != live.ContainsKey(key)) return false;
+                if (JsonNode.DeepEquals(t[key], live[key])) continue;
+                if (key == "annotations" || !JsonNode.DeepEquals(ContractValue(t[key], "schema"), ContractValue(live[key], "schema")))
+                    return false;
+            }
         }
         return true;
     }
@@ -90,7 +151,7 @@ public sealed partial class Doctor
         bool vary = new[] { home, head, md, mdHead }.All(p => p.Header("Vary").Split(',')
             .Any(v => v.Trim().Equals("accept", StringComparison.OrdinalIgnoreCase)));
         r.Add("front-door.markdown", Status(md.Status == 200 && mdHead.Status == 200 &&
-            mdHead.Media == "text/markdown" && !string.IsNullOrWhiteSpace(text) && vary));
+            mdHead.Media == "text/markdown" && !string.IsNullOrWhiteSpace(HtmlComments.Replace(text, "")) && vary));
         var count = md.Header("X-Markdown-Tokens");
         var other = mdHead.Header("X-Markdown-Tokens");
         r.Add("front-door.tokens", count == "" && other == "" ? "warn" :
@@ -186,18 +247,33 @@ public sealed partial class Doctor
         }
         if (disabled.Contains("mcp")) { r.Add("mcp.handshake", "skip"); return; }
         var direct = doc.Find("mcp", "/mcp");
-        var entry = Entry(catalog);
-        var cardUrl = Text(entry?["url"]);
-        var card = cardUrl == null ? entry?["data"] as JsonObject : (await site.Get(cardUrl, token)).Document();
-        if (cardUrl != null && card != null) await Compare(cardUrl, "connection-card");
-        var (remote, versions) = Remote(card);
+        string? cardUrl = null, remote = null;
+        JsonNode? versions = null;
+        var preferred = Resolve(site.Base, direct);
+        // A local package can precede the HTTP server in a catalog.
+        foreach (var entry in CatalogCards(catalog))
+        {
+            var card = entry["data"] as JsonObject;
+            if (Text(entry["url"]) is { Length: > 0 } path)
+            {
+                cardUrl = path;
+                card = (await site.Get(path, token)).Document();
+                if (card != null) await Compare(path, "connection-card");
+            }
+            var candidate = Remote(card, site.Base, direct);
+            if (Resolve(site.Base, candidate.Url) is not Uri address) continue;
+            var local = Same(site.Base, address);
+            if (address == preferred || remote == null || (local && !Same(site.Base, new Uri(remote))))
+                (remote, versions) = candidate;
+            if (address == preferred || preferred == null && local) break;
+        }
         if (remote != null && catalogLink != null) signals.Add("ai-catalog");
         var aliasPage = await site.Get(Alias, token, anonymous: true);
-        var alias = Remote(aliasPage.Document());
+        var alias = Remote(aliasPage.Document(), site.Base, direct);
         if (remote == null && cardUrl == null) (remote, versions) = alias;
         var toolLink = doc.Find("", CardPath);
         var toolCard = (await site.Get(toolLink ?? CardPath, token)).Document();
-        var toolRemote = Remote(toolCard).Url;
+        var toolRemote = Remote(toolCard, site.Base, direct ?? remote).Url;
         if (toolLink != null && toolRemote != null) signals.Add("server-card");
         site.Endpoint = Resolve(site.Base, direct ?? remote ?? toolRemote ?? "/mcp");
         if (opts.DomainRoot) await Domain(r, site, aliasPage, !disabled.Contains("aiCatalog"), token);
@@ -215,11 +291,13 @@ public sealed partial class Doctor
         {
             var tools = await InspectMcp(r, site, false, [], token);
             bool listed = r.Checks.Any(c => c.Id == "mcp.tools-list" && c.Status is "pass" or "warn");
-            outcome = listed ? "ready" : site.Denied == 401 ? "unauthorized" : site.Denied == 403 ? "forbidden"
+            bool skipped = r.Checks.Any(c => c.Id == "mcp.tools-list" && c.Status == "skip");
+            outcome = listed ? "ready" : skipped ? "no-tools" : site.Denied == 401 ? "unauthorized" : site.Denied == 403 ? "forbidden"
                 : r.Handshake != null ? "listing-failed" : "handshake-failed";
             if (cardUrl != null || remote != null)
                 r.Add("mcp.connection-card", Status(Resolve(site.Base, remote) == site.Endpoint &&
-                    (versions is null or JsonArray { Count: 0 } || Contains(versions, site.Protocol ?? ""))));
+                    (versions is null or JsonArray { Count: 0 } || versions is JsonArray list && list.All(Nonblank)
+                        && Contains(list, site.Protocol ?? ""))));
             if (listed && (toolCard != null || toolLink != null))
                 r.Add("mcp.tool-card-matches", Status(ToolMatch(toolCard, tools) &&
                     (toolRemote == null || Resolve(site.Base, toolRemote) == site.Endpoint)));
@@ -241,7 +319,8 @@ public sealed partial class Doctor
         {
             machineReadable = new { signals, status = machine },
             textOnly = new { html, markdown = md, llmsTxt = View(llms, site.Endpoint, markdown: true), status = Status(html == "url" || md == "url", "warn") },
-            connection = new { outcome, status = outcome == "off-origin" ? "skip" : Status(outcome == "ready") },
+            connection = new { outcome, status = outcome == "off-origin" || (outcome == "no-tools" && expected.Length == 0)
+                ? "skip" : Status(outcome == "ready") },
             clientNote = "Discovery cannot prove a client will use a tool."
         })!.AsObject();
         r.Add("discovery.mcp.endpoint", machine);

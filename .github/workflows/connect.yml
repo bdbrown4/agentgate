@@ -87,6 +87,8 @@ jobs:
           cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
+      - name: Exercise the installed npm reference against the same peers
+        run: python connect/doctor-conformance.py typescript
       - name: Verify all five services under both access policies
         run: node connect/conformance.mjs --doctors --installed
       - name: Check archive members and SHA-256 for review

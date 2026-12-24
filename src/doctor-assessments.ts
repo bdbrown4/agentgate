@@ -9,7 +9,7 @@ interface Assessment {
 type Signal = 'head-metadata' | 'http-header' | 'ai-catalog' | 'server-card';
 type Pointer = 'url' | 'path' | 'link' | 'none' | 'skip' | 'unavailable';
 type Outcome = 'ready' | 'unauthorized' | 'forbidden' | 'handshake-failed' | 'listing-failed'
-  | 'disabled' | 'off-origin' | 'no-endpoint' | 'incomplete';
+  | 'disabled' | 'off-origin' | 'no-endpoint' | 'no-tools' | 'incomplete';
 
 /** Advisory views of one MCP probe. They never add checks or change the exit code. */
 export interface DoctorAssessments {
@@ -31,6 +31,7 @@ export interface McpEvidence {
   llmsTxt: Pointer;
   blocked?: boolean;
   denied?: 401 | 403;
+  noTools?: 'skip' | 'fail';
 }
 
 const signalNames: Record<Signal, string> = {
@@ -66,6 +67,10 @@ function connectionAssessment(
   if (handshake && listed) return {
     status: 'pass', outcome: 'ready',
     summary: `${handshake.method} and tools/list succeeded for this caller (${count} ${count === 1 ? 'tool' : 'tools'}).`,
+  };
+  if (handshake && evidence.noTools) return {
+    status: evidence.noTools, outcome: 'no-tools',
+    summary: 'The server answered the handshake without declaring a tools capability. Doctor skipped tools/list.',
   };
   const listing = Boolean(handshake);
   const stage = listing ? 'tools/list' : 'The MCP handshake';

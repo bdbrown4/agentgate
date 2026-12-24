@@ -1,5 +1,5 @@
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
-use clap::{Parser, error::ErrorKind};
+use clap::{ArgAction, Parser, error::ErrorKind};
 use std::{path::PathBuf, process::ExitCode};
 
 /// Inspect website discovery or a trusted MCP executable. Local cases can have side effects.
@@ -11,7 +11,7 @@ struct Args {
     json: bool,
     #[arg(long, default_value_t = 5000)]
     timeout: u64,
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, action = ArgAction::Set, value_delimiter = ',')]
     expect_tools: Vec<String>,
     #[arg(long)]
     stdio: bool,
@@ -21,7 +21,7 @@ struct Args {
     env: Vec<String>,
     #[arg(long)]
     cases: Option<PathBuf>,
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, action = ArgAction::Set, value_delimiter = ',')]
     allow_tools: Vec<String>,
     #[arg(long)]
     front_door: bool,
@@ -35,7 +35,7 @@ struct Args {
     origin: Option<String>,
     #[arg(long)]
     bearer_env: Option<String>,
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, action = ArgAction::Set, value_delimiter = ',')]
     disable: Vec<String>,
     #[arg(last = true, allow_hyphen_values = true)]
     command: Vec<String>,

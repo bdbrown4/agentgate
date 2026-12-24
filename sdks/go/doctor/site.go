@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,7 +21,10 @@ const ucpPath = "/.well-known/ucp"
 var tokens = regexp.MustCompile(`^[1-9][0-9]*$`)
 var date = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-func remote(card object) (string, []any) {
+func remote(card object, base, preferred string) (string, []any) {
+	var first string
+	var firstVersions []any
+	target := resolve(base, preferred)
 	entries := arr(card["remotes"])
 	if len(entries) == 0 {
 		entries = []any{card["transport"]}
@@ -28,28 +32,44 @@ func remote(card object) (string, []any) {
 	for _, x := range entries {
 		v := obj(x)
 		if nonblank(v["url"]) && (!has(v, "type") || v["type"] == "streamable-http") {
-			versions := v["supportedProtocolVersions"]
-			if !has(v, "supportedProtocolVersions") {
-				versions = card["supportedProtocolVersions"]
+			address := resolve(base, str(v["url"]))
+			if address == "" {
+				continue
 			}
-			if versions != nil && arr(versions) == nil {
-				return str(v["url"]), []any{nil}
+			raw, present := v["supportedProtocolVersions"]
+			if !present {
+				raw, present = card["supportedProtocolVersions"]
 			}
-			return str(v["url"]), arr(versions)
+			versions := arr(raw)
+			if present && versions == nil {
+				versions = []any{nil}
+			}
+			if address == target {
+				return address, versions
+			}
+			if first == "" || origin(first) != origin(base) && origin(address) == origin(base) {
+				first, firstVersions = address, versions
+			}
 		}
 	}
-	return "", nil
+	return first, firstVersions
 }
 
-func catalogEntry(doc object) object {
+func catalogCards(doc object) []object {
+	var cards []object
 	for _, v := range arr(doc["entries"]) {
-		if strings.Contains(strings.ToLower(str(obj(v)["type"])), "mcp") {
-			return obj(v)
+		media, _, _ := strings.Cut(str(obj(v)["type"]), ";")
+		if strings.EqualFold(strings.TrimSpace(media), "application/mcp-server-card+json") {
+			cards = append(cards, obj(v))
+			if len(cards) == 8 {
+				break
+			}
 		}
 	}
-	return nil
+	return cards
 }
 
+var comments = regexp.MustCompile(`(?s)<!--.*?(?:-->|\z)`)
 var definitions = regexp.MustCompile(`(?m)^ {0,3}\[[^\[\]\r\n]+\]:[ \t]*([^\r\n]*)`)
 var destinations = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(([^()\r\n]*)\)`)
 
@@ -63,6 +83,7 @@ func view(text, endpoint string, link, markdown bool) string {
 	}
 	path := u.RequestURI()
 	if markdown {
+		text = comments.ReplaceAllString(text, " ")
 		mark := func(raw string) {
 			if words := strings.Fields(raw); len(words) > 0 {
 				target := strings.Trim(words[0], "<>")
@@ -98,6 +119,75 @@ func view(text, endpoint string, link, markdown bool) string {
 	return "none"
 }
 
+// Preserve keyword context. An object inside const, or a property called
+// "required", does not turn every nested array into a set.
+func contractContext(parent, key string) string {
+	switch parent {
+	case "map":
+		return "schema"
+	case "dependentRequired":
+		return "values"
+	case "schema":
+		switch key {
+		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
+			return "map"
+		case "dependentRequired":
+			return key
+		case "allOf", "anyOf", "oneOf":
+			return "schemas"
+		case "required", "type", "enum":
+			return "values"
+		case "additionalProperties", "unevaluatedProperties", "propertyNames", "items", "prefixItems",
+			"additionalItems", "unevaluatedItems", "contains", "not", "if", "then", "else", "contentSchema":
+			return "schema"
+		}
+	}
+	return "data"
+}
+
+func contractValue(v any, kind string) any {
+	switch value := v.(type) {
+	case object:
+		out := object{}
+		for key, item := range value {
+			out[key] = contractValue(item, contractContext(kind, key))
+		}
+		return out
+	case []any:
+		child := "data"
+		if kind == "schema" || kind == "schemas" {
+			child = "schema"
+		}
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = contractValue(item, child)
+		}
+		if kind == "values" || kind == "schemas" {
+			// Values come from the bounded JSON decoder. Marshal only for
+			// ordering, never as a recursively escaped replacement value.
+			type keyed struct {
+				key   []byte
+				value any
+			}
+			sorted := make([]keyed, len(out))
+			for i, item := range out {
+				key, _ := json.Marshal(item)
+				sorted[i] = keyed{key, item}
+			}
+			slices.SortFunc(sorted, func(a, b keyed) int { return bytes.Compare(a.key, b.key) })
+			for i, item := range sorted {
+				out[i] = item.value
+			}
+		}
+		return out
+	case float64:
+		if value == 0 {
+			return float64(0)
+		}
+	}
+	return v
+}
+
 func toolsEqual(entries []any, names map[string]object) bool {
 	if entries == nil || len(entries) != len(names) {
 		return false
@@ -111,8 +201,12 @@ func toolsEqual(entries []any, names map[string]object) bool {
 			return false
 		}
 		seen[n] = true
-		for _, k := range []string{"inputSchema", "outputSchema", "annotations", "description", "title"} {
-			if has(t, k) != has(live, k) || !reflect.DeepEqual(t[k], live[k]) {
+		for _, k := range []string{"inputSchema", "outputSchema", "annotations"} {
+			kind := "schema"
+			if k == "annotations" {
+				kind = "data"
+			}
+			if has(t, k) != has(live, k) || !reflect.DeepEqual(contractValue(t[k], kind), contractValue(live[k], kind)) {
 				return false
 			}
 		}
@@ -164,7 +258,7 @@ func (s *site) front(r *Report, d *document, signals []string, home page) string
 		vary := strings.Split(strings.ToLower(strings.Join(p.headers.Values("Vary"), ",")), ",")
 		varies = varies && slices.ContainsFunc(vary, func(v string) bool { return strings.TrimSpace(v) == "accept" })
 	}
-	r.add("front-door.markdown", result(md.status == 200 && mdHead.status == 200 && mdHead.media == "text/markdown" && strings.TrimSpace(text) != "" && varies, "fail"), "")
+	r.add("front-door.markdown", result(md.status == 200 && mdHead.status == 200 && mdHead.media == "text/markdown" && strings.TrimSpace(comments.ReplaceAllString(text, "")) != "" && varies, "fail"), "")
 	count, other := md.headers.Get("X-Markdown-Tokens"), mdHead.headers.Get("X-Markdown-Tokens")
 	state := "warn"
 	if count != "" || other != "" {
@@ -321,21 +415,35 @@ func (s *site) inspect(r *Report) {
 		return
 	}
 	direct := d.find("mcp", "/mcp", "")
-	entry := catalogEntry(catalog)
-	cardRef := str(entry["url"])
-	card := obj(entry["data"])
-	if cardRef != "" {
-		card = s.get(cardRef, false).document()
-		if card != nil {
-			s.cors(r, cardRef, "connection-card")
+	var cardRef, address string
+	var versions []any
+	preferred := resolve(s.base, direct.href)
+	// A local package can precede the HTTP server in a catalog.
+	for _, entry := range catalogCards(catalog) {
+		card := obj(entry["data"])
+		if ref := str(entry["url"]); ref != "" {
+			cardRef = ref
+			card = s.get(ref, false).document()
+			if card != nil {
+				s.cors(r, ref, "connection-card")
+			}
+		}
+		candidate, supported := remote(card, s.base, direct.href)
+		if candidate == "" {
+			continue
+		}
+		if candidate == preferred || address == "" || (origin(address) != origin(s.base) && origin(candidate) == origin(s.base)) {
+			address, versions = candidate, supported
+		}
+		if candidate == preferred || direct.href == "" && origin(address) == origin(s.base) {
+			break
 		}
 	}
-	address, versions := remote(card)
 	if address != "" && catalogLink != "" {
 		signals = append(signals, "ai-catalog")
 	}
 	aliasPage := s.get(aliasPath, true)
-	alias, aliasVersions := remote(aliasPage.document())
+	alias, aliasVersions := remote(aliasPage.document(), s.base, direct.href)
 	if address == "" && cardRef == "" {
 		address, versions = alias, aliasVersions
 	}
@@ -345,14 +453,15 @@ func (s *site) inspect(r *Report) {
 		path = toolPath
 	}
 	toolCard := s.get(path, false).document()
-	toolRemote, _ := remote(toolCard)
+	target := direct.href
+	if target == "" {
+		target = address
+	}
+	toolRemote, _ := remote(toolCard, s.base, target)
 	if toolLink != "" && toolRemote != "" {
 		signals = append(signals, "server-card")
 	}
-	choice := direct.href
-	if choice == "" {
-		choice = address
-	}
+	choice := target
 	if choice == "" {
 		choice = toolRemote
 	}
@@ -382,6 +491,11 @@ func (s *site) inspect(r *Report) {
 		switch {
 		case listed:
 			outcome, state = "ready", "pass"
+		case slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && f.Status == "skip" }):
+			outcome = "no-tools"
+			if len(s.options.ExpectTools) == 0 {
+				state = "skip"
+			}
 		case s.denied == 401:
 			outcome = "unauthorized"
 		case s.denied == 403:
@@ -390,7 +504,8 @@ func (s *site) inspect(r *Report) {
 			outcome = "listing-failed"
 		}
 		if cardRef != "" || address != "" {
-			ok := resolve(s.base, address) == s.endpoint && (len(versions) == 0 || slices.Contains(versions, r.Handshake["protocolVersion"]))
+			ok := address == s.endpoint && !slices.ContainsFunc(versions, func(v any) bool { return !nonblank(v) }) &&
+				(len(versions) == 0 || slices.Contains(versions, r.Handshake["protocolVersion"]))
 			r.add("mcp.connection-card", result(ok, "fail"), "")
 		}
 

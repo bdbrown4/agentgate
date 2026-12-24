@@ -85,7 +85,7 @@ curl -sS http://127.0.0.1:3000/mcp \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bakery__quote_cart","arguments":{"quantity":2,"sliced":true}}}'
 ```
 
-The `result.structuredContent` object is identical in all five examples.
+All five examples require exactly two fields. `quantity` is an integer from 1 through 12, and `sliced` is a Boolean. A missing field, a quoted number such as `"2"` or an unknown field such as `flavor` fails the quote. The `result.structuredContent` object is identical in all five examples.
 
 ```json
 {"totalCents":2000,"currency":"USD","sliced":true}
@@ -107,6 +107,18 @@ unset AGENTGATE_READER_KEY AGENTGATE_BAKERY_TOKEN
 ```
 
 ## Use your own handlers
+
+Start with the input contract. The examples express the same constraints through each language's schema support.
+
+| Language | How the bakery describes the basket |
+| --- | --- |
+| TypeScript | An object schema with `additionalProperties: false` and numeric bounds |
+| Python | `Field(ge=1, le=12)` and `@service.tool(..., reject_unknown_arguments=True)` |
+| .NET | `[Range(1, 12)]` and `rejectUnknownArguments: true` on `Tool` |
+| Go | Derive the schema with `jsonschema.For[Basket]`, add bounds and pass it to `AddToolWithInputSchema` |
+| Rust | `#[serde(deny_unknown_fields)]` and `#[schemars(range(min = 1, max = 12))]` |
+
+Keep the handler's business rules in sync with the schema. Python and .NET opt into rejecting extra fields for this example. Other handlers retain their existing defaults.
 
 | SDK | Registration | Private server | Source export |
 | --- | --- | --- | --- |

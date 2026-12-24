@@ -1,10 +1,10 @@
+import { isRecord, schemaIssue } from './doctor-schema.ts';
+export { isRecord };
+
 /** Compare the two caller-specific MCP descriptions without executing a tool. */
 type JsonObject = Record<string, unknown>;
 type ToolIndex = Map<string, JsonObject>;
 
-export function isRecord(value: unknown): value is JsonObject {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 const hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 const schemaMaps = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
@@ -48,7 +48,8 @@ function summarize(issues: string[]): string {
   return first.join('; ');
 }
 
-function indexTools(value: unknown, issues: string[]): ToolIndex {
+function indexTools(value: unknown, issues: string[], modern: boolean): ToolIndex {
+  const budget = { left: 100_000 };
   const tools: ToolIndex = new Map();
   if (!Array.isArray(value)) {
     issues.push('missing or invalid tools array');
@@ -65,8 +66,16 @@ function indexTools(value: unknown, issues: string[]): ToolIndex {
       continue;
     }
     tools.set(name, tool);
-    if (!isRecord(tool.inputSchema)) issues.push(name + ' missing or invalid inputSchema');
-    if (tool.outputSchema !== undefined && !isRecord(tool.outputSchema)) issues.push(name + ' invalid outputSchema');
+    for (const field of ['inputSchema', 'outputSchema']) {
+      const schema = tool[field];
+      if ((field === 'outputSchema' && schema === undefined) || budget.left < 0) continue;
+      const problem = (field === 'inputSchema' || !modern) && isRecord(schema) && schema.type !== 'object'
+        ? 'requires type "object"' : schemaIssue(schema, budget);
+      if (problem) issues.push(name + ' ' + field + ' ' + problem);
+    }
+    for (const field of ['description', 'title']) {
+      if (tool[field] !== undefined && typeof tool[field] !== 'string') issues.push(name + ' invalid ' + field);
+    }
     const annotations = tool.annotations;
     if (annotations !== undefined) {
       if (!isRecord(annotations)) issues.push(name + ' invalid annotations');
@@ -78,9 +87,9 @@ function indexTools(value: unknown, issues: string[]): ToolIndex {
   return tools;
 }
 
-export function readListedTools(value: unknown): ToolIndex {
+export function readListedTools(value: unknown, modern: boolean): ToolIndex {
   const issues: string[] = [];
-  const tools = indexTools(value, issues);
+  const tools = indexTools(value, issues, modern);
   if (issues.length) throw new Error(summarize(issues));
   return tools;
 }
@@ -130,7 +139,7 @@ export function compactGuidance(listed: ToolIndex, instructions: unknown) {
   return { count: eligible.length, missing: summarize([...missing]) };
 }
 
-export function toolCardDifferences(body: string, listed: ToolIndex): string {
+export function toolCardDifferences(body: string, listed: ToolIndex, modern: boolean): string {
   let document: unknown;
   try {
     document = JSON.parse(body);
@@ -138,7 +147,7 @@ export function toolCardDifferences(body: string, listed: ToolIndex): string {
     return 'card is not JSON';
   }
   const issues: string[] = [];
-  const card = indexTools(isRecord(document) ? document.tools : undefined, issues);
+  const card = indexTools(isRecord(document) ? document.tools : undefined, issues, modern);
   for (const name of listed.keys()) if (!card.has(name)) issues.push('missing tool ' + name);
   for (const name of card.keys()) if (!listed.has(name)) issues.push('extra tool ' + name);
   for (const [name, tool] of listed) {
