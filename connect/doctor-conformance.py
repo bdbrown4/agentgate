@@ -60,6 +60,10 @@ class Peer(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(data)))
+        # The fixture uses BaseHTTPRequestHandler's HTTP/1.0 and closes after
+        # a single request. Tell pooled clients before the next POST is ready.
+        self.send_header("Connection", "close")
+        self.close_connection = True
         for key, value in headers.items():
             self.send_header(key, value)
         if self.server.mode == "duplicate-origin" and self.path == "/llms.txt":

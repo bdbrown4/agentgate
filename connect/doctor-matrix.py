@@ -163,6 +163,11 @@ if __name__=="__main__":
         for name, actual in observed.items():
             if name!="typescript":
                 expected, current = project(reference), project(actual[case])
-                assert expected==current, (name,case,[k for k in expected if expected[k]!=current[k]])
+                if expected != current:
+                    details = {k: (v, current[k]) for k, v in expected.items()
+                               if v != current[k] and k != "checks"}
+                    details["missing"] = sorted(set(expected["checks"]) - set(current["checks"]))
+                    details["extra"] = sorted(set(current["checks"]) - set(expected["checks"]))
+                    raise AssertionError((name, case, details))
     if "typescript" in observed:
         print(f"Matched {len(observed['typescript'])} scenarios across {len(names)} engines.")
