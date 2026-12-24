@@ -162,6 +162,20 @@ async function oauth(c) {
   return exchange(g,c);
 }
 
+async function tasks(c) {
+  if(c.action==='reply') return {modes:sdk.a2aReplyModes(c.modes),parts:sdk.a2aReplyParts(c.value,c.modes)};
+  if(c.action==='evict') {
+    const storage=new sdk.MemoryTaskStore(2);
+    for (const id of ['a','b','a','c']) storage.set({id});
+    return ['a','b','c'].map(id=>Boolean(storage.get(id)));
+  }
+  const tasks=sdk.createStateTaskStore(store,{ttlSeconds:c.ttlMs?c.ttlMs/1000:undefined});
+  const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'A2A test'},state:store,rateLimit:false,
+    auth:{keys:[{key:'alice'},{key:'bob'}],required:true},
+    a2a:{store:tasks,onMessage:()=>c.event}});
+  return exchange(g,c);
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -172,6 +186,7 @@ async function command(call) {
     case 'rate': return rate(call);
     case 'auth': return auth(call);
     case 'oauth': return oauth(call);
+    case 'tasks': return tasks(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

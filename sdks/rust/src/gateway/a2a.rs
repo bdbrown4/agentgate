@@ -1,32 +1,133 @@
 use super::*;
+use crate::state::SharedStore;
 use futures_util::{StreamExt, stream::BoxStream};
-use std::sync::Mutex;
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ReplyModes {
+    pub text: bool,
+    pub data: bool,
+    pub supported: bool,
+}
+/// Check the peer's media ranges before invoking an application handler.
+pub fn a2a_reply_modes(accepted: &[String]) -> ReplyModes {
+    let (mut text, mut data) = (accepted.is_empty(), accepted.is_empty());
+    for raw in accepted {
+        match raw
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "*/*" => {
+                text = true;
+                data = true;
+            }
+            "text/plain" | "text/*" => text = true,
+            "application/json" | "application/*" => data = true,
+            _ => {}
+        }
+    }
+    ReplyModes {
+        text,
+        data,
+        supported: text || data,
+    }
+}
+/// Public response or a safe error string. Data-only clients skip the text copy.
+pub fn a2a_reply_parts(value: &Value, accepted: &[String]) -> Vec<Value> {
+    let modes = a2a_reply_modes(accepted);
+    if let Some(msg) = value.as_str() {
+        return if modes.data && !modes.text {
+            vec![json!({"kind":"data","data":{"error":msg}})]
+        } else {
+            vec![json!({"kind":"text","text":msg})]
+        };
+    }
+    if !modes.supported {
+        return vec![json!({"kind":"text","text":"Please request text/plain or application/json."})];
+    }
+    let mut parts = vec![];
+    if modes.text {
+        parts.push(json!({"kind":"text","text":value.to_string()}))
+    }
+    if modes.data {
+        parts.push(json!({"kind":"data","data":value}))
+    }
+    parts
+}
+
+/// A version-independent task and ownership record with optional expiry.
+pub struct StateTaskStore {
+    pub store: SharedStore,
+    pub ttl: Option<Duration>,
+}
+#[async_trait]
+impl AgentTaskStore for StateTaskStore {
+    async fn get(&self, id: &str) -> GatewayResult<Option<Value>> {
+        self.store
+            .get(&format!("a2a:task:{id}"))
+            .await
+            .map_err(|_| GatewayError::internal("Cannot read A2A task"))
+    }
+    async fn set(&self, task: Value) -> GatewayResult<()> {
+        let id = str_field(&task, "id");
+        if id.is_empty() {
+            return Err(GatewayError::internal("Missing task id"));
+        }
+        self.store
+            .set(&format!("a2a:task:{id}"), task, self.ttl)
+            .await
+            .map_err(|_| GatewayError::internal("Cannot save A2A task"))
+    }
+}
 
 #[async_trait]
 pub trait AgentTaskStore: Send + Sync {
     async fn get(&self, id: &str) -> GatewayResult<Option<Value>>;
     async fn set(&self, task: Value) -> GatewayResult<()>;
 }
-#[derive(Default)]
-pub struct MemoryTaskStore(Mutex<HashMap<String, Value>>);
+pub struct MemoryTaskStore {
+    limit: usize,
+    tasks: Mutex<VecDeque<(String, Value)>>,
+}
+impl MemoryTaskStore {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            tasks: Mutex::new(VecDeque::new()),
+        }
+    }
+}
+impl Default for MemoryTaskStore {
+    fn default() -> Self {
+        Self::new(1000)
+    }
+}
 #[async_trait]
 impl AgentTaskStore for MemoryTaskStore {
     async fn get(&self, id: &str) -> GatewayResult<Option<Value>> {
-        Ok(self.0.lock().unwrap().get(id).cloned())
+        Ok(self
+            .tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, v)| v.clone()))
     }
     async fn set(&self, task: Value) -> GatewayResult<()> {
-        let mut tasks = self.0.lock().unwrap();
+        let mut tasks = self.tasks.lock().unwrap();
         let key = str_field(&task, "id").to_owned();
         if key.is_empty() {
             return Err(GatewayError::internal("Missing task id"));
         }
-        if !tasks.contains_key(&key)
-            && tasks.len() >= 1000
-            && let Some(old) = tasks.keys().next().cloned()
-        {
-            tasks.remove(&old);
+        tasks.retain(|(id, _)| id != &key);
+        tasks.push_back((key, task));
+        if tasks.len() > self.limit {
+            tasks.pop_front();
         }
-        tasks.insert(key, task);
         Ok(())
     }
 }
@@ -435,6 +536,9 @@ impl AgentGateway {
                 let Ok(modes) = serde_json::from_value::<Vec<String>>(modes.clone()) else {
                     return bad(-32602, "Invalid output modes");
                 };
+                if modes.iter().any(|s| s.trim().is_empty()) {
+                    return bad(-32602, "Invalid output modes");
+                }
                 call.accepted_output_modes = modes
             }
         }

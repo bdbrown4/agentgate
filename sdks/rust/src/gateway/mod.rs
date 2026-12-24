@@ -10,7 +10,10 @@ mod mcp;
 pub mod rate_limit;
 pub use rate_limit::{RateDecision, RateLimiter};
 pub mod schema;
-pub use a2a::{AgentOptions, AgentTaskStore, MemoryTaskStore};
+pub use a2a::{
+    AgentOptions, AgentTaskStore, MemoryTaskStore, ReplyModes, StateTaskStore, a2a_reply_modes,
+    a2a_reply_parts,
+};
 use async_trait::async_trait;
 use axum::{
     Router,

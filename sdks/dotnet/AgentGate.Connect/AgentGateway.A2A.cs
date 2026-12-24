@@ -29,10 +29,59 @@ public interface IAgentTaskStore
     ValueTask SetAsync(JsonObject task, CancellationToken cancellation);
 }
 
+/// <summary>Persist A2A task state and owner on any shared AgentGate store.</summary>
+public sealed class StateTaskStore(IStateStore store, TimeSpan? ttl = null) : IAgentTaskStore
+{
+    /// <inheritdoc/>
+    public async ValueTask<JsonObject?> GetAsync(string id, CancellationToken cancellation = default) =>
+        await store.GetAsync("a2a:task:" + id, cancellation) as JsonObject;
+    /// <inheritdoc/>
+    public ValueTask SetAsync(JsonObject task, CancellationToken cancellation = default)
+    {
+        if (AgentGateway.Str(task["id"]) is not { Length: > 0 } id) throw new ArgumentException("Missing task id");
+        return store.SetAsync("a2a:task:" + id, task, ttl, cancellation);
+    }
+}
+
+/// <summary>Choose a text, data or dual reply before performing work.</summary>
+public sealed record ReplyModes(bool Text, bool Data)
+{
+    /// <summary>True if the caller accepts at least one offered type.</summary>
+    public bool Supported => Text || Data;
+}
+
+/// <summary>Reply helpers for either A2A protocol version.</summary>
+public static class A2AReply
+{
+    /// <summary>Match media ranges after removing parameters.</summary>
+    public static ReplyModes Modes(IEnumerable<string>? accepted = null)
+    {
+        var modes = (accepted ?? []).Select(m => m.Split(';')[0].Trim().ToLowerInvariant()).ToHashSet();
+        var all = modes.Count == 0 || modes.Contains("*/*");
+        return new(all || modes.Overlaps(["text/*", "text/plain"]), all || modes.Overlaps(["application/*", "application/json"]));
+    }
+
+    /// <summary>Return a public object as JSON text and/or data. A string is treated as a safe error message.</summary>
+    public static JsonArray Parts(JsonNode value, IEnumerable<string>? accepted = null)
+    {
+        var modes = Modes(accepted);
+        static JsonObject Text(string text) => new() { ["kind"] = "text", ["text"] = text };
+        static JsonObject Data(JsonNode data) => new() { ["kind"] = "data", ["data"] = data.DeepClone() };
+        if (value is JsonValue v && v.TryGetValue<string>(out var msg))
+            return new(modes.Data && !modes.Text ? Data(new JsonObject { ["error"] = msg }) : Text(msg));
+        if (!modes.Supported) return new(Text("Please request text/plain or application/json."));
+        var parts = new JsonArray();
+        if (modes.Text) parts.Add(Text(Arguments.StableStringify(value)));
+        if (modes.Data) parts.Add(Data(value));
+        return parts;
+    }
+}
+
 /// <summary>Bounded in-process A2A task store.</summary>
-public sealed class MemoryTaskStore : IAgentTaskStore
+public sealed class MemoryTaskStore(int limit = 1000) : IAgentTaskStore
 {
     private readonly Dictionary<string, JsonObject> tasks = [];
+    private readonly LinkedList<string> order = new();
     /// <inheritdoc/>
     public ValueTask<JsonObject?> GetAsync(string id, CancellationToken cancellation)
     {
@@ -44,7 +93,14 @@ public sealed class MemoryTaskStore : IAgentTaskStore
         lock (tasks)
         {
             var key = AgentGateway.Str(task["id"]) ?? throw new ArgumentException("Missing task id");
-            if (!tasks.ContainsKey(key) && tasks.Count >= 1000) tasks.Remove(tasks.Keys.First());
+            if (limit <= 0) return ValueTask.CompletedTask;
+            if (tasks.ContainsKey(key)) order.Remove(key);
+            if (order.Count >= limit)
+            {
+                tasks.Remove(order.First!.Value);
+                order.RemoveFirst();
+            }
+            order.AddLast(key);
             tasks[key] = AgentGateway.Copy(task);
             return ValueTask.CompletedTask;
         }
@@ -288,7 +344,7 @@ public sealed partial class AgentGateway
                     throw new AgentRequestException(-32602, "Invalid configuration");
                 if (configuration.ContainsKey("acceptedOutputModes") && !(modern && configuration["acceptedOutputModes"] == null))
                 {
-                    if (configuration["acceptedOutputModes"] is not JsonArray modes || modes.Any(m => Str(m) == null))
+                    if (configuration["acceptedOutputModes"] is not JsonArray modes || modes.Any(m => string.IsNullOrWhiteSpace(Str(m))))
                         throw new AgentRequestException(-32602, "Invalid output modes");
                     call = call with { AcceptedOutputModes = modes };
                 }

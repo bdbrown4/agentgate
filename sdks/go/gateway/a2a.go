@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"github.com/bdbrown4/agentgate/sdks/go/state"
 	"net/http"
 	"regexp"
 	"slices"
@@ -16,7 +17,76 @@ type TaskStore interface {
 	Get(context.Context, string) (Object, error)
 	Set(context.Context, Object) error
 }
+
+// StateTaskStore shares task snapshots with other workers using the same namespace.
+type StateTaskStore struct {
+	Store state.Store
+	TTL   time.Duration
+}
+
+func (s StateTaskStore) Get(ctx context.Context, id string) (Object, error) {
+	v, err := s.Store.Get(ctx, "a2a:task:"+id)
+	return obj(v), err
+}
+func (s StateTaskStore) Set(ctx context.Context, task Object) error {
+	id := str(task["id"])
+	if id == "" {
+		return errors.New("missing task id")
+	}
+	return s.Store.Set(ctx, "a2a:task:"+id, task, s.TTL)
+}
+
+type ReplyModes struct {
+	Text      bool `json:"text"`
+	Data      bool `json:"data"`
+	Supported bool `json:"supported"`
+}
+
+// A2AReplyModes checks accepted output modes before starting any tool work.
+func A2AReplyModes(accepted []string) ReplyModes {
+	text, data := len(accepted) == 0, len(accepted) == 0
+	for _, v := range accepted {
+		m, _, _ := strings.Cut(v, ";")
+		switch strings.ToLower(strings.TrimSpace(m)) {
+		case "*/*":
+			text, data = true, true
+		case "text/plain", "text/*":
+			text = true
+		case "application/json", "application/*":
+			data = true
+		}
+	}
+	return ReplyModes{text, data, text || data}
+}
+
+// A2AReplyParts renders a public JSON object or a safe error string.
+func A2AReplyParts(value any, accepted []string) ([]Object, error) {
+	modes := A2AReplyModes(accepted)
+	if msg, ok := value.(string); ok {
+		if modes.Data && !modes.Text {
+			return []Object{{"kind": "data", "data": Object{"error": msg}}}, nil
+		}
+		return []Object{{"kind": "text", "text": msg}}, nil
+	}
+	if !modes.Supported {
+		return []Object{{"kind": "text", "text": "Please request text/plain or application/json."}}, nil
+	}
+	parts := []Object{}
+	if modes.Text {
+		raw, err := StableStringify(value)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, Object{"kind": "text", "text": raw})
+	}
+	if modes.Data {
+		parts = append(parts, Object{"kind": "data", "data": value})
+	}
+	return parts, nil
+}
+
 type MemoryTaskStore struct {
+	Limit int
 	mu    sync.Mutex
 	tasks map[string]Object
 	order []string
@@ -37,10 +107,15 @@ func (s *MemoryTaskStore) Set(_ context.Context, task Object) error {
 	if id == "" {
 		return errors.New("missing task id")
 	}
-	if _, ok := s.tasks[id]; !ok {
-		s.order = append(s.order, id)
+	if idx := slices.Index(s.order, id); idx >= 0 {
+		s.order = slices.Delete(s.order, idx, idx+1)
 	}
-	if len(s.order) > 1000 {
+	s.order = append(s.order, id)
+	limit := s.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	if len(s.order) > limit {
 		delete(s.tasks, s.order[0])
 		s.order = s.order[1:]
 	}
@@ -423,7 +498,7 @@ func (s *AgentServer) handle(w http.ResponseWriter, r *http.Request, p Principal
 				return
 			}
 			for _, mode := range list(modes) {
-				if _, ok := mode.(string); !ok {
+				if strings.TrimSpace(str(mode)) == "" {
 					reply(rpcError(id, -32602, "Invalid output mode"))
 					return
 				}

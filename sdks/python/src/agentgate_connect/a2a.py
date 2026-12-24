@@ -82,6 +82,46 @@ def _translate(data):
     return out
 
 
+def a2a_reply_modes(accepted_output_modes=None):
+    """Negotiate A2A text and data parts without running a handler."""
+    modes = {m.split(";", 1)[0].strip().lower() for m in accepted_output_modes or ()}
+    general = not modes or "*/*" in modes
+    text = general or bool(modes & {"text/*", "text/plain"})
+    data = general or bool(modes & {"application/*", "application/json"})
+    return {"text": text, "data": data, "supported": text or data}
+
+
+def a2a_reply_parts(value, accepted_output_modes=None):
+    """Pass a public object or a safe error string. Data-only replies avoid duplicating JSON."""
+    modes = a2a_reply_modes(accepted_output_modes)
+    if isinstance(value, str):
+        if modes["data"] and not modes["text"]:
+            return [{"kind": "data", "data": {"error": value}}]
+        return [{"kind": "text", "text": value}]
+    if not modes["supported"]:
+        return [{"kind": "text", "text": "Please request text/plain or application/json."}]
+    parts = []
+    if modes["text"]:
+        parts.append({"kind": "text", "text": dumps(value)})
+    if modes["data"]:
+        parts.append({"kind": "data", "data": deepcopy(value)})
+    return parts
+
+
+class StateTaskStore:
+    """Persist task snapshots and ownership on a StateStore shared by all workers."""
+    def __init__(self, store, ttl_seconds=None):
+        self.store, self.ttl = store, ttl_seconds
+
+    async def get(self, key):
+        return await self.store.get("a2a:task:" + key)
+
+    async def set(self, task):
+        if not isinstance(task.get("id"), str) or not task["id"]:
+            raise ValueError("Missing task id")
+        await self.store.set("a2a:task:" + task["id"], task, self.ttl)
+
+
 class MemoryTaskStore:
     def __init__(self, limit=1000):
         self.values = OrderedDict()
@@ -92,6 +132,7 @@ class MemoryTaskStore:
 
     async def set(self, task):
         self.values[task["id"]] = deepcopy(task)
+        self.values.move_to_end(task["id"])
         while len(self.values) > self.limit:
             self.values.popitem(last=False)
 
@@ -276,7 +317,8 @@ class A2AServer:
             if not isinstance(config, dict):
                 return error(rid, -32602, "Invalid configuration")
             modes = config.get("acceptedOutputModes")
-            if modes is not None and (not isinstance(modes, list) or any(not isinstance(v, str) for v in modes)):
+            if ("acceptedOutputModes" in config and not (modern and modes is None)
+                    and (not isinstance(modes, list) or any(not isinstance(v, str) or not v.strip() for v in modes))):
                 return error(rid, -32602, "Invalid acceptedOutputModes")
             ctx.accepted_output_modes = modes
             tid = message.get("taskId")
