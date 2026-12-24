@@ -191,6 +191,15 @@ jobs:
             python connect/gateway-conformance.py "$lang"
             python connect/gateway-matrix.py "$lang"
           done
+      - name: Exercise installed WebMCP assets in a clean browser against each local gateway
+        run: |
+          npm ci --prefix site --ignore-scripts
+          if command -v google-chrome > /dev/null; then
+            export AGENTGATE_DOCS_CHROME=1
+          else
+            npm exec --prefix site -- playwright install --with-deps chromium
+          fi
+          python connect/browser-conformance.py
       - name: Verify all five services under both access policies
         run: node connect/conformance.mjs --doctors --installed --gateway=all
       - name: Check archive members and SHA-256 for review

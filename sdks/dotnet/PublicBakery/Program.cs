@@ -82,6 +82,11 @@ async Task Home(HttpContext c, Principal caller)
         handler.AgentNotice(true) +
         "<a href=\"/.well-known/mcp-server-card.json\">MCP tool card</a> <a href=\"/.well-known/agent-card.json\">A2A card</a></body></html>");
 }
+handler.Route("GET", "/webmcp.mjs", async (c, _) =>
+{
+    c.Response.ContentType = "text/javascript";
+    await c.Response.WriteAsync(AgentGateway.WebMcpLoader());
+});
 handler.Route("HEAD", "/", Home).Route("HEAD", "/index.md", Home);
 handler.Route("GET", "/", Home).Route("GET", "/index.md", Home);
 var builder = WebApplication.CreateBuilder();

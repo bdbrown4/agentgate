@@ -81,6 +81,12 @@ def _browser_asset():
     return files(__package__).joinpath("webmcp.js").read_text("utf-8")
 
 
+@lru_cache(maxsize=1)
+def web_mcp_loader() -> str:
+    """Browser ES module that exports loadWebMcp and webMcpManager. Serve as text/javascript."""
+    return files(__package__).joinpath("webmcp.mjs").read_text("utf-8")
+
+
 def web_mcp_script(g) -> str:
     tools = []
     for item in g.visible("tools"):

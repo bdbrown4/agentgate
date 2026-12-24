@@ -34,7 +34,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-pub use discovery::{estimate_markdown_tokens, markdown_page, prefers_markdown};
+pub use discovery::{estimate_markdown_tokens, markdown_page, prefers_markdown, web_mcp_loader};
 use futures_util::{FutureExt, future::BoxFuture};
 pub use mcp::McpRuntime;
 use serde_json::{Value, json};

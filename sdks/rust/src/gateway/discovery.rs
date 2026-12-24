@@ -93,6 +93,12 @@ pub(super) fn esc(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
+/// Standalone ES module exporting loadWebMcp and webMcpManager for the browser.
+/// Serve it as text/javascript.
+pub fn web_mcp_loader() -> &'static str {
+    include_str!("webmcp.mjs")
+}
+
 impl AgentGateway {
     pub(super) fn public_url(&self, href: &str) -> Option<String> {
         if href

@@ -1,7 +1,8 @@
 // Reference application for the wire contract. Only this service uses Node.
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 const ref = process.env.AGENTGATE_REFERENCE || 'connect/artifacts/installed/node_modules/@bdbrown4/agentgate/dist/index.js';
 const {
@@ -77,6 +78,9 @@ function home(req) {
 }
 gateway.route('GET', '/', home);
 gateway.route('GET', '/index.md', home);
+// A bundler can import the same module from @bdbrown4/agentgate/webmcp.
+const loader = readFileSync(resolve(dirname(ref), 'webmcp.js'), 'utf8');
+gateway.route('GET', '/webmcp.mjs', () => new Response(loader, { headers: { 'Content-Type': 'text/javascript' } }));
 gateway.route('HEAD', '/', home);
 gateway.route('HEAD', '/index.md', home);
 createServer(nodeHandler(gateway)).listen(port, '127.0.0.1');

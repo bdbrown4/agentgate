@@ -2,8 +2,8 @@
 import os
 import uuid
 
-from starlette.responses import HTMLResponse
-from agentgate_connect import AgentGateway, agent_discovery_headers, agent_head_tags, agent_notice, markdown_page, prefers_markdown
+from starlette.responses import HTMLResponse, Response
+from agentgate_connect import AgentGateway, agent_discovery_headers, agent_head_tags, agent_notice, markdown_page, prefers_markdown, web_mcp_loader
 
 port = int(os.getenv("PORT", "8000"))
 url = f"http://127.0.0.1:{port}"
@@ -72,6 +72,11 @@ prompt = {"description": "Plan pickup.", "arguments": [{"name": "day", "required
 @gateway.prompt("plan", **prompt)
 async def plan(args):
     return {"messages": [{"role": "user", "content": {"type": "text", "text": "Pickup on " + args["day"]}}]}
+
+
+@gateway.route("GET", "/webmcp.mjs")
+async def browser_loader(req):
+    return Response(web_mcp_loader(), media_type="text/javascript")
 
 
 @gateway.route("HEAD", "/")

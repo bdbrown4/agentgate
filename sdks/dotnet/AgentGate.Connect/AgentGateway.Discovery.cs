@@ -141,9 +141,15 @@ public sealed partial class AgentGateway
         return card;
     }
 
-    private static readonly Lazy<string> BrowserCode = new(() =>
+    private static readonly Lazy<string> BrowserCode = BrowserAsset("AgentGate.WebMcp.js");
+    private static readonly Lazy<string> Loader = BrowserAsset("AgentGate.WebMcp.mjs");
+
+    /// <summary>Standalone browser ES module exporting loadWebMcp and webMcpManager. Serve as text/javascript.</summary>
+    public static string WebMcpLoader() => Loader.Value;
+
+    private static Lazy<string> BrowserAsset(string name) => new(() =>
     {
-        using var input = typeof(AgentGateway).Assembly.GetManifestResourceStream("AgentGate.WebMcp.js")!;
+        using var input = typeof(AgentGateway).Assembly.GetManifestResourceStream(name)!;
         using var reader = new StreamReader(input, Encoding.UTF8);
         return reader.ReadToEnd();
     });

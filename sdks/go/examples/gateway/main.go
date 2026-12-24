@@ -98,6 +98,10 @@ func main() {
 <a href="/.well-known/mcp-server-card.json">MCP tool card</a>
 <a href="/.well-known/agent-card.json">A2A card</a></body></html>`, g.HeadTags(page), url, notice)
 	}
+	must(g.Route("GET", "/webmcp.mjs", false, func(w http.ResponseWriter, _ *http.Request, _ gateway.Principal) {
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(gateway.WebMCPLoader()))
+	}))
 	must(g.Route("GET", "/", false, home))
 	must(g.Route("HEAD", "/", false, home))
 	must(g.Route("HEAD", "/index.md", false, home))

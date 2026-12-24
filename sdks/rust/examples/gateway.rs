@@ -1,7 +1,7 @@
 //! Standalone example using only the native gateway.
 use agentgate_connect::gateway::{
     AgentGateway, AgentOptions, ApiKey, Guides, NoticeOptions, Options, Page, handler,
-    markdown_page, prefers_markdown,
+    markdown_page, prefers_markdown, web_mcp_loader,
 };
 use axum::http::Method;
 use axum::response::{Html, IntoResponse};
@@ -153,6 +153,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
         }
     }
+    g.route(Method::GET, "/webmcp.mjs", false, |_, _, _| async move {
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/javascript")],
+            web_mcp_loader(),
+        )
+            .into_response()
+    })?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(
         listener,

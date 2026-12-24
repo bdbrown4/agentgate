@@ -26,6 +26,13 @@ var reserved = map[string]bool{CatalogPath: true, ToolCardPath: true, ServerCard
 //go:embed webmcp.js
 var webAsset string
 
+//go:embed webmcp.mjs
+var loaderAsset string
+
+// WebMCPLoader returns a standalone browser ES module exporting loadWebMcp
+// and webMcpManager. Serve it with the text/javascript media type.
+func WebMCPLoader() string { return loaderAsset }
+
 func media(raw, typ string) (float64, bool) {
 	if raw == "" {
 		raw = "*/*"
