@@ -893,3 +893,71 @@ test('a settled payment with no recorded outcome and a silent provider is unreso
   assert.equal((recovered as { receipt: PaymentReceipt }).receipt.status, 'refunded', 'the provider answer, not captured');
   assert.equal(provider.dispatches.length, 1, 'never dispatched again');
 });
+
+test('a delayed duplicate never releases the dispatching worker’s reservation', async () => {
+  const store = new MemoryStore();
+  const budget = new SpendBudget({ store, limits: [{ currency:'USD', decimals:2, perWindow:1299 }] });
+  const { engine, journal, sandbox } = makeEngine({ store, budget });
+  const begin = journal.begin.bind(journal);
+  let pending: Awaited<ReturnType<typeof begin>> | undefined;
+  // Two workers have both read the pending record. Resume the slower one
+  // after the first worker has committed to dispatch and before it returns.
+  journal.begin = async (input) => pending ??= await begin(input);
+  const send = sandbox.dispatch.bind(sandbox);
+  let second, held;
+  sandbox.dispatch = async (request) => {
+    second = (await pay(engine)).result;
+    held = await budget.windowTotal('USD');
+    return send(request);
+  };
+  assert.equal((await pay(engine)).result, 'paid');
+  assert.equal(second, 'needs-reconcile');
+  assert.equal(sandbox.dispatches.length, 1);
+  assert.equal(held, 1299);
+  assert.equal(await budget.windowTotal('USD'), 1299);
+  store.dispose();
+});
+
+test('a reservation belongs to one principal and one exact asset', async () => {
+  const store = new MemoryStore();
+  const budget = new SpendBudget({ store, limits: [] });
+  const request = { id:'usdc', principalId:'ben', operationId:'p1', amount:money(42, moneyFormat('USDC', 6, 'one')) };
+  await budget.reserve(request);
+  await assert.rejects(budget.reserve({ ...request, principalId:'other' }), BudgetExceededError);
+  await assert.rejects(budget.reserve({ ...request, amount:money(42, moneyFormat('USDC', 6, 'two')) }), BudgetExceededError);
+  await assert.rejects(budget.reserve({ ...request, amount:money(42, moneyFormat('USDC', 3, 'one')) }), BudgetExceededError);
+  assert.throws(() => assertMoney({ minor:42, format:{code:'USD',decimals:2,network:['broken']} }));
+  store.dispose();
+});
+
+test('settled spend expires on the asset’s own window and a rebuilt index counts only that currency', async () => {
+  let time = 0;
+  const now = () => time;
+  const store = new MemoryStore({ now });
+  const budget = new SpendBudget({ store, now, limits:[
+    { currency:'USD', decimals:2, windowSeconds:30, perWindow:500 },
+    { currency:'JPY', decimals:0, windowSeconds:3600, perWindow:500 },
+  ] });
+  await budget.reserve({id:'j', principalId:'a',operationId:'j',amount:money(400,moneyFormat('JPY',0))});
+  await budget.settle('j');
+  assert.equal(await budget.windowTotal('USD'), 0);
+  time += 120_000;
+  assert.equal(await budget.windowTotal('JPY'), 400);
+  store.dispose();
+});
+
+test('recovery remembers the chosen method even if the caller used the default', async () => {
+  const store = new MemoryStore();
+  const journal = new OperationJournal({ store });
+  const used = new SandboxMethod({ behaviors:['commit-then-drop'] });
+  class Other extends SandboxMethod {
+    override capabilities() { return { ...super.capabilities(), name:'other' }; }
+  }
+  const other = new Other();
+  const first = new PaymentsEngine({store,journal,host:{methods:[used,other]}});
+  const next = new PaymentsEngine({store,journal,host:{methods:[other,used]}});
+  const outcome = await pay(first);
+  assert.equal(outcome.result, 'needs-reconcile');
+  assert.equal((await next.reconcile(outcome.operationId)).result, 'succeeded');
+  store.dispose();
+});

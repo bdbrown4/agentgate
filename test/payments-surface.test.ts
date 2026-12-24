@@ -260,3 +260,43 @@ test('over MCP the requester cannot authorize their own payment - an identified 
   assert.match(paid, /^Paid/);
   assert.equal(sandbox.captures, 1);
 });
+
+test('only the internal receipt stores its owner, across pay, MCP replay and reconcile', async () => {
+  const {gateway, auth, receipts} = setup();
+  const headers = auth('ben-key');
+  const body = {item:'widget', idempotencyKey:'private'};
+  const paid = await (await payHttp(gateway, headers, body)).json();
+  const operationId = paid.receipt.operationId;
+  assert.ok(receipts.get(operationId)?.principalId);
+  const replay = await (await callMcpTool(gateway, headers, body)).json();
+  const reconciled = await (await gateway.handle(new Request('https://pay.example/payments/reconcile', {
+    method:'POST', headers, body:JSON.stringify({operationId}),
+  }))).json();
+  for (const response of [paid,replay,reconciled]) {
+    assert.match(JSON.stringify(response), /captured/);
+    assert.doesNotMatch(JSON.stringify(response), /principalId/);
+  }
+});
+
+test('pay and reconcile reject malformed fields before dispatch', async () => {
+  const {gateway, auth, sandbox} = setup();
+  for (const body of [null, {item:'widget',idempotencyKey:true}, {item:'widget',idempotencyKey:'   '}, {item:'widget',idempotencyKey:'k',method:[]}, {item:'widget',idempotencyKey:'k',method:'unavailable'}]) {
+    assert.equal((await payHttp(gateway,auth('ben-key'),body as Record<string,unknown>)).status,400);
+  }
+  for (const operationId of [null,42,' ']) {
+    const response = await gateway.handle(new Request('https://pay.example/payments/reconcile', {
+      method:'POST', headers:auth('ben-key'), body:JSON.stringify(operationId === null ? null : {operationId}),
+    }));
+    assert.equal(response.status,400);
+  }
+  assert.equal(sandbox.dispatches.length,0);
+});
+
+test('a total that changes the unit scale or network is refused', async () => {
+  const {engine}=setup();
+  for (const other of [moneyFormat('USD',0),moneyFormat('USD',2,'chain')]) {
+    const gateway = createAgentGateway({site:{name:'Test',url:'https://pay.example'},mcp:{tools:[]}});
+    const surface=mountPayments(gateway,{engine,merchant:'test',mcpTool:false,price:{revision:()=>'1',price:(_,q)=>money(10*q,q===1?USD:other)}});
+    await assert.rejects(surface.quote('widget',2),/not unit x quantity/);
+  }
+});

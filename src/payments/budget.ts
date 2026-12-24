@@ -97,7 +97,7 @@ export class SpendBudget {
   /** Seconds until the current accounting window rolls over (plus a margin). */
   private secondsToWindowEnd(currency?: string): number {
     const limit = currency ? this.limitFor(currency) : undefined;
-    const seconds = limit?.windowSeconds ?? this.limits[0]?.windowSeconds ?? 86400;
+    const seconds = limit?.windowSeconds ?? 86400;
     const span = seconds * 1000;
     return Math.max(60, Math.ceil(span / 1000 - (this.now() % span) / 1000) + 60);
   }
@@ -142,7 +142,7 @@ export class SpendBudget {
     const keep: string[] = [];
     for (const id of ids) {
       const reservation = await this.store.get<Reservation>(`${this.prefix}reservation:${id}`);
-      if (!reservation || reservation.state === 'released') continue;
+      if (!reservation || reservation.amount.format.code !== currency || reservation.state === 'released') continue;
       if (reservation.state === 'settled' && reservation.settledAt !== undefined && Date.parse(reservation.settledAt) < windowStart) continue;
       live.push(reservation);
       keep.push(id);
@@ -213,7 +213,9 @@ export class SpendBudget {
     // The same id must mean the same hold: a caller that reuses an id with
     // different terms would otherwise believe it holds more than it does.
     const sameHold = (existing: Reservation): Reservation => {
-      if (existing.amount.minor !== amount.minor || existing.amount.format.code !== amount.format.code || existing.operationId !== input.operationId) {
+      if (existing.amount.minor !== amount.minor || existing.amount.format.code !== amount.format.code ||
+          existing.amount.format.decimals !== amount.format.decimals || existing.amount.format.network !== amount.format.network ||
+          existing.principalId !== input.principalId || existing.operationId !== input.operationId) {
         throw new BudgetExceededError(`Reservation ${input.id} already exists with different terms`);
       }
       return existing;
@@ -282,7 +284,7 @@ export class SpendBudget {
       // Settled spend must count for the whole accounting window, not just
       // until the hold's TTL: the record outlives the reservation.
       const wrote = to === 'settled'
-        ? await this.store.compareAndSet(key, current, next, this.secondsToWindowEnd())
+        ? await this.store.compareAndSet(key, current, next, this.secondsToWindowEnd(current.amount.format.code))
         : await this.store.compareAndSet(key, current, next);
       if (wrote) return next;
     }
@@ -311,7 +313,7 @@ export class SpendBudget {
   /** Remaining headroom for a currency in the current window. */
   async remaining(currency: string): Promise<Money | undefined> {
     const limit = this.limitFor(currency);
-    if (!limit?.perWindow) return undefined;
+    if (limit?.perWindow === undefined) return undefined;
     const used = await this.windowTotal(currency);
     const left = Math.max(0, limit.perWindow - used);
     return money(left, { code: currency, decimals: limit.decimals });

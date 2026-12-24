@@ -433,11 +433,21 @@ export class PaymentsEngine {
       }
     }
 
-    // 5. Persist the terms BEFORE anything leaves the process, so a lost
+    // 5. Claim the dispatch before touching the shared hold. A delayed
+    // worker that read "pending" cannot overwrite terms or release a
+    // reservation belonging to the winner.
+    const method = this.method(input.method);
+    const methodName = method.capabilities().name;
+    try {
+      await this.journal.start(operationId);
+    } catch {
+      return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
+    }
+    // Persist the terms BEFORE anything leaves the process, so a lost
     //    response can always be reconciled by idempotency key. No TTL: an
     //    operation that is still unresolved (or succeeded) must stay
     //    reconcilable for as long as its journal record exists.
-    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: input.method ?? null, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
+    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: methodName, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
     await this.store.set(this.termsKey(operationId), stored);
 
     // 6. Reserve money atomically, then dispatch exactly once.
@@ -454,13 +464,6 @@ export class PaymentsEngine {
       }
     }
 
-    try {
-      await this.journal.start(operationId);
-    } catch {
-      // Another worker moved it first: never dispatch twice.
-      if (reservation) await this.budget?.release(reservation.id).catch(() => {});
-      return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
-    }
     // Once the dispatch is committed, the call counts as a use: bounded and
     // per-principal policy rules must tick down, or they never expire. The
     // consume ticks only the effective rule and re-checks its limit, so a
@@ -472,7 +475,6 @@ export class PaymentsEngine {
       return { result: 'declined', note: 'Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched' };
     }
 
-    const method = this.method(input.method);
     let dispatched;
     try {
       dispatched = await method.dispatch({
@@ -516,7 +518,7 @@ export class PaymentsEngine {
     };
     // The outcome is durable before the journal says 'succeeded', so a
     // settled record always has the exact status the provider reported.
-    await this.saveOutcome(receipt, providerKey, input.method);
+    await this.saveOutcome(receipt, providerKey, methodName);
     await this.journal.succeed(operationId, dispatched.providerReference);
     if (reservation) await this.budget?.settle(reservation.id).catch(() => {});
     await this.host.receipts?.save(receipt);

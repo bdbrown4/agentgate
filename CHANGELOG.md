@@ -8,6 +8,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Payment HTTP and MCP receipts keep ownership metadata private. Quotes
+  require a consistent currency, precision and network. Malformed fields
+  fail before an operation starts.
+
+- Payments claim the dispatch before reserving funds. Delayed duplicates
+  cannot release a winning worker's hold. A reservation checks the owner
+  and exact asset. Each currency uses its own accounting window, and
+  reconciliation remembers which method an implicit default selected.
+
 - Authentication errors now give callers the two supported credential headers
   without the malformed placeholder in the previous message.
 
