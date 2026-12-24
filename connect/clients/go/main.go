@@ -109,6 +109,10 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.federation(ctx, call)
 	case "ucp":
 		return c.ucp(ctx, call)
+	case "money":
+		return c.money(ctx, call)
+	case "payments":
+		return c.payments(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

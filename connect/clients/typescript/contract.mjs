@@ -460,6 +460,67 @@ async function shopping(c) {
   return {replies,events};
 }
 
+const pm = require('@bdbrown4/agentgate/payments');
+function tryAmount(c) {
+  try {
+    if(c.terms) return pm.termsFingerprint(c.terms);
+    if(c.scopes) return [...pm.actionsFromScopes(c.scopes)].sort();
+    let m = c.format ? pm.parseMoney(c.text, pm.moneyFormat(c.format.code, c.format.decimals,c.format.network))
+                     : pm.assertMoney(c.amount, {maxMinor:c.cap, allowZero:c.zero});
+    if(c.add) m=pm.addMoney(m,pm.assertMoney(c.add,{allowZero:true}));
+    return {value:m,display:pm.formatMoney(m),terms:pm.moneyToJSON(m)};
+  } catch { return {invalid:true}; }
+}
+async function moneyTest(c) {
+  if(c.values) return c.values.map(tryAmount);
+  const b=new pm.SpendBudget({store,limits:c.limits,allowUnconfiguredCurrencies:c.allowOther});
+  try {
+    switch(c.action) {
+      case 'total': return {total:await b.windowTotal(c.currency), remaining:await b.remaining(c.currency)};
+      case 'reserve': return await b.reserve(c.hold);
+      case 'release': case 'settle': return await b[c.action](c.id);
+      default: throw Error('unknown budget operation');
+    }
+  } catch(e) {
+    if(e instanceof pm.BudgetExceededError) return 'limited';
+    if(c.action==='release'||c.action==='settle') return 'transition';
+    throw e;
+  }
+}
+
+async function paymentTest(c) {
+  const sandbox=new pm.SandboxMethod({behaviors:c.behaviors});
+  const policy=c.rule?new sdk.ToolPolicy([c.rule]):undefined;
+  const gate=c.approvals?new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/consent/'+id}):undefined;
+  const budget=new pm.SpendBudget({store,limits:c.limits});
+  const engine=new pm.PaymentsEngine({store,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox]},budget,policy,approvals:gate});
+  const user=name=>({...principal(name),scopes:name==='viewer'?['payments:read']:name==='buyer'?['payments:pay']:['payments:read','payments:pay']});
+  const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Merchant'},basePath:'/api',state:store,rateLimit:false,
+    auth:{verify:key=>['viewer','buyer','alice','bob'].includes(key)?user(key):undefined},mcp:{tools:[]}});
+  pm.mountPayments(g,{engine,merchant:'Café 🥐',price:pm.catalogPrice({'茶':pm.money(125,pm.moneyFormat('USD',2))},'v7')});
+  let approvalId,operationId;
+  const steps=[];
+  for (const s of c.steps) {
+    switch(s.action) {
+      case 'pay': {
+        const outcome=await engine.pay({...s.input,principal:user(s.caller)});
+        operationId=outcome.operationId??outcome.receipt?.operationId??operationId;
+        approvalId=outcome.approvalId??approvalId;
+        steps.push(outcome);
+        break;
+      }
+      case 'decide':steps.push((await gate.decide(approvalId,s.decision,user('reviewer')))?.status);break;
+      case 'reconcile':steps.push(await engine.reconcile(s.id??operationId));break;
+      case 'http':{
+        const {status,body}=await exchange(g,s);
+        steps.push({status,body:JSON.parse(body)});break;
+      }
+      default:throw Error('unsupported step');
+    }
+  }
+  return {steps,dispatches:sandbox.dispatches,captures:sandbox.captures,total:await budget.windowTotal('USD')};
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -481,6 +542,8 @@ async function command(call) {
     case 'governance': return governance(call);
     case 'federation': return federation(call);
     case 'ucp': return shopping(call);
+    case 'money': return moneyTest(call);
+    case 'payments': return paymentTest(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

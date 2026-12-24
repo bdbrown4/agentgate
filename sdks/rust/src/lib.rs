@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod efficiency;
 pub mod gateway;
 pub mod operations;
+pub mod payments;
 pub mod policy;
 pub mod registry;
 pub mod state;

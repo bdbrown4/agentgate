@@ -6,8 +6,10 @@ mod guides;
 mod journal;
 mod links;
 mod markup;
+mod money;
 mod oauth;
 mod openapi;
+mod payments;
 mod plugin;
 mod policy;
 mod rate;
@@ -77,6 +79,8 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "governance" => governance::run(store, c).await?,
         "federation" => federation::run(store, c).await?,
         "ucp" => ucp::run(store, c).await?,
+        "money" => money::run(store, c).await?,
+        "payments" => payments::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

@@ -824,7 +824,8 @@ impl AgentGateway {
         }
         body
     }
-    fn emit(&self, mut event: Value) {
+    /// Report a host-defined event through the gateway audit hook.
+    pub fn emit(&self, mut event: Value) {
         if let Some(f) = &self.opts.on_event {
             event["ts"] = audit_time().into();
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| f(event)));

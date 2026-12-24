@@ -17,6 +17,8 @@ sealed partial class Consumer
         h.Request.Scheme = target.Scheme;
         h.Request.Host = new HostString(target.Authority);
         h.Request.Path = target.AbsolutePath;
+        if ((bool?)c["rawTarget"] == true)
+            h.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget = target.PathAndQuery;
         h.Request.QueryString = new QueryString(target.Query);
         h.Request.Method = (string)c["method"]!;
         h.Connection.RemoteIpAddress = System.Net.IPAddress.Parse((string?)c["remote"] ?? "127.0.0.1");

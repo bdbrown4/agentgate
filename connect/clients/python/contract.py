@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import traceback
+import fixture_payments
+import fixture_money
 import fixture_ucp
 import fixture_federation
 import fixture_governance
@@ -108,6 +110,8 @@ class Consumer:
             case "governance": return fixture_governance.run(self.store,call)
             case "federation": return await fixture_federation.run(self.store,call)
             case "ucp": return await fixture_ucp.run(call)
+            case "money": return await fixture_money.run(self.store,call)
+            case "payments": return await fixture_payments.run(self.store,call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

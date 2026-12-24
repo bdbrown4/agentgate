@@ -579,6 +579,10 @@ func (g *Gateway) instructions() string {
 	}
 	return text
 }
+
+// Emit reports a host-initiated event through the configured gateway audit hook.
+func (g *Gateway) Emit(event Object) { g.emit(clone(event)) }
+
 func (g *Gateway) emit(event Object) {
 	defer func() {
 		if recover() != nil {
