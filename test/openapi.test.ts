@@ -311,6 +311,47 @@ test('host-configured headers win over document-declared header parameters', asy
   assert.equal((calls[0]!.init.headers as Record<string, string>)['x-api-key'], 'host-secret');
 });
 
+test('only supplied scalar parameters and form arrays reach the upstream', async () => {
+  const { calls, fetch } = fakeFetch();
+  const [tool] = importOpenApiTools({ document: {
+    openapi: '3.1.0', paths: { '/menu': { get: { operationId: 'list', parameters: [
+      { in: 'query', name: 'toString' }, { in: 'query', name: 'tag', style: 'form', explode: true,
+        schema: { type: 'array', items: { type: 'string' } } },
+      { in: 'query', name: 'option', schema: {} },
+    ] } } },
+  }, baseUrl: 'https://catalog.example', fetch });
+  for (const option of [{ size: 4 }, ['x', {}], [[1]], [null], Number.NaN]) {
+    await assert.rejects(async () => tool.handler({ option }, ctx()));
+  }
+  assert.equal(calls.length, 0);
+  await tool.handler({ tag: ['rye', 'a & b'], option: false }, ctx());
+  assert.equal(calls[0].url, 'https://catalog.example/menu?tag=rye&tag=a+%26+b&option=false');
+});
+
+test('the importer checks sibling routes before resolving host credentials, even with a filter', async () => {
+  const { calls, fetch } = fakeFetch();
+  let credentials = 0;
+  const [tool] = importOpenApiTools({
+    document: { openapi: '3.1.0', paths: {
+      '/catalog/{item}': { get: { operationId: 'lookup', parameters: [{ name: 'item', in: 'path' }] } },
+      '/catalog/a%62c': { get: {} },
+      '/catalog/{item}.json': { get: {} },
+      '/catalog/summary': { $ref: '#/components/pathItems/Summary' },
+    } },
+    filter: op => op.operationId === 'lookup',
+    baseUrl: 'https://catalog.example', fetch,
+    upstreamAuth: { value: () => { credentials++; return 'test'; } },
+  });
+  for (const item of ['abc', 'file.json', 'summary', 'a/b', 'a\\b', 'a%2Fb', '']) {
+    await assert.rejects(async () => tool.handler({ item }, ctx()));
+  }
+  assert.equal(credentials, 0);
+  assert.equal(calls.length, 0);
+  await tool.handler({ item: 'two loaves' }, ctx());
+  assert.equal(credentials, 1);
+  assert.equal(calls.length, 1);
+});
+
 test('a path parameter cannot walk the upstream path with .. segments', async () => {
   const { fetch } = fakeFetch();
   const tools = importOpenApiTools({

@@ -18,6 +18,10 @@ export interface OpenApiParameter {
   required?: boolean;
   description?: string;
   schema?: JsonSchema;
+  style?: string;
+  explode?: boolean;
+  allowReserved?: boolean;
+  content?: unknown;
   $ref?: string;
 }
 
@@ -160,6 +164,41 @@ function normalizeSchema(schema: JsonSchema, legacy: boolean): JsonSchema {
   return result;
 }
 
+// Match against the whole document, before filtering. A public lookup must not
+// resolve to a different operation with a stricter policy or no tool at all.
+function segments(path: string): string[] {
+  return path.split('/').filter(Boolean).map(part => decodeURIComponent(part).toLowerCase());
+}
+
+function matchesSegment(pattern: string, value: string): boolean {
+  const start = pattern.indexOf('{');
+  if (start < 0) return pattern === value;
+  // Mixed segments can contain several variables. Conservatively treat the
+  // span between the first and last variable as a wildcard, without a regex.
+  const end = pattern.lastIndexOf('}');
+  return value.startsWith(pattern.slice(0, start)) && value.endsWith(pattern.slice(end + 1));
+}
+
+function checkSerialization(p: OpenApiParameter): void {
+  const query = p.in === 'query';
+  const isType = (schema: JsonSchema | boolean | undefined, name: string) =>
+    !!schema && typeof schema === 'object' &&
+    (Array.isArray(schema.type) ? schema.type.includes(name) : schema.type === name);
+  const array = isType(p.schema, 'array');
+  const items = p.schema?.items;
+  if (p.content !== undefined || (p.style !== undefined && p.style !== (query ? 'form' : 'simple')) ||
+      (p.explode !== undefined && typeof p.explode !== 'boolean') ||
+      (p.allowReserved !== undefined && p.allowReserved !== false) ||
+      isType(p.schema, 'object') || (array && (!query || p.explode === false ||
+        isType(items, 'object') || isType(items, 'array')))) {
+    throw new Error('Unsupported OpenAPI parameter serialization. Use scalars or exploded form query arrays.');
+  }
+}
+
+function scalar(value: unknown): boolean {
+  return typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
+}
+
 export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
   const { document: source } = options;
   const document = typeof source === 'string'
@@ -172,6 +211,8 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
   const base = (options.baseUrl ?? document.servers?.[0]?.url ?? '').replace(/\/+$/, '');
   const tools: McpTool[] = [];
   const names = new Set<string>();
+  const routes = Object.entries(document.paths ?? {}).filter(([p]) => p.startsWith('/'))
+    .map(([path, item]) => ({ path, item, parts: segments(path), template: path.includes('{') }));
 
   for (const [path, item] of Object.entries(document.paths ?? {})) {
     if (!item || typeof item !== 'object') continue;
@@ -207,6 +248,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
       const properties: Record<string, JsonSchema> = {};
       const required: string[] = [];
       for (const parameter of parameters) {
+        checkSerialization(parameter);
         properties[parameter.name] = {
           ...(inlineRefs(parameter.schema ?? { type: 'string' }, document) as JsonSchema),
           ...(parameter.description ? { description: parameter.description } : {}),
@@ -246,8 +288,11 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
           const query = new URLSearchParams();
           const parameterHeaders: Record<string, string> = {};
           for (const parameter of parameters) {
-            const value = args?.[parameter.name];
+            if (!Object.hasOwn(args, parameter.name)) continue;
+            const value = args[parameter.name];
             if (value === undefined || value === null) continue;
+            if (!scalar(value) && !(parameter.in === 'query' && parameter.explode !== false &&
+                Array.isArray(value) && value.every(scalar))) throw new Error('Unsupported parameter value');
             if (parameter.in === 'path') {
               const text = String(value);
               // Dots are not escaped by encodeURIComponent: a `..` segment
@@ -255,12 +300,26 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
               if (/(^|\/)\.\.?(\/|$)/.test(text)) {
                 throw new Error(`path parameter ${parameter.name} must not contain . or .. segments`);
               }
+              if (!text || /[/\\\u0000-\u001f\u007f]|%[a-f\d]{2}/i.test(text)) {
+                throw new Error('Expected a single unencoded path segment');
+              }
               resolvedPath = resolvedPath.replace(`{${parameter.name}}`, encodeURIComponent(text));
             } else if (parameter.in === 'query') {
               if (Array.isArray(value)) for (const entry of value) query.append(parameter.name, String(entry));
               else query.set(parameter.name, String(value));
             } else if (parameter.in === 'header') {
               parameterHeaders[parameter.name.toLowerCase()] = String(value);
+            }
+          }
+          if (resolvedPath.includes('{')) throw new Error('Unresolved path variable');
+          const parts = segments(resolvedPath);
+          // OpenAPI gives literal operations precedence. Reject a template
+          // that also matches another template, even for filtered-out paths.
+          for (const route of routes) {
+            if (route.path === path || route.parts.length !== parts.length ||
+                (!route.item?.[method] && !route.item?.$ref) || (route.template && !path.includes('{'))) continue;
+            if (route.parts.every((pattern, i) => matchesSegment(pattern, parts[i]))) {
+              throw new Error('Request does not resolve to a unique OpenAPI operation');
             }
           }
           // Host-configured headers win over document-declared parameters:
@@ -277,7 +336,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
           }
           const url = `${base}${resolvedPath}${qs ? `?${qs}` : ''}`;
           const init: RequestInit = { method: method.toUpperCase(), headers, signal: context.signal };
-          if (args?.body !== undefined) {
+          if (Object.hasOwn(args, 'body') && args.body !== undefined) {
             headers['content-type'] ??= 'application/json';
             init.body = typeof args.body === 'string' ? args.body : JSON.stringify(args.body);
           }
