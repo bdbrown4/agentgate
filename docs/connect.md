@@ -186,7 +186,9 @@ The following is an example configuration for services you operate. Replace the 
 
 For A2A, use version `0.3` or `1.0` and a same-origin card path. A client can select the namespaced skill `desk__hours` with the `agentgate.skill` message metadata field. Enforce authorization at the upstream too, especially when a single agent supports more than one workflow.
 
-For [OpenAPI](openapi.md), Connect selects named operations from 3.0 or 3.1 JSON documents. It uses the configured base URL. Declare inline path and query parameters with unique names. Use simple URL-safe path segments, JSON object bodies for POST and JSON object responses up to 1 MiB. Header parameters, file uploads, request cookies, arbitrary verbs and redirects are outside this preview. A POST can change real data. Start with an explicitly read-only operation.
+For [OpenAPI](openapi.md), Connect selects named operations from 3.0 or 3.1 JSON documents. Include the complete route table so the importer can check the resolved URL against every documented operation of the same method. Use `operations` to select the ones you want to expose. Configure the base URL and declare inline path and query parameters with unique names.
+
+Use simple URL-safe path segments, scalar queries or exploded form arrays of scalars, JSON object bodies for POST and JSON object responses up to 1 MiB. Header parameters, file uploads, request cookies, arbitrary verbs and redirects are outside this preview. A POST can change real data. Start with an explicitly read-only operation.
 
 ## Run as a container
 

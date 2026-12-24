@@ -7,6 +7,10 @@ export const version = pkg.version;
 export const base = new URL(pkg.homepage).pathname;
 export const url = path => new URL(path.replace(/^\/+/,''),pkg.homepage).href;
 export const git = 'https://github.com/bdbrown4/agentgate';
+export const languages = [
+  ['typescript', 'TypeScript'], ['python', 'Python'], ['net', '.NET'], ['go', 'Go'], ['rust', 'Rust']
+];
+export const overview = 'Connect your app to AI agents through MCP, WebMCP and A2A. Embed the gateway in TypeScript or connect tools written in Python, .NET, Go or Rust.';
 export const npm = 'https://www.npmjs.com/package/'+pkg.name;
 export const esc = s => String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const shapes = new Map();
@@ -45,11 +49,11 @@ export function header(p){
 }
 export function footer(counts){
   const columns=[
-    ['Learn',['Quickstart','docs/quickstart/'],['Frameworks','docs/node/'],['Examples','examples/'],['Storefront demo','demo/']],
-    ['Develop',['API reference','reference/'],['Playground','playground/'],['Doctor','doctor/'],['Changelog','changelog/']],
+    ['Learn',['Choose your language','docs/languages/'],['TypeScript quickstart','docs/quickstart/'],['AgentGate Connect','docs/connect/'],['Examples','examples/'],['Storefront demo','demo/']],
+    ['Develop',['TypeScript API','reference/'],['Playground','playground/'],['Doctor','doctor/'],['Native Doctor','docs/native-doctor/'],['Changelog','changelog/']],
     ['Resources',['GitHub',git],['npm',npm],['Agent guide','agents.md'],['llms.txt','llms.txt']]
   ];
-  return `<footer class="foot"><div class="wrap foot-in"><div>${brand}<p>Open-source TypeScript SDK<br>for AI agent integrations.</p></div>
+  return `<footer class="foot"><div class="wrap foot-in"><div>${brand}<p>Open-source gateway for<br>MCP, WebMCP and A2A.</p></div>
   ${columns.map(([title,...links])=>`<div><strong>${title}</strong>${links.map(([text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${text}</a>`).join('')}</div>`).join('')}</div>
   ${counts?`<details class="wrap foot-privacy"><summary>Usage counts and privacy</summary>
   <p>We count visits to the homepage and current docs, plus successful runs you start in the playground. Each request body contains only an event name. We send no cookies, visitor IDs, page URLs or playground inputs. We keep daily totals for up to 90 days and honor Do Not Track and Global Privacy Control. Hosting providers may keep separate request logs.</p></details>`:''}

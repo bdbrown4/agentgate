@@ -1,15 +1,15 @@
-import { base, icon, esc, copy, pkg, version, git } from './ui.mjs';
+import { base, icon, esc, copy, pkg, version, git, languages } from './ui.mjs';
 import { codeBlock } from './render.mjs';
 import { architecture } from './architecture.mjs';
 import { liveDoctor } from './doctor.mjs';
 
 const cards=[
-  ['rocket','Quickstart','Serve your first MCP tool and verify a request end to end.','docs/quickstart/'],
-  ['braces','API reference','Look up types, options and signatures for each SDK entry point.','reference/'],
-  ['square-terminal','Playground','Run a tool, inspect a reply and build a working configuration.','playground/'],
+  ['rocket','TypeScript quickstart','Embed the gateway and call your first MCP tool on localhost.','docs/quickstart/'],
+  ['blocks','AgentGate Connect','Serve a $20 quote from Python, .NET, Go or Rust behind a shared gateway.','docs/connect/'],
+  ['stethoscope','Native Doctor','Inspect a site or local MCP server from your language without Node.js.','docs/native-doctor/'],
   ['waypoints','Protocol adoption','Compare integrations, tested workflows and support levels.','docs/protocol-adoption/'],
   ['shield-check','Access control','Set scopes, authenticate callers and require human approval.','docs/permissions/'],
-  ['blocks','Examples','Adapt recipes for a catalog, a user approval or a deployment check.','examples/']
+  ['code-xml','Examples','Adapt recipes for a catalog, a user approval or a deployment check.','examples/']
 ];
 export function landing(){
   const command='npm install '+pkg.name;
@@ -39,26 +39,26 @@ export const gateway = createAgentGateway({
       <div class="intro">
         <a class="release" href="${base}changelog/"><span>v${version}</span> What’s new ${icon('arrow-right',14)}</a>
         <h1>One gateway<br>for <em>AI agents.</em></h1>
-        <p>Define your capabilities once. Expose them through the protocols agents already use. Connect MCP, WebMCP and A2A with one TypeScript SDK.</p>
+        <p>Connect your app to AI agents through MCP, WebMCP and A2A. Choose which tools agents can discover and who can call them.</p>
         <div class="ctas">
-        <a class="primary" href="${base}docs/quickstart/">Get started ${icon('arrow-right',18)}</a>
+        <a class="primary" href="${base}docs/languages/">Get started ${icon('arrow-right',18)}</a>
         <a class="secondary" href="${base}playground/">${icon('square-terminal',18)} Open playground</a>
         </div>
-        <div class="install"><span aria-hidden="true">$</span><code>${command}</code>${copy('Copy install command')}</div>
+        <nav class="languages" aria-label="Get started by language">${languages.map(([id,name])=>`<a href="${base}docs/languages/#${id}">${name}</a>`).join('<span aria-hidden="true">·</span>')}</nav>
       </div>
       ${architecture()}
     </div>
     <div class="facts"><div class="wrap">
-      ${[['file-code-2','TypeScript native','reference/'],['package','Zero runtime dependencies','docs/'],['plug','Fetch API compatible','docs/fetch/'],['scale','MIT licensed',git+'/blob/main/LICENSE']].map(([name,text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${icon(name,19)}${text}</a>`).join('')}
+      ${[['file-code-2','TypeScript core','reference/'],['blocks','Connect preview','docs/connect/'],['stethoscope','Native Doctor','docs/native-doctor/'],['scale','MIT licensed',git+'/blob/main/LICENSE']].map(([name,text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${icon(name,19)}${text}</a>`).join('')}
     </div></div>
     <section class="wrap explore">
     <div class="section-title"><h2>Explore the docs</h2><a href="${base}docs/">All documentation ${icon('arrow-right',16)}</a></div>
     <div class="cards">${cards.map(([sym,title,detail,path])=>`<a class="card" href="${base+path}"><div><i>${icon(sym,21)}</i>${icon('arrow-up-right',18)}</div><h3>${title}</h3><p>${detail}</p></a>`).join('')}</div>
     </section>
     <section class="sample"><div class="wrap demo-row">
-      <div><span class="eyebrow">Inside the gateway</span>
+      <div><span class="eyebrow">TypeScript SDK</span>
       <h2>From function to<br>tool call.</h2><p>Start with a function that returns your opening hours. Give it a name, a schema and an access policy. See the request an MCP client sends and the reply it receives.</p>
-      <a class="link" href="${base}docs/mcp/">Learn how MCP works ${icon('arrow-right',16)}</a>
+      <div class="install"><span aria-hidden="true">$</span><code>${command}</code>${copy('Copy TypeScript install command')}</div>
       <div class="frameworks"><h3>Choose your framework</h3>${[['Node.js','node'],['Express','express'],['Next.js','next'],['Fetch API','fetch']].map(([name,id])=>`<a href="${base}docs/${id}/">${name}${icon('chevron-right',15)}</a>`).join('')}</div></div>
       <div class="code-tabs"><div class="tablist">${files.map(([label],i)=>`<button type="button" aria-pressed="${i===0}" aria-controls="sample-${i}">${label}</button>`).join('')}</div>
       ${files.map(([,title,text],i)=>`<div id="sample-${i}" ${i?'hidden':''}>${codeBlock(text,i?'json':'ts',title)}</div>`).join('')}</div>

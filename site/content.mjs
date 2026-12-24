@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { root, git, version, pkg, url } from './ui.mjs';
+import { root, git, version, pkg, url, overview } from './ui.mjs';
 import { guidePages } from './guides.mjs';
 import { referencePages } from './reference.mjs';
 import { playground } from './playground.mjs';
@@ -47,30 +47,33 @@ const paths=slug=>slug==='doctor'?'doctor/':'docs/'+slug+'/';
 const read=f=>readFileSync(root+f,'utf8').replace(/\r\n?/g,'\n');
 const command='npm install '+pkg.name;
 const home={
-  path:'', title:'AgentGate', description:'Connect AI agents to your app with one TypeScript SDK for MCP, WebMCP, A2A and discovery.',
+  path:'', title:'AgentGate', description:overview,
   group:'Overview',
   markdown:`# AgentGate
 
-Define your capabilities once. Expose them through the protocols agents already use. Choose which tools to publish in TypeScript and who can call them.
+${overview}
 
-`+'```sh\n'+command+'\n```\n'+`
-- [Start here](/docs/quickstart/)
+- [Choose your language](/docs/languages/) to find the example, runtime and first command for each SDK.
+- [Embed the TypeScript gateway](/docs/quickstart/) with the npm package.
+- [Connect Python, .NET, Go or Rust](/docs/connect/) using a private MCP service and the Node.js or Docker gateway. These SDKs are previews.
+- [Run native Doctor](/docs/native-doctor/) independently of the gateway.
+
+## Learn more
+
 - [Understand the architecture](/docs/concepts/)
-- [Use Python, .NET, Go or Rust with AgentGate Connect](/docs/connect/)
-- [Run native Doctor without Node](/docs/native-doctor/)
 - [Compare protocols and adoption criteria](/docs/protocol-adoption/)
 - [Publish MCP tools](/docs/mcp/)
 - [List a remote server in the MCP Registry](/docs/mcp-registry/)
 - [Add browser tools with WebMCP](/docs/webmcp/)
 - [Exchange messages with A2A](/docs/a2a/)
-- [Search the API reference](/reference/)
+- [Search the TypeScript API reference](/reference/)
 - [Try the playground](/playground/)
 - [Check a deployment with Doctor](/doctor/)
 - [Review changes before deployment](/docs/release-review/)
 - [Browse examples](/examples/)
 - [See changes](/changelog/)
 
-Version ${version}. MIT licensed. Zero runtime dependencies.
+MIT licensed. The TypeScript package (${version}) has zero runtime dependencies. The Connect SDKs have independent versions and dependencies.
 `
 };
 function shell(args) {

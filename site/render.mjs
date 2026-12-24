@@ -74,10 +74,10 @@ export function documentPage(p,all,extras=''){
   </div>`;
 }
 export function layout(p,body) {
-  const play=p.path==='playground/',canonical=url(p.path),title=p.path?esc(p.title)+' · AgentGate':'AgentGate · TypeScript SDK for AI agents';
+  const play=p.path==='playground/',canonical=url(p.path),title=p.path?esc(p.title)+' · AgentGate':'AgentGate · Open-source gateway for AI agents';
   const counts=!p.archived && p.path!=='doctor/' && p.path!=='404.html';
   const json={'@context':'https://schema.org','@type':p.path?'TechArticle':'SoftwareSourceCode',name:p.title,headline:p.title,url:canonical,description:p.description,version:p.archived||version,inLanguage:'en',
-    ...(p.path?{isPartOf:{'@type':'WebSite',name:'AgentGate',url:url('')}}:{codeRepository:git,programmingLanguage:'TypeScript',license:git+'/blob/main/LICENSE'})};
+    ...(p.path?{isPartOf:{'@type':'WebSite',name:'AgentGate',url:url('')}}:{codeRepository:git,programmingLanguage:['TypeScript','Python','C#','Go','Rust'],license:git+'/blob/main/LICENSE'})};
   return `<!doctype html>
 <html lang="en" data-root="${base}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -85,7 +85,7 @@ export function layout(p,body) {
 <meta name="color-scheme" content="light dark">
 <meta property="og:image" content="${url('assets/share.png')}">
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="AgentGate connects your application to MCP, WebMCP and A2A.">
+<meta property="og:image:alt" content="AgentGate connects tools written in TypeScript, Python, .NET, Go and Rust to MCP, WebMCP and A2A.">
 <meta name="twitter:card" content="summary_large_image">
 ${p.archived?'<meta name="robots" content="noindex,follow">':''}
 <meta property="og:title" content="${title}"><meta property="og:description" content="${esc(p.description)}"><meta property="og:url" content="${canonical}"><meta property="og:type" content="website">

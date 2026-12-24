@@ -14,20 +14,19 @@ An AI assistant got a **$20.00 quote** and a pickup window from
 `quoteCart` function calculated the total without reserving stock or
 charging the shopper.
 
-**AgentGate** is a TypeScript SDK with zero runtime dependencies. It lets
-AI agents use your existing functions through MCP tools, WebMCP browser
-actions and A2A messages.
-You decide what to expose, who can call it and when a person must approve.
+**AgentGate is an open-source gateway for AI agents.** Give agents access
+to your application through MCP tools, WebMCP browser actions and A2A
+messages. You decide which operations to expose and who can use them.
 
+Embed the gateway in **TypeScript**, or keep your handlers in **Python,
+.NET, Go or Rust** with [AgentGate Connect](https://bdbrown4.github.io/agentgate/docs/connect/).
+The four Connect SDKs are previews. They serve private MCP tools behind
+a shared gateway that runs on Node.js or in Docker.
+
+[Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/) ·
 [Try the playground](https://bdbrown4.github.io/agentgate/playground/) ·
 [Check your site](#check-a-site-before-installing) ·
-[Install AgentGate](#1-install-and-try-a-local-gateway) ·
 [Upgrading?](#upgrading-agentgate)
-
-**Working in Python, .NET, Go or Rust?** [AgentGate Connect](https://bdbrown4.github.io/agentgate/docs/connect/)
-lets you keep the pricing code in your application and run the public gateway separately.
-Each preview SDK includes a [native Doctor](https://bdbrown4.github.io/agentgate/docs/native-doctor/)
-that checks websites and local MCP servers without Node.
 
 ## Rustbelt Bakehouse in production
 
@@ -100,20 +99,24 @@ The [Connect example](https://bdbrown4.github.io/agentgate/docs/connect/) uses f
 Two sliced loaves return `{"totalCents":2000,"currency":"USD","sliced":true}`.
 Anonymous callers see the quote tool. A reader with `inventory:read` also sees the stock tool.
 
-| Service | Native Doctor |
-| --- | --- |
-| [TypeScript](https://github.com/bdbrown4/agentgate/blob/main/connect/examples/bakery.ts) | `npx @bdbrown4/agentgate doctor` |
-| [Python](https://github.com/bdbrown4/agentgate/tree/main/sdks/python) | `agentgate-doctor-py` |
-| [.NET](https://github.com/bdbrown4/agentgate/tree/main/sdks/dotnet) | `agentgate-doctor-dotnet` |
-| [Go](https://github.com/bdbrown4/agentgate/tree/main/sdks/go) | `agentgate-doctor-go` |
-| [Rust](https://github.com/bdbrown4/agentgate/tree/main/sdks/rust) | `agentgate-doctor-rs` |
+| Language and example | Integration | Doctor CLI |
+| --- | --- | --- |
+| [TypeScript](https://github.com/bdbrown4/agentgate/blob/main/connect/examples/bakery.ts) | [Embedded gateway](#1-install-and-try-a-local-gateway) or private service | `npx @bdbrown4/agentgate doctor` |
+| [Python](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/bakery.py) | [ASGI](https://github.com/bdbrown4/agentgate/tree/main/sdks/python) | `agentgate-doctor-py` |
+| [.NET](https://github.com/bdbrown4/agentgate/blob/main/sdks/dotnet/Bakery/Program.cs) | [ASP.NET Core](https://github.com/bdbrown4/agentgate/tree/main/sdks/dotnet) | `agentgate-doctor-dotnet` |
+| [Go](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/bakery/main.go) | [net/http](https://github.com/bdbrown4/agentgate/tree/main/sdks/go) | `agentgate-doctor-go` |
+| [Rust](https://github.com/bdbrown4/agentgate/blob/main/sdks/rust/examples/bakery.rs) | [Axum](https://github.com/bdbrown4/agentgate/tree/main/sdks/rust) | `agentgate-doctor-rs` |
 
-The standalone gateway runs on Node or in [Docker](https://github.com/bdbrown4/agentgate/blob/main/connect/Dockerfile).
-A reviewed JSON file selects the tools, caller scopes and upstreams.
-You can also connect existing MCP servers, A2A agents and selected OpenAPI operations.
-The four native packages use their own runtime dependencies and release versions.
+The TypeScript package has zero runtime dependencies. The four Connect SDKs
+have their own dependencies and release versions. [Build the previews from source](https://bdbrown4.github.io/agentgate/docs/languages/).
+Already running an MCP server, A2A agent or API described by OpenAPI?
+Select the tools, skills or operations in the [gateway configuration](https://bdbrown4.github.io/agentgate/docs/connect/).
 
 ## Check a site before installing
+
+Doctor can inspect any compatible site or local MCP server. Each language
+has its own engine. The [Python, .NET, Go and Rust checks](https://bdbrown4.github.io/agentgate/docs/native-doctor/)
+run without Node.js or a gateway.
 
 [Run AgentGate Doctor in your browser](https://bdbrown4.github.io/agentgate/doctor/)
 on a public HTTPS page you manage, or select **Run live example** to try
@@ -219,7 +222,9 @@ the default stays full. [See the catalog example](https://github.com/bdbrown4/ag
 
 [![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
 [GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages) ·
-Node.js 22.6+ · MIT
+This section covers the TypeScript package on Node.js 22.6+ (MIT).
+For Python, .NET, Go and Rust, start with the
+[language guide](https://bdbrown4.github.io/agentgate/docs/languages/).
 
 For interactive setup, replace `init` below with `init --guided`. Both versions
 preserve an existing config file.

@@ -4,8 +4,9 @@ import { join } from 'node:path';
 // One source for each guide's sidebar entry, search description and Markdown export.
 const groups = [
   ['Getting started', [
-    ['index', 'docs/', 'AgentGate documentation', 'Choose a starting point, connect your application and verify what an agent can see.'],
-    ['quickstart', 'docs/quickstart/', 'Quickstart', 'Serve a read-only MCP tool, send a real request and inspect the result on localhost.'],
+    ['index', 'docs/', 'AgentGate documentation', 'Choose how to connect your application and check what an agent can see.'],
+    ['languages', 'docs/languages/', 'Choose your language', 'Compare TypeScript, Python, C# and .NET, Go and Rust. Run your first example or use Doctor independently.'],
+    ['quickstart', 'docs/quickstart/', 'Quickstart', 'Run a TypeScript gateway on Node.js, send a real MCP request and inspect the result on localhost.'],
     ['concepts', 'docs/concepts/', 'Core concepts', 'Understand the gateway, registry, tool policies, resources and prompts.'],
   ]],
   ['Protocols', [

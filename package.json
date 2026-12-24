@@ -1,7 +1,7 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "3.12.0",
-  "description": "The agent-consumer surface for your web app: llms.txt, ai-catalog.json, A2A, MCP/WebMCP, auth and rate limits in one install.",
+  "version": "3.12.1",
+  "description": "TypeScript gateway and CLI for MCP, WebMCP and A2A. Connect Python, .NET, Go and Rust tools and check agent discovery with Doctor.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -170,6 +170,11 @@
     "webmcp",
     "llms.txt",
     "ai-catalog",
+    "agentgate-connect",
+    "mcp-server",
+    "mcp-gateway",
+    "typescript",
+    "agent-discovery",
     "gateway"
   ],
   "devDependencies": {

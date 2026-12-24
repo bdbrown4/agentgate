@@ -21,6 +21,24 @@ const search = JSON.parse(read('search.json'));
 const api = JSON.parse(read('api.json'));
 const catalog = JSON.parse(read('.well-known/ai-catalog.json'));
 
+test('language choices agree across the homepage, Markdown and discovery metadata', () => {
+  const index = read('index.html');
+  const path = 'docs/languages/';
+  const guide = read(path + 'index.html');
+  const labels = { typescript: 'TypeScript', python: 'Python', net: '.NET', go: 'Go', rust: 'Rust' };
+  for (const [id, label] of Object.entries(labels)) {
+    assert.ok(index.includes(path + '#' + id + '">' + label + '</a>'), label);
+    assert.ok(guide.includes('id="' + id + '"'), id);
+    for (const file of ['index.md', 'agents.md', 'llms.txt']) assert.ok(read(file).includes(label), file + ' ' + label);
+  }
+  for (const file of ['index.md', 'docs/index.md', 'agents.md', 'llms.txt']) assert.ok(read(file).includes(path), file);
+  const data = JSON.parse(index.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1]);
+  assert.deepEqual(data.programmingLanguage, ['TypeScript','Python','C#','Go','Rust']);
+  assert.ok(search.some(a => a.path === path && a.title === 'Choose your language'));
+  assert.equal((read(path + 'index.md').match(/--source 8001/g) ?? []).length, 5);
+  assert.match(read('reference/index.md'), /TypeScript/);
+});
+
 test('Connect and native Doctor guide readers to all four language packages', () => {
   for (const slug of ['connect', 'native-doctor']) {
     const page = read('docs/' + slug + '/index.md');

@@ -77,7 +77,7 @@ const html = `<div class="pg-shell" data-pg-root>
     </div>
   </section>
   <div class="pg-explainer">
-    <p id="pg-note">The playground calls AgentGate directly in memory. No requests go to a merchant or model.</p>
+    <p id="pg-note">This runs the TypeScript gateway in memory. No requests go to a merchant or model. <a href="../docs/languages/">Try the SDKs in your language</a>.</p>
     <a id="pg-guide" href="../docs/mcp/">MCP guide</a>
   </div>
   <div class="pg-sr" role="status" id="pg-copy-note"></div>

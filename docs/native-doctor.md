@@ -70,9 +70,9 @@ agentgate-doctor-dotnet --stdio --cases cases.json --allow-tools lookup \
 ```
 
 1. Review all arguments and side effects. Even a tool with `readOnlyHint` can change state.
-2. The list supplied to `--allow-tools` must equal the set of tool names in the file. Wildcards, repeated allowlist names, duplicate JSON keys and missing expectations fail before launch.
+2. The list supplied to `--allow-tools` must equal the set of tool names in the file. Wildcards, repeated allowlist names, duplicate JSON keys and missing expectations fail before launch. Each Doctor flag can appear once, except `--env`.
 3. Doctor validates **all** cases against the listed tools before sending the first call. A missing tool, rejected argument or unsupported constraint stops the batch.
-4. Cases run in order. `textIncludes` tests a literal substring in a text block. `structuredContent` requires an exact, nonempty object. Supplying both requires both to match. An error or mismatch stops further calls. Doctor never retries a tool call. Check `toolCalls` before running the batch again after a timeout.
+4. Cases run in order. `textIncludes` tests a literal substring in a text block. `structuredContent` requires an exact, nonempty object. Supplying both requires both to match. Doctor checks every content block, including images, audio, resources and resource links. A malformed block, error or mismatch stops further calls. Doctor never retries a tool call. Check `toolCalls` before running the batch again after a timeout.
 
 Use one regular UTF-8 JSON file no larger than 64 KiB with 1–20 cases. Functional checks accept a conservative subset of JSON Schema. This includes primitive types, objects, properties, required fields, additional properties, homogeneous arrays, numeric bounds, length limits, `enum` and `const`. Use the [Node CLI guide](doctor.md#run-functional-cases-over-stdio) for its own validation rules. The native engines refuse unsupported constraints on evaluated values, including references, regexes, formats and combinators. A schema can be inspectable and still be unsuitable for functional execution.
 
@@ -180,7 +180,11 @@ The example uses Tokio with `macros` and `rt-multi-thread` enabled. Use `doctor.
 | `--stdio`, `--legacy`, `--env NAME` | Select a local executable, optional legacy negotiation and extra environment variables. End options with `--`. |
 | `--cases FILE` and `--allow-tools a,b` | Explicit local execution only. Neither flag works with URL checks. |
 
-The native engines accept an operator-selected HTTP(S) URL without embedded credentials, query or fragment. Only run against targets you trust. They reject redirects, avoid environment proxies and stay on the starting origin. An off-origin MCP address is reported as skipped. With `--expect-tools` an unverified listing fails the check. The explicit registry lookup is the only request to a separate fixed origin. Do not expose a local Doctor command as a public service accepting arbitrary targets.
+The native engines accept an operator-selected HTTP(S) URL without embedded credentials, query or fragment. Only run against targets you trust. They reject redirects, avoid environment proxies and stay on the starting origin. An off-origin MCP address skips the handshake. An explicit `--expect-tools` or `--registry` check then fails because the endpoint cannot be verified. The explicit registry lookup for a same-origin endpoint is the only request to a separate fixed origin. Do not expose a local Doctor command as a public service accepting arbitrary targets.
+
+The text-only assessment looks for the complete address in visible text or a Markdown label. A longer URL such as `/mcp/server-card` and a link with the label “connect” are insufficient evidence that a reader will see the address. A Markdown alternate advertised by an HTTP `Link` header also counts for `--storefront`. Doctor fetches the alternate anonymously.
+
+During a local inspection, Doctor responds to `ping` and refuses unsupported requests such as `roots/list`. It can negotiate an older revision when the server reports a compatible legacy version. These exchanges do not authorize tool calls.
 
 Reads are bounded to 512 KiB per HTTP response. Stdio uses newline-delimited JSON-RPC, at most 1 MiB per frame, 8 MiB total and 2,048 messages. Listings stop at 20 pages or 4,096 tools. Duplicate names, repeated cursors and malformed replies fail inspection. Scripts and forms are never executed by website checks.
 

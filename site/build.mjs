@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { content, resolveLinks } from './content.mjs';
 import { landing, doctorPanel } from './landing.mjs';
 import { documentPage, layout } from './render.mjs';
-import { base, pkg, version, root, url, esc, glyph } from './ui.mjs';
+import { base, pkg, version, root, url, esc, glyph, overview } from './ui.mjs';
 
 const directory=fileURLToPath(new URL('.',import.meta.url)), out=resolve(directory,'out');
 const pages=content();
@@ -52,7 +52,9 @@ emit('api.json',{package:pkg.name,version,entries:api.filter(p=>p.module).map(p=
 const index=latest.filter(p=>!p.symbol).map(p=>' - ['+p.title+']('+url(p.path+'index.md')+') — '+p.description).join('\n');
 const intro=`# AgentGate ${version}
 
-> TypeScript gateway for MCP, WebMCP, A2A and agent discovery. The site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
+> ${overview}
+
+Start with “Choose your language” below. AgentGate Connect and the four native SDKs are previews. Their Doctors run independently. This site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
 
 ## Documentation
 
@@ -64,18 +66,20 @@ ${index}
 - [Read-only MCP catalog for external clients](${remoteCatalog}/mcp)
 - [Sample catalog and checkout requirements](${url('demo/catalog.md')})
 - [All current documentation](${url('llms-full.txt')})
-- [Machine-readable API reference](${url('api.json')})
+- [TypeScript API reference](${url('api.json')})
 - [Guide for coding assistants](${url('agents.md')})
 `;
 emit('llms.txt',intro);
 emit('llms-full.txt',intro+'\n'+latest.map(p=>'\n---\n\nSource: '+url(p.path+'index.md')+'\n\n'+p.markdown).join('\n'));
 emit('agents.md',`# Using AgentGate documentation
 
-Start with the [documentation index](${url('llms.txt')}). Use the current SDK version ${version}. Each HTML article has an index.md alternate.
+Start with the [documentation index](${url('llms.txt')}) and [choose a language](${url('docs/languages/index.md')}). Each HTML article has an index.md alternate. The TypeScript documentation covers ${version}. The Python, .NET, Go and Rust SDKs have their own versions.
 
 Choose an integration using the [protocol adoption policy](${url('docs/protocol-adoption/index.md')}) and [tested revisions](${url('docs/compatibility/index.md')}).
 
-For integration work, read the [quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). Consult [API signatures](${url('api.json')}) to resolve each export before importing it. Verify the installation with [Doctor](${url('doctor/index.md')}).
+- For an embedded gateway, follow the [TypeScript quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). The [API signatures](${url('api.json')}) cover npm exports.
+- For Python, .NET, Go or Rust, follow the [Connect preview](${url('docs/connect/index.md')}). Run private services behind the Node.js or Docker gateway. The service token grants access to every handler. Keep it separate from caller keys.
+- For inspection, use [Node Doctor](${url('doctor/index.md')}) or [native Doctor](${url('docs/native-doctor/index.md')}). Website checks never call business tools. Only start a trusted local executable. Functional cases require explicit authorization.
 
 In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only.
 
@@ -85,7 +89,7 @@ Connect a client to the [separately hosted catalog](${remoteCatalog}/mcp) with S
 `);
 const catalog={specVersion:'0.9',host:{displayName:'AgentGate documentation',identifier:url(''),documentationUrl:url('docs/')},
   entries:[['index','text/plain','llms.txt','Documentation index'],['guidance','text/markdown','agents.md','Integration instructions'],
-    ['exports','application/json','api.json','SDK reference with signatures'],['webmcp','text/javascript','webmcp.js','Browser tools to search and read documentation']]
+    ['exports','application/json','api.json','TypeScript API reference with signatures'],['webmcp','text/javascript','webmcp.js','Browser tools to search and read documentation']]
     .map(([id,type,path,description])=>({identifier:'urn:air:bdbrown4.github.io:agentgate:'+id,type,url:url(path),description}))};
 emit('.well-known/ai-catalog.json',catalog);
 emit('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+latest.map(p=>'<url><loc>'+esc(url(p.path))+'</loc></url>').join('\n')+'\n</urlset>');
