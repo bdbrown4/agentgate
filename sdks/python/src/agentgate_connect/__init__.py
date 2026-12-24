@@ -27,7 +27,13 @@ from .rate_limit import (
     RateLimiter, RateDecision
 )
 
+from .auth import (
+    JwtAuthenticator, IntrospectionAuthenticator
+)
+
 __all__ = [
+    "JwtAuthenticator", "IntrospectionAuthenticator",
+
     "RateLimiter", "RateDecision",
 
     "ApprovalGate",

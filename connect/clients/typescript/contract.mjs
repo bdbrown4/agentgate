@@ -125,6 +125,21 @@ async function rate(c) {
   return {checked,replies};
 }
 
+async function auth(c) {
+  const auth = c.endpoint
+    ? sdk.introspectionAuthenticator({...c, clientId:'app', clientSecret:'secret'})
+    : sdk.jwtAuthenticator(c);
+  const check=async token => {
+    const req = new Request(fixtureUrl,{headers:{authorization:'Bearer '+token}});
+    try { return (await auth.authenticate(req)) ?? null; }
+    catch { return null; }
+  };
+  if (c.parallel) return Promise.all(c.tokens.map(check));
+  const out=[];
+  for(const t of c.tokens) out.push(await check(t));
+  return out;
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -133,6 +148,7 @@ async function command(call) {
     case 'policy': return policy(call);
     case 'approval': return approval(call);
     case 'rate': return rate(call);
+    case 'auth': return auth(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

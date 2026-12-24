@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_auth
 import fixture_rate
 import fixture_approval
 import fixture_policy
@@ -82,6 +83,7 @@ class Consumer:
             case "policy": return fixture_policy.run(call)
             case "approval": return await fixture_approval.run(self.store, call)
             case "rate": return await fixture_rate.run(self.store,call)
+            case "auth": return await fixture_auth.run(call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

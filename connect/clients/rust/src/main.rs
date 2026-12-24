@@ -1,4 +1,5 @@
 mod approval;
+mod auth;
 mod journal;
 mod policy;
 mod rate;
@@ -51,6 +52,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "policy" => policy::run(store, c).await?,
         "approval" => approval::run(store, c).await?,
         "rate" => rate::run(store, c).await?,
+        "auth" => auth::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

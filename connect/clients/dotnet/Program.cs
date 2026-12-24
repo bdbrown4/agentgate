@@ -77,6 +77,7 @@ sealed partial class Consumer : IDisposable
             case "policy": return Policy(c);
             case "approval": return await Approvals(c);
             case "rate": return await Rate(c);
+            case "auth": return await Identity(c);
             case "open": return await Open((string)c["store"]!, (string)c["namespace"]!);
             case "race":
                 var commands = Enumerable.Range(0, (int)c["count"]!).Select(_ => c["request"]!.DeepClone().AsObject()).ToArray();

@@ -2,6 +2,7 @@
 //! Call [AgentGateway::router] to freeze the registry and share it across requests.
 mod a2a;
 pub mod approval;
+pub mod auth;
 mod discovery;
 mod mcp;
 pub mod rate_limit;
