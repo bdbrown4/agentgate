@@ -16,8 +16,9 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .doctor import Doctor, DoctorReport
+from .baseline import BaselineError, capture_baseline, compare_baseline
 
-__all__ = ["Connect", "Doctor", "DoctorReport"]
+__all__ = ["Connect", "Doctor", "DoctorReport", "BaselineError", "capture_baseline", "compare_baseline"]
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 

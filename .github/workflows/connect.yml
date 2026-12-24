@@ -89,6 +89,12 @@ jobs:
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers
         run: python connect/doctor-conformance.py typescript
+      - name: Compare discovery documents, UCP and baseline interoperability
+        run: |
+          python connect/generate-guidance.py --check
+          for lang in typescript python go dotnet rust; do
+            python connect/doctor-advanced.py "$lang"
+          done
       - name: Verify all five services under both access policies
         run: node connect/conformance.mjs --doctors --installed
       - name: Check archive members and SHA-256 for review

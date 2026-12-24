@@ -260,6 +260,10 @@ func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testC
 		fail(err)
 		return nil
 	}
+	if h, ok := p.wire.(*site); ok && h.contract != nil {
+		h.contract.tools = tools
+		h.contract.info = info
+	}
 	if len(cases) == 0 {
 		return tools
 	}

@@ -7,14 +7,22 @@ namespace AgentGate.Connect;
 
 /// <summary>Optional website checks. Domain-root and registry reads are anonymous.</summary>
 public sealed record SiteOptions(bool FrontDoor = false, bool DomainRoot = false, bool Storefront = false,
-    string[]? Disable = null, string? Registry = null, string? Origin = null);
+    string[]? Disable = null, string? Registry = null, string? Origin = null, bool AllowCrossOrigin = false,
+    int MaxRedirects = 3, int MaxResponseBytes = 524288, int MaxDurationMs = 30000);
 
 /// <summary>Local-only options. Tool execution requires both a case file and its exact tool allowlist.</summary>
 public sealed record StdioOptions(bool Legacy = false, string[]? Env = null, string? Cases = null,
     string[]? AllowTools = null);
 
 /// <summary>A finding with a stable identifier and one of pass, warn, fail or skip.</summary>
-public sealed record DoctorFinding(string Id, string Status, string Title, string Observed);
+public sealed record DoctorFinding(string Id, string Status, string Title, string Observed)
+{
+    /// <summary>The behavior tested by this check.</summary>
+    public string Expected { get; init; } = "";
+    /// <summary>Practical guidance for a warning or failure.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Remediation { get; init; }
+}
 
 /// <summary>A redacted inspection. Does not retain raw packets, arguments, credentials or server output.</summary>
 public sealed class DoctorReport
@@ -44,8 +52,17 @@ public sealed class DoctorReport
     /// <summary>Zero on success, one on failed checks, two on incomplete checks.</summary>
     public int ExitCode => Incomplete ? 2 : Ok ? 0 : 1;
 
-    internal void Add(string id, string status, string? observed = null) =>
-        checks.Add(new(id, status, id.Replace('.', ' ').Replace('-', ' '), observed ?? status));
+    internal void Add(string id, string status, string? observed = null)
+    {
+        var key = id;
+        while (Guidance.Lookup(key) == null && key.Contains('.')) key = key[..key.LastIndexOf('.')];
+        var guide = Guidance.Lookup(key) ?? Guidance.Lookup("fallback")!.Value;
+        checks.Add(new(id, status, guide.Title, observed ?? status)
+        {
+            Expected = guide.Expected,
+            Remediation = status is "warn" or "fail" ? guide.Remediation : null
+        });
+    }
 
     internal void End() => DurationMs = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
 
@@ -101,14 +118,15 @@ public sealed partial class Doctor
         return source;
     }
 
-    /// <summary>Inspect one trusted URL. Redirects, environment proxies, cookies and off-origin probes are disabled.</summary>
+    /// <summary>Inspect one trusted URL. Off-origin public HTTPS probes are opt-in and anonymous. Redirects are bounded.</summary>
     public async Task<DoctorReport> CheckAsync(string url, SiteOptions? options = null,
         IReadOnlyDictionary<string, string>? headers = null, CancellationToken cancellationToken = default)
     {
         var target = Resolve(null, url);
         options ??= new();
         var disabled = options.Disable ?? [];
-        if (target == null || disabled.Any(d => d is not ("mcp" or "a2a" or "aiCatalog" or "guides" or "ucp" or "llmsTxt")) ||
+        if (target == null || options.MaxRedirects is < 0 or > 10 || options.MaxResponseBytes is < 1 or > 16777216 ||
+            options.MaxDurationMs is < 1 or > 600000 || disabled.Any(d => d is not ("mcp" or "a2a" or "aiCatalog" or "guides" or "ucp" or "llmsTxt")) ||
             (disabled.Contains("mcp") && (expected.Length != 0 || options.Registry != null)) ||
             (options.Registry != null && !Regex.IsMatch(options.Registry, @"\A[A-Za-z0-9.-]+/[A-Za-z0-9._-]+\z")))
             throw new ArgumentException("Invalid website options or URL.");
@@ -128,7 +146,8 @@ public sealed partial class Doctor
                     throw new ArgumentException("Use Authorization or X-API-Key.");
         var report = new DoctorReport("http");
         using var deadline = Deadline(cancellationToken);
-        using var site = new Site(target, timeout, auth);
+        deadline.CancelAfter(options.MaxDurationMs);
+        using var site = new Site(target, timeout, auth) { Limits = options };
         try { await InspectSite(report, site, options, deadline.Token); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

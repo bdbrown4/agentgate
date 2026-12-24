@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._guidance import GUIDANCE
+
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOL = re.compile(r"[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}")
@@ -50,7 +52,21 @@ class Check:
 
     @property
     def title(self) -> str:
-        return self.id.replace(".", " ").replace("-", " ").capitalize()
+        return self._guidance()[0]
+
+    def _guidance(self) -> tuple[str, str, str]:
+        key = self.id
+        while key and key not in GUIDANCE:
+            key = key.rpartition(".")[0]
+        return GUIDANCE[key or "fallback"]
+
+    @property
+    def expected(self) -> str:
+        return self._guidance()[1]
+
+    @property
+    def remediation(self) -> str | None:
+        return self._guidance()[2] if self.status in ("warn", "fail") else None
 
 
 @dataclass
@@ -86,7 +102,8 @@ class DoctorReport:
         return {
             "schemaVersion": 1, "tool": "agentgate-doctor", "agentgate": "0.1.0", "engine": "python",
             "transport": self.transport, "ok": self.ok, "incomplete": self.incomplete,
-            "checks": [dict(asdict(c), title=c.title) for c in self.checks],
+            "checks": [dict(asdict(c), title=c.title, expected=c.expected,
+                            **({"remediation": c.remediation} if c.remediation else {})) for c in self.checks],
             "summary": {s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")},
             "tools": {"count": len(self.listed), "listed": self.listed},
             "toolCalls": self.tool_calls, "durationMs": self.duration_ms,

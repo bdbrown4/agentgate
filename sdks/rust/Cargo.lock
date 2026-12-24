@@ -7,7 +7,9 @@ name = "agentgate-connect"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "clap",
+ "ipnet",
  "regex",
  "reqwest",
  "rmcp",
@@ -15,6 +17,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2",
  "subtle",
  "tokio",
  "url",

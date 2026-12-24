@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod doctor;
+mod public_https;
 pub use doctor::Doctor;
 
 use axum::{

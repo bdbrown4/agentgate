@@ -223,7 +223,7 @@ func (s *site) cors(r *Report, ref, label string) {
 	comparison, _ := s.fetch(resolve(s.base, ref), "GET", http.Header{"Origin": {s.options.Origin}}, true, false, nil, 0)
 	allow := comparison.headers.Values("Access-Control-Allow-Origin")
 	readable := origin(s.options.Origin) == origin(s.base) || len(allow) == 1 && (allow[0] == s.options.Origin || allow[0] == "*")
-	r.add("origin."+label, result(plain.status == 200 && comparison.status == 200 && plain.media == comparison.media && len(plain.body) > 0 && bytes.Equal(plain.body, comparison.body) && readable, "fail"), "")
+	r.add("origin."+label, result(validDocument(plain, label) && validDocument(comparison, label) && bytes.Equal(plain.body, comparison.body) && readable, "fail"), "")
 }
 
 func (s *site) front(r *Report, d *document, signals []string, home page) string {
@@ -265,17 +265,6 @@ func (s *site) front(r *Report, d *document, signals []string, home page) string
 		state = result(count == other && tokens.MatchString(count), "fail")
 	}
 	r.add("front-door.tokens", state, "")
-	if !s.disabled("ucp") {
-		profile := s.get(ucpPath, true)
-		check := "skip"
-		if profile.status == 200 && profile.media != "text/html" {
-			u := obj(profile.document()["ucp"])
-			check = result(date.MatchString(str(u["version"])) && obj(u["services"]) != nil && obj(u["payment_handlers"]) != nil, "fail")
-		} else if d.find("ucp", ucpPath, "").href != "" {
-			check = "fail"
-		}
-		r.add("front-door.ucp", check, "Profile shape only")
-	}
 	return text
 }
 
@@ -306,6 +295,7 @@ func (s *site) guides(r *Report, d *document) string {
 		default:
 			valid = valid && (p.media == "text/plain" || p.media == "text/markdown")
 		}
+		s.inspectDocument(r, p, f.label, missing == "fail")
 		r.add("fetch."+f.label, result(valid, missing), "")
 		if f.area == "llmsTxt" && valid {
 			llms = string(p.body)
@@ -396,6 +386,8 @@ func (s *site) inspect(r *Report) {
 	llms := s.guides(r, d)
 	markdown := s.front(r, d, signals, home)
 	var catalog object
+	var cards map[string]page
+	var advertisedProfile bool
 	catalogLink := d.find("ai-catalog", catalogPath, "").href
 	if !s.disabled("aiCatalog") {
 		path := catalogLink
@@ -404,11 +396,21 @@ func (s *site) inspect(r *Report) {
 			path = catalogPath
 			missing = "warn"
 		}
-		catalog = s.get(path, false).document()
-		if catalog != nil {
-			s.cors(r, path, "catalog")
+		doc := s.get(path, false)
+		catalog = doc.document()
+		s.inspectDocument(r, doc, "ai-catalog", missing == "fail")
+		if doc.status == 200 || catalogLink != "" {
+			s.cors(r, path, "ai-catalog")
+			r.add("catalog.entries", result(len(arr(catalog["entries"])) > 0, "fail"), "")
 		}
-		r.add("catalog.entries", result(arr(catalog["entries"]) != nil, missing), "")
+		cards, advertisedProfile = s.checkEntries(r, catalog, path)
+	}
+	if s.options.FrontDoor && !s.disabled("ucp") && slices.ContainsFunc([]string{"llmsTxt", "guides", "aiCatalog", "mcp", "a2a"}, func(k string) bool { return !s.disabled(k) }) {
+		target := resolve(s.base, ucpPath)
+		advertised := advertisedProfile || d.find("ucp", ucpPath, "").href != ""
+		profile, _ := s.fetch(target, "GET", http.Header{"Accept": {"application/json"}}, true, false, nil, 0)
+		state, detail := checkProfile(profile, advertised, s.base)
+		r.add("front-door.ucp", state, detail)
 	}
 	if s.disabled("mcp") {
 		r.add("mcp.handshake", "skip", "")
@@ -423,10 +425,7 @@ func (s *site) inspect(r *Report) {
 		card := obj(entry["data"])
 		if ref := str(entry["url"]); ref != "" {
 			cardRef = ref
-			card = s.get(ref, false).document()
-			if card != nil {
-				s.cors(r, ref, "connection-card")
-			}
+			card = cards[ref].document()
 		}
 		candidate, supported := remote(card, s.base, direct.href)
 		if candidate == "" {
@@ -452,7 +451,9 @@ func (s *site) inspect(r *Report) {
 	if path == "" {
 		path = toolPath
 	}
-	toolCard := s.get(path, false).document()
+	toolPage := s.get(path, false)
+	s.inspectDocument(r, toolPage, "mcp.tool-card", toolLink != "")
+	toolCard := toolPage.document()
 	target := direct.href
 	if target == "" {
 		target = address
@@ -476,7 +477,7 @@ func (s *site) inspect(r *Report) {
 	switch {
 	case s.endpoint == "" || direct.href == "" && cardRef != "" && address == "":
 		r.add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint")
-	case origin(s.endpoint) != origin(s.base):
+	case origin(s.endpoint) != origin(s.base) && !s.options.AllowCrossOrigin:
 		r.add("mcp.handshake", "skip", "Off-origin endpoint")
 		outcome, state = "off-origin", "skip"
 		if s.options.Registry != "" {

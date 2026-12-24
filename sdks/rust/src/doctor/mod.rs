@@ -2,11 +2,15 @@
 //! Only pass trusted executables to [Doctor::check_stdio]. Starting a process
 //! runs its code even when Doctor does not call any tools.
 
+mod baseline;
+pub use baseline::{BaselineError, BaselineOptions};
 mod cases;
+mod guidance;
 mod markup;
 mod protocol;
 mod site;
 mod transport;
+mod ucp;
 
 use cases::plan;
 use protocol::inspect;
@@ -89,6 +93,10 @@ impl Default for Doctor {
 /// credential headers. Anonymous checks never receive these headers.
 #[derive(Default)]
 pub struct SiteOptions {
+    pub allow_cross_origin: bool,
+    pub max_response_bytes: Option<usize>,
+    pub max_duration_ms: Option<u64>,
+    pub max_redirects: Option<usize>,
     pub front_door: bool,
     pub storefront: bool,
     pub domain_root: bool,
@@ -114,6 +122,9 @@ pub struct Finding {
     pub title: String,
     pub status: &'static str,
     pub observed: String,
+    pub expected: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<&'static str>,
 }
 #[derive(Default, Serialize)]
 pub struct Inventory {
@@ -165,9 +176,17 @@ impl Report {
     fn add(&mut self, id: &str, state: &'static str, observed: &str) {
         self.ok &= state != "fail";
         *self.summary.entry(state).or_default() += 1;
+        let (title, expected, remediation) = std::iter::successors(Some(id), |key| {
+            key.rsplit_once('.').map(|(prefix, _)| prefix)
+        })
+        .find_map(guidance::lookup)
+        .or_else(|| guidance::lookup("fallback"))
+        .expect("static Doctor guidance");
         self.checks.push(Finding {
             id: id.into(),
-            title: id.replace(['.', '-'], " "),
+            title: title.into(),
+            expected,
+            remediation: matches!(state, "warn" | "fail").then_some(remediation),
             status: state,
             observed: if observed.is_empty() {
                 state.into()
@@ -238,8 +257,18 @@ impl Doctor {
         let start = Instant::now();
         let mut r = Report::new("http");
         let mut http = Http::new(base, per, &opts.headers)?;
+        http.cross_origin = opts.allow_cross_origin;
+        http.max_redirects = opts.max_redirects.unwrap_or(3);
+        http.max_bytes = opts.max_response_bytes.unwrap_or(524288);
+        let duration = opts.max_duration_ms.unwrap_or(30000);
+        if http.max_redirects > 10
+            || !(1..=(16 << 20)).contains(&http.max_bytes)
+            || !(1..=600000).contains(&duration)
+        {
+            return Err(OptionsError);
+        }
         match timeout(
-            (per * 2).max(Duration::from_secs(30)),
+            Duration::from_millis(duration),
             site::inspect_site(&mut r, &mut http, &opts, &self.expect_tools),
         )
         .await

@@ -9,9 +9,17 @@ from urllib.parse import quote, urlsplit
 
 from ._protocol import DoctorReport, inspect_mcp, strict_json
 from ._transport import Http, Page, absolute, origin
+from ._ucp import check_profile
 
 
 _COMMENTS = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+
+
+def _same_url(base, href, target):
+    try:
+        return isinstance(href, str) and absolute(base, href) == absolute(base, target)
+    except ValueError:
+        return False
 
 
 def _schema_key(value, context="schema"):
@@ -264,6 +272,48 @@ def _view(body: str, endpoint: str, linked=False, *, markdown=False):
     return "path" if relative else "link" if linked else "none"
 
 
+_DOCUMENT_TYPES = {
+    "guides.agents": "text/html", "guides.agents-md": "text/markdown", "llms-txt": "text/markdown",
+    "ai-catalog": "application/ai-catalog+json", "mcp.tool-card": "application/mcp-server-card+json",
+    "mcp.connection-card": "application/mcp-server-card+json", "a2a.agent-card": "application/a2a-agent-card+json",
+}
+
+
+def _valid_document(page, label):
+    if page.status != 200 or not page.body.strip() or page.media != _DOCUMENT_TYPES[label]:
+        return False
+    if page.media == "text/html":
+        text = " ".join(Document(page).visible).strip()
+        return bool(text) and not re.match(r"(40[134]|5\d\d|access denied|forbidden|not found|internal server error)\b", text, re.I)
+    if page.media == "text/markdown":
+        body = _COMMENTS.sub(" ", page.body).strip()
+        return bool(body) and not re.match(r"(?:<!doctype\s+html|<(?:html|head|title|body|form)\b)", body, re.I)
+    try:
+        data = page.json()
+    except (ValueError, RecursionError):
+        return False
+    if label == "ai-catalog":
+        return isinstance(data.get("entries"), list) and bool(data["entries"])
+    if label == "mcp.tool-card":
+        return isinstance(data.get("tools"), list)
+    if label == "a2a.agent-card":
+        return bool(data.get("name")) and isinstance(data.get("skills"), list)
+    remotes = data.get("remotes")
+    return any(isinstance(e, dict) and isinstance(e.get("url"), str) and e["url"].strip()
+               for e in [*(remotes if isinstance(remotes, list) else []), data.get("transport")])
+
+
+def _entry_allowed(path, media, disabled):
+    if path == "/.well-known/ucp":
+        return False
+    if "a2a" in disabled and (media == _DOCUMENT_TYPES["a2a.agent-card"] or path.endswith(("/agent-card.json", "/agent.json"))):
+        return False
+    if "mcp" in disabled and (media == _DOCUMENT_TYPES["mcp.connection-card"] or path.endswith(("/mcp", "/mcp-server-card.json", "/mcp/server-card.json"))):
+        return False
+    return not ("llmsTxt" in disabled and path.endswith("/llms.txt") or
+                "guides" in disabled and path.endswith(("/agents", "/agents.md")))
+
+
 async def inspect_site(report: DoctorReport, http: Http, options):
     url = http.url
     base = http.origin
@@ -282,7 +332,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     async def get(ref, *, method="GET", headers=None, anonymous=False):
         try:
             address = absolute(url, ref)
-            if origin(address) != base:
+            if origin(address) != base and not options.allow_cross_origin:
                 raise PermissionError()
             return await http.fetch(address, method, headers, anonymous=anonymous)
         except (ValueError, OSError, TimeoutError):
@@ -295,6 +345,14 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         except (ValueError, RecursionError):
             return {}
 
+    counts = {}
+
+    def inspect_document(page, label, advertised=True):
+        if options.front_door and (advertised or page.status == 200):
+            counts[label] = counts.get(label, 0) + 1
+            suffix = "" if counts[label] == 1 else "." + str(counts[label])
+            report.add("front-door.document." + label + suffix, _valid_document(page, label), f"HTTP {page.status}")
+
     async def cors(ref, label):
         if not options.origin:
             return
@@ -302,8 +360,8 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         compare = await get(ref, headers={"origin": options.origin}, anonymous=True)
         allowed = (origin(options.origin) == base or
                    compare.headers.get("access-control-allow-origin") in (options.origin, "*"))
-        report.add("origin." + label, plain.status == compare.status == 200 and
-                   plain.media == compare.media and bool(plain.body) and plain.body == compare.body and allowed)
+        report.add("origin." + label, _valid_document(plain, label) and _valid_document(compare, label) and
+                   plain.body == compare.body and allowed)
 
     llms = ""
     for area, path, label in (("llmsTxt", "/llms.txt", "llms-txt"), ("guides", "/agents", "guides.agents"),
@@ -322,6 +380,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
             valid &= page.media in ("text/html", "application/xhtml+xml")
         else:
             valid &= page.media in ("text/plain", "text/markdown")
+        inspect_document(page, label, bool(ref))
         report.add("fetch." + label, "pass" if valid else "fail" if ref else "warn")
         if area == "llmsTxt" and valid:
             llms = page.body
@@ -346,18 +405,6 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         tokens = [p.headers.get("x-markdown-tokens") for p in (md, md_head)]
         report.add("front-door.tokens", "warn" if tokens == [None, None] else
                    tokens[0] == tokens[1] and bool(re.fullmatch(r"[1-9]\d*", tokens[0] or "")))
-        if "ucp" not in disabled:
-            ucp = await get("/.well-known/ucp", anonymous=True)
-            if ucp.status == 200 and ucp.media != "text/html":
-                try:
-                    profile = ucp.json().get("ucp", {})
-                    valid = (isinstance(profile, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(profile.get("version"))) and
-                             isinstance(profile.get("services"), dict) and isinstance(profile.get("payment_handlers"), dict))
-                    report.add("front-door.ucp", bool(valid), "Profile shape only")
-                except ValueError:
-                    report.add("front-door.ucp", False)
-            else:
-                report.add("front-door.ucp", "fail" if doc.link("ucp", "/.well-known/ucp")[0] else "skip")
     if options.storefront:
         alternate, _ = doc.link("alternate", media="text/markdown")
         linked = await get(alternate, anonymous=True) if alternate else None
@@ -366,11 +413,53 @@ async def inspect_site(report: DoctorReport, http: Http, options):
 
     catalog_link, _ = doc.link("ai-catalog", "/.well-known/ai-catalog.json")
     catalog = {}
+    fetched = {}
+    advertised_profile = False
     if "aiCatalog" not in disabled:
-        catalog = await document(catalog_link or "/.well-known/ai-catalog.json")
-        if catalog:
-            await cors(catalog_link or "/.well-known/ai-catalog.json", "catalog")
-        report.add("catalog.entries", "pass" if isinstance(catalog.get("entries"), list) else "fail" if catalog_link else "warn")
+        ref = catalog_link or "/.well-known/ai-catalog.json"
+        page = await get(ref)
+        inspect_document(page, "ai-catalog", bool(catalog_link))
+        try:
+            catalog = page.json()
+        except (ValueError, RecursionError):
+            pass
+        entries = catalog.get("entries")
+        if page.status == 200 or catalog_link:
+            await cors(ref, "ai-catalog")
+            report.add("catalog.entries", isinstance(entries, list) and bool(entries))
+        for entry in (entries if isinstance(entries, list) else [])[:64]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("type"), str) or not entry.get("url"):
+                continue
+            media = _media(entry["type"])
+            if not re.fullmatch(r"[a-z0-9+!#$&^_.-]+/[a-z0-9+!#$&^_.-]+", media) or len(media) > 128:
+                report.add("catalog.entry.invalid", False)
+                continue
+            key = "catalog.entry." + re.sub(r"[^a-z0-9+.-]+", "-", media)
+            try:
+                address = absolute(absolute(url, ref), entry["url"])
+            except ValueError:
+                report.add(key, False)
+                continue
+            advertised_profile |= _same_url(url, address, "/.well-known/ucp")
+            if not _entry_allowed(urlsplit(address).path, media, disabled):
+                continue
+            if address not in fetched:
+                fetched[address] = await get(address, anonymous=True, headers={"accept": "*/*"})
+            item = fetched[address]
+            report.add(key, item.status == 200 and item.media == media, f"HTTP {item.status}")
+            if media == _DOCUMENT_TYPES["mcp.connection-card"]:
+                inspect_document(item, "mcp.connection-card")
+                await cors(address, "mcp.connection-card")
+            elif media == _DOCUMENT_TYPES["a2a.agent-card"] and not _same_url(url, address, "/.well-known/agent-card.json"):
+                inspect_document(item, "a2a.agent-card")
+                await cors(address, "a2a.agent-card")
+        if isinstance(entries, list) and len(entries) > 64:
+            report.add("catalog.limit", "fail", "Expected at most 64 entries")
+    if options.front_door and "ucp" not in disabled and set(("llmsTxt", "guides", "aiCatalog", "mcp", "a2a")) - disabled:
+        target = "/.well-known/ucp"
+        advertised = any(_same_url(url, href, target) for _, href, _, _ in doc.links)
+        advertised |= advertised_profile
+        check_profile(report, await get(target, anonymous=True, headers={"accept": "application/json"}), advertised, url)
     if "mcp" in disabled:
         report.add("mcp.handshake", "skip")
         return
@@ -387,9 +476,11 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         ref = entry.get("url")
         if isinstance(ref, str) and ref:
             card_url = ref
-            card = await document(ref)
-            if card:
-                await cors(ref, "connection-card")
+            try:
+                address = absolute(absolute(url, catalog_link or "/.well-known/ai-catalog.json"), ref)
+                card = fetched[address].json()
+            except (ValueError, KeyError, RecursionError):
+                continue
         else:
             card = entry.get("data")
         if not isinstance(card, dict):
@@ -413,7 +504,12 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     if not remote and not card_url:
         remote, versions = alias_url, alias_versions
     tool_link, _ = doc.link("-", "/.well-known/mcp-server-card.json")
-    tool_card = await document(tool_link or "/.well-known/mcp-server-card.json")
+    tool_page = await get(tool_link or "/.well-known/mcp-server-card.json")
+    inspect_document(tool_page, "mcp.tool-card", bool(tool_link))
+    try:
+        tool_card = tool_page.json()
+    except (ValueError, RecursionError):
+        tool_card = {}
     tool_remote, _ = _remote(tool_card, url, selected or remote)
     if tool_link and tool_remote:
         signals.append("server-card")
@@ -452,7 +548,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     if not selected and card_url and not remote:
         report.add("mcp.handshake", False, "Invalid or unavailable advertised server card")
         outcome = "handshake-failed"
-    elif origin(endpoint) != base:
+    elif origin(endpoint) != base and not options.allow_cross_origin:
         report.add("mcp.handshake", "skip", "Off-origin endpoint")
         if options.registry:
             report.add("registry.mcp", False, "Cannot verify an off-origin endpoint")

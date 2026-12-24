@@ -17,7 +17,7 @@ import (
 )
 
 const usage = `agentgate-doctor-go URL [--front-door] [--domain-root] [--storefront]
-  [--registry namespace/name] [--disable areas] [--origin URL] [--bearer-env NAME]
+  [--registry namespace/name] [--disable areas] [--origin URL] [--bearer-env NAME] [--header "X-Api-Key: ..."] [--allow-cross-origin]
 agentgate-doctor-go --stdio [--legacy] [--env NAME] [--cases FILE --allow-tools a,b] -- command [args...]
 Both modes accept --json, --expect-tools a,b and --timeout MS (default 5000).
 Only launch trusted programs. Only reviewed local cases execute tools.`
@@ -25,6 +25,9 @@ Only launch trusted programs. Only reviewed local cases execute tools.`
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "baseline" {
+		return baseline(args[1:])
+	}
 	invalid := func() int {
 		fmt.Fprintln(os.Stderr, "Invalid Doctor options, environment, target or case plan. Use --help.")
 		return 2
@@ -51,7 +54,7 @@ func run(args []string) int {
 			target = k
 			continue
 		}
-		if seen[k] && k != "--env" {
+		if seen[k] && k != "--env" && k != "--header" {
 			return invalid()
 		}
 		seen[k] = true
@@ -62,6 +65,8 @@ func run(args []string) int {
 		case "--json", "--stdio":
 		case "--legacy":
 			local.Legacy = true
+		case "--allow-cross-origin":
+			web.AllowCrossOrigin = true
 		case "--front-door":
 			web.FrontDoor = true
 		case "--domain-root":
@@ -95,12 +100,28 @@ func run(args []string) int {
 				web.Origin = v
 			case "--registry":
 				web.Registry = v
+			case "--header":
+				key, value, ok := strings.Cut(v, ":")
+				key = http.CanonicalHeaderKey(strings.TrimSpace(key))
+				if !ok || web.Headers.Get(key) != "" || strings.TrimSpace(value) == "" {
+					return invalid()
+				}
+				if web.Headers == nil {
+					web.Headers = http.Header{}
+				}
+				web.Headers.Set(key, strings.TrimSpace(value))
 			case "--bearer-env":
 				token := os.Getenv(v)
 				if strings.TrimSpace(token) == "" {
 					return invalid()
 				}
-				web.Headers = http.Header{"Authorization": {"Bearer " + token}}
+				if web.Headers.Get("Authorization") != "" {
+					return invalid()
+				}
+				if web.Headers == nil {
+					web.Headers = http.Header{}
+				}
+				web.Headers.Set("Authorization", "Bearer "+token)
 			default:
 				return invalid()
 			}
@@ -111,7 +132,7 @@ func run(args []string) int {
 	var r *doctor.Report
 	var e error
 	if seen["--stdio"] {
-		if target != "" || len(cmd) == 0 || web.Headers != nil || web.DomainRoot || web.FrontDoor || web.Storefront || len(web.Disable) != 0 || web.Origin != "" || web.Registry != "" {
+		if target != "" || len(cmd) == 0 || web.Headers != nil || web.AllowCrossOrigin || web.DomainRoot || web.FrontDoor || web.Storefront || len(web.Disable) != 0 || web.Origin != "" || web.Registry != "" {
 			return invalid()
 		}
 		local.Options = common
@@ -134,6 +155,9 @@ func run(args []string) int {
 	} else {
 		for _, f := range r.Checks {
 			fmt.Println(f.Status, f.ID, f.Observed)
+			if f.Remediation != "" {
+				fmt.Println("   ", f.Remediation)
+			}
 		}
 		fmt.Printf("%d tools listed, %d calls\n", r.Tools.Count, r.ToolCalls)
 	}

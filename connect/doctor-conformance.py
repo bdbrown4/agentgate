@@ -389,7 +389,9 @@ def check(language):
                 if mode not in ("catalog", "other-media", "two-cards"):
                     flags += ["--front-door", "--storefront"]
                 result = run(peer.base, *flags)
-                assert ("GET", "/unrelated") not in peer.events
+                # Validate the declared media type once. It must never be selected as a connection card.
+                assert peer.events.count(("GET", "/unrelated")) == int(mode == "other-media")
+                assert not any(method == "POST" and path == "/unrelated" for method, path in peer.events)
                 if mode.startswith("legacy"):
                     assert [m for verb, m in peer.events if verb == "POST"] == [
                         "server/discover", "initialize", "notifications/initialized", "tools/list"]

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/bdbrown4/agentgate/sdks/go/internal/publicnet"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,9 +17,10 @@ import (
 )
 
 type site struct {
+	contract                *evidence
 	ctx                     context.Context
 	base, endpoint, session string
-	client                  *http.Client
+	client, public          *http.Client
 	options                 SiteOptions
 	credentials             http.Header
 	denied                  int
@@ -66,7 +68,7 @@ func newSite(ctx context.Context, target string, o SiteOptions, credentials http
 		Timeout:       o.Timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &site{ctx: ctx, base: target, client: client, options: o, credentials: credentials}
+	return &site{ctx: ctx, base: target, client: client, public: publicnet.Client(o.Timeout), options: o, credentials: credentials}
 }
 
 type page struct {
@@ -85,12 +87,52 @@ func (p page) document() object {
 }
 
 func (s *site) fetch(target, method string, headers http.Header, anonymous, registry bool, body []byte, id int) (page, error) {
-	if target == "" || origin(target) != origin(s.base) && !(anonymous && registry && method == "GET" && origin(target) == "https://registry.modelcontextprotocol.io") {
+	limit := 3
+	if s.options.MaxRedirects != nil {
+		limit = *s.options.MaxRedirects
+	}
+	if registry || s.contract != nil || target == resolve(s.base, ucpPath) {
+		limit = 0
+	}
+	for i := 0; ; i++ {
+		anonymous = anonymous || origin(target) != origin(s.base)
+		p, err := s.fetchOne(target, method, headers, anonymous, registry, body, id)
+		if err != nil || p.status < 300 || p.status >= 400 || p.headers.Get("Location") == "" || i >= limit {
+			return p, err
+		}
+		next := resolve(target, p.headers.Get("Location"))
+		if next == "" || origin(next) != origin(target) && headers.Get("Mcp-Session-Id") != "" {
+			return page{}, errProtocol
+		}
+		target = next
+	}
+}
+
+func (s *site) fetchOne(target, method string, headers http.Header, anonymous, registry bool, body []byte, id int) (page, error) {
+	client := s.client
+	if target == "" {
 		return page{}, errProtocol
+	}
+	if origin(target) != origin(s.base) {
+		if !s.options.AllowCrossOrigin && !(anonymous && registry && method == "GET" && origin(target) == "https://registry.modelcontextprotocol.io") {
+			return page{}, errProtocol
+		}
+		if !strings.HasPrefix(target, "https://") {
+			return page{}, errProtocol
+		}
+		client = s.public
+		anonymous = true
 	}
 	req, err := http.NewRequestWithContext(s.ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return page{}, errProtocol
+	}
+	if c := s.contract; c != nil {
+		if method == "POST" && c.pin != "" && c.pin != target {
+			c.blocked = "MCP endpoint changed"
+			return page{}, errProtocol
+		}
+		anonymous = anonymous || !(method == "POST" && target == c.pin || method == "GET" && target == c.card)
 	}
 	if !anonymous {
 		req.Header = s.credentials.Clone()
@@ -99,23 +141,30 @@ func (s *site) fetch(target, method string, headers http.Header, anonymous, regi
 		req.Header[k] = v
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	res, err := s.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, publicnet.ErrDestination) {
+			return page{}, errProtocol
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return page{}, errTimeout
 		}
 		return page{}, errTransport
 	}
 	defer res.Body.Close()
+	if s.contract != nil && method == "POST" && res.StatusCode >= 300 && res.StatusCode < 400 {
+		s.contract.blocked = "MCP endpoint redirected"
+		return page{}, errProtocol
+	}
 	media, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
 	p := page{res.StatusCode, res.Header, strings.ToLower(strings.TrimSpace(media)), nil}
 	if method == "HEAD" || p.status != 200 {
 		return p, nil
 	}
-	const limit = 512 * 1024
-	data := io.LimitReader(res.Body, limit+1)
+	limit := s.options.MaxResponseBytes
+	data := io.LimitReader(res.Body, int64(limit)+1)
 	if id > 0 && p.media == "text/event-stream" {
-		p.body, err = event(data, id)
+		p.body, err = event(data, id, limit)
 		if err != nil {
 			return page{}, err
 		}
@@ -133,11 +182,15 @@ func (s *site) fetch(target, method string, headers http.Header, anonymous, regi
 
 // Stop on the matching, delimited JSON-RPC response, even if the SSE stream
 // remains open for subsequent messages.
-func event(r io.Reader, id int) ([]byte, error) {
+func event(r io.Reader, id int, limits ...int) ([]byte, error) {
+	limit := 512 * 1024
+	if len(limits) > 0 {
+		limit = limits[0]
+	}
 	reader := bufio.NewReader(r)
 	var line, data []byte
 	prevCR := false
-	for size := 1; size <= 512*1024; size++ {
+	for size := 1; size <= limit; size++ {
 		b, err := reader.ReadByte()
 		if err != nil {
 			if err == io.EOF {

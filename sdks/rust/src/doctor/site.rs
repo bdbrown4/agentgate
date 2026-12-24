@@ -1,3 +1,4 @@
+mod documents;
 use super::{
     Fault, Probe, Report, SiteOptions, Value, advisory, contains, inspect, json,
     markup::{Document, header_links},
@@ -122,7 +123,7 @@ fn view(text: &str, endpoint: Option<&Url>, mut linked: bool, markdown: bool) ->
 
 // Normalize only known schema sets. The same key inside literal JSON or
 // a property-name map isn't a schema keyword.
-fn contract_context(parent: &str, key: &str) -> &'static str {
+pub(super) fn contract_context(parent: &str, key: &str) -> &'static str {
     match (parent, key) {
         ("map", _) => "schema",
         ("dependentRequired", _) => "values",
@@ -309,10 +310,8 @@ async fn compare(r: &mut Report, h: &Http, o: &SiteOptions, path: &str, label: &
         &format!("origin.{label}"),
         status(
             readable
-                && baseline.status == 200
-                && cors.status == 200
-                && baseline.media == cors.media
-                && !baseline.body.is_empty()
+                && documents::valid(&baseline, label)
+                && documents::valid(&cors, label)
                 && baseline.body == cors.body,
         ),
         "",
@@ -401,24 +400,6 @@ async fn front(
         },
         "",
     );
-    if enabled(o, "ucp") {
-        static DATE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap());
-        let page = h.get(UCP, true).await;
-        let check = if page.status == 200 && page.media != "text/html" {
-            let u = &page.document()["ucp"];
-            status(
-                u["version"].as_str().is_some_and(|v| DATE.is_match(v))
-                    && u["services"].is_object()
-                    && u["payment_handlers"].is_object(),
-            )
-        } else if d.find("ucp", UCP).is_some() {
-            "fail"
-        } else {
-            "skip"
-        };
-        r.add("front-door.ucp", check, "Profile shape only")
-    }
 
     text.to_string()
 }
@@ -480,6 +461,7 @@ pub(super) async fn inspect_site(
                 }
                 _ => matches!(page.media.as_str(), "text/plain" | "text/markdown"),
             };
+        documents::record(r, o, &page, label, link.is_some());
         r.add(
             &format!("fetch.{label}"),
             if link.is_some() {
@@ -500,23 +482,33 @@ pub(super) async fn inspect_site(
     let catalog_link = doc.find("ai-catalog", CATALOG);
     let mut catalog = Value::Null;
     if enabled(o, "aiCatalog") {
-        catalog = h
-            .get(catalog_link.unwrap_or(CATALOG), false)
-            .await
-            .document();
-        let valid = catalog["entries"].is_array();
-        if valid {
-            compare(r, h, o, catalog_link.unwrap_or(CATALOG), "catalog").await
+        let path = catalog_link.unwrap_or(CATALOG);
+        let page = h.get(path, false).await;
+        catalog = page.document();
+        documents::record(r, o, &page, "ai-catalog", catalog_link.is_some());
+        if page.status == 200 || catalog_link.is_some() {
+            compare(r, h, o, path, "ai-catalog").await;
+            r.add(
+                "catalog.entries",
+                status(catalog["entries"].as_array().is_some_and(|a| !a.is_empty())),
+                "",
+            );
         }
-        r.add(
-            "catalog.entries",
-            if catalog_link.is_some() {
-                status(valid)
-            } else {
-                advisory(valid)
-            },
-            "",
-        )
+    }
+    let (cards, advertised_profile) =
+        documents::entries(r, h, o, &catalog, catalog_link.unwrap_or(CATALOG)).await;
+    if o.front_door
+        && enabled(o, "ucp")
+        && ["aiCatalog", "llmsTxt", "guides", "mcp", "a2a"]
+            .iter()
+            .any(|k| enabled(o, k))
+    {
+        let advertised = advertised_profile || doc.find("ucp", UCP).is_some();
+        let profile = h
+            .page(UCP, true, false, Some("application/json"), None)
+            .await;
+        let (state, detail) = super::ucp::check(&profile, advertised, &h.base);
+        r.add("front-door.ucp", state, &detail);
     }
     if !enabled(o, "mcp") {
         r.add("mcp.handshake", "skip", "");
@@ -531,11 +523,7 @@ pub(super) async fn inspect_site(
     for item in catalog_cards(&catalog) {
         let candidate = if let Some(path) = item["url"].as_str().filter(|s| !s.is_empty()) {
             card_ref = Some(path);
-            let document = h.get(path, false).await.document();
-            if document.is_object() {
-                compare(r, h, o, path, "connection-card").await;
-            }
-            document
+            cards.get(path).cloned().unwrap_or_default()
         } else {
             item["data"].clone()
         };
@@ -563,7 +551,9 @@ pub(super) async fn inspect_site(
         address = alias_url
     }
     let tool_link = doc.find("", CARD);
-    let tool_card = h.get(tool_link.unwrap_or(CARD), false).await.document();
+    let tool_page = h.get(tool_link.unwrap_or(CARD), false).await;
+    documents::record(r, o, &tool_page, "mcp.tool-card", tool_link.is_some());
+    let tool_card = tool_page.document();
     let tool_url = remote(&tool_card, h, direct.or(address.map(|p| p.0))).map(|p| p.0);
     if tool_link.is_some() && tool_url.is_some() {
         signals.push("server-card")
@@ -586,9 +576,10 @@ pub(super) async fn inspect_site(
             "Invalid or unavailable advertised server card or endpoint",
         );
         "handshake-failed"
-    } else if endpoint
-        .as_ref()
-        .is_some_and(|u| u.origin() != h.base.origin())
+    } else if !o.allow_cross_origin
+        && endpoint
+            .as_ref()
+            .is_some_and(|u| u.origin() != h.base.origin())
     {
         r.add("mcp.handshake", "skip", "Off-origin endpoint");
         if o.registry.is_some() {
@@ -604,6 +595,9 @@ pub(super) async fn inspect_site(
         "off-origin"
     } else {
         let tools = inspect(r, h, expected, false, &[]).await;
+        if let Some(c) = &mut h.contract {
+            c.tools = tools.clone();
+        }
         let listed = r
             .checks
             .iter()

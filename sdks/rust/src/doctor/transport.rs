@@ -232,11 +232,16 @@ impl Events {
 
 pub(super) struct Http {
     pub base: Url,
+    pub cross_origin: bool,
+    pub max_redirects: usize,
+    pub max_bytes: usize,
+    per: Duration,
     pub endpoint: Option<Url>,
     pub denied: u16,
     headers: HeaderMap,
     client: Client,
-    session: Option<String>,
+    pub(super) session: Option<String>,
+    pub(super) contract: Option<super::baseline::Evidence>,
 }
 
 impl Http {
@@ -267,13 +272,18 @@ impl Http {
         Ok(Self {
             base,
             endpoint: None,
+            per,
+            cross_origin: false,
+            max_redirects: 0,
+            max_bytes: 524288,
             denied: 0,
             headers,
             client,
             session: None,
+            contract: None,
         })
     }
-    fn request(
+    async fn request(
         &self,
         method: Method,
         target: &Url,
@@ -282,23 +292,38 @@ impl Http {
     ) -> Probe<RequestBuilder> {
         require(
             self.base.origin() == target.origin()
+                || self.cross_origin
                 || anonymous
                     && registry
                     && method == Method::GET
                     && target.origin().ascii_serialization()
                         == "https://registry.modelcontextprotocol.io",
         )?;
-        let req = self
-            .client
+        let anonymous = anonymous
+            || self.contract.as_ref().is_some_and(|c| {
+                !(method == Method::POST && c.pin.as_ref() == Some(target)
+                    || method == Method::GET && c.card == target.as_str())
+            });
+        let remote = self.base.origin() != target.origin();
+        let public;
+        let client = if remote {
+            public = crate::public_https::client(target, self.per)
+                .await
+                .ok_or(Fault::Protocol)?;
+            &public
+        } else {
+            &self.client
+        };
+        let req = client
             .request(method, target.clone())
             .header("Accept-Encoding", "identity");
-        Ok(if anonymous {
+        Ok(if anonymous || remote {
             req
         } else {
             req.headers(self.headers.clone())
         })
     }
-    async fn read(request: RequestBuilder, head: bool, id: Option<usize>) -> Probe<Page> {
+    async fn read(&self, request: RequestBuilder, head: bool, id: Option<usize>) -> Probe<Page> {
         let mut response = request.send().await.map_err(|e| {
             if e.is_timeout() {
                 Fault::Timeout
@@ -327,7 +352,7 @@ impl Http {
         let mut size = 0;
         while let Some(chunk) = response.chunk().await.map_err(|_| Fault::Transport)? {
             size += chunk.len();
-            require(size <= 524288)?;
+            require(size <= self.max_bytes)?;
             if let Some(id) = sse {
                 if let Some(frame) = events.accept(&chunk, id)? {
                     page.body = frame;
@@ -352,24 +377,50 @@ impl Http {
         accept: Option<&str>,
         origin: Option<&str>,
     ) -> Page {
-        let Some(target) = self.resolve(reference) else {
+        let Some(mut target) = self.resolve(reference) else {
             return Page::default();
         };
-        let Ok(mut req) = self.request(
-            if head { Method::HEAD } else { Method::GET },
-            &target,
-            anonymous,
-            false,
-        ) else {
-            return Page::default();
+        let mut anonymous = anonymous;
+        let limit = if target.path() == "/.well-known/ucp" {
+            0
+        } else {
+            self.max_redirects
         };
-        if let Some(v) = accept {
-            req = req.header("Accept", v)
+        for i in 0..=limit {
+            anonymous |= target.origin() != self.base.origin();
+            let Ok(mut req) = self
+                .request(
+                    if head { Method::HEAD } else { Method::GET },
+                    &target,
+                    anonymous,
+                    false,
+                )
+                .await
+            else {
+                return Page::default();
+            };
+            if let Some(v) = accept {
+                req = req.header("Accept", v);
+            }
+            if let Some(v) = origin {
+                req = req.header("Origin", v);
+            }
+            let page = self.read(req, head, None).await.unwrap_or_default();
+            if !(300..400).contains(&page.status)
+                || i == limit
+                || page.header("location").is_empty()
+            {
+                return page;
+            }
+            let Some(next) = resolve(Some(&target), page.header("location")) else {
+                return Page::default();
+            };
+            if next.origin() != self.base.origin() && !self.cross_origin {
+                return page;
+            }
+            target = next;
         }
-        if let Some(v) = origin {
-            req = req.header("Origin", v)
-        }
-        Self::read(req, head, None).await.unwrap_or_default()
+        Page::default()
     }
     pub async fn get(&self, reference: &str, anonymous: bool) -> Page {
         self.page(reference, anonymous, false, None, None).await
@@ -383,8 +434,8 @@ impl Http {
             .push(name)
             .push("versions")
             .push("latest");
-        let request = self.request(Method::GET, &url, true, true)?;
-        Ok(Self::read(request, false, None).await?.document())
+        let request = self.request(Method::GET, &url, true, true).await?;
+        Ok(self.read(request, false, None).await?.document())
     }
 }
 impl Channel for Http {
@@ -397,26 +448,51 @@ impl Channel for Http {
             method,
             "server/discover" | "initialize" | "notifications/initialized" | "tools/list"
         ))?;
-        let mut req = self
-            .request(
-                Method::POST,
-                self.endpoint.as_ref().ok_or(Fault::Protocol)?,
-                false,
-                false,
-            )?
-            .header("Accept", "application/json, text/event-stream")
-            .json(&message);
-        if method == "server/discover" || version == MODERN {
-            req = req
-                .header("Mcp-Protocol-Version", MODERN)
-                .header("Mcp-Method", method)
-        } else if !version.is_empty() {
-            req = req.header("Mcp-Protocol-Version", version)
+        if let Some(c) = &mut self.contract
+            && c.pin.is_some()
+            && c.pin != self.endpoint
+        {
+            c.blocked = Some("MCP endpoint changed");
+            return Err(Fault::Protocol);
         }
-        if let Some(id) = &self.session {
-            req = req.header("Mcp-Session-Id", id)
+        let mut target = self.endpoint.clone().ok_or(Fault::Protocol)?;
+        let mut anonymous = false;
+        let mut hops = 0;
+        let response = loop {
+            anonymous |= target.origin() != self.base.origin();
+            let mut req = self
+                .request(Method::POST, &target, anonymous, false)
+                .await?
+                .header("Accept", "application/json, text/event-stream")
+                .json(&message);
+            if method == "server/discover" || version == MODERN {
+                req = req
+                    .header("Mcp-Protocol-Version", MODERN)
+                    .header("Mcp-Method", method)
+            } else if !version.is_empty() {
+                req = req.header("Mcp-Protocol-Version", version)
+            }
+            if let Some(id) = &self.session {
+                req = req.header("Mcp-Session-Id", id)
+            }
+            let page = self.read(req, id.is_none(), id).await?;
+            if !(300..400).contains(&page.status)
+                || hops >= self.max_redirects
+                || page.header("location").is_empty()
+            {
+                break page;
+            }
+            let next = resolve(Some(&target), page.header("location")).ok_or(Fault::Protocol)?;
+            require(next.origin() == target.origin() || self.session.is_none())?;
+            target = next;
+            hops += 1;
+        };
+        if let Some(c) = &mut self.contract
+            && (300..400).contains(&response.status)
+        {
+            c.blocked = Some("MCP endpoint redirected");
+            return Err(Fault::Protocol);
         }
-        let response = Self::read(req, id.is_none(), id).await?;
         if matches!(response.status, 401 | 403) {
             self.denied = response.status;
             return Err(Fault::Protocol);
@@ -438,6 +514,11 @@ impl Channel for Http {
                 ),
         )?;
         let result = unpack(&decode(response.body.as_bytes())?, id)?.ok_or(Fault::Protocol)?;
+        if let Some(c) = &mut self.contract
+            && matches!(method, "initialize" | "server/discover")
+        {
+            c.info = result.clone();
+        }
         if method == "initialize" && response.headers.contains_key("mcp-session-id") {
             let session = response.header("mcp-session-id");
             require(

@@ -43,6 +43,12 @@ type SiteOptions struct {
 	// Credentials are only used on the requested origin. Domain-root and
 	// registry probes are always anonymous.
 	Headers http.Header
+	// Optional public HTTPS probes never receive caller credentials.
+	AllowCrossOrigin bool
+	// A nil redirect limit permits three hops. Set zero explicitly to disable.
+	MaxRedirects     *int
+	MaxResponseBytes int
+	MaxDuration      time.Duration
 }
 
 type StdioOptions struct {
@@ -54,10 +60,12 @@ type StdioOptions struct {
 }
 
 type Finding struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	Title    string `json:"title"`
-	Observed string `json:"observed"`
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	Title       string `json:"title"`
+	Observed    string `json:"observed"`
+	Expected    string `json:"expected"`
+	Remediation string `json:"remediation,omitempty"`
 }
 
 type Inventory struct {
@@ -100,7 +108,23 @@ func (r *Report) add(id, status, detail string) {
 	if detail == "" {
 		detail = status
 	}
-	r.Checks = append(r.Checks, Finding{id, status, strings.NewReplacer(".", " ", "-", " ").Replace(id), detail})
+	message := guidance["fallback"]
+	for key := id; ; {
+		if m, ok := guidance[key]; ok {
+			message = m
+			break
+		}
+		i := strings.LastIndexByte(key, '.')
+		if i < 0 {
+			break
+		}
+		key = key[:i]
+	}
+	check := Finding{ID: id, Status: status, Title: message[0], Observed: detail, Expected: message[1]}
+	if status == "fail" || status == "warn" {
+		check.Remediation = message[2]
+	}
+	r.Checks = append(r.Checks, check)
 	r.Summary[status]++
 }
 
@@ -139,6 +163,10 @@ func (o *Options) init(ctx context.Context, transport string) (context.Context, 
 // Check inspects a trusted starting URL without following redirects or
 // cross-origin references. This is a local CLI/library, not a public URL proxy.
 func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
+	return inspectSite(ctx, target, o, nil)
+}
+
+func inspectSite(ctx context.Context, target string, o SiteOptions, contract *evidence) (*Report, error) {
 	u := resolve("", target)
 	if u == "" || (o.Registry != "" && !registryName.MatchString(o.Registry)) {
 		return nil, errUsage
@@ -167,14 +195,31 @@ func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
 		}
 		headers.Set(k, v[0])
 	}
+	if o.MaxResponseBytes == 0 {
+		o.MaxResponseBytes = 512 * 1024
+	}
+	if o.MaxResponseBytes < 1 || o.MaxResponseBytes > 16<<20 || o.MaxRedirects != nil && (*o.MaxRedirects < 0 || *o.MaxRedirects > 10) || o.MaxDuration < 0 || o.MaxDuration > 10*time.Minute {
+		return nil, errUsage
+	}
+	if o.MaxDuration != 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.MaxDuration)
+		defer cancel()
+	}
 	ctx, done, r, err := o.init(ctx, "http")
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	h := newSite(ctx, u, o, headers)
+	h.contract = contract
 	defer h.client.CloseIdleConnections()
+	defer h.public.CloseIdleConnections()
 	h.inspect(r)
+	if contract != nil {
+		contract.endpoint = h.endpoint
+		contract.session = h.session
+	}
 	return r, nil
 }
 

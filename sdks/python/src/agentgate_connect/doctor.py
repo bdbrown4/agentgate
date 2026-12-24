@@ -23,9 +23,17 @@ class Doctor:
     disable: tuple[str, ...] = ()
     registry: str | None = None
     origin: str | None = None
+    allow_cross_origin: bool = False
+    max_redirects: int = 3
+    max_response_bytes: int = 524288
+    max_duration_ms: int = 30000
 
     def __post_init__(self):
         if (type(self.timeout_ms) is not int or not 1 <= self.timeout_ms <= 120000
+                or type(self.max_redirects) is not int or not 0 <= self.max_redirects <= 10
+                or type(self.max_response_bytes) is not int or not 1 <= self.max_response_bytes <= 16 << 20
+                or type(self.max_duration_ms) is not int or not 1 <= self.max_duration_ms <= 600000
+                or type(self.allow_cross_origin) is not bool
                 or any(not TOOL.fullmatch(name) for name in self.expect_tools)
                 or set(self.disable) - {"mcp", "a2a", "aiCatalog", "guides", "llmsTxt", "ucp"}
                 or ("mcp" in self.disable and (self.expect_tools or self.registry))
@@ -52,9 +60,13 @@ class Doctor:
             raise ValueError("Credentials require HTTPS or a literal loopback address")
         report = DoctorReport("http")
         try:
-            async with asyncio.timeout(max(30, self.timeout_ms / 500)):
+            async with asyncio.timeout(self.max_duration_ms / 1000):
                 async with httpx.AsyncClient(trust_env=False, timeout=self.timeout_ms / 1000) as client:
-                    await inspect_site(report, Http(client, url, self.timeout_ms / 1000, auth), self)
+                    http = Http(client, url, self.timeout_ms / 1000, auth)
+                    http.max_bytes = self.max_response_bytes
+                    http.max_redirects = self.max_redirects
+                    http.cross_origin = self.allow_cross_origin
+                    await inspect_site(report, http, self)
         except Exception:
             report.incomplete = True
             report.add("doctor.transport", False, "Could not complete bounded same-origin inspection")
@@ -63,7 +75,7 @@ class Doctor:
     async def check_stdio(self, command: list[str], *, env_names: tuple[str, ...] = (),
                           legacy: bool = False, cases: Path | None = None, allow_tools: tuple[str, ...] = ()) -> DoctorReport:
         """Launch a trusted command directly. Only a local case plan with an exact allowlist permits calls."""
-        if self.front_door or self.domain_root or self.storefront or self.disable or self.registry or self.origin:
+        if self.front_door or self.domain_root or self.storefront or self.disable or self.registry or self.origin or self.allow_cross_origin:
             raise ValueError("Website options are incompatible with stdio")
         plan = case_plan(cases, allow_tools)
         report = DoctorReport("stdio")

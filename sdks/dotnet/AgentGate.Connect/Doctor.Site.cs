@@ -156,16 +156,6 @@ public sealed partial class Doctor
         var other = mdHead.Header("X-Markdown-Tokens");
         r.Add("front-door.tokens", count == "" && other == "" ? "warn" :
             Status(count == other && Regex.IsMatch(count, @"\A[1-9]\d*\z")));
-        if (!disabled.Contains("ucp"))
-        {
-            var page = await site.Get(Ucp, token, anonymous: true);
-            var state = doc.Find("ucp", Ucp) != null ? "fail" : "skip";
-            if (page.Status == 200 && page.Media != "text/html")
-                state = Status(page.Document()?["ucp"] is JsonObject u &&
-                    Regex.IsMatch(Text(u["version"]) ?? "", @"\A\d{4}-\d{2}-\d{2}\z") &&
-                    u["services"] is JsonObject && u["payment_handlers"] is JsonObject);
-            r.Add("front-door.ucp", state, "Profile shape only");
-        }
         return text;
     }
 
@@ -213,8 +203,8 @@ public sealed partial class Doctor
             var cors = await site.Get(path, token, anonymous: true, origin: opts.Origin);
             var allow = cors.Header("Access-Control-Allow-Origin");
             bool readable = Same(Resolve(null, opts.Origin)!, site.Base) || allow == opts.Origin || allow == "*";
-            r.Add("origin." + label, Status(baseline.Status == 200 && cors.Status == 200 && baseline.Media == cors.Media &&
-                baseline.Body != "" && baseline.Body == cors.Body && readable));
+            r.Add("origin." + label, Status(ValidDocument(baseline, label) && ValidDocument(cors, label) &&
+                baseline.Body == cors.Body && readable));
         }
         string llms = "";
         foreach (var (area, path, label) in new[]
@@ -232,6 +222,7 @@ public sealed partial class Doctor
                 _ when path == "/agents" => p.Media is "text/html" or "application/xhtml+xml",
                 _ => p.Media is "text/plain" or "text/markdown"
             };
+            InspectDocument(r, opts, p, label, link != null);
             r.Add("fetch." + label, Status(valid, link != null ? "fail" : "warn"));
             if (area == "llmsTxt" && valid) llms = p.Body;
             if (valid && path != "/agents") await Compare(link ?? path, label);
@@ -241,9 +232,22 @@ public sealed partial class Doctor
         JsonObject? catalog = null;
         if (!disabled.Contains("aiCatalog"))
         {
-            catalog = (await site.Get(catalogLink ?? Catalog, token)).Document();
-            if (catalog != null) await Compare(catalogLink ?? Catalog, "catalog");
-            r.Add("catalog.entries", Status(catalog?["entries"] is JsonArray, catalogLink == null ? "warn" : "fail"));
+            var page = await site.Get(catalogLink ?? Catalog, token);
+            catalog = page.Document();
+            InspectDocument(r, opts, page, "ai-catalog", catalogLink != null);
+            if (page.Status == 200 || catalogLink != null)
+            {
+                await Compare(catalogLink ?? Catalog, "ai-catalog");
+                r.Add("catalog.entries", Status(catalog?["entries"] is JsonArray { Count: > 0 }));
+            }
+        }
+        var (cards, advertisedProfile) = await CheckEntries(r, opts, site, Resolve(site.Base, catalogLink ?? Catalog), catalog, Compare, token);
+        if (opts.FrontDoor && !disabled.Contains("ucp") && new[] { "aiCatalog", "llmsTxt", "guides", "mcp", "a2a" }.Any(k => !disabled.Contains(k)))
+        {
+            var advertised = advertisedProfile || doc.Find("ucp", Ucp) != null;
+            var profile = await site.Get(Ucp, token, anonymous: true, accept: "application/json");
+            var (state, detail) = CheckProfile(profile, advertised, site.Base);
+            r.Add("front-door.ucp", state, detail);
         }
         if (disabled.Contains("mcp")) { r.Add("mcp.handshake", "skip"); return; }
         var direct = doc.Find("mcp", "/mcp");
@@ -257,8 +261,7 @@ public sealed partial class Doctor
             if (Text(entry["url"]) is { Length: > 0 } path)
             {
                 cardUrl = path;
-                card = (await site.Get(path, token)).Document();
-                if (card != null) await Compare(path, "connection-card");
+                card = cards.GetValueOrDefault(path)?.Document();
             }
             var candidate = Remote(card, site.Base, direct);
             if (Resolve(site.Base, candidate.Url) is not Uri address) continue;
@@ -272,7 +275,9 @@ public sealed partial class Doctor
         var alias = Remote(aliasPage.Document(), site.Base, direct);
         if (remote == null && cardUrl == null) (remote, versions) = alias;
         var toolLink = doc.Find("", CardPath);
-        var toolCard = (await site.Get(toolLink ?? CardPath, token)).Document();
+        var toolPage = await site.Get(toolLink ?? CardPath, token);
+        InspectDocument(r, opts, toolPage, "mcp.tool-card", toolLink != null);
+        var toolCard = toolPage.Document();
         var toolRemote = Remote(toolCard, site.Base, direct ?? remote).Url;
         if (toolLink != null && toolRemote != null) signals.Add("server-card");
         site.Endpoint = Resolve(site.Base, direct ?? remote ?? toolRemote ?? "/mcp");
@@ -280,7 +285,7 @@ public sealed partial class Doctor
         var outcome = "handshake-failed";
         if (site.Endpoint == null || direct == null && cardUrl != null && remote == null)
             r.Add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint");
-        else if (!Same(site.Base, site.Endpoint))
+        else if (!opts.AllowCrossOrigin && !Same(site.Base, site.Endpoint))
         {
             r.Add("mcp.handshake", "skip", "Off-origin endpoint");
             if (opts.Registry != null) r.Add("registry.mcp", "fail", "Cannot verify an off-origin endpoint");

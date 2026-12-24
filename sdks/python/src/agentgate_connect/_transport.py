@@ -11,6 +11,8 @@ from urllib.parse import urljoin
 import httpx
 
 from ._protocol import LEGACY, MODERN, strict_json
+from ._public import public_client
+from contextlib import nullcontext
 
 
 def unpack(message, expected: int):
@@ -154,6 +156,10 @@ class Http:
     count = 0
     denied = 0
 
+    max_redirects = 0
+    max_bytes = 524288
+    cross_origin = False
+
     def __init__(self, client: httpx.AsyncClient, url: str, timeout: float, headers: dict[str, str]):
         self.client, self.url, self.timeout = client, url, timeout
         self.origin = origin(url)
@@ -161,25 +167,42 @@ class Http:
 
     async def fetch(self, url: str, method="GET", headers=None, body=None, *, anonymous=False, registry=False,
                     rpc_id: int | None = None):
-        if origin(url) != self.origin and not (anonymous and registry and
-                origin(url) == "https://registry.modelcontextprotocol.io/" and method == "GET"):
-            raise PermissionError()
-        request = httpx.Request(method, url, headers={
-            **({} if anonymous else self.headers), "accept-encoding": "identity", **(headers or {})}, content=body)
+        for n in range(self.max_redirects + 1):
+            remote = origin(url) != self.origin
+            approved = anonymous and registry and method == "GET" and origin(url) == "https://registry.modelcontextprotocol.io/"
+            if remote and not (approved or self.cross_origin):
+                raise PermissionError()
+            anonymous |= remote
+            request = httpx.Request(method, url, headers={
+                **({} if anonymous else self.headers), "accept-encoding": "identity", **(headers or {})}, content=body)
+            page = await self._read(request, remote, rpc_id)
+            if (registry or n == self.max_redirects or not 300 <= page.status < 400 or
+                    not page.headers.get("location") or httpx.URL(url).path == "/.well-known/ucp"):
+                return page
+            target = absolute(url, page.headers["location"])
+            if origin(target) != self.origin and not self.cross_origin:
+                return page
+            if origin(url) != origin(target) and "mcp-session-id" in request.headers:
+                raise PermissionError()
+            url = target
+        raise ValueError("Invalid redirect limit")
+
+    async def _read(self, request, remote, rpc_id):
         try:
-            async with asyncio.timeout(self.timeout):
-                response = await self.client.send(request, stream=True, follow_redirects=False)
+            scope = public_client(request, self.timeout) if remote else nullcontext(self.client)
+            async with asyncio.timeout(self.timeout), scope as client:
+                response = await client.send(request, stream=True, follow_redirects=False)
                 page = Page(response.status_code, "", response.headers)
                 try:
-                    if method == "HEAD" or response.status_code != 200:
+                    if request.method == "HEAD" or response.status_code != 200:
                         return page
                     raw = bytearray()
                     line, data = bytearray(), bytearray()
                     cr = False
                     async for block in response.aiter_raw():
                         raw.extend(block)
-                        if len(raw) > 524288:
-                            raise ValueError("Response exceeds 512 KiB")
+                        if len(raw) > self.max_bytes:
+                            raise ValueError("Response exceeds byte limit")
                         if rpc_id is not None and page.media == "text/event-stream":
                             # Consume each byte once even for a slow or long-running stream.
                             for b in block:
@@ -205,6 +228,8 @@ class Http:
                     return page
                 finally:
                     await response.aclose()
+        except PermissionError:
+            raise ValueError("Public HTTPS destination required") from None
         except httpx.HTTPError:
             raise OSError() from None
 

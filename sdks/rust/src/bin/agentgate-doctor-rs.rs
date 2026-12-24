@@ -1,3 +1,5 @@
+#[path = "commands/baseline.rs"]
+mod baseline;
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
 use clap::{ArgAction, Parser, error::ErrorKind};
 use std::{path::PathBuf, process::ExitCode};
@@ -35,6 +37,10 @@ struct Args {
     origin: Option<String>,
     #[arg(long)]
     bearer_env: Option<String>,
+    #[arg(long)]
+    header: Vec<String>,
+    #[arg(long)]
+    allow_cross_origin: bool,
     #[arg(long, action = ArgAction::Set, value_delimiter = ',')]
     disable: Vec<String>,
     #[arg(last = true, allow_hyphen_values = true)]
@@ -54,6 +60,8 @@ async fn run(a: Args) -> Result<Report, OptionsError> {
             || a.registry.is_some()
             || a.origin.is_some()
             || a.bearer_env.is_some()
+            || !a.header.is_empty()
+            || a.allow_cross_origin
             || !a.disable.is_empty()
         {
             return Err(OptionsError);
@@ -85,6 +93,7 @@ async fn run(a: Args) -> Result<Report, OptionsError> {
             registry: a.registry,
             origin: a.origin,
             disable: a.disable,
+            allow_cross_origin: a.allow_cross_origin,
             ..Default::default()
         };
         if let Some(key) = a.bearer_env {
@@ -95,12 +104,25 @@ async fn run(a: Args) -> Result<Report, OptionsError> {
             opts.headers
                 .insert("Authorization".into(), format!("Bearer {token}"));
         }
+        for raw in a.header {
+            let (k, v) = raw.split_once(':').ok_or(OptionsError)?;
+            if opts
+                .headers
+                .insert(k.trim().to_ascii_lowercase(), v.trim().to_owned())
+                .is_some()
+            {
+                return Err(OptionsError);
+            }
+        }
         doctor.check(&a.url.ok_or(OptionsError)?, opts).await
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
+        return baseline::main().await;
+    }
     let args = match Args::try_parse() {
         Ok(a) => a,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
@@ -122,7 +144,10 @@ async fn main() -> ExitCode {
                 println!("{body}")
             } else {
                 for c in &r.checks {
-                    println!("{} {} {}", c.status, c.id, c.observed)
+                    println!("{} {} {}", c.status, c.id, c.observed);
+                    if let Some(hint) = c.remediation {
+                        println!("    {hint}");
+                    }
                 }
                 println!("{} tools listed, {} calls", r.tools.count, r.tool_calls)
             }
