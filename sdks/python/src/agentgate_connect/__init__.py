@@ -15,7 +15,13 @@ from .operations import (
     OperationJournal, OperationConflictError, OperationTransitionError, OperationOwnershipError, migrate_operations, stable_stringify, hash_arguments
 )
 
+from .policy import (
+    ToolPolicy, PolicyRule, PolicyDecision
+)
+
 __all__ = [
+    "ToolPolicy", "PolicyRule", "PolicyDecision",
+
     "OperationJournal", "OperationConflictError", "OperationTransitionError", "OperationOwnershipError", "migrate_operations", "stable_stringify", "hash_arguments",
     "StateStore", "MemoryStore", "SQLiteStore", "PostgresStore", "RedisStore",
            "AgentGateway", "Principal", "CallContext", "ConfigurationError", "MCP_VERSIONS",

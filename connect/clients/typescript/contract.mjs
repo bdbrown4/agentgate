@@ -56,11 +56,32 @@ async function journal(c) {
   }
 }
 
+function policy(c) {
+  const p = new sdk.ToolPolicy(c.rules,{isReadOnly:tool => tool==='read',defaultEffect:c.fallback});
+  let previous;
+  return c.steps.map(step=>{
+    const who = {...principal(step.caller), scopes:step.scopes};
+    switch(step.op){
+      case 'revoke': return p.revoke(step.tool);
+      case 'add': p.addRule(step.rule); return p.rules().length;
+      case 'pause': p.pause(); return p.paused;
+      case 'resume': p.resume(); return p.paused;
+      case 'consume': return p.consume(step.tool,who,previous);
+      default: {
+        const d=p[step.op](step.tool,who);
+        previous=d.rule;
+        return [d.effect,d.reason,!!d.consumed];
+      }
+    }
+  });
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
   switch (op) {
     case 'journal': return journal(call);
+    case 'policy': return policy(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

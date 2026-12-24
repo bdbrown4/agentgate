@@ -1,4 +1,5 @@
 mod journal;
+mod policy;
 use agentgate_connect::state::{
     MemoryStore, PostgresStore, RedisStore, SharedStore, SqliteStore, StoreResult,
 };
@@ -45,6 +46,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     let value = c["value"].clone();
     Ok(match text(c, "op") {
         "journal" => journal::run(store, c).await?,
+        "policy" => policy::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

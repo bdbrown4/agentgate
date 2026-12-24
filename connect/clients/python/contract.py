@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_policy
 
 from agentgate_connect import MemoryStore, SQLiteStore, RedisStore, PostgresStore
 
@@ -76,6 +77,7 @@ class Consumer:
         ttl = call["ttlMs"] / 1000 if "ttlMs" in call else None
         match op:
             case "journal": return await journal(self.store, call)
+            case "policy": return fixture_policy.run(call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

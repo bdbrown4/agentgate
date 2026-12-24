@@ -77,6 +77,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 	switch str(call["op"]) {
 	case "journal":
 		return c.journal(ctx, call)
+	case "policy":
+		return c.policy(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":
