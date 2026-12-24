@@ -573,6 +573,52 @@ async function ap2Test(c) {
   } catch (err) { return {refused:true,code:err.code??'invalid'}; }
 }
 
+async function mppTest(c) {
+  let deliveries=0, verifies=0;
+  const sandbox = new pm.SandboxMppMethod('local-sandbox-only');
+  const method={
+    capabilities:()=>sandbox.capabilities(),
+    verify:(input)=>{ verifies++;return sandbox.verify(input); }
+  };
+  const m = new pm.Mpp({store,methods:[method],defaultMethod:'sandbox',realm:'review.example',challengeKey:'fixture-mpp-key',
+    leaseSeconds:c.lease??30,...(c.clock!=null ? {now:()=>c.clock}:{})});
+  try {
+    const v=c.value;
+    switch(c.action) {
+      case 'constants':return [pm.MPP_DRAFT,pm.MPP_MCP_BINDING,sandbox.capabilities()];
+      case 'parse':return pm.parseChallenge(v);
+      case 'decode':return pm.decodeCredential(v);
+      case 'serialize':return pm.serializeChallenge(v);
+      case 'issue':return m.issue(v,c.options);
+      case 'authorize':return pm.encodeCredential({challenge:v,payload:sandbox.issue(pm.parseChallenge(v).id)});
+      case 'verify':return await m.verify(v,{request:c.request,method:c.paymentMethod});
+      case 'renew':return await m.renew(v);
+      case 'record':return await m.record(v,c.delivered);
+      case 'fail':return await m.fail(v,Error('private'),c.state);
+      case 'outcome':return await m.outcome(v);
+      case 'http':break;
+      default:throw Error('bad fixture');
+    }
+    const g=sdk.createAgentGateway({site:{name:'Pay',url:fixtureUrl},basePath:'/api',rateLimit:false,state:store,
+      ...(c.auth?{auth:{keys:[{key:'alice'},{key:'bob'}]}}:{})});
+    const deliver=async ctx=>{
+      ++deliveries;
+      if(c.delay) await new Promise(r=>setTimeout(r,c.delay));
+      if(c.failure) throw Error('private provider error');
+      return {source:'report',id:ctx.fulfillmentId};
+    }
+    pm.mountMpp(g,{mpp:m,store,path:'/report',method:c.verb??'GET',auth:!!c.auth,
+      price:pm.money(175,pm.moneyFormat('USD',2)),description:'Daily "index"',
+      ...(c.custom?{request:()=>({edition:c.custom})}:{}),
+      onDeliveryFailure:()=>{if(c.failure==='throws')throw Error('secret');return c.failure??'failed'},
+      deliver:async(_,ctx)=>new Response(JSON.stringify(await deliver(ctx)),{status:201,headers:{'x-report':'ready','content-type':'application/json'}}),
+      mcpTool:{name:'paid_report',inputSchema:{type:'object'},deliver:async(args,ctx)=>({data:{...await deliver(ctx),arg:args.q}})}
+    });
+    const response=await exchange(g,c);
+    return {...response,deliveries,verifies};
+  } catch(e) { return {refused:true,code:e.code??'invalid'}; }
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -598,6 +644,7 @@ async function command(call) {
     case 'payments': return paymentTest(call);
     case 'acp': return acpTest(call);
     case 'ap2': return ap2Test(call);
+    case 'mpp': return mppTest(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);
