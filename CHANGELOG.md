@@ -8,6 +8,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Human approval grants stay bound to the tenant that requested them.
+  Replacing superseded terms and simultaneously cancelling requests now
+  release their pending slots. Workers replace only the index entry
+  they read when recording the next approval.
+
 - A delayed operation claim now preserves records created while it waited.
   Conditional updates accept equivalent JSON across SDKs even when object
   fields or Unicode escapes are serialized differently. Array order and

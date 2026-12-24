@@ -134,106 +134,98 @@ export class ApprovalGate {
     const match = matchKey(principal.id, tool, argsHash);
     const ttlSeconds = this.ttlMs / 1000;
 
-    const knownId = await this.store.get<string>(match);
-    if (knownId) {
-      const record = await this.store.get<ApprovalRecord>(approvalKey(knownId));
-      const stale = record !== undefined && record.revision !== options.revision;
-      if (stale) {
-        // The terms changed under a pending or granted approval: retire it.
-        if (record.status === 'pending' || record.status === 'granted') {
-          await this.store.set(
-            approvalKey(knownId),
-            { ...record, status: 'superseded' },
-            Math.max(0, record.expiresAt - Date.now()) / 1000,
-          );
-          this.emit({ type: 'approval', tool, agent: principal.name, approvalId: knownId, ok: false });
+    const key = pendingKey(principal.id);
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const knownId = await this.store.get<string>(match);
+      if (knownId) {
+        const row = await this.get(knownId);
+        if (row) {
+          if (row.principalId !== principal.id || row.tool !== tool || row.argsHash !== argsHash) {
+            throw new Error('Approval binding mismatch');
+          }
+          const binding = approvalKey(knownId);
+          if (row.revision !== options.revision || row.tenant !== principal.tenant) {
+            if (row.status === 'pending' || row.status === 'granted') {
+              const next: ApprovalRecord = { ...row, status: 'superseded' };
+              if (this.store.compareAndSet) {
+                if (!await this.store.compareAndSet(binding, row, next)) continue;
+              } else {
+                await this.store.set(binding, next, Math.max(0, row.expiresAt - Date.now()) / 1000);
+              }
+              if (row.status === 'pending') await this.release(row);
+              this.emit({ type: 'approval', tool, agent: principal.name, approvalId: knownId, ok: false });
+            }
+          } else if (row.status === 'pending') {
+            return { kind: 'pending', id: knownId, url: this.url(knownId) };
+          } else if (row.status === 'granted') {
+            const grant = await this.store.take<ApprovalRecord>(binding);
+            if (grant?.status !== 'granted' || grant.expiresAt <= Date.now()) continue;
+            const independent = grant.approverId && grant.approverId !== principal.id;
+            if (!options.independent || independent) return { kind: 'approved' };
+            this.emit({ type: 'approval', tool, agent: principal.name, approvalId: knownId, ok: false });
+          } else if (row.status === 'denied') {
+            // Leave the decision available for audit, but report it only once.
+            if (this.store.compareAndSet) {
+              if (!await this.store.compareAndSet(match, knownId, '')) continue;
+            } else await this.store.delete(match);
+            return { kind: 'denied', id: knownId };
+          }
         }
-        await this.store.delete(match);
-      } else if (record?.status === 'pending') {
-        return { kind: 'pending', id: knownId, url: this.url(knownId) };
-      } else if (record?.status === 'granted') {
-        // take() is atomic: of two concurrent calls, exactly one gets it.
-        const claimed = await this.store.take<ApprovalRecord>(approvalKey(knownId));
-        if (claimed?.status === 'granted') {
-          await this.store.delete(match);
-          const identified = claimed.approverId !== undefined && claimed.approverId !== principal.id;
-          if (!options.independent || identified) return { kind: 'approved' };
-          // A grant with no identified approver, or one issued by the
-          // requester, authorizes nothing: fall through to a fresh request.
-          this.emit({ type: 'approval', tool, agent: principal.name, approvalId: knownId, ok: false });
-        }
-        // Lost the race - fall through and ask for a fresh approval.
-      } else if (record?.status === 'denied') {
-        await this.store.delete(match);
-        return { kind: 'denied', id: knownId };
-      } else {
-        await this.store.delete(match);
       }
-    }
 
-    const id = randomBytes(18).toString('base64url');
-    const now = Date.now();
-    // A principal can only pile up so many pending approvals (each one is a
-    // human interrupt): an agent retrying with ever-changing arguments must
-    // not flood the approver. The counter expires with the approvals it
-    // counts, so deciding or withdrawing frees room within one TTL.
-    const pending = await this.store.incr(pendingKey(principal.id), ttlSeconds);
-    if (pending > this.pendingLimit) {
-      // The refused request must not keep the slot it just took.
-      await this.releaseSlot(principal.id, now + this.ttlMs);
-      throw new Error(`Too many pending approvals for ${principal.name} (limit ${this.pendingLimit}); decide or withdraw the open ones first`);
-    }
-    const record: ApprovalRecord = {
-      id,
-      status: 'pending',
-      principalId: principal.id,
-      principalName: principal.name,
-      tenant: principal.tenant,
-      tool,
-      argsHash,
-      args,
-      revision: options.revision,
-      terms: this.describe?.(tool, args),
-      createdAt: now,
-      expiresAt: now + this.ttlMs,
-    };
-    await this.store.set(approvalKey(id), record, ttlSeconds);
-    // Claim the request slot atomically when the store can: two concurrent
-    // first requests must notify the approver once, not twice. Only the
-    // winner fires the notification; a loser reuses the winner's approval.
-    if (this.store.add) {
+      const id = randomBytes(18).toString('base64url');
+      const now = Date.now();
+      const record: ApprovalRecord = {
+        id,
+        status: 'pending',
+        principalId: principal.id,
+        principalName: principal.name,
+        tenant: principal.tenant,
+        tool,
+        argsHash,
+        args,
+        revision: options.revision,
+        terms: this.describe?.(tool, args),
+        createdAt: now,
+        expiresAt: now + this.ttlMs,
+      };
+      if (await this.store.incr(key, ttlSeconds) > this.pendingLimit) {
+        await this.release(record);
+        if (await this.store.get<string>(match) !== knownId) continue;
+        throw new Error(`Too many pending approvals for ${principal.name} (limit ${this.pendingLimit}); decide or withdraw the open ones first`);
+      }
+
+      // Replace only the exact index entry we read. An unconditional delete
+      // after a decision can erase another worker's newer pending request.
       let claimed = false;
-      for (let attempt = 0; attempt < 3 && !claimed; attempt += 1) {
-        claimed = await this.store.add(match, id, ttlSeconds);
-        if (claimed) break;
-        const winnerId = await this.store.get<string>(match);
-        const winner = winnerId ? await this.store.get<ApprovalRecord>(approvalKey(winnerId)) : undefined;
-        if (winnerId && winner?.status === 'pending') {
-          await this.store.delete(approvalKey(id));
-          await this.releaseSlot(principal.id, now + this.ttlMs);
-          return { kind: 'pending', id: winnerId, url: this.url(winnerId) };
+      try {
+        await this.store.set(approvalKey(id), record, ttlSeconds);
+        if (knownId === undefined && this.store.add) {
+          claimed = await this.store.add(match, id, ttlSeconds);
+        } else if (knownId !== undefined && this.store.compareAndSet) {
+          claimed = await this.store.compareAndSet(match, knownId, id, ttlSeconds);
+        } else {
+          await this.store.set(match, id, ttlSeconds);
+          claimed = true;
         }
-        // A stale claim whose record expired: clear it and try again.
-        await this.store.delete(match);
+      } finally {
+        if (!claimed) {
+          await this.store.delete(approvalKey(id));
+          await this.release(record);
+        }
       }
-      if (!claimed) {
-        await this.store.delete(approvalKey(id));
-        await this.releaseSlot(principal.id, now + this.ttlMs);
-        throw new Error('Could not create an approval request; try again');
+      if (!claimed) continue;
+      const request: ApprovalRequest = { id, url: this.url(id), tool, principal, arguments: args, expiresAt: record.expiresAt };
+      try {
+        this.onRequest?.(request);
+      } catch {
+        /* a faulty notifier never breaks the call */
       }
-    } else {
-      await this.store.set(match, id, ttlSeconds);
+      return { kind: 'pending', id, url: request.url };
     }
-    const request: ApprovalRequest = { id, url: this.url(id), tool, principal, arguments: args, expiresAt: record.expiresAt };
-    try {
-      this.onRequest?.(request);
-    } catch {
-      /* a faulty notifier never breaks the call */
-    }
-    return { kind: 'pending', id, url: request.url };
+    throw new Error('Could not create an approval request; try again');
   }
 
-  /** Read one approval (the page shows this). */
   /**
    * Withdraw a pending approval (e.g. the requester cancelled, or the
    * request was superseded). Returns false when it was already decided.
@@ -241,14 +233,13 @@ export class ApprovalGate {
    */
   async revoke(id: string): Promise<boolean> {
     const key = approvalKey(id);
-    const record = await this.store.get<ApprovalRecord>(key);
+    const record = await this.get(id);
     if (!record || record.status !== 'pending') return false;
     const next: ApprovalRecord = { ...record, status: 'revoked', decidedAt: Date.now() };
     const applied = this.store.compareAndSet
       ? await this.store.compareAndSet(key, record, next)
       : (await this.store.set(key, next), true);
     if (applied) {
-      await this.store.delete(matchKey(record.principalId, record.tool, record.argsHash));
       await this.release(record);
       this.emit({ type: 'approval', tool: record.tool, agent: 'revoked', approvalId: id, ok: false });
     }
@@ -256,13 +247,14 @@ export class ApprovalGate {
   }
 
   async get(id: string): Promise<ApprovalRecord | undefined> {
-    return this.store.get<ApprovalRecord>(approvalKey(id));
+    const row = await this.store.get<ApprovalRecord>(approvalKey(id));
+    return row && row.id === id && row.expiresAt > Date.now() ? row : undefined;
   }
 
   /** Record a human decision. Only a pending approval can be decided, and only once. */
   async decide(id: string, decision: 'approve' | 'deny', approver?: Approver): Promise<ApprovalRecord | undefined> {
     const key = approvalKey(id);
-    const record = await this.store.get<ApprovalRecord>(key);
+    const record = await this.get(id);
     if (!record || record.status !== 'pending') return undefined;
     const remainingMs = Math.max(0, record.expiresAt - Date.now());
     const updated: ApprovalRecord = {
@@ -302,16 +294,19 @@ export class ApprovalGate {
    * window. The counter keeps the window of the approvals it counts.
    */
   private async release(record: ApprovalRecord): Promise<void> {
-    await this.releaseSlot(record.principalId, record.expiresAt);
-  }
-
-  private async releaseSlot(principalId: string, expiresAt: number): Promise<void> {
-    const key = pendingKey(principalId);
-    const current = await this.store.get<number>(key);
-    if (typeof current !== 'number') return;
-    const remaining = Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
-    if (current <= 1) await this.store.delete(key);
-    else await this.store.set(key, current - 1, remaining);
+    const key = pendingKey(record.principalId);
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const current = await this.store.get<number>(key);
+      if (typeof current !== 'number' || current <= 0) return;
+      if (this.store.compareAndSet) {
+        if (await this.store.compareAndSet(key, current, current - 1)) return;
+      } else {
+        const remaining = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
+        await this.store.set(key, current - 1, remaining);
+        return;
+      }
+    }
+    throw new Error('Could not release pending approval slot');
   }
 
   private emit(event: Omit<AuditEvent, 'ts'> & { ts?: string }): void {
