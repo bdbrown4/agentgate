@@ -3,7 +3,7 @@ import os
 import uuid
 
 from starlette.responses import HTMLResponse
-from agentgate_connect import AgentGateway, agent_discovery_headers, agent_head_tags, markdown_page, prefers_markdown
+from agentgate_connect import AgentGateway, agent_discovery_headers, agent_head_tags, agent_notice, markdown_page, prefers_markdown
 
 port = int(os.getenv("PORT", "8000"))
 url = f"http://127.0.0.1:{port}"
@@ -86,7 +86,8 @@ async def homepage(req):
         return markdown_page(f"# Example Bakery\n\nConnect via MCP at {url}/mcp\n\nPickup only.\n",
                              tokens=True, headers=headers)
     return HTMLResponse("<!doctype html><html><head>" + agent_head_tags(gateway, **links)
-                        + f"</head><body><h1>Example Bakery</h1><p>Connect via MCP at {url}/mcp</p>"
+                        + f'</head><body><h1>Example Bakery</h1><p>Connect via MCP at <a href="/mcp">{url}/mcp</a></p>'
+                        + agent_notice(gateway, absolute=True)
                         + '<a href="/.well-known/mcp-server-card.json">MCP tool card</a> '
                         + '<a href="/.well-known/agent-card.json">A2A card</a>' + "</body></html>",
                         headers=headers)

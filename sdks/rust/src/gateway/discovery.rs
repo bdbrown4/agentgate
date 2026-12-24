@@ -93,18 +93,6 @@ pub(super) fn esc(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-fn md(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.split_whitespace().collect::<Vec<_>>().join(" ").chars() {
-        if "\\`*{}[]()<>#+!|~".contains(c) {
-            out.push('\\')
-        }
-        if !c.is_control() {
-            out.push(c)
-        }
-    }
-    out
-}
 impl AgentGateway {
     pub(super) fn public_url(&self, href: &str) -> Option<String> {
         if href
@@ -252,72 +240,6 @@ impl AgentGateway {
             .replace('\u{2028}', "\\u2028")
             .replace('\u{2029}', "\\u2029");
         include_str!("webmcp.js").replacen("__AGENTGATE_PUBLIC_CONFIG__", &data, 1)
-    }
-    pub fn agents_markdown(&self, llms: bool) -> String {
-        let mut body = format!(
-            "# {}\n\n> {}\n\n## Connect\n\n",
-            md(&self.opts.name),
-            md(&self.opts.description)
-        );
-        for link in self.discovery_links(&Page {
-            absolute: true,
-            ..Default::default()
-        }) {
-            body.push_str(&format!("- [{}]({})\n", link.rel, link.href))
-        }
-        let rich = !llms || self.opts.guides.llms_txt;
-        if rich && self.enabled("mcp") {
-            body.push_str("\n## Tools\n\n");
-            for item in self.visible("tools", &Principal::guest("")) {
-                body.push_str(&format!(
-                    "- {}: {}\n",
-                    md(str_field(&item, "name")),
-                    md(str_field(&item, "description"))
-                ))
-            }
-        }
-        if rich && !self.opts.guides.facts.is_empty() {
-            body.push_str("\n## Host facts\n\n");
-            for (k, v) in &self.opts.guides.facts {
-                body.push_str(&format!("- **{}**: {}\n", md(k), md(v)))
-            }
-        }
-        body
-    }
-    pub fn agents_page(&self) -> String {
-        let page = Page {
-            absolute: true,
-            ..Default::default()
-        };
-        let mut body = format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{}<title>{} for agents</title></head><body><main><h1>{}</h1><p>{}</p><h2>Connect</h2><ul>",
-            self.head_tags(&page),
-            esc(&self.opts.name),
-            esc(&self.opts.name),
-            esc(&self.opts.description)
-        );
-        for l in self.discovery_links(&page) {
-            body.push_str(&format!(
-                "<li><a href=\"{}\">{}</a></li>",
-                esc(&l.href),
-                l.rel
-            ))
-        }
-        body.push_str("</ul><h2>Tools</h2><ul>");
-        if self.enabled("mcp") {
-            for t in self.visible("tools", &Principal::guest("")) {
-                body.push_str(&format!(
-                    "<li><code>{}</code> {}</li>",
-                    esc(str_field(&t, "name")),
-                    esc(str_field(&t, "description"))
-                ))
-            }
-        }
-        body.push_str("</ul>");
-        for (k, v) in &self.opts.guides.facts {
-            body.push_str(&format!("<h2>{}</h2><p>{}</p>", esc(k), esc(v)))
-        }
-        body + "</main></body></html>"
     }
     pub(super) fn document(
         &self,

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
+import { agentDiscoveryHeaders, parseLinkHeader } from '../src/discovery.ts';
 
 const gateway = () => createAgentGateway({
   site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example', description: 'Commercial kitchen supplies.' },
@@ -103,4 +104,15 @@ test('the slash card aliases the mounted connection card even when the catalog p
 test('every response advertises the catalog with a Link rel=ai-catalog header', async () => {
   const res = await gateway().handle(new Request('http://localhost/health'));
   assert.match(res.headers.get('link') ?? '', /rel="ai-catalog"/);
+});
+
+test('merging a gateway advertisement into a host page preserves the typed AI Catalog link', async () => {
+  const g = gateway();
+  const res = await g.handle(new Request('http://localhost/health'));
+  const merged = agentDiscoveryHeaders(g, {
+    absolute: true, link: res.headers.get('link'), page: {markdownUrl: '/index.md'},
+  });
+  const links = parseLinkHeader(merged.link).filter(item => item.rel === 'ai-catalog');
+  assert.equal(links.length, 1);
+  assert.equal(links[0]?.type, 'application/ai-catalog+json');
 });

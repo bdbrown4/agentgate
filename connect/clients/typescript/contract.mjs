@@ -248,6 +248,19 @@ async function traffic(c) {
   } catch {return {invalid:true}}
 }
 
+async function guides(c){
+  const tools=c.tools.map(tool=>({...tool,inputSchema:{type:"object"},handler:()=>{throw Error("no calls")}}));
+  const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:c.name,description:c.description},
+    basePath:c.basePath,guides:c.guides,rateLimit:false,auth:{keys:[{key:"test",scopes:["admin"]}],required:c.required},
+    approvals:{},state:store,surfaces:Object.fromEntries(c.off.map(k=>[k,false])),mcp:{tools}});
+  const description=sdk.buildPublicDescription(g,{facts:c.extraFacts});
+  const llms=await g.handle(new Request(fixtureUrl+g.path('/llms.txt')));
+  const card=sdk.buildMcpServerCard(g);
+  return {description,visible:card.tools?.map(t=>t.name)??[],markdown:sdk.renderAgentsMarkdown(description),guide:sdk.renderLlmsTxtGuide(description),
+    page:sdk.renderAgentsPage(description),minimal:sdk.renderLlmsTxt(c.minimal),
+    hosted:g.options.surfaces.llmsTxt?await llms.text():null};
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -262,6 +275,7 @@ async function command(call) {
     case 'markup': return markup(call);
     case 'links': return links(call);
     case 'traffic': return traffic(call);
+    case 'guides': return guides(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

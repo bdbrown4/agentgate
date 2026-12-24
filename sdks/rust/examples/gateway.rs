@@ -1,7 +1,7 @@
 //! Standalone example using only the native gateway.
 use agentgate_connect::gateway::{
-    AgentGateway, AgentOptions, ApiKey, Guides, Options, Page, handler, markdown_page,
-    prefers_markdown,
+    AgentGateway, AgentOptions, ApiKey, Guides, NoticeOptions, Options, Page, handler,
+    markdown_page, prefers_markdown,
 };
 use axum::http::Method;
 use axum::response::{Html, IntoResponse};
@@ -51,50 +51,106 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..Options::site(name, &url)
     })?;
-    let hints = json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
-    g.tool(json!({
- "name":"quote_cart","title":"Quote a basket","description":"Price a basket of sourdough loaves.","public":true,"annotations":hints,
- "inputSchema":{"type":"object","additionalProperties":false,"required":["quantity"],"properties":{
- "quantity":{"type":"integer","minimum":1,"maximum":12},"sliced":{"type":"boolean","default":false}}},
- "outputSchema":{"type":"object","additionalProperties":false,"required":["totalCents","currency","sliced"],
- "properties":{"totalCents":{"type":"integer"},"currency":{"type":"string"},"sliced":{"type":"boolean"},
- "detail":{"type":"string","x-agentgate-compact":"omit"}}}
- }),|args,c|async move{
- c.progress(1.0,Some(1.0),Some("Priced")).await;
- let quantity=args["quantity"].as_f64().unwrap() as i64;
- Ok(json!({"content":[{"type":"text","text":format!("Estimated total ${}.00.",quantity*10)}],
- "structuredContent":{"totalCents":quantity*1000,"currency":"USD","sliced":args["sliced"]==true,"detail":"Pickup only."}}))
- })?;
-    g.tool(json!({"name":"stock","description":"Read internal stock.","scopes":["inventory:read"],"annotations":hints,
- "inputSchema":{"type":"object","additionalProperties":false}}),|_,_|async{
- Ok(json!({"content":[{"type":"text","text":"8 loaves"}],"structuredContent":{"remaining":8}}))
- })?;
-    g.resource(json!({"uri":"bakery://policy","name":"Pickup policy","mimeType":"text/plain"}),|_,_|async{
- Ok(json!({"contents":[{"uri":"bakery://policy","mimeType":"text/plain","text":"Pickup only."}]}))
- })?;
-    g.resource(json!({"uri":"bakery://orders","name":"Order instructions","mimeType":"text/plain","scopes":["inventory:read"]}),|_,_|async{
- Ok(json!({"contents":[{"uri":"bakery://orders","text":"Staff only."}]}))
- })?;
+    let hints = json!({
+        "readOnlyHint":true, "destructiveHint":false,
+        "idempotentHint":true, "openWorldHint":false
+    });
+    let quote = json!({
+        "name":"quote_cart", "title":"Quote a basket",
+        "description":"Price a basket of sourdough loaves.", "public":true, "annotations":hints,
+        "inputSchema":{
+            "type":"object", "additionalProperties":false, "required":["quantity"],
+            "properties":{
+                "quantity":{"type":"integer","minimum":1,"maximum":12},
+                "sliced":{"type":"boolean","default":false}
+            }
+        },
+        "outputSchema":{
+            "type":"object", "additionalProperties":false, "required":["totalCents","currency","sliced"],
+            "properties":{
+                "totalCents":{"type":"integer"}, "currency":{"type":"string"}, "sliced":{"type":"boolean"},
+                "detail":{"type":"string","x-agentgate-compact":"omit"}
+            }
+        }
+    });
+    g.tool(quote, |args, call| async move {
+        call.progress(1.0, Some(1.0), Some("Priced")).await;
+        let quantity = args["quantity"].as_f64().expect("validated integer") as i64;
+        Ok(json!({
+            "content":[{"type":"text","text":format!("Estimated total ${}.00.", quantity * 10)}],
+            "structuredContent":{
+                "totalCents":quantity * 1000, "currency":"USD",
+                "sliced":args["sliced"]==true,"detail":"Pickup only."
+            }
+        }))
+    })?;
+    let inventory = json!({
+        "name":"stock", "description":"Read internal stock.", "scopes":["inventory:read"],
+        "annotations":hints, "inputSchema":{"type":"object","additionalProperties":false}
+    });
+    g.tool(inventory,|_,_|async {
+        Ok(json!({"content":[{"type":"text","text":"8 loaves"}],"structuredContent":{"remaining":8}}))
+    })?;
+    let policy = json!({"uri":"bakery://policy","name":"Pickup policy","mimeType":"text/plain"});
+    g.resource(policy, |_,_| async {
+        Ok(json!({"contents":[{"uri":"bakery://policy","mimeType":"text/plain","text":"Pickup only."}]}))
+    })?;
+    let orders = json!({
+        "uri":"bakery://orders", "name":"Order instructions",
+        "mimeType":"text/plain", "scopes":["inventory:read"]
+    });
+    g.resource(orders, |_, _| async {
+        Ok(json!({"contents":[{"uri":"bakery://orders","text":"Staff only."}]}))
+    })?;
     for key in ["plan", "staff"] {
-        let mut descriptor = json!({"name":key,"description":"Plan pickup.","arguments":[{"name":"day","required":true}]});
+        let mut descriptor = json!({
+            "name":key, "description":"Plan pickup.", "arguments":[{"name":"day","required":true}]
+        });
         if key == "staff" {
             descriptor["scopes"] = json!(["inventory:read"])
         }
-        g.prompt(descriptor,|args,_|async move{
- let day=args["day"].as_str().unwrap_or_default();
- Ok(json!({"messages":[{"role":"user","content":{"type":"text","text":format!("Pickup on {day}")}}]}))
- })?;
+        g.prompt(descriptor, |args, _| async move {
+            let day = args["day"].as_str().unwrap_or_default();
+            let content = json!({"type":"text","text":format!("Pickup on {day}")});
+            Ok(json!({"messages":[{"role":"user","content":content}]}))
+        })?;
     }
     for path in ["/", "/index.md"] {
         for method in [Method::GET, Method::HEAD] {
-            g.route(method,path,false,|g,req,_|async move{
- let page=Page{absolute:true,markdown_url:Some("/index.md".into()),..Default::default()};
- let mcp=g.absolute("/mcp");let accept=req.headers.get("accept").and_then(|h|h.to_str().ok()).unwrap_or_default();
- let mut reply=if req.uri.path()=="/index.md"||prefers_markdown(accept){
- markdown_page(format!("# Example Bakery\n\nConnect via MCP at {mcp}\n\nPickup only.\n"),true)
- }else{Html(format!(r#"<!doctype html><html><head>{}</head><body><h1>Example Bakery</h1><p>Connect via MCP at {mcp}</p><a href="/.well-known/mcp-server-card.json">MCP tool card</a> <a href="/.well-known/agent-card.json">A2A card</a></body></html>"#,g.head_tags(&page))).into_response()};
- reply.headers_mut().insert("link",g.link_header(&page).parse().unwrap());reply.headers_mut().insert("vary","Accept".parse().unwrap());reply
- })?;
+            g.route(method, path, false, |g, req, _| async move {
+                let page = Page {
+                    absolute: true,
+                    markdown_url: Some("/index.md".into()),
+                    ..Default::default()
+                };
+                let mcp = g.absolute("/mcp");
+                let accept = req
+                    .headers
+                    .get("accept")
+                    .and_then(|h| h.to_str().ok())
+                    .unwrap_or_default();
+                let mut reply = if req.uri.path() == "/index.md" || prefers_markdown(accept) {
+                    let md =
+                        format!("# Example Bakery\n\nConnect via MCP at {mcp}\n\nPickup only.\n");
+                    markdown_page(md, true)
+                } else {
+                    let head = g.head_tags(&page);
+                    let notice = g
+                        .agent_notice(&page, &NoticeOptions::default())
+                        .expect("valid public paths");
+                    let html = format!(
+                        r#"<!doctype html><html><head>{head}</head><body>
+<h1>Example Bakery</h1><p>Connect via MCP at <a href="/mcp">{mcp}</a></p>
+{notice}
+<a href="/.well-known/mcp-server-card.json">MCP tool card</a>
+<a href="/.well-known/agent-card.json">A2A card</a></body></html>"#
+                    );
+                    Html(html).into_response()
+                };
+                g.discovery_headers(reply.headers_mut(), &page)
+                    .expect("valid public paths");
+                reply
+            })?;
         }
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;

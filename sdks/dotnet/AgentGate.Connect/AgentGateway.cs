@@ -290,7 +290,6 @@ public sealed partial class AgentGateway
     {
         var p = caller ?? Principal.Guest();
         var array = new JsonArray();
-        if (options.Required && p.Anonymous) return array;
         foreach (var value in entries[kind].Values) if (p.Has(value.Scopes)) array.Add(Copy(value.Info));
         return array;
     }
@@ -414,7 +413,8 @@ public sealed partial class AgentGateway
         h.AccessControlExposeHeaders = "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset";
         if (from != "" && allowed) h.AccessControlAllowOrigin = from;
         else if (origins.Contains("*")) h.AccessControlAllowOrigin = "*";
-        if (Enabled("aiCatalog")) h.Link = $"<{Absolute(CatalogPath)}>; rel=\"ai-catalog\"";
+        if (Enabled("aiCatalog") && h.Link.Count == 0)
+            h.Link = $"<{Absolute(CatalogPath)}>; rel=\"ai-catalog\"; type=\"{CatalogType}\"";
         if (r.Method == "OPTIONS")
         {
             if (!allowed && !origins.Contains("*")) { c.Response.StatusCode = 403; return; }

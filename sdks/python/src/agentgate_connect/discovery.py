@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from html import escape
 from importlib.resources import files
 import re
 from urllib.parse import urljoin, urlsplit
@@ -10,7 +9,8 @@ from urllib.parse import urljoin, urlsplit
 from starlette.responses import JSONResponse, Response
 
 from .schema import dumps
-from .links import agent_head_tags, link_entries, media, merge_vary, prefers_markdown, markdown_page, agent_robots_txt
+from .links import agent_head_tags, media, merge_vary, prefers_markdown, markdown_page, agent_robots_txt
+from .guides import guide_markdown, guide_page
 
 CATALOG = "/.well-known/ai-catalog.json"
 AGENT = "/.well-known/agent-card.json"
@@ -95,51 +95,6 @@ def web_mcp_script(g) -> str:
     return _browser_asset().replace("__AGENTGATE_PUBLIC_CONFIG__", serialize_json_ld(config))
 
 
-def _md(text):
-    line = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", text).split())
-    return re.sub(r"([\\`*{}\[\]()<>#+!|~])", r"\\\1", line)
-
-
-def render_agents_markdown(g, *, llms=False):
-    rich = not llms or g.guides.get("llmsTxt")
-    lines = ["# " + _md(g.name), "", "> " + _md(g.description), "", "## Connect", ""]
-    for enabled, label, path in [
-        (g.surfaces["mcp"], "MCP server", "/mcp"), (g.surfaces["a2a"], "A2A agent", "/a2a"),
-        (g.surfaces["aiCatalog"], "AI Catalog", CATALOG),
-        (not rich and g.surfaces["mcp"], "WebMCP script", "/webmcp.js"),
-    ]:
-        if enabled:
-            lines.append(f"- {label}: {g.absolute(path)}")
-    if rich and g.surfaces["mcp"]:
-        lines += ["", "## Tools", ""]
-        for item in g.visible("tools"):
-            title = f" ({_md(item['title'])})" if item.get("title") else ""
-            lines.append(f"- {_md(item['name'])}{title}: {_md(item.get('description', ''))}")
-    if rich and g.guides.get("facts"):
-        lines += ["", "## Host facts", ""]
-        for fact in g.guides["facts"]:
-            lines.append(f"- **{_md(fact['title'])}**: {_md(fact['body'])}")
-    if rich:
-        lines += ["", "## Links", ""]
-        for key, path in [("agents", "/agents"), ("agentsMarkdown", "/agents.md")]:
-            if g.guides.get(key):
-                lines.append(f"- [{path}]({g.absolute(path)})")
-    return "\n".join(lines) + "\n"
-
-
-def render_agents_page(g):
-    items = "".join(f"<li><code>{escape(i['name'])}</code> {escape(i.get('description', ''))}</li>"
-                    for i in g.visible("tools")) if g.surfaces["mcp"] else ""
-    links = "".join(f'<li><a href="{escape(item["url"])}">{escape(item["rel"])}</a></li>'
-                    for item in link_entries(g, absolute=True, links={}))
-    facts = "".join(f"<h2>{escape(f['title'])}</h2><p>{escape(f['body'])}</p>" for f in g.guides.get("facts", ()))
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-            'content="width=device-width, initial-scale=1">' + agent_head_tags(g, absolute=True)
-            + f"<title>{escape(g.name)} for agents</title></head><body><main><h1>{escape(g.name)}</h1>"
-            + f"<p>{escape(g.description)}</p><h2>Connect</h2><ul>{links}</ul>"
-            + f"<h2>Tools</h2><ul>{items}</ul>{facts}</main></body></html>")
-
-
 def document(g, path, req, principal):
     accept = req.headers.get("accept", "")
     if g.surfaces["aiCatalog"]:
@@ -167,10 +122,10 @@ def document(g, path, req, principal):
         return Response(web_mcp_script(g), media_type="text/javascript")
     if path == "/agents" and g.guides.get("agents"):
         if prefers_markdown(accept):
-            return markdown_page(render_agents_markdown(g), tokens=g.guides.get("tokens"))
-        return Response(render_agents_page(g), media_type="text/html", headers={"vary": "Accept"})
+            return markdown_page(guide_markdown(g), tokens=g.guides.get("tokens"))
+        return Response(guide_page(g), media_type="text/html", headers={"vary": "Accept"})
     if path == "/agents.md" and g.guides.get("agentsMarkdown") or path == "/llms.txt" and g.surfaces["llmsTxt"]:
-        result = markdown_page(render_agents_markdown(g, llms=path == "/llms.txt"), tokens=g.guides.get("tokens"))
+        result = markdown_page(guide_markdown(g, llms=path == "/llms.txt"), tokens=g.guides.get("tokens"))
         del result.headers["vary"]
         return result
     return None

@@ -173,47 +173,6 @@ public sealed partial class AgentGateway
         return BrowserCode.Value.Replace("__AGENTGATE_PUBLIC_CONFIG__", new JsonArray(Path("/mcp"), tools, config).ToJsonString());
     }
 
-    private static string EscapeMarkdown(string value) =>
-        Regex.Replace(Regex.Replace(value, @"[\s\x00-\x1f\x7f]+", " ").Trim(), @"([\\`*{}\[\]()<>#+!|~])", @"\$1");
-
-    /// <summary>Generate the public guide or llms.txt.</summary>
-    public string AgentsMarkdown(bool llms = false)
-    {
-        var text = new StringBuilder($"# {EscapeMarkdown(options.Name)}\n\n> {EscapeMarkdown(options.Description)}\n\n## Connect\n\n");
-        foreach (var l in DiscoveryLinks(true)) text.Append($"- [{l.Rel}]({l.Href})\n");
-        var rich = !llms || options.Guides!.LlmsTxt;
-        if (rich && Enabled("mcp"))
-        {
-            text.Append("\n## Tools\n\n");
-            foreach (var tool in Visible("tools").OfType<JsonObject>())
-                text.Append($"- {EscapeMarkdown(Str(tool["name"])!)}: {EscapeMarkdown(Str(tool["description"]) ?? "")}\n");
-        }
-        if (rich && options.Guides!.Facts != null)
-        {
-            text.Append("\n## Host facts\n\n");
-            foreach (var (title, body) in options.Guides.Facts)
-                text.Append($"- **{EscapeMarkdown(title)}**: {EscapeMarkdown(body)}\n");
-        }
-        return text.ToString();
-    }
-
-    /// <summary>Public HTML view. Credentials on a request never add private tools.</summary>
-    public string AgentsPage()
-    {
-        var html = new StringBuilder("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-        var name = WebUtility.HtmlEncode(options.Name);
-        html.Append($"{HeadTags(true)}<title>{name} for agents</title></head><body><main><h1>{name}</h1><p>{WebUtility.HtmlEncode(options.Description)}</p><h2>Connect</h2><ul>");
-        foreach (var link in DiscoveryLinks(true)) html.Append($"<li><a href=\"{WebUtility.HtmlEncode(link.Href)}\">{link.Rel}</a></li>");
-        html.Append("</ul><h2>Tools</h2><ul>");
-        if (Enabled("mcp"))
-            foreach (var t in Visible("tools").OfType<JsonObject>())
-                html.Append($"<li><code>{WebUtility.HtmlEncode(Str(t["name"]))}</code> {WebUtility.HtmlEncode(Str(t["description"]))}</li>");
-        html.Append("</ul>");
-        if (options.Guides!.Facts != null)
-            foreach (var (k, v) in options.Guides.Facts) html.Append($"<h2>{WebUtility.HtmlEncode(k)}</h2><p>{WebUtility.HtmlEncode(v)}</p>");
-        return html.Append("</main></body></html>").ToString();
-    }
-
     private async Task<bool> DocumentAsync(HttpContext c, string path, Principal caller)
     {
         var h = c.Response.Headers;

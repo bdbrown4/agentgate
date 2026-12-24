@@ -122,7 +122,10 @@ type Guides struct {
 	Agents, AgentsMarkdown, LLMSTxt, Tokens bool
 	Facts                                   []Fact
 }
-type Fact struct{ Title, Body string }
+type Fact struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
 type WebMCP struct{ Credentials, Result string }
 type Tool struct {
 	Name, Title, Description               string
@@ -444,9 +447,6 @@ func (g *Gateway) Prompt(p Prompt) error {
 }
 func (g *Gateway) Visible(kind string, caller Principal) []Object {
 	visible := []Object{}
-	if g.opts.Required && caller.Anonymous {
-		return visible
-	}
 	for _, key := range g.order[kind] {
 		e := g.entries[kind][key]
 		if caller.Has(e.scopes...) {
@@ -597,8 +597,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Set("Vary", "Origin")
 	h.Set("Access-Control-Expose-Headers", "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
-	if g.enabled("aiCatalog") {
-		h.Set("Link", "<"+g.Absolute(CatalogPath)+`>; rel="ai-catalog"`)
+	if g.enabled("aiCatalog") && h.Get("Link") == "" {
+		h.Set("Link", "<"+g.Absolute(CatalogPath)+`>; rel="ai-catalog"; type="`+CatalogType+`"`)
 	}
 	if verb == "OPTIONS" {
 		if !allowed && !g.origins["*"] {

@@ -70,8 +70,7 @@ handler.Prompt("staff", Plan, "Plan pickup.", days, read);
 
 async Task Home(HttpContext c, Principal caller)
 {
-    c.Response.Headers.Vary = "Origin, Accept";
-    c.Response.Headers.Link = handler.LinkHeader(true, "/index.md");
+    handler.DiscoveryHeaders(c.Response.Headers, true, new("/index.md"));
     if (c.Request.Path == "/index.md" || AgentGateway.PrefersMarkdown(c.Request.Headers.Accept))
     {
         await AgentGateway.MarkdownPageAsync(c, $"# Example Bakery\n\nConnect via MCP at {url}/mcp\n\nPickup only.\n", true);
@@ -79,7 +78,9 @@ async Task Home(HttpContext c, Principal caller)
     }
     c.Response.ContentType = "text/html; charset=utf-8";
     await c.Response.WriteAsync("<!doctype html><html><head>" + handler.HeadTags(true, "/index.md") +
-        $"</head><body><h1>Example Bakery</h1><p>Connect via MCP at {url}/mcp</p><a href=\"/.well-known/mcp-server-card.json\">MCP tool card</a> <a href=\"/.well-known/agent-card.json\">A2A card</a></body></html>");
+        $"</head><body><h1>Example Bakery</h1><p>Connect via MCP at <a href=\"/mcp\">{url}/mcp</a></p>" +
+        handler.AgentNotice(true) +
+        "<a href=\"/.well-known/mcp-server-card.json\">MCP tool card</a> <a href=\"/.well-known/agent-card.json\">A2A card</a></body></html>");
 }
 handler.Route("HEAD", "/", Home).Route("HEAD", "/index.md", Home);
 handler.Route("GET", "/", Home).Route("GET", "/index.md", Home);

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 
 const ref = process.env.AGENTGATE_REFERENCE || 'connect/artifacts/installed/node_modules/@bdbrown4/agentgate/dist/index.js';
 const {
-  agentDiscoveryHeaders, agentHeadTags, createAgentGateway, markdownHeaders, nodeHandler, prefersMarkdown,
+  agentDiscoveryHeaders, agentHeadTags, agentNotice, createAgentGateway, markdownHeaders, nodeHandler, prefersMarkdown,
 } = await import(pathToFileURL(resolve(ref)));
 const key = process.env.AGENTGATE_PREVIEW_TOKEN;
 const port = Number(process.env.PORT);
@@ -70,7 +70,8 @@ function home(req) {
     return new Response(md, { headers: markdownHeaders(md, { headers, tokens: true }) });
   }
   const html = '<!doctype html><html><head>' + agentHeadTags(gateway, links) +
-    '</head><body><h1>Example Bakery</h1><p>Connect via MCP at ' + url + '/mcp</p>' +
+    '</head><body><h1>Example Bakery</h1><p>Connect via MCP at <a href="/mcp">' + url + '/mcp</a></p>' +
+    agentNotice(gateway, links) +
     '<a href="/.well-known/mcp-server-card.json">MCP tool card</a> <a href="/.well-known/agent-card.json">A2A card</a></body></html>';
   return new Response(html, { headers: { ...headers, vary: 'Accept', 'content-type': 'text/html; charset=utf-8' } });
 }

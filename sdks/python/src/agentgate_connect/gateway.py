@@ -256,7 +256,7 @@ class AgentGateway:
     def visible(self, collection: str, principal: Principal | None = None) -> list[dict]:
         caller = principal or anonymous()
         return [deepcopy(entry.info) for entry in self._entries[collection].values()
-                if caller.permits(entry.scopes) and not (self.required and caller.anonymous)]
+                if caller.permits(entry.scopes)]
 
     def capabilities(self):
         return {kind: ({"listChanged": False, "subscribe": False} if kind == "resources"
@@ -316,7 +316,7 @@ class AgentGateway:
             response = JSONResponse({"error": str(exc) if self.expose_errors else "internal_error"}, 500)
         headers = response.headers
         if self.surfaces["aiCatalog"]:
-            headers.setdefault("link", f'<{self.absolute(discovery.CATALOG)}>; rel="ai-catalog"')
+            headers.setdefault("link", f'<{self.absolute(discovery.CATALOG)}>; rel="ai-catalog"; type="{discovery.CATALOG_TYPE}"')
         headers["vary"] = discovery.merge_vary(headers.get("vary", ""), "Origin")
         if origin and (allowed or self.wildcard):
             headers["access-control-allow-origin"] = "*" if self.wildcard else origin

@@ -6,7 +6,9 @@ pub mod auth;
 pub mod oauth;
 pub use oauth::{OAuthOptions, OAuthServer};
 mod discovery;
+mod guides;
 mod links;
+pub use guides::*;
 mod traffic;
 pub use links::*;
 pub use traffic::*;
@@ -638,9 +640,6 @@ impl AgentGateway {
     }
 
     pub fn visible(&self, kind: &str, p: &Principal) -> Vec<Value> {
-        if self.opts.required && p.anonymous {
-            return vec![];
-        }
         self.entries
             .get(kind)
             .into_iter()
@@ -739,8 +738,9 @@ impl AgentGateway {
                 h,
                 "link",
                 &format!(
-                    "<{}>; rel=\"ai-catalog\"",
-                    self.absolute(discovery::CATALOG)
+                    "<{}>; rel=\"ai-catalog\"; type=\"{}\"",
+                    self.absolute(discovery::CATALOG),
+                    discovery::CATALOG_TYPE
                 ),
             )
         }

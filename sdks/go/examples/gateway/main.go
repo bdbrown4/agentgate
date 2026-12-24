@@ -84,14 +84,19 @@ func main() {
 	must(g.Prompt(plan))
 	home := func(w http.ResponseWriter, r *http.Request, p gateway.Principal) {
 		page := gateway.Page{Absolute: true, MarkdownURL: "/index.md"}
-		g.DiscoveryHeaders(w.Header(), page)
-		w.Header().Set("Vary", "Origin, Accept")
+		must(g.DiscoveryHeaders(w.Header(), page))
 		if r.URL.Path == "/index.md" || gateway.PrefersMarkdown(r.Header.Get("Accept")) {
 			gateway.MarkdownPage(w, "# Example Bakery\n\nConnect via MCP at "+url+"/mcp\n\nPickup only.\n", true)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, "<!doctype html><html><head>%s</head><body><h1>Example Bakery</h1><p>Connect via MCP at %s/mcp</p><a href=\"/.well-known/mcp-server-card.json\">MCP tool card</a> <a href=\"/.well-known/agent-card.json\">A2A card</a></body></html>", g.HeadTags(page), url)
+		notice, err := g.AgentNotice(gateway.NoticeOptions{Page: page})
+		must(err)
+		fmt.Fprintf(w, `<!doctype html><html><head>%s</head><body>
+<h1>Example Bakery</h1><p>Connect via MCP at <a href="/mcp">%s/mcp</a></p>
+%s
+<a href="/.well-known/mcp-server-card.json">MCP tool card</a>
+<a href="/.well-known/agent-card.json">A2A card</a></body></html>`, g.HeadTags(page), url, notice)
 	}
 	must(g.Route("GET", "/", false, home))
 	must(g.Route("HEAD", "/", false, home))

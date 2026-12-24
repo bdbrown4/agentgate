@@ -48,6 +48,8 @@ def check(server):
                 else:
                     compare(reference, result, (server, language, name))
                 assert not report["summary"]["fail"]
+                if name == "front door":
+                    assert not report["summary"]["warn"], (server,language,report["summary"])
             print("PASS", server, name, "all five Doctors", reference["summary"])
 
 

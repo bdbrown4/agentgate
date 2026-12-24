@@ -1,5 +1,6 @@
 mod approval;
 mod auth;
+mod guides;
 mod journal;
 mod links;
 mod markup;
@@ -63,6 +64,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "markup" => markup::run(store, c).await?,
         "links" => links::run(store, c).await?,
         "traffic" => traffic::run(store, c).await?,
+        "guides" => guides::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

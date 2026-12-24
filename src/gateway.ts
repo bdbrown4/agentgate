@@ -6,7 +6,7 @@ import { compactTool } from './compact-tool.ts';
 import { mountLlmsTxt } from './surfaces/llms-txt.ts';
 import { a2aPreflight, mountA2A, type AgentSkill } from './surfaces/a2a.ts';
 import { mountMcp, type McpPrompt, type McpResource, type McpRuntime, type McpTool } from './surfaces/mcp.ts';
-import { mountAiCatalog } from './surfaces/ai-catalog.ts';
+import { AI_CATALOG_TYPE, mountAiCatalog } from './surfaces/ai-catalog.ts';
 import { mountGuides } from './surfaces/guides.ts';
 import { mountWebMcp } from './surfaces/webmcp.ts';
 import { OAuthServer, mountOAuth, mountResourceMetadata } from './oauth.ts';
@@ -532,7 +532,7 @@ export class AgentGateway {
   /** Add discovery hints every agent-facing response should carry. */
   private advertise(response: Response): Response {
     if (this.options.surfaces.aiCatalog && !response.headers.has('link')) {
-      response.headers.set('link', `<${this.absolutePath('/.well-known/ai-catalog.json')}>; rel="ai-catalog"`);
+      response.headers.set('link', `<${this.absolutePath('/.well-known/ai-catalog.json')}>; rel="ai-catalog"; type="${AI_CATALOG_TYPE}"`);
     }
     return response;
   }

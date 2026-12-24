@@ -10,6 +10,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The discovery parser now distinguishes relation parameters from quoted
   titles and handles escaped quotes and commas without losing later links.
+  The gateway includes the catalog media type so merging the default
+  advertisement with page links preserves agreement between HTML, GET and HEAD.
 
 - Human approval grants stay bound to the tenant that requested them.
   Replacing superseded terms and simultaneously cancelling requests now

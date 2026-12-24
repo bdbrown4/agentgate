@@ -2,8 +2,6 @@ package gateway
 
 import (
 	_ "embed"
-	"fmt"
-	"html"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -217,57 +215,6 @@ func (g *Gateway) WebMCPScript() string {
 	put(config, "result", g.opts.WebMCP.Result)
 	payload := jsonBytes([]any{g.Path("/mcp"), tools, config})
 	return strings.Replace(webAsset, "__AGENTGATE_PUBLIC_CONFIG__", string(payload), 1)
-}
-func markdownEscape(s string) string {
-	var b strings.Builder
-	for _, r := range strings.Join(strings.Fields(s), " ") {
-		if strings.ContainsRune("\\`*{}[]()<>#+!|~", r) {
-			b.WriteRune('\\')
-		}
-		if r >= 32 && r != 127 {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-func (g *Gateway) AgentsMarkdown(llms bool) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n> %s\n\n## Connect\n\n", markdownEscape(g.opts.Name), markdownEscape(g.opts.Description))
-	for _, l := range g.DiscoveryLinks(Page{Absolute: true}) {
-		fmt.Fprintf(&b, "- [%s](%s)\n", l.Rel, l.Href)
-	}
-	rich := !llms || g.opts.Guides.LLMSTxt
-	if rich && g.enabled("mcp") {
-		b.WriteString("\n## Tools\n\n")
-		for _, t := range g.Visible("tools", anonymous("")) {
-			fmt.Fprintf(&b, "- %s: %s\n", markdownEscape(str(t["name"])), markdownEscape(str(t["description"])))
-		}
-	}
-	if rich && len(g.opts.Guides.Facts) > 0 {
-		b.WriteString("\n## Host facts\n\n")
-		for _, f := range g.opts.Guides.Facts {
-			fmt.Fprintf(&b, "- **%s**: %s\n", markdownEscape(f.Title), markdownEscape(f.Body))
-		}
-	}
-	return b.String()
-}
-func (g *Gateway) AgentsPage() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">%s<title>%s for agents</title></head><body><main><h1>%s</h1><p>%s</p><h2>Connect</h2><ul>`, g.HeadTags(Page{Absolute: true}), html.EscapeString(g.opts.Name), html.EscapeString(g.opts.Name), html.EscapeString(g.opts.Description))
-	for _, l := range g.DiscoveryLinks(Page{Absolute: true}) {
-		fmt.Fprintf(&b, `<li><a href="%s">%s</a></li>`, html.EscapeString(l.Href), l.Rel)
-	}
-	b.WriteString("</ul><h2>Tools</h2><ul>")
-	if g.enabled("mcp") {
-		for _, t := range g.Visible("tools", anonymous("")) {
-			fmt.Fprintf(&b, "<li><code>%s</code> %s</li>", html.EscapeString(str(t["name"])), html.EscapeString(str(t["description"])))
-		}
-	}
-	b.WriteString("</ul>")
-	for _, f := range g.opts.Guides.Facts {
-		fmt.Fprintf(&b, "<h2>%s</h2><p>%s</p>", html.EscapeString(f.Title), html.EscapeString(f.Body))
-	}
-	return b.String() + "</main></body></html>"
 }
 func (g *Gateway) document(w http.ResponseWriter, r *http.Request, path string, p Principal) bool {
 	h := w.Header()
