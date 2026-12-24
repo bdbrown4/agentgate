@@ -1,0 +1,119 @@
+name: AgentGate Connect
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native packages and cross-language checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      GOTOOLCHAIN: local
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: sdks/go/go.sum
+      - name: Build the gateway and TypeScript reference
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          mkdir -p connect/artifacts
+          npm pack --ignore-scripts --pack-destination connect/artifacts
+          npm install --prefix connect/artifacts/installed --no-package-lock --offline \
+            --ignore-scripts --no-fund --no-audit "$GITHUB_WORKSPACE"/connect/artifacts/*.tgz
+          node connect/artifacts/installed/node_modules/@bdbrown4/agentgate/bin/agentgate.js \
+            connect connect/examples/agentgate.json --validate
+      - name: Build Python sdist, install the wheel and check dependencies
+        working-directory: sdks/python
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+          wheel=$(realpath dist/*.whl)
+          python -m pip install "$wheel[example,test]"
+          python -m pip check
+          python -m pytest -q
+          echo "AGENTGATE_DOCTOR_PYTHON=$(command -v agentgate-doctor-py)" >> "$GITHUB_ENV"
+      - name: Test .NET, install the NuGet tool and build a package-only consumer
+        working-directory: sdks/dotnet
+        run: |
+          feed="$GITHUB_WORKSPACE/connect/artifacts"
+          dotnet run --project Checks -c Release
+          dotnet pack AgentGate.Connect -c Release -o "$feed" -warnaserror
+          dotnet build Bakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          node -e 'for (const name of ["Bakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
+          dotnet tool install AgentGate.Connect.Doctor --version 0.1.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
+          echo "AGENTGATE_DOCTOR_DOTNET=$RUNNER_TEMP/tools/agentgate-doctor-dotnet" >> "$GITHUB_ENV"
+      - name: Verify the Go module from a temporary file proxy
+        run: |
+          (cd sdks/go && test -z "$(gofmt -l .)" && go mod tidy -diff && go mod verify && go test -race ./...)
+          python connect/package-go.py
+      - name: Check Rust and build from the crate
+        working-directory: sdks/rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo package --locked
+          export CARGO_TARGET_DIR="$PWD/target"
+          manifest="$CARGO_TARGET_DIR/package/agentgate-connect-0.1.0/Cargo.toml"
+          cargo test --manifest-path "$manifest" --locked
+          cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery
+      - name: Inspect local HTTP and stdio fixtures without Node on PATH
+        run: python connect/doctor-conformance.py
+      - name: Verify all five services under both access policies
+        run: node connect/conformance.mjs --doctors --installed
+      - name: Check archive members and SHA-256 for review
+        run: |
+          git diff --exit-code -- sdks connect
+          python connect/collect.py connect/artifacts/review
+          (cd connect/artifacts/review && sha256sum --check SHA256SUMS)
+      - name: Save release candidates for owner review
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentgate-connect-0.1.0-${{ github.sha }}
+          path: connect/artifacts/review/
+          if-no-files-found: error
+          retention-days: 30
+
+  container:
+    name: Docker gateway and Doctor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: bash connect/docker-check.sh

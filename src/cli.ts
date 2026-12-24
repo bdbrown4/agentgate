@@ -20,6 +20,8 @@ Usage:
                          Start the config on a scratch port and run a scripted
                          agent conversation against it (MCP + A2A)
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
+  agentgate connect <config.json> [--validate | --check]
+                         Run a standalone gateway for MCP, A2A and OpenAPI sources
   agentgate efficiency <fixture.json|->
                          Measure a local JSON response or stdin. No tool calls.
                          [--json] [--max-bytes N]
@@ -468,6 +470,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (command === '--version' || command === '-v' || command === 'version') {
     process.stdout.write(`agentgate ${VERSION}\n`);
     return 0;
+  }
+  if (command === 'connect') {
+    const { runConnect } = await import('./connect/index.ts');
+    return runConnect(rest, startServer);
   }
   if (command === 'init') {
     const target = resolve(rest.find((arg) => !arg.startsWith('--')) ?? '.');

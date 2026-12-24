@@ -132,7 +132,7 @@ try{
     console.log('PASS local SDK execution, A2A, discovery previews, byte comparison and configuration');
     for(const width of [320,390,768,1024,1440]){
       await page.setViewportSize({width,height:848});
-      for(const path of ['', 'docs/mcp/','docs/protocol-adoption/','reference/core/GatewayOptions/','doctor/','playground/#compare']){
+      for(const path of ['', 'docs/mcp/','docs/connect/','docs/native-doctor/','docs/protocol-adoption/','reference/core/GatewayOptions/','doctor/','playground/#compare']){
         await open(path);await fit();
         if(width===390&&path==='docs/mcp/'){
           await click('.side-btn');assert.ok(await page.isVisible('.sidebar'));await click('.side-btn');

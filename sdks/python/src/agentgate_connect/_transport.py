@@ -1,0 +1,228 @@
+"""Bounded MCP transports. Only an explicit local command can receive a tools/call."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from dataclasses import dataclass
+from urllib.parse import urljoin
+
+import httpx
+
+from ._protocol import MODERN, strict_json
+
+
+def unpack(message, expected: int):
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        raise ValueError()
+    if "method" in message or type(message.get("id")) is not int or message["id"] != expected:
+        return None
+    if "error" in message:
+        if not isinstance(message["error"], dict) or "result" in message:
+            raise ValueError()
+        if message["error"].get("code") in (-32600, -32601):
+            raise NotImplementedError()
+        raise ValueError()
+    if not isinstance(message.get("result"), dict):
+        raise ValueError()
+    return message["result"]
+
+
+class Stdio:
+    session = ""
+    version = ""
+    calls = 0
+    count = 0
+    messages = 0
+    size = 0
+
+    def __init__(self, proc: asyncio.subprocess.Process, timeout: float):
+        self.proc = proc
+        self.timeout = timeout
+
+    async def _send(self, obj):
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(obj, allow_nan=False).encode() + b"\n")
+        await self.proc.stdin.drain()
+
+    async def initialized(self):
+        async with asyncio.timeout(self.timeout):
+            await self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    async def request(self, method: str, params: dict):
+        self.count += 1
+        async with asyncio.timeout(self.timeout):
+            if method == "tools/call":
+                self.calls += 1
+            await self._send({"jsonrpc": "2.0", "id": self.count, "method": method, "params": params})
+            assert self.proc.stdout is not None
+            while True:
+                raw = await self.proc.stdout.readline()
+                if not raw:
+                    raise EOFError()
+                self.size += len(raw)
+                self.messages += 1
+                if self.messages > 2048 or self.size > 8 << 20 or len(raw) > 1 << 20 or not raw.endswith(b"\n"):
+                    raise ValueError()
+                result = unpack(strict_json(raw), self.count)
+                if result is not None:
+                    return result
+
+    async def close(self):
+        if self.proc.stdin:
+            self.proc.stdin.close()
+        try:
+            await asyncio.wait_for(self.proc.wait(), .4)
+        except TimeoutError:
+            try:
+                self.proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(self.proc.wait(), 1)
+            except TimeoutError:
+                pass
+
+
+async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
+    if (not isinstance(command, (tuple, list)) or not command or not command[0]
+            or not all(isinstance(x, str) and "\x00" not in x for x in command)
+            or (os.name == "nt" and command[0].lower().endswith((".cmd", ".bat")))):
+        raise ValueError("Expected a trusted executable and literal arguments")
+    keep = {"HOME", "PATH", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR", "LANG", "PATHEXT"}
+    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name not in os.environ for name in extra):
+        raise ValueError("Invalid or missing environment name")
+    env = {k: os.environ[k] for k in keep.union(extra) if k in os.environ}
+    proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=1 << 20)
+    return Stdio(proc, timeout)
+
+
+def absolute(base: str, ref: str) -> str:
+    if not isinstance(ref, str) or not ref or len(ref) > 4096 or re.search(r"[\s\\\x00-\x1f#?{}]", ref):
+        raise ValueError("Invalid URL")
+    parsed = httpx.URL(urljoin(base, ref))
+    if not parsed.host or parsed.scheme not in ("http", "https") or parsed.userinfo or parsed.query:
+        raise ValueError("Expected an HTTP(S) URL without credentials or query")
+    return str(parsed)
+
+
+def origin(url: str) -> str:
+    return str(httpx.URL(url).copy_with(path="/"))
+
+
+@dataclass
+class Page:
+    status: int
+    body: str
+    headers: httpx.Headers
+
+    @property
+    def media(self):
+        return self.headers.get("content-type", "").split(";")[0].strip().lower()
+
+    def json(self):
+        if not self.status == 200 or not (self.media == "application/json" or self.media.endswith("+json")):
+            return {}
+        value = strict_json(self.body)
+        return value if isinstance(value, dict) else {}
+
+
+class Http:
+    version = ""
+    session = ""
+    count = 0
+    denied = 0
+
+    def __init__(self, client: httpx.AsyncClient, url: str, timeout: float, headers: dict[str, str]):
+        self.client, self.url, self.timeout = client, url, timeout
+        self.origin = origin(url)
+        self.headers = headers
+
+    async def fetch(self, url: str, method="GET", headers=None, body=None, *, anonymous=False, registry=False,
+                    rpc_id: int | None = None):
+        if origin(url) != self.origin and not (anonymous and registry and
+                origin(url) == "https://registry.modelcontextprotocol.io/" and method == "GET"):
+            raise PermissionError()
+        request = httpx.Request(method, url, headers={
+            **({} if anonymous else self.headers), "accept-encoding": "identity", **(headers or {})}, content=body)
+        try:
+            async with asyncio.timeout(self.timeout):
+                response = await self.client.send(request, stream=True, follow_redirects=False)
+                page = Page(response.status_code, "", response.headers)
+                try:
+                    if method == "HEAD" or response.status_code != 200:
+                        return page
+                    raw = bytearray()
+                    line, data = bytearray(), bytearray()
+                    cr = False
+                    async for block in response.aiter_raw():
+                        raw.extend(block)
+                        if len(raw) > 524288:
+                            raise ValueError("Response exceeds 512 KiB")
+                        if rpc_id is not None and page.media == "text/event-stream":
+                            # Consume each byte once even for a slow or long-running stream.
+                            for b in block:
+                                if cr and b == 10:
+                                    cr = False
+                                    continue
+                                cr = b == 13
+                                if not cr and b != 10:
+                                    line.append(b)
+                                    continue
+                                if not line and data:
+                                    if unpack(strict_json(data), rpc_id) is not None:
+                                        page.body = data.decode("utf-8")
+                                        return page
+                                    data.clear()
+                                if line.startswith(b"data:"):
+                                    data.extend(line[5:].removeprefix(b" ") + b"\n")
+                                line.clear()
+                    if rpc_id is not None and page.media == "text/event-stream":
+                        raise ValueError("Incomplete event")
+                    page.body = raw.decode("utf-8")
+                    return page
+                finally:
+                    await response.aclose()
+        except httpx.HTTPError:
+            raise OSError() from None
+
+    async def initialized(self):
+        page = await self._post("notifications/initialized", {}, None)
+        if not 200 <= page.status < 300:
+            raise ValueError()
+
+    async def _post(self, method: str, params: dict, request_id: int | None):
+        if method not in ("server/discover", "initialize", "notifications/initialized", "tools/list"):
+            raise ValueError()
+        headers = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+        if method == "server/discover" or self.version == MODERN:
+            headers.update({"mcp-method": method, "mcp-protocol-version": MODERN})
+        elif self.version:
+            headers["mcp-protocol-version"] = self.version
+        if self.session:
+            headers["mcp-session-id"] = self.session
+        body = {"jsonrpc": "2.0", "method": method, "params": params}
+        if request_id is not None:
+            body["id"] = request_id
+        return await self.fetch(self.url, "POST", headers, json.dumps(body).encode(), rpc_id=request_id)
+
+    async def request(self, method: str, params: dict):
+        self.count += 1
+        page = await self._post(method, params, self.count)
+        if page.status in (401, 403):
+            self.denied = page.status
+            raise ValueError()
+        if method == "server/discover" and page.status in (400, 404, 405, 406, 415, 422):
+            raise NotImplementedError()
+        if page.status != 200 or page.media not in ("application/json", "text/event-stream"):
+            raise ValueError()
+        result = unpack(strict_json(page.body), self.count)
+        if result is None:
+            raise ValueError()
+        if method == "initialize":
+            self.session = page.headers.get("mcp-session-id", "")
+            if self.session and not re.fullmatch(r"[!-~]{1,2048}", self.session):
+                raise ValueError()
+        return result

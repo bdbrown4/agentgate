@@ -5,10 +5,12 @@ Choose the check that matches how your client connects.
 | What you have | Where to start |
 | --- | --- |
 | A public HTTPS page | [Run a hosted check](#run-a-hosted-check) |
+| Python, .NET, Go or Rust | [Run native Doctor](native-doctor.md) as a library or local command |
 | A local HTTP endpoint or private website | [Run Doctor locally](#run-doctor-locally) with the site URL |
 | A command and arguments in your MCP client | [Check a local stdio server](#check-a-local-stdio-server) with the CLI |
 | An expected result from a local tool | [Run functional cases over stdio](#run-functional-cases-over-stdio) with CLI 3.11.0 or later |
 
+The rest of this guide covers the TypeScript CLI and hosted checker.
 Website checks, the hosted browser form and `probeSite` only inspect
 discovery and metadata. The local stdio CLI also defaults to zero tool calls.
 Only the combination of `--stdio`, `--cases` and `--allow-tools` enables calls.

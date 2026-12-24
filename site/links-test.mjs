@@ -20,6 +20,21 @@ const versions = articles.flatMap(slug => slug.match(/^v\/([^/]+)\/$/)?.[1] ?? [
 const search = JSON.parse(read('search.json'));
 const api = JSON.parse(read('api.json'));
 const catalog = JSON.parse(read('.well-known/ai-catalog.json'));
+
+test('Connect and native Doctor guide readers to all four language packages', () => {
+  for (const slug of ['connect', 'native-doctor']) {
+    const page = read('docs/' + slug + '/index.md');
+    for (const name of ['python', 'dotnet', 'go', 'rust']) {
+      assert.ok(page.includes('/sdks/' + name + '/README.md'), slug + ' links ' + name);
+    }
+    assert.ok(read('docs/index.md').includes('/docs/' + slug + '/'));
+    assert.ok(read('llms.txt').includes('/docs/' + slug + '/'));
+    assert.ok(search.some(item => item.path === 'docs/' + slug + '/'));
+  }
+  const native = read('docs/native-doctor/index.md');
+  for (const language of ['py', 'dotnet', 'go', 'rs']) assert.ok(native.includes('agentgate-doctor-' + language));
+  assert.match(native, /--cases cases\.json --allow-tools lookup/);
+});
 const ids = new Map([...html].map(([file, source]) =>
   [file, [...source.matchAll(/\sid=["']([^"']+)["']/g)].map(m => m[1])]));
 const local = /^(?:127(?:\.\d+){3}|localhost\.?|\[::1\]|0\.0\.0\.0)$/i;

@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.12.0] - 2026-12-24
+
+### Added
+
+- [AgentGate Connect](docs/connect.md) preview. Run `agentgate connect` on Node
+  or use the container build. Select existing MCP tools, A2A skills and
+  OpenAPI operations in a JSON configuration file. Validate it offline or
+  check discovery without calling business operations.
+- Independently versioned Python, .NET, Go and Rust SDK previews.
+  Each serves typed handlers privately and exports a reviewable tool policy.
+  The TypeScript package keeps its existing name and runtime dependency policy.
+- [Native Doctor](docs/native-doctor.md) engines in all four languages.
+  Inspect websites and stdio servers, or explicitly authorize reviewed local
+  cases. The native tools and libraries have separate distribution packages.
+- Shared conformance tests for the two-loaf quote, scoped inventory, browser
+  registration, HTTP discovery and local MCP inspection.
+
 ## [3.11.0] - 2026-12-23
 
 ### Added

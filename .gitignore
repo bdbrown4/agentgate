@@ -21,3 +21,12 @@ agentgate-cas-*.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Native SDK builds and development environments
+sdks/**/__pycache__/
+sdks/**/.pytest_cache/
+sdks/python/.venv/
+sdks/dotnet/**/bin/
+sdks/dotnet/**/obj/
+sdks/rust/target/
+connect/artifacts/

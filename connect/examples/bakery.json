@@ -1,0 +1,10 @@
+{
+  "namespace": "bakery",
+  "url": "http://127.0.0.1:8001/mcp",
+  "allowLoopback": true,
+  "tokenEnv": "AGENTGATE_BAKERY_TOKEN",
+  "tools": {
+    "quote_cart": { "public": true, "annotations": { "readOnlyHint": true } },
+    "check_inventory": { "scopes": ["inventory:read"], "annotations": { "readOnlyHint": true } }
+  }
+}

@@ -15,6 +15,8 @@ The [quickstart](/docs/quickstart/) builds this path on localhost. You need Node
 | I want to… | Start here |
 | --- | --- |
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
+| Keep my handlers in Python, .NET, Go or Rust | [Serve a local quote with AgentGate Connect](/docs/connect/) |
+| Inspect a website or MCP server without Node | [Run a native Doctor](/docs/native-doctor/) |
 | Check a local MCP tool's response | [Run functional cases over stdio](/doctor/#run-functional-cases-over-stdio) |
 | Choose a protocol and check its test coverage | [Compare protocols and adoption criteria](/docs/protocol-adoption/) |
 | Connect an existing function | [Register a tool](/docs/quickstart/) |

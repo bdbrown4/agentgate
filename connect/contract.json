@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "public": "bakery__quote_cart",
+  "scoped": "bakery__check_inventory",
+  "quotes": [
+    {
+      "arguments": { "quantity": 2, "sliced": true },
+      "expected": { "totalCents": 2000, "currency": "USD", "sliced": true }
+    },
+    {
+      "arguments": { "quantity": 1, "sliced": false },
+      "expected": { "totalCents": 1000, "currency": "USD", "sliced": false }
+    },
+    {
+      "arguments": { "quantity": 12, "sliced": true },
+      "expected": { "totalCents": 12000, "currency": "USD", "sliced": true }
+    }
+  ],
+  "invalid": [
+    { "quantity": "2", "sliced": true },
+    { "quantity": 2.5, "sliced": true },
+    { "quantity": 2, "sliced": "yes" },
+    { "quantity": 2 },
+    { "quantity": -1, "sliced": false },
+    { "quantity": 13, "sliced": false }
+  ],
+  "stock": { "available": 12 }
+}

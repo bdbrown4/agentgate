@@ -24,6 +24,11 @@ You decide what to expose, who can call it and when a person must approve.
 [Install AgentGate](#1-install-and-try-a-local-gateway) ·
 [Upgrading?](#upgrading-agentgate)
 
+**Working in Python, .NET, Go or Rust?** [AgentGate Connect](https://bdbrown4.github.io/agentgate/docs/connect/)
+lets you keep the pricing code in your application and run the public gateway separately.
+Each preview SDK includes a [native Doctor](https://bdbrown4.github.io/agentgate/docs/native-doctor/)
+that checks websites and local MCP servers without Node.
+
 ## Rustbelt Bakehouse in production
 
 On December 16, 2026, the assistant followed discovery links from the bakery’s
@@ -88,6 +93,25 @@ The `add_current_product` form lets the shopper confirm a selection.
 The shopper approves payment on Stripe.
 
 [See the requests, responses and Next.js integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
+
+## Run the same quote in your language
+
+The [Connect example](https://bdbrown4.github.io/agentgate/docs/connect/) uses fixed local data.
+Two sliced loaves return `{"totalCents":2000,"currency":"USD","sliced":true}`.
+Anonymous callers see the quote tool. A reader with `inventory:read` also sees the stock tool.
+
+| Service | Native Doctor |
+| --- | --- |
+| [TypeScript](https://github.com/bdbrown4/agentgate/blob/main/connect/examples/bakery.ts) | `npx @bdbrown4/agentgate doctor` |
+| [Python](https://github.com/bdbrown4/agentgate/tree/main/sdks/python) | `agentgate-doctor-py` |
+| [.NET](https://github.com/bdbrown4/agentgate/tree/main/sdks/dotnet) | `agentgate-doctor-dotnet` |
+| [Go](https://github.com/bdbrown4/agentgate/tree/main/sdks/go) | `agentgate-doctor-go` |
+| [Rust](https://github.com/bdbrown4/agentgate/tree/main/sdks/rust) | `agentgate-doctor-rs` |
+
+The standalone gateway runs on Node or in [Docker](https://github.com/bdbrown4/agentgate/blob/main/connect/Dockerfile).
+A reviewed JSON file selects the tools, caller scopes and upstreams.
+You can also connect existing MCP servers, A2A agents and selected OpenAPI operations.
+The four native packages use their own runtime dependencies and release versions.
 
 ## Check a site before installing
 

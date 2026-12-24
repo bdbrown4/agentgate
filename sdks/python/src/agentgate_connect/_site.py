@@ -1,0 +1,360 @@
+"""Same-origin discovery, storefront evidence and independent readiness assessments."""
+from __future__ import annotations
+
+import math
+import re
+from html.parser import HTMLParser
+from urllib.parse import quote, urlsplit
+
+from ._protocol import DoctorReport, inspect_mcp, same, strict_json
+from ._transport import Http, Page, absolute, origin
+
+
+def _term(value):
+    return re.sub(r"^https?://schema\.org/", "", value, flags=re.I) if isinstance(value, str) else ""
+
+
+def _type(types, name):
+    return any(_term(t) == name for t in (types if isinstance(types, list) else [types]))
+
+
+def _words(text):
+    return " " + " ".join(re.sub(r"([^\w\s])", r" \1 ", text.lower()).split()) + " "
+
+
+class Document(HTMLParser):
+    def __init__(self, page: Page):
+        super().__init__()
+        self.links: list[tuple[str, str, str, str]] = []
+        self.visible: list[str] = []
+        self.products: list[dict] = []
+        self.invalid_json = False
+        self.forms = self.complete = self.automatic = 0
+        self._form = None
+        self._seen = set()
+        self._skip = 0
+        self._ld = False
+        for value in page.headers.get_list("link"):
+            for part in value.split(","):
+                target = re.search(r"<([^>]+)>", part)
+                relation = re.search(r'(?i)\brel\s*=\s*"?([\w-]+)', part)
+                if target and relation:
+                    self.links.append((relation[1].lower(), target[1], "http-header", ""))
+        self.feed(page.body)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if tag in ("script", "style", "template", "title", "noscript"):
+            self._skip += 1
+            self._ld = tag == "script" and a.get("type", "").lower() == "application/ld+json"
+        if tag in ("a", "link") and "href" in a and not self._skip:
+            for rel in a.get("rel", "").lower().split() or [""]:
+                self.links.append((rel, a["href"], "body-link" if tag == "a" else "head-metadata", a.get("type", "")))
+        if tag == "form" and ("toolname" in a or "tooldescription" in a):
+            self.forms += 1
+            name = a.get("toolname", "").strip()
+            self._form = [bool(name and name not in self._seen and a.get("tooldescription", "").strip()), False, False]
+            self._seen.add(name)
+            self.automatic += int("toolautosubmit" in a)
+        if self._form is not None and "disabled" not in a and tag in ("input", "button", "textarea", "select"):
+            if ((tag == "button" and a.get("type", "submit") == "submit") or
+                    (tag == "input" and a.get("type") == "submit")):
+                self._form[1] = True
+            elif tag != "button" and a.get("type") not in ("hidden", "image", "reset", "button"):
+                self._form[2] = True
+                self._form[0] &= bool(a.get("name", "").strip() and a.get("toolparamdescription", "").strip())
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "template", "title", "noscript"):
+            self._skip = max(0, self._skip - 1)
+            self._ld = False
+        if tag == "form" and self._form is not None:
+            self.complete += int(all(self._form))
+            self._form = None
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.visible.append(data)
+        if self._ld:
+            try:
+                queue = [strict_json(data)]
+                while queue:
+                    item = queue.pop()
+                    if isinstance(item, list):
+                        queue.extend(item)
+                    elif isinstance(item, dict):
+                        types = item.get("@type")
+                        if _type(types, "Product") or _type(types, "MenuItem"):
+                            self.products.append(item)
+                        queue.extend(item.values())
+            except (ValueError, RecursionError):
+                self.invalid_json = True
+
+    def link(self, rel, ending="", media=None):
+        for kind, href, src, mime in self.links:
+            if kind == rel and (not media or mime == media):
+                return href, src
+        for kind, href, src, mime in self.links:
+            if ending and href.endswith(ending) and (not media or mime == media):
+                return href, src
+        return "", ""
+
+    def storefront(self, report: DoctorReport, markdown: str, broken: bool):
+        def offer(o):
+            if not isinstance(o, dict) or not _type(o.get("@type"), "Offer"):
+                return False
+            price = o.get("price")
+            if not (type(price) in (float, int) or isinstance(price, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", price)):
+                return False
+            try:
+                return (math.isfinite(float(price)) and float(price) >= 0
+                        and re.fullmatch(r"[A-Z]{3}", str(o.get("priceCurrency")))
+                        and _term(o.get("availability")) in {"InStock", "OutOfStock", "BackOrder", "Discontinued",
+                            "InStoreOnly", "LimitedAvailability", "OnlineOnly", "PreOrder", "PreSale", "SoldOut", "Reserved"})
+            except (OverflowError, ValueError):
+                return False
+
+        def priced(p):
+            values = p.get("offers", [])
+            return bool(values) and all(offer(o) for o in (values if isinstance(values, list) else [values]))
+
+        names = [p["name"] for p in self.products if isinstance(p.get("name"), str) and p["name"].strip()]
+        sample = list(dict.fromkeys(map(_words, names)))[:25]
+        body = " ".join(self.visible).lower()
+        report.add("storefront.catalog", "fail" if self.invalid_json else "pass" if names and
+                   len(names) == len(self.products) else "warn")
+        report.add("storefront.offers", "skip" if not self.products else "pass" if all(map(priced, self.products)) else "warn")
+        for label, text in (("text", body), ("markdown", markdown)):
+            words = _words(text)
+            state = "skip" if not sample else "pass" if all(n in words for n in sample) else "warn"
+            report.add("storefront." + label, "fail" if label == "markdown" and broken else state)
+        report.add("storefront.checkout", "pass" if re.search(r"before checkout|to check out|before you (?:pay|check out)", body) else "warn")
+        report.add("storefront.webmcp", "pass" if self.forms and self.forms == self.complete and not self.automatic else "warn")
+
+
+def _remote(card):
+    entries = card.get("remotes") or [card.get("transport")]
+    if isinstance(entries, list):
+        for item in entries:
+            if isinstance(item, dict) and item.get("type", "streamable-http") == "streamable-http" and item.get("url"):
+                return item["url"], item.get("supportedProtocolVersions", card.get("supportedProtocolVersions", []))
+    return "", []
+
+
+def _view(body: str, endpoint: str, linked=False):
+    if not body:
+        return "unavailable"
+    return "url" if endpoint in body else "path" if urlsplit(endpoint).path in body else "link" if linked else "none"
+
+
+async def inspect_site(report: DoctorReport, http: Http, options):
+    url = http.url
+    base = http.origin
+    home = await http.fetch(url, headers={"accept": "text/html"})
+    report.add("home.reachable", True)
+    report.add("home.status", home.status == 200, f"HTTP {home.status}")
+    report.add("home.content-type", home.media in ("text/html", "application/xhtml+xml"))
+    if home.status != 200:
+        return
+    doc = Document(home)
+    disabled = set(options.disable)
+    signals = []
+    links = [source for rel, _, source, _ in doc.links if rel == "mcp" and source != "body-link"]
+    signals.extend(dict.fromkeys(links))
+
+    async def get(ref, *, method="GET", headers=None, anonymous=False):
+        try:
+            address = absolute(url, ref)
+            if origin(address) != base:
+                raise PermissionError()
+            return await http.fetch(address, method, headers, anonymous=anonymous)
+        except (ValueError, OSError, TimeoutError):
+            return Page(0, "", home.headers.__class__())
+
+    async def document(ref, *, anonymous=False):
+        page = await get(ref, anonymous=anonymous)
+        try:
+            return page.json()
+        except (ValueError, RecursionError):
+            return {}
+
+    async def cors(ref, label):
+        if not options.origin:
+            return
+        plain = await get(ref, anonymous=True)
+        compare = await get(ref, headers={"origin": options.origin}, anonymous=True)
+        allowed = (origin(options.origin) == base or
+                   compare.headers.get("access-control-allow-origin") in (options.origin, "*"))
+        report.add("origin." + label, plain.status == compare.status == 200 and
+                   plain.media == compare.media and bool(plain.body) and plain.body == compare.body and allowed)
+
+    llms = ""
+    for area, path, label in (("llmsTxt", "/llms.txt", "llms-txt"), ("guides", "/agents", "guides.agents"),
+                              ("guides", "/agents.md", "guides.agents-md"), ("a2a", "/.well-known/agent-card.json", "a2a.agent-card")):
+        if area in disabled:
+            continue
+        ref, _ = doc.link("llms-txt" if area == "llmsTxt" else "-", path)
+        page = await get(ref or path)
+        valid = page.status == 200 and bool(page.body.strip())
+        if area == "a2a" and valid:
+            try:
+                valid = isinstance(page.json().get("skills"), list)
+            except ValueError:
+                valid = False
+        elif path != "/agents":
+            valid &= page.media in ("text/plain", "text/markdown")
+        report.add("fetch." + label, "pass" if valid else "fail" if ref else "warn")
+        if area == "llmsTxt" and valid:
+            llms = page.body
+        if valid and path != "/agents":
+            await cors(ref or path, label)
+
+    markdown = ""
+    if options.front_door:
+        md = await get(url, headers={"accept": "text/markdown"})
+        markdown = md.body if md.media == "text/markdown" else ""
+        head = await get(url, method="HEAD", headers={"accept": "text/html"})
+        head_mcp = [ref for kind, ref, _, _ in Document(head).links if kind == "mcp"]
+        get_mcp = [ref for kind, ref, src, _ in doc.links if kind == "mcp" and src != "body-link"]
+        head_matches = bool(head_mcp) and len({absolute(url, ref) for ref in head_mcp + get_mcp}) == 1
+        report.add("front-door.links", head.status == 200 and bool(head.headers.get("link")) and
+                   ("mcp" in disabled or {"head-metadata", "http-header"}.issubset(links) and head_matches))
+        md_head = await get(url, method="HEAD", headers={"accept": "text/markdown"})
+        vary = all("accept" in {v.strip().lower() for v in p.headers.get("vary", "").split(",")}
+                   for p in (home, head, md, md_head))
+        report.add("front-door.markdown", md.status == md_head.status == 200 and bool(markdown.strip()) and
+                   md_head.media == "text/markdown" and vary)
+        tokens = [p.headers.get("x-markdown-tokens") for p in (md, md_head)]
+        report.add("front-door.tokens", "warn" if tokens == [None, None] else
+                   tokens[0] == tokens[1] and bool(re.fullmatch(r"[1-9]\d*", tokens[0] or "")))
+        if "ucp" not in disabled:
+            ucp = await get("/.well-known/ucp", anonymous=True)
+            if ucp.status == 200 and ucp.media != "text/html":
+                try:
+                    profile = ucp.json().get("ucp", {})
+                    valid = (isinstance(profile, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(profile.get("version"))) and
+                             isinstance(profile.get("services"), dict) and isinstance(profile.get("payment_handlers"), dict))
+                    report.add("front-door.ucp", bool(valid), "Profile shape only")
+                except ValueError:
+                    report.add("front-door.ucp", False)
+            else:
+                report.add("front-door.ucp", "fail" if doc.link("ucp", "/.well-known/ucp")[0] else "skip")
+    if options.storefront:
+        alternate, _ = doc.link("alternate", media="text/markdown")
+        linked = await get(alternate, anonymous=True) if alternate else None
+        content = linked.body if linked and linked.status == 200 and linked.media == "text/markdown" else ""
+        doc.storefront(report, content, bool(alternate and not content.strip()))
+
+    catalog_link, _ = doc.link("ai-catalog", "/.well-known/ai-catalog.json")
+    catalog = {}
+    if "aiCatalog" not in disabled:
+        catalog = await document(catalog_link or "/.well-known/ai-catalog.json")
+        if catalog:
+            await cors(catalog_link or "/.well-known/ai-catalog.json", "catalog")
+        report.add("catalog.entries", "pass" if isinstance(catalog.get("entries"), list) else "fail" if catalog_link else "warn")
+    if "mcp" in disabled:
+        report.add("mcp.handshake", "skip")
+        return
+    selected, source = doc.link("mcp", "/mcp")
+    entry = next((e for e in catalog.get("entries", []) if isinstance(e, dict) and
+                  "mcp" in str(e.get("type", "")).lower()), {})
+    card_url = entry.get("url")
+    card = await document(card_url) if card_url else entry.get("data", {})
+    if not isinstance(card, dict):
+        card = {}
+    if card_url and card:
+        await cors(card_url, "connection-card")
+    remote, versions = _remote(card)
+    if remote and catalog_link:
+        signals.append("ai-catalog")
+    alias_page = await get("/.well-known/mcp/server-card.json", anonymous=True)
+    try:
+        alias = alias_page.json()
+    except ValueError:
+        alias = {}
+    alias_url, alias_versions = _remote(alias)
+    if not remote and not card_url:
+        remote, versions = alias_url, alias_versions
+    tool_link, _ = doc.link("-", "/.well-known/mcp-server-card.json")
+    tool_card = await document(tool_link or "/.well-known/mcp-server-card.json")
+    tool_remote, _ = _remote(tool_card)
+    if tool_link and tool_remote:
+        signals.append("server-card")
+    chosen = selected or remote or tool_remote or "/mcp"
+    endpoint = absolute(url, chosen)
+    if options.domain_root:
+        root = await document("/.well-known/ai-catalog.json", anonymous=True) if "aiCatalog" not in disabled else {}
+        urls: set[str] = set()
+        targets = []
+
+        def add_remotes(data):
+            for item in data.get("remotes", []) if isinstance(data, dict) and isinstance(data.get("remotes"), list) else []:
+                if isinstance(item, dict) and item.get("type") == "streamable-http":
+                    try:
+                        urls.add(absolute("", item.get("url")))
+                    except ValueError:
+                        continue
+
+        for e in root.get("entries", []) if isinstance(root.get("entries"), list) else []:
+            if isinstance(e, dict) and e.get("type") == "application/mcp-server-card+json":
+                if "data" in e and "url" not in e:
+                    add_remotes(e["data"])
+                elif "data" not in e and isinstance(e.get("url"), str) and e["url"] not in targets and len(targets) < 8:
+                    targets.append(e["url"])
+        for target in targets:
+            add_remotes(await document(target, anonymous=True))
+        primary = endpoint in urls
+        urls.clear()
+        add_remotes(alias)
+        fallback = endpoint in urls
+        report.add("domain-root.mcp", "pass" if primary or (fallback and "aiCatalog" in disabled)
+                   else "warn" if fallback else "fail")
+        report.add("domain-root.alias", "pass" if fallback else "skip" if alias_page.status == 404 else "warn")
+    http.url = endpoint
+    names: dict = {}
+    if not selected and card_url and not remote:
+        report.add("mcp.handshake", False, "Invalid or unavailable advertised server card")
+        outcome = "handshake-failed"
+    elif origin(endpoint) != base:
+        report.add("mcp.handshake", "skip", "Off-origin endpoint")
+        outcome = "off-origin"
+    else:
+        names = await inspect_mcp(report, http, options.expect_tools)
+        listed = any(c.id == "mcp.tools-list" and c.status in ("pass", "warn") for c in report.checks)
+        outcome = "ready" if listed else "unauthorized" if http.denied == 401 else "forbidden" if http.denied else (
+            "listing-failed" if report.handshake else "handshake-failed")
+        if card_url or remote:
+            report.add("mcp.connection-card", bool(remote) and absolute(url, remote) == endpoint and
+                       (not versions or report.handshake.get("protocolVersion") in versions))
+        if listed and (tool_card or tool_link):
+            entries = tool_card.get("tools")
+            match = (not tool_remote or absolute(url, tool_remote) == endpoint) and isinstance(entries, list) and len(entries) == len(names) and all(
+                isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] in names and
+                all(same(t.get(k), names[t["name"]].get(k)) for k in
+                    ("inputSchema", "outputSchema", "annotations", "title", "description")) for t in entries)
+            report.add("mcp.tool-card-matches", bool(match and len({t["name"] for t in entries}) == len(names)))
+        if options.registry:
+            remote_url = "https://registry.modelcontextprotocol.io/v0.1/servers/" + quote(options.registry, safe="") + "/versions/latest"
+            listing = (await http.fetch(remote_url, anonymous=True, registry=True)).json()
+            reg = listing.get("server", {})
+            meta = listing.get("_meta", {}).get("io.modelcontextprotocol.registry/official", {})
+            report.add("registry.mcp", reg.get("name") == options.registry and
+                       isinstance(reg.get("version"), str) and bool(reg["version"].strip()) and
+                       meta.get("status") == "active" and meta.get("isLatest", True) is True and
+                       any(isinstance(r, dict) and r.get("type") == "streamable-http" and r.get("url") == endpoint
+                           for r in reg.get("remotes", [])))
+    if outcome == "off-origin" and options.expect_tools:
+        report.add("mcp.expected-tools", False)
+    body = _view(" ".join(doc.visible), endpoint, source == "body-link")
+    md_view = _view(markdown, endpoint) if options.front_door else "skip"
+    report.assessments = {
+        "machineReadable": {"signals": signals, "status": "pass" if signals else "warn"},
+        "textOnly": {"html": body, "markdown": md_view, "llmsTxt": _view(llms, endpoint),
+                     "status": "pass" if "url" in (body, md_view) else "warn"},
+        "connection": {"outcome": outcome, "status": "pass" if outcome == "ready" else
+                       "skip" if outcome == "off-origin" else "fail"},
+        "clientNote": "Discovery cannot prove a client will use a tool.",
+    }
+    report.add("discovery.mcp.endpoint", "pass" if signals else "warn")
+    report.add("doctor.never-calls-tools", True, "No business tools called")
