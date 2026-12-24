@@ -1,6 +1,8 @@
 //! Run a version 1 Connect declaration with a native Rust gateway.
 //! Only operator-owned local JSON can select sources, methods or privileges.
 mod openapi;
+mod starter;
+pub use starter::PortableStarter;
 
 use crate::{
     doctor::decode_object,
@@ -349,6 +351,11 @@ impl ConnectPlan {
             api,
         })
     }
+    /// Register the exact local listener while advertising the configured public site.
+    pub fn with_listener(mut self, endpoint: std::net::SocketAddr) -> Self {
+        local_listener(&mut self.options, endpoint);
+        self
+    }
     /// Discover every selected source. Errors prevent the service from starting.
     pub async fn gateway(self) -> GatewayResult<AgentGateway> {
         check(!self.offline)?;
@@ -360,6 +367,14 @@ impl ConnectPlan {
         }
         add_home(&mut gateway, mcp, a2a)?;
         Ok(gateway)
+    }
+}
+
+fn local_listener(o: &mut Options, endpoint: std::net::SocketAddr) {
+    if matches!(endpoint.ip().to_string().as_str(), "127.0.0.1" | "::1") {
+        o.allowed_hosts.push(endpoint.to_string());
+        o.origins
+            .push(format!("http://{endpoint}").trim_end_matches(":80").into());
     }
 }
 

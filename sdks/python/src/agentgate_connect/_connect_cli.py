@@ -47,7 +47,7 @@ async def run(args):
         if flags.validate:
             print("Connect configuration valid. Credentials and upstreams were not checked.")
             return 0
-        app = await plan.gateway()
+        app = await plan.gateway(host=host, port=port)
         if flags.check:
             print("Connect discovery passed. No business tools or API operations called.")
             return 0

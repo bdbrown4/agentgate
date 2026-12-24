@@ -12,13 +12,31 @@ mod local;
 mod migration;
 #[path = "commands/registry.rs"]
 mod registry;
+#[path = "commands/starter.rs"]
+mod starter;
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
 use clap::{ArgAction, Parser, error::ErrorKind};
 use std::{path::PathBuf, process::ExitCode};
 
 /// Inspect website discovery or a trusted MCP executable. Local cases can have side effects.
 #[derive(Parser)]
-#[command(version)]
+#[command(
+    version,
+    after_help = r#"AgentGate Connect commands
+  init [dir] [--guided]   Create agentgate.config.json without overwriting an existing file.
+  check [dir]             Inspect this starter and its access policies.
+  simulate [dir]          Call a public starter on loopback over MCP and A2A.
+  serve [dir]             Serve the starter on 127.0.0.1:3000. Accepts --host IP and --port N.
+  --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
+  connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
+  doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+  baseline capture|compare    Capture or compare one caller's tool listing.
+  registry export|validate    Prepare local MCP Registry files without submitting.
+  governance summary|diff     Inspect private policy reports offline.
+  efficiency FILE|-           Measure serialized responses. Add --max-bytes N for CI.
+  operations-migrate          Review journal migration. Writes require --apply.
+  --version                   Display this package's version."#
+)]
 struct Args {
     url: Option<String>,
     #[arg(long)]
@@ -132,6 +150,21 @@ async fn run(a: Args) -> Result<Report, OptionsError> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    let command = std::env::args_os().nth(1);
+    let first = command.as_deref().and_then(|v| v.to_str());
+    match first {
+        Some("init" | "serve" | "check" | "simulate") => return starter::main().await,
+        Some("version" | "-v") => {
+            println!("agentgate-doctor-rs {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("help") | None if first.is_some() || command.is_none() => {
+            use clap::CommandFactory;
+            let _ = Args::command().print_help();
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "efficiency")
@@ -159,7 +192,16 @@ async fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
         return baseline::main().await;
     }
-    let args = match Args::try_parse() {
+    let parsed = if first == Some("doctor") {
+        Args::try_parse_from(
+            std::env::args_os()
+                .take(1)
+                .chain(std::env::args_os().skip(2)),
+        )
+    } else {
+        Args::try_parse()
+    };
+    let args = match parsed {
         Ok(a) => a,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = e.print();

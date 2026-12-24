@@ -107,6 +107,14 @@ def install_home(gateway):
         return HTMLResponse(html, headers=headers)
 
 
+def local_listener(host, port):
+    """Allow the one bound local port while publishing the configured site origin."""
+    if host not in ("127.0.0.1", "::1"):
+        return {}
+    authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    return dict(allowed_hosts=[authority], origins=[f"http://{authority}" if port != 80 else f"http://{authority[:-3]}"])
+
+
 class Standalone:
     """A strictly local version 1 configuration, fully checked before discovery."""
 
@@ -203,9 +211,9 @@ class Standalone:
             result[name] = rule
         return result
 
-    async def gateway(self):
+    async def gateway(self, *, host=None, port=None):
         require(not self._offline)
-        gateway = await create_federated_gateway(self._settings, self._federation)
+        gateway = await create_federated_gateway({**self._settings, **local_listener(host, port)}, self._federation)
         for tool in self._tools:
             tool.register(gateway)
         install_home(gateway)

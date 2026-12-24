@@ -3,19 +3,32 @@ package standalone
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	ag "github.com/bdbrown4/agentgate/sdks/go/gateway"
 )
 
+// Allow exactly the explicitly bound loopback endpoint when the public site lives elsewhere.
+func localListener(o *ag.Options, host string, port int) {
+	if host == "127.0.0.1" || host == "::1" {
+		address := net.JoinHostPort(host, strconv.Itoa(port))
+		o.AllowedHosts = []string{address}
+		o.Origins = []string{"http://" + strings.TrimSuffix(address, ":80")}
+	}
+}
+
 // Gateway discovers remote peers only after a complete plan is validated.
-func (p *Plan) Gateway(ctx context.Context) (*ag.Gateway, error) {
+func (p *Plan) Gateway(ctx context.Context, host string, port int) (*ag.Gateway, error) {
 	if p.offline {
 		return nil, invalid
 	}
-	g, err := ag.NewFederatedGateway(ctx, p.options, p.federation)
+	options := p.options
+	localListener(&options, host, port)
+	g, err := ag.NewFederatedGateway(ctx, options, p.federation)
 	if err != nil {
 		return nil, err
 	}

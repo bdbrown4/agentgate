@@ -75,7 +75,11 @@ async fn run() -> Result<(), ()> {
         return Ok(());
     }
     let endpoint = SocketAddr::new(host, port.unwrap_or(plan.port));
-    let gateway = plan.gateway().await.map_err(|_| ())?;
+    let gateway = plan
+        .with_listener(endpoint)
+        .gateway()
+        .await
+        .map_err(|_| ())?;
     if flags.contains("--check") {
         println!("Connect discovery passed. No business tools or API operations called.");
         return Ok(());

@@ -100,16 +100,16 @@ func connectCommand(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	gateway, err := plan.Gateway(ctx)
+	if port == 0 {
+		port = plan.Port
+	}
+	gateway, err := plan.Gateway(ctx, host, port)
 	if err != nil {
 		return fail()
 	}
 	if mode == "--check" {
 		fmt.Println("Connect discovery passed. No business tools or API operations called.")
 		return 0
-	}
-	if port == 0 {
-		port = plan.Port
 	}
 	if err = listen(ctx, gateway, host, port); err != nil {
 		return fail()

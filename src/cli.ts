@@ -20,6 +20,8 @@ Usage:
                          Start the config on a scratch port and run a scripted
                          agent conversation against it (MCP + A2A)
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
+  Add --portable to init, check, simulate or serve for an agentgate.config.json
+  starter shared with Python, .NET, Go and Rust. No application modules are loaded.
   agentgate connect <config.json> [--validate | --check]
                          Run a standalone gateway for MCP, A2A and OpenAPI sources
   agentgate efficiency <fixture.json|->
@@ -231,7 +233,8 @@ export const gateway = createAgentGateway({
  * Guided setup: ask a handful of questions (works interactively or from a
  * piped stdin) and write a config tailored to the answers.
  */
-export async function guidedInit(target: string, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout): Promise<number> {
+export async function guidedInit(target: string, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout,
+  portable = false): Promise<number> {
   const { createInterface } = await import('node:readline');
   const rl = createInterface({ input, output, terminal: false });
   const lines = rl[Symbol.asyncIterator]();
@@ -250,6 +253,10 @@ export async function guidedInit(target: string, input: NodeJS.ReadableStream = 
     const starterTool = tool.startsWith('e') ? 'echo' : tool.startsWith('n') ? 'none' : 'catalog';
     const a2aSkill = /^y/i.test(await ask('Also expose an A2A skill? (y/n)', 'n'));
     const answers: GuidedAnswers = { name, url, description, requireKey, starterTool, a2aSkill };
+    if (portable) {
+      const { writeStarter } = await import('./starter.ts');
+      return writeStarter(target, answers);
+    }
     const configPath = join(target, 'agentgate.config.ts');
     await mkdir(target, { recursive: true });
     // Exclusive create: two guided runs racing on the same directory must
@@ -358,6 +365,10 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
     process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway.\n');
     return 1;
   }
+  return simulateGateway(gateway, output);
+}
+
+export async function simulateGateway(gateway: AgentGateway, output: NodeJS.WritableStream = process.stdout): Promise<number> {
   const { server, url } = await startServer(gateway, { port: 0 });
   const base = `${url}${gateway.options.basePath}`;
   const write = (line: string) => output.write(`${line}\n`);
@@ -391,7 +402,7 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
       const text: string = call.data.result?.content?.[0]?.text ?? call.data.error?.message ?? '';
       // A refusal for a scoped tool is a correct answer for an anonymous simulator.
       const refused = call.data.result?.isError && /scope|Forbidden|unauthorized/i.test(text);
-      step(!call.data.error, `MCP tools/call ${tool.name}${Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}`, `${refused ? 'refused anonymously (expected): ' : ''}${text.slice(0, 90)}`);
+      step(!call.data.error && (!call.data.result?.isError || refused), `MCP tools/call ${tool.name}${Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}`, `${refused ? 'refused anonymously (expected): ' : ''}${text.slice(0, 90)}`);
     }
     const card = await fetch(`${base}/.well-known/agent-card.json`).then((res) => res.json()) as any;
     step(Boolean(card.name && (card.protocolVersion || card.supportedInterfaces)), 'A2A agent card', `${card.name} (${card.protocolVersion ?? card.supportedInterfaces?.[0]?.protocolVersion})`);
@@ -475,16 +486,22 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const { runConnect } = await import('./connect/index.ts');
     return runConnect(rest, startServer);
   }
+  if (['init', 'check', 'simulate', 'serve'].includes(command) && rest.includes('--portable')) {
+    const { runPortable } = await import('./starter.ts');
+    return runPortable(command, rest);
+  }
   if (command === 'init') {
     const target = resolve(rest.find((arg) => !arg.startsWith('--')) ?? '.');
     if (rest.includes('--guided') || rest.includes('-g')) return guidedInit(target);
     await mkdir(target, { recursive: true });
     const configPath = join(target, 'agentgate.config.ts');
-    if (await exists(configPath)) {
+    try {
+      await writeFile(configPath, TEMPLATE, { encoding: 'utf8', flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       process.stderr.write(`agentgate: ${configPath} already exists, not overwriting.\n`);
       return 1;
     }
-    await writeFile(configPath, TEMPLATE, 'utf8');
     process.stdout.write(`Created ${configPath}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
     return 0;
   }

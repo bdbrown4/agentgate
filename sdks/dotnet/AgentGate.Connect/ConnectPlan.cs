@@ -27,25 +27,25 @@ public sealed partial class ConnectPlan
     /// <summary>Listen on the explicitly configured site port, or 3000.</summary>
     public int Port { get; }
 
-    private static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition)
+    internal static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition)
     {
         if (!condition) throw new ArgumentException("Invalid Connect declaration");
     }
 
-    private static JsonObject Object(JsonNode? n, string? keys=null)
+    internal static JsonObject Object(JsonNode? n, string? keys=null)
     {
         var value=n as JsonObject ?? throw new ArgumentException("Expected object");
         if (keys!=null) Require(value.All(e=>keys.Split(' ').Contains(e.Key)));
         return value;
     }
 
-    private static IEnumerable<JsonNode?> Items(JsonObject source,string field,bool optional=false)
+    internal static IEnumerable<JsonNode?> Items(JsonObject source,string field,bool optional=false)
     {
         if(optional && !source.ContainsKey(field))return [];
         return source[field] is JsonArray {Count:<=64} values ? values : throw new ArgumentException("Expected list");
     }
 
-    private static string Text(JsonNode? node, int max=128,string? pattern=null)
+    internal static string Text(JsonNode? node, int max=128,string? pattern=null)
     {
         var s=Str(node);
         Require(!string.IsNullOrEmpty(s) && s.Length<=max && s==s.Trim() && !Regex.IsMatch(s,@"[\x00-\x1f\x7f]"));
@@ -53,7 +53,7 @@ public sealed partial class ConnectPlan
         return s;
     }
 
-    private static int Number(JsonObject o,string key,int max,int fallback=0)
+    internal static int Number(JsonObject o,string key,int max,int fallback=0)
     {
         if(!o.ContainsKey(key)&&fallback>0)return fallback;
         double n=(double)o[key]!;
@@ -74,7 +74,7 @@ public sealed partial class ConnectPlan
         return Object(JsonNode.Parse(input,documentOptions:new JsonDocumentOptions{MaxDepth=128,AllowDuplicateProperties=false}));
     }
 
-    private static JsonObject Read(string path)
+    internal static JsonObject Read(string path)
     {
         FileInfo info=new(path);
         Require(info.Exists && (info.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Directory|FileAttributes.Device))==0 && info.Length<=Limit);
@@ -96,7 +96,7 @@ public sealed partial class ConnectPlan
         return value;
     }
 
-    private static Uri Address(JsonNode? node,bool site=false)
+    internal static Uri Address(JsonNode? node,bool site=false)
     {
         var s=Text(node,2048);
         Require(Regex.IsMatch(s,@"^https?://[^/?#@\\\s*%]+(/|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
@@ -230,11 +230,18 @@ public sealed partial class ConnectPlan
         Federation.Plan(options,federation,new("connect"));
     }
 
+    internal static GatewayOptions LocalListener(GatewayOptions o,IPEndPoint? listener)
+    {
+        if(listener==null || !listener.Address.Equals(IPAddress.Loopback) && !listener.Address.Equals(IPAddress.IPv6Loopback))return o;
+        var authority=listener.ToString();
+        return o with {AllowedHosts=[authority],Origins=[new Uri("http://"+authority).GetLeftPart(UriPartial.Authority)]};
+    }
+
     /// <summary>Import all approved peers, register selected API tools and serve the negotiated guide at /.</summary>
-    public async Task<AgentGateway> CreateGatewayAsync(CancellationToken cancellation=default)
+    public async Task<AgentGateway> CreateGatewayAsync(CancellationToken cancellation=default,IPEndPoint? listener=null)
     {
         Require(env!=null);
-        var gateway=await Federation.CreateGatewayAsync(options,federation,cancellation);
+        var gateway=await Federation.CreateGatewayAsync(LocalListener(options,listener),federation,cancellation);
         foreach(var tool in operations)gateway.Tool(tool);
         AddHome(gateway,!options.Disabled!.Contains("mcp"),!options.Disabled!.Contains("a2a"));
         return gateway;

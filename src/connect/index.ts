@@ -75,6 +75,11 @@ export async function connectPlan(path: string, env = process.env, offline = fal
 
 export async function connectGateway(plan: Awaited<ReturnType<typeof connectPlan>>) {
   const gateway = await createFederatedGateway(plan.options, plan.federation);
+  return installHome(gateway);
+}
+
+/** The CLI only installs this on a fresh gateway. Application owners keep control of /. */
+export function installHome(gateway: import('../gateway.ts').AgentGateway) {
   const links = { absolute: true, page: { markdownUrl: '/agents.md' } };
   const head = agentHeadTags(gateway, links) +
     (gateway.options.surfaces.mcp ? '\n<script defer src="/webmcp.js"></script>' : '');

@@ -1,6 +1,16 @@
 using AgentGate.Connect;
 using System.Globalization;
 
+// Pipes carry UTF-8 across all five CLIs, regardless of the Windows OEM code page.
+if (Console.IsInputRedirected) Console.InputEncoding = new System.Text.UTF8Encoding(false, true);
+if (Console.IsOutputRedirected) Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+
+if (args.FirstOrDefault() is "-v" or "--version" or "version")
+{
+    Console.WriteLine("agentgate-doctor-dotnet " + typeof(Doctor).Assembly.GetName().Version?.ToString(3));
+    return 0;
+}
+if (args.FirstOrDefault() is "init" or "serve" or "check" or "simulate") return await StarterCommand.Run(args);
 if (args.FirstOrDefault() == "efficiency") return EfficiencyCommand.Run(args[1..]);
 if (args.FirstOrDefault() == "registry") return RegistryCommand.Run(args[1..]);
 if (args.FirstOrDefault() == "governance") return GovernanceCommand.Run(args[1..]);
@@ -9,12 +19,29 @@ if (args.FirstOrDefault() == "connect") return await ConnectCommand.Run(args[1..
 if (args.FirstOrDefault() == "baseline") return await BaselineCommand.Run(args[1..]);
 
 const string Help = """
+    AgentGate Connect commands
+      init [dir] [--guided]   Create agentgate.config.json without overwriting an existing file.
+      check [dir]             Inspect this starter and its access policies.
+      simulate [dir]          Call a public starter on loopback over MCP and A2A.
+      serve [dir]             Serve the starter on 127.0.0.1:3000. Accepts --host IP and --port N.
+      --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
+      connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
+      doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+      baseline capture|compare    Capture or compare one caller's tool listing.
+      registry export|validate    Prepare local MCP Registry files without submitting.
+      governance summary|diff     Inspect private policy reports offline.
+      efficiency FILE|-           Measure serialized responses. Add --max-bytes N for CI.
+      operations-migrate          Review journal migration. Writes require --apply.
+      --version                   Display this package's version.
     agentgate-doctor-dotnet URL [--front-door] [--domain-root] [--storefront]
       [--registry namespace/name] [--disable areas] [--origin URL] [--bearer-env NAME] [--header "X-Api-Key: ..."] [--allow-cross-origin]
     agentgate-doctor-dotnet --stdio [--legacy] [--env NAME] [--cases FILE --allow-tools a,b] -- command [args...]
     Both modes accept --json, --expect-tools a,b and --timeout MS (default 5000).
     Only launch trusted programs. Only reviewed local cases execute tools.
     """;
+
+if (args.Length==0 || args[0]=="help"){Console.WriteLine(Help);return 0;}
+if (args[0]=="doctor") args=args[1..];
 
 try
 {

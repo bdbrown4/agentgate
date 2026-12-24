@@ -49,7 +49,7 @@ internal static class ConnectCommand
                 Console.WriteLine("Connect configuration valid. Credentials and upstreams were not checked.");
                 return 0;
             }
-            var gateway=await plan.CreateGatewayAsync();
+            var gateway=await plan.CreateGatewayAsync(listener:new(host,port??plan.Port));
             if(check)
             {
                 Console.WriteLine("Connect discovery passed. No business tools or API operations called.");
@@ -64,14 +64,19 @@ internal static class ConnectCommand
         }
     }
 
-    internal static async Task<int> Serve(AgentGateway gateway,IPAddress host,int port)
+    internal static WebApplication Application(IPEndPoint endpoint)
     {
         var builder=WebApplication.CreateSlimBuilder();
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();
-        var endpoint=new IPEndPoint(host,port);
         builder.WebHost.ConfigureKestrel(k=>k.Listen(endpoint));
-        await using var app=builder.Build();
+        return builder.Build();
+    }
+
+    internal static async Task<int> Serve(AgentGateway gateway,IPAddress host,int port)
+    {
+        var endpoint=new IPEndPoint(host,port);
+        await using var app=Application(endpoint);
         app.Run(gateway.HandleAsync);
         await app.StartAsync();
         Console.WriteLine($"AgentGate Connect listening on {endpoint}");

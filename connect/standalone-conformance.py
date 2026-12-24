@@ -187,9 +187,9 @@ def invalid_configs(config, mcp):
         yield dict(config, mcp=[dict(mcp, tools={"lookup": policy})])
 
 
-def serve(peer, path, number, credentials, calls, violations, *, agent_only=False):
-    def request(route, data=None, *, auth=False, markdown=False):
-        headers = {"cookie": "do-not-log-this", "x-private": "do-not-log-this"}
+def serve(peer, path, number, credentials, calls, violations, *, agent_only=False, proxy=False):
+    def request(route, data=None, *, auth=False, markdown=False, headers_in=None):
+        headers = {"cookie": "do-not-log-this", "x-private": "do-not-log-this", **(headers_in or {})}
         if auth:
             headers["authorization"] = "Bearer " + credentials["AGENTGATE_READER"]
         if markdown:
@@ -219,7 +219,8 @@ def serve(peer, path, number, credentials, calls, violations, *, agent_only=Fals
         return rpc("/mcp", "tools/call", {"name": name, "arguments": args}, auth)
 
     with tempfile.TemporaryFile() as output:
-        p = subprocess.Popen([*peer.command, "connect", str(path)], stdin=subprocess.DEVNULL, cwd=peer.folder,
+        options = ["--port", str(number)] if proxy else []
+        p = subprocess.Popen([*peer.command, "connect", str(path), *options], stdin=subprocess.DEVNULL, cwd=peer.folder,
                              stdout=output, stderr=output, env=peer.env)
         try:
             deadline = time.monotonic()+25
@@ -243,6 +244,15 @@ def serve(peer, path, number, credentials, calls, violations, *, agent_only=Fals
                 assert b"webmcp.js" not in home and b'href="/mcp"' not in home and request("/mcp")[0] == 404
             else:
                 assert b'"/webmcp.js"' in home and b'href="/mcp"' in home and b"shop__lookup" in md
+                probe = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+                for headers, expected in [
+                    ({"Origin": f"http://127.0.0.1:{number}"}, 200),
+                    ({"Origin": "https://unrelated.example"}, 403),
+                    ({"Host": "unrelated.example"}, 403),
+                    ({"Origin": "null"}, 403),
+                ]:
+                    status = request("/mcp", probe, headers_in=headers)[0]
+                    assert status == expected, (peer.language, headers, status, expected)
                 public = rpc("/mcp", "tools/list", {})["result"]["tools"]
                 assert {t["name"] for t in public} == {"stock__item", "shop__lookup"}, (peer.language, public)
                 assert all(t["annotations"] == {"readOnlyHint": True} for t in public)
@@ -333,7 +343,9 @@ def checks(peer):
         isolated = dict(config, mcp=[], openapi=[], site=dict(config["site"], url=f"http://127.0.0.1:{new_port}"))
         path.write_bytes(encoded(isolated))
         serve(peer, path, new_port, credentials, calls, violations, agent_only=True)
-        print(f"PASS {peer.language} Connect {peer.runs} configuration checks and two gateway launches", flush=True)
+        path.write_bytes(encoded(dict(config, site=dict(config["site"], url="https://shop.example"))))
+        serve(peer, path, port(), credentials, calls, violations, proxy=True)
+        print(f"PASS {peer.language} Connect {peer.runs} configuration checks and three gateway launches", flush=True)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,13 @@ from .doctor import Doctor
 
 
 def main():
+    if sys.argv[1:2] in (["--version"], ["version"], ["-v"]):
+        from importlib.metadata import version
+        print("agentgate-doctor-py", version("agentgate-connect"))
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] in ("init", "check", "serve", "simulate"):
+        from ._starter_cli import run
+        return asyncio.run(run(sys.argv[1], sys.argv[2:]))
     if sys.argv[1:2] == ["efficiency"]:
         from ._efficiency_cli import run
         return run(sys.argv[2:])
@@ -28,7 +35,21 @@ def main():
     if sys.argv[1:2] == ["baseline"]:
         from ._baseline_cli import run
         return asyncio.run(run(sys.argv[2:]))
-    parser = argparse.ArgumentParser(prog="agentgate-doctor-py", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="agentgate-doctor-py", allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""AgentGate Connect commands
+  init [dir] [--guided]   Create agentgate.config.json without overwriting an existing file.
+  check [dir]             Inspect this starter and its access policies.
+  simulate [dir]          Call a public starter on loopback over MCP and A2A.
+  serve [dir]             Serve the starter on 127.0.0.1:3000. Accepts --host IP and --port N.
+  --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
+  connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
+  doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+  baseline capture|compare    Capture or compare one caller's tool listing.
+  registry export|validate    Prepare local MCP Registry files without submitting.
+  governance summary|diff     Inspect private policy reports offline.
+  efficiency FILE|-           Measure serialized responses. Add --max-bytes N for CI.
+  operations-migrate          Review journal migration. Writes require --apply.
+  --version                   Display this package's version.""")
     parser.add_argument("url", nargs="?")
     for flag in ("front-door", "storefront", "domain-root", "allow-cross-origin", "stdio", "legacy", "json"):
         parser.add_argument("--" + flag, action="store_true")
@@ -42,7 +63,10 @@ def main():
     parser.add_argument("--header", action="append", default=[])
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--allow-tools", default="")
-    argv = sys.argv[1:]
+    argv = sys.argv[2:] if sys.argv[1:2] == ["doctor"] else sys.argv[1:]
+    if argv == ["help"] or len(sys.argv) == 1:
+        parser.print_help()
+        return 0
     split = argv.index("--") if "--" in argv else len(argv)
     seen = set()
     for token in argv[:split]:
