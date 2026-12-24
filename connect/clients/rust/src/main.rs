@@ -1,3 +1,4 @@
+mod approval;
 mod journal;
 mod policy;
 use agentgate_connect::state::{
@@ -47,6 +48,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     Ok(match text(c, "op") {
         "journal" => journal::run(store, c).await?,
         "policy" => policy::run(store, c).await?,
+        "approval" => approval::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

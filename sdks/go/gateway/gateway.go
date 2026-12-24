@@ -172,6 +172,7 @@ type Gateway struct {
 	entries        map[string]map[string]*entry
 	order          map[string][]string
 	routes         map[string]route
+	routeOrder     []string
 	MCP            *MCPServer
 	Agent          *AgentServer
 }
@@ -353,6 +354,7 @@ func (g *Gateway) Route(method, path string, protected bool, handle Route) error
 		return errors.New("late, duplicate or reserved route")
 	}
 	g.routes[key] = route{protected, handle}
+	g.routeOrder = append(g.routeOrder, key)
 	return nil
 }
 func (g *Gateway) register(kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
@@ -595,7 +597,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
 	}
-	custom, found := g.routes[verb+" "+path]
+	var custom route
+	found := false
+	if !reserved[path] {
+		for _, key := range g.routeOrder {
+			method, pattern, _ := strings.Cut(key, " ")
+			if (method == verb || method == "ANY") && (pattern == path || strings.HasSuffix(pattern, "/*") && strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))) {
+				custom = g.routes[key]
+				found = true
+				break
+			}
+		}
+	}
 	gated := path == "/mcp" || path == ToolCardPath || path == "/a2a" && verb == "POST" || custom.protected
 	var caller *Principal
 	if gated {

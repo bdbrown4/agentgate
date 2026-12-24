@@ -296,7 +296,7 @@ public sealed partial class AgentGateway
         return caps;
     }
 
-    private void Emit(JsonObject data)
+    internal void Emit(JsonObject data)
     {
         try { options.OnEvent?.Invoke(data); }
         catch (Exception ex) { Trace.TraceError("AgentGate audit hook failed: {0}", ex.GetType().Name); }
@@ -347,7 +347,7 @@ public sealed partial class AgentGateway
         }
     }
 
-    private static async Task JsonAsync(HttpContext c, JsonNode data, int status = 200, string type = "application/json")
+    internal static async Task JsonAsync(HttpContext c, JsonNode data, int status = 200, string type = "application/json")
     {
         c.Response.StatusCode = status;
         c.Response.ContentType = type + "; charset=utf-8";
@@ -406,7 +406,19 @@ public sealed partial class AgentGateway
             body.Position = 0;
             r.Body = body;
         }
-        var custom = routes.TryGetValue((r.Method, path), out var route);
+        (GatewayRoute Handler, bool Protected) route = default;
+        var custom = false;
+        if (!Reserved.Contains(path))
+            foreach (var ((method, pattern), entry) in routes)
+            {
+                if ((method == r.Method || method == "ANY") && (pattern == path ||
+                    pattern.EndsWith("/*", StringComparison.Ordinal) && path.StartsWith(pattern[..^1], StringComparison.Ordinal)))
+                {
+                    route = entry;
+                    custom = true;
+                    break;
+                }
+            }
         var gated = path is "/mcp" or ToolCardPath || path == "/a2a" && r.Method == "POST" || route.Protected;
         var caller = gated ? await IdentifyAsync(c) : null;
         if (options.RateLimit != null && !await options.RateLimit.CheckAsync(c, caller, gated))
@@ -422,7 +434,7 @@ public sealed partial class AgentGateway
             return;
         }
         caller ??= Principal.Guest();
-        if (custom) await route.Handler(c, caller);
+        if (custom) await route.Handler!(c, caller);
         else if (path == "/health" && r.Method == "GET")
             await JsonAsync(c, new JsonObject { ["ok"] = true, ["name"] = options.Name });
         else if (path == "/mcp" && Enabled("mcp") && r.Method is "POST" or "GET" or "DELETE")

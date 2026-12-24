@@ -1,6 +1,7 @@
 //! In-process AgentGate over Axum. Registration consumes no ambient credentials.
 //! Call [AgentGateway::router] to freeze the registry and share it across requests.
 mod a2a;
+pub mod approval;
 mod discovery;
 mod mcp;
 pub mod schema;
@@ -233,6 +234,9 @@ pub trait Quota: Send + Sync {
 }
 #[async_trait]
 pub trait ApprovalService: Send + Sync {
+    fn mount(self: Arc<Self>, _gateway: &mut AgentGateway) -> GatewayResult<()> {
+        Ok(())
+    }
     async fn authorize(
         &self,
         call: &Call,
@@ -336,6 +340,7 @@ pub struct AgentGateway {
     keys: Vec<([u8; 32], Principal)>,
     entries: HashMap<&'static str, Vec<Entry>>,
     routes: HashMap<(Method, String), (bool, RouteHandler)>,
+    route_order: Vec<(Method, String)>,
     pub mcp: McpRuntime,
     agent: a2a::Runtime,
 }
@@ -441,7 +446,7 @@ impl AgentGateway {
             .collect();
         let info = json!({"name":opts.server_name,"version":opts.version});
         let agent = a2a::Runtime::new(&opts.a2a);
-        Ok(Self {
+        let mut gateway = Self {
             opts,
             origin,
             info,
@@ -455,9 +460,14 @@ impl AgentGateway {
                 ("prompts", vec![]),
             ]),
             routes: HashMap::new(),
+            route_order: vec![],
             mcp: McpRuntime::default(),
             agent,
-        })
+        };
+        if let Some(service) = gateway.opts.approvals.clone() {
+            service.mount(&mut gateway)?
+        }
+        Ok(gateway)
     }
     pub fn path(&self, path: &str) -> String {
         format!("{}/{}", self.opts.base_path, path.trim_start_matches('/'))
@@ -492,6 +502,7 @@ impl AgentGateway {
                 "Invalid, reserved or duplicate route",
             ));
         }
+        self.route_order.push(k.clone());
         self.routes.insert(
             k,
             (protected, Arc::new(move |g, r, p| Box::pin(run(g, r, p)))),
@@ -750,7 +761,19 @@ impl AgentGateway {
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|v| v.0);
         let verb = parts.method;
-        let custom = self.routes.get(&(verb.clone(), path.clone()));
+        let custom = if discovery::reserved(&path) {
+            None
+        } else {
+            self.route_order
+                .iter()
+                .find(|(method, pattern)| {
+                    (method == verb || method.as_str() == "ANY")
+                        && (pattern == &path
+                            || pattern.ends_with("/*")
+                                && path.starts_with(&pattern[..pattern.len() - 1]))
+                })
+                .and_then(|k| self.routes.get(k))
+        };
         let request = Arc::new(HttpRequest {
             method: verb.clone(),
             uri: parts.uri,

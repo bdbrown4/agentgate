@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_approval
 import fixture_policy
 
 from agentgate_connect import MemoryStore, SQLiteStore, RedisStore, PostgresStore
@@ -78,6 +79,7 @@ class Consumer:
         match op:
             case "journal": return await journal(self.store, call)
             case "policy": return fixture_policy.run(call)
+            case "approval": return await fixture_approval.run(self.store, call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

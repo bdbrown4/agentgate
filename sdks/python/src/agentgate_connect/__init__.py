@@ -19,7 +19,13 @@ from .policy import (
     ToolPolicy, PolicyRule, PolicyDecision
 )
 
+from .approval import (
+    ApprovalGate
+)
+
 __all__ = [
+    "ApprovalGate",
+
     "ToolPolicy", "PolicyRule", "PolicyDecision",
 
     "OperationJournal", "OperationConflictError", "OperationTransitionError", "OperationOwnershipError", "migrate_operations", "stable_stringify", "hash_arguments",

@@ -12,6 +12,8 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "getrandom",
+ "hmac",
  "ipnet",
  "jsonwebtoken",
  "percent-encoding",

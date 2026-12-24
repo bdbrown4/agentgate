@@ -118,6 +118,8 @@ jobs:
         run: python connect/operations-conformance.py --external
       - name: Compare policy decisions against the TypeScript package
         run: python connect/policy-conformance.py
+      - name: Check approval handoff, revision binding and single-use decisions
+        run: python connect/approval-conformance.py --external
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

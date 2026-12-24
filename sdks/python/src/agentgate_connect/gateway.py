@@ -343,7 +343,14 @@ class AgentGateway:
                     return JSONResponse({"error": "payload_too_large"}, 413)
                 chunks.append(block)
             req._body = b"".join(chunks)
-        custom = self._routes.get((verb, path))
+        # Keep SDK routes authoritative and match custom routes in registration order.
+        custom = None
+        if path not in discovery.BUILTINS:
+            for (method, pattern), target in self._routes.items():
+                if method in ("ANY", verb) and (pattern == path or
+                        (pattern.endswith("/*") and path.startswith(pattern[:-1]))):
+                    custom = target
+                    break
         needs_auth = (path == "/mcp" or path == discovery.TOOLS or path == "/a2a" and verb == "POST"
                       or custom and custom[1])
         principal = None

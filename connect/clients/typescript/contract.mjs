@@ -76,12 +76,47 @@ function policy(c) {
   });
 }
 
+const fixtureUrl='https://review.example';
+async function exchange(g,c) {
+  const req = new Request(fixtureUrl + c.path, {method:c.method,headers:c.headers,body:c.body ?? undefined});
+  const res = await g.handle(req,{remoteAddress:c.remote??'127.0.0.1'});
+  return {status:res.status,headers:Object.fromEntries(res.headers),body:await res.text()};
+}
+function reviewer(id) {
+  return id && ({...principal(id), tenant:id==='outside'?'other':'bakery',
+    scopes:id==='admin'?['approvals:admin']:[]});
+}
+
+async function approval(c) {
+  if (c.action === 'http') {
+    const grant = {csrfSecret:'fixture-only',path:'/review',separateRequester:true,require:['reserve'],
+      describe:()=> 'Hold <one> loaf.',
+      ...(c.noSession ? {} : {authenticateApprover:req=>reviewer(req.headers.get('x-reviewer'))}),
+      channels:[{name:'offline',deliver:()=>undefined},
+        {name:'host',deliver: d=>d.arguments.channel ? {isError:true,content:[{type:'text',text:'Sent'}]}:undefined}]};
+    const g = sdk.createAgentGateway({site:{url:fixtureUrl,name:'Approval test'},basePath:'/api',state:store,
+      rateLimit:false,auth:{verify:key=>['alice','bob'].includes(key)?reviewer(key):undefined},approvals:grant,
+      mcp:{tools:[{name:'reserve',description:'Request a hold',public:true,inputSchema:{type:'object'},
+        handler:async()=>({content:[{type:'text',text:'Executed'}],structuredContent:{executed:await store.incr('effects')}})}]}});
+    return exchange(g,c);
+  }
+  const gate = new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/api/review/'+id,ttlMs:c.ttlMs,pendingLimit:c.limit??100});
+  switch(c.action){
+    case 'check': return gate.check(reviewer(c.caller),c.tool,c.args,{revision:c.revision,independent:c.independent});
+    case 'get': return gate.get(c.id);
+    case 'decide': return gate.decide(c.id,c.decision,reviewer(c.reviewer));
+    case 'revoke': return gate.revoke(c.id);
+    default: throw Error('Invalid approval action');
+  }
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
   switch (op) {
     case 'journal': return journal(call);
     case 'policy': return policy(call);
+    case 'approval': return approval(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

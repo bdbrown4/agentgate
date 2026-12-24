@@ -7,6 +7,7 @@ name = "agentgate-conformance"
 version = "0.0.0"
 dependencies = [
  "agentgate-connect",
+ "axum",
  "redis",
  "rusqlite",
  "serde_json",
@@ -24,6 +25,8 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "getrandom",
+ "hmac",
  "ipnet",
  "jsonwebtoken",
  "percent-encoding",
