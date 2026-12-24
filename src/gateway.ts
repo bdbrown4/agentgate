@@ -426,7 +426,7 @@ export class AgentGateway {
     if (req.method === 'OPTIONS') {
       const { allow, allowHeaders } = a2aPreflight(this, path) ?? {
         allow: 'GET, POST, DELETE, OPTIONS',
-        allowHeaders: 'content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
+        allowHeaders: 'content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id',
       };
       const preflight = new Response(null, {
         status: 204,

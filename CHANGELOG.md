@@ -8,6 +8,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Browser clients can send the required `Mcp-Method` and `Mcp-Name` headers
+  through the gateway's CORS preflight for stateless MCP requests. The configured
+  host and origin checks still apply.
+
 - OpenAPI operation parameters now override path defaults after local reference
   resolution. Imported tools preserve special property names, bound reference
   expansion, apply host headers case-insensitively and only send declared bodies.
