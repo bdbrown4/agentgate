@@ -1,0 +1,210 @@
+// Package doctor inspects an operator-selected website or trusted local MCP
+// executable. It does not call business tools unless a local case file and
+// exact tool allowlist are both supplied to CheckStdio.
+package doctor
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+const Version = "0.1.0"
+const modern = "2026-07-28"
+
+var revisions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+var toolName = regexp.MustCompile(`^[a-zA-Z0-9_.-][a-zA-Z0-9_./:-]{0,127}$`)
+var registryName = regexp.MustCompile(`^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$`)
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var errUsage = errors.New("check Doctor options, target, environment and local case plan")
+var errProtocol = errors.New("invalid or rejected MCP exchange")
+var errTransport = errors.New("transport unavailable or request deadline reached")
+var errLegacy = errors.New("discovery unsupported")
+
+type object = map[string]any
+
+// Options applies to a single inspection. Timeout is per request and defaults
+// to five seconds. The supplied context can impose a shorter total deadline.
+type Options struct {
+	Timeout     time.Duration
+	ExpectTools []string
+}
+
+type SiteOptions struct {
+	Options
+	FrontDoor, DomainRoot, Storefront bool
+	Disable                           []string
+	Registry, Origin                  string
+	// Credentials are only used on the requested origin. Domain-root and
+	// registry probes are always anonymous.
+	Headers http.Header
+}
+
+type StdioOptions struct {
+	Options
+	Legacy     bool
+	Env        []string
+	Cases      string
+	AllowTools []string
+}
+
+type Finding struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Title    string `json:"title"`
+	Observed string `json:"observed"`
+}
+
+type Inventory struct {
+	Count  int      `json:"count"`
+	Listed []string `json:"listed"`
+}
+
+// Report omits URLs, headers, session IDs, child stderr, arguments and results.
+type Report struct {
+	SchemaVersion int            `json:"schemaVersion"`
+	Tool          string         `json:"tool"`
+	Engine        string         `json:"engine"`
+	AgentGate     string         `json:"agentgate"`
+	Transport     string         `json:"transport"`
+	OK            bool           `json:"ok"`
+	Incomplete    bool           `json:"incomplete"`
+	Checks        []Finding      `json:"checks"`
+	Summary       map[string]int `json:"summary"`
+	Tools         Inventory      `json:"tools"`
+	ToolCalls     int            `json:"toolCalls"`
+	Handshake     object         `json:"handshake,omitempty"`
+	Assessments   object         `json:"assessments,omitempty"`
+	DurationMS    int64          `json:"durationMs"`
+}
+
+func (r Report) ExitCode() int {
+	if r.Incomplete {
+		return 2
+	}
+	if !r.OK {
+		return 1
+	}
+	return 0
+}
+
+func (r *Report) add(id, status, detail string) {
+	if status == "fail" {
+		r.OK = false
+	}
+	if detail == "" {
+		detail = status
+	}
+	r.Checks = append(r.Checks, Finding{id, status, strings.NewReplacer(".", " ", "-", " ").Replace(id), detail})
+	r.Summary[status]++
+}
+
+func result(pass bool, otherwise string) string {
+	if pass {
+		return "pass"
+	}
+	return otherwise
+}
+
+func (o *Options) init(ctx context.Context, transport string) (context.Context, func(), *Report, error) {
+	if o.Timeout == 0 {
+		o.Timeout = 5 * time.Second
+	}
+	if o.Timeout < time.Millisecond || o.Timeout > 120*time.Second {
+		return nil, nil, nil, errUsage
+	}
+	for _, n := range o.ExpectTools {
+		if !toolName.MatchString(n) {
+			return nil, nil, nil, errUsage
+		}
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, max(30*time.Second, 2*o.Timeout))
+	r := &Report{SchemaVersion: 1, Tool: "agentgate-doctor", Engine: "go", AgentGate: Version, Transport: transport, OK: true, Tools: Inventory{Listed: []string{}}, Summary: map[string]int{"pass": 0, "warn": 0, "fail": 0, "skip": 0}}
+	return ctx, func() {
+		if ctx.Err() != nil && !r.Incomplete {
+			r.Incomplete = true
+			r.add("doctor.transport", "fail", "Inspection interrupted")
+		}
+		cancel()
+		r.DurationMS = time.Since(start).Milliseconds()
+	}, r, nil
+}
+
+// Check inspects a trusted starting URL without following redirects or
+// cross-origin references. This is a local CLI/library, not a public URL proxy.
+func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
+	u := resolve("", target)
+	if u == "" || (o.Registry != "" && !registryName.MatchString(o.Registry)) {
+		return nil, errUsage
+	}
+	if o.Origin != "" {
+		raw := resolve("", o.Origin)
+		o.Origin = origin(raw)
+		if raw != o.Origin+"/" {
+			return nil, errUsage
+		}
+	}
+	targetURL, _ := url.Parse(u)
+	if len(o.Headers) != 0 && targetURL.Scheme != "https" && targetURL.Hostname() != "127.0.0.1" && targetURL.Hostname() != "::1" {
+		return nil, errUsage
+	}
+	for _, d := range o.Disable {
+		if !slices.Contains([]string{"mcp", "a2a", "guides", "aiCatalog", "llmsTxt", "ucp"}, d) || (d == "mcp" && (len(o.ExpectTools) > 0 || o.Registry != "")) {
+			return nil, errUsage
+		}
+	}
+	headers := http.Header{}
+	for k, v := range o.Headers {
+		k = http.CanonicalHeaderKey(k)
+		if (k != "Authorization" && k != "X-Api-Key") || len(v) != 1 || headers.Get(k) != "" || strings.TrimSpace(v[0]) == "" || strings.ContainsAny(v[0], "\r\n") {
+			return nil, errUsage
+		}
+		headers.Set(k, v[0])
+	}
+	ctx, done, r, err := o.init(ctx, "http")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	h := newSite(ctx, u, o, headers)
+	defer h.client.CloseIdleConnections()
+	h.inspect(r)
+	return r, nil
+}
+
+// CheckStdio starts the executable directly, with a minimal environment.
+// Launching an executable runs its code even when no cases are provided.
+func CheckStdio(ctx context.Context, command []string, o StdioOptions) (*Report, error) {
+	if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
+		return nil, errUsage
+	}
+	for _, key := range o.Env {
+		if !envName.MatchString(key) {
+			return nil, errUsage
+		}
+	}
+	cases, err := loadPlan(o.Cases, o.AllowTools)
+	if err != nil {
+		return nil, err
+	}
+	ctx, done, r, err := o.init(ctx, "stdio")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	p, err := launch(ctx, command, o.Env, o.Timeout)
+	if err != nil {
+		r.Incomplete = true
+		r.add("doctor.transport", "fail", "Could not start local server")
+		return r, nil
+	}
+	defer p.close()
+	inspectMCP(r, &rpc{wire: p}, o.ExpectTools, o.Legacy, cases)
+	return r, nil
+}

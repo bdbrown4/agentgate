@@ -1,0 +1,227 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace AgentGate.Connect;
+
+public sealed partial class Doctor
+{
+    private const string Catalog = "/.well-known/ai-catalog.json", Alias = "/.well-known/mcp/server-card.json",
+        CardPath = "/.well-known/mcp-server-card.json", Ucp = "/.well-known/ucp";
+
+    private static (string? Url, JsonNode? Versions) Remote(JsonObject? card)
+    {
+        if (card == null) return default;
+        IEnumerable<JsonNode?> entries = card["remotes"] is JsonArray { Count: > 0 } remotes
+            ? remotes : new[] { card["transport"] };
+        foreach (var item in entries.OfType<JsonObject>())
+            if (Optional(item, "type", "streamable-http") && Nonblank(item["url"]))
+                return (Text(item["url"]), item["supportedProtocolVersions"] ?? card["supportedProtocolVersions"]);
+        return default;
+    }
+
+    private static JsonObject? Entry(JsonObject? catalog) => (catalog?["entries"] as JsonArray)?.OfType<JsonObject>()
+        .FirstOrDefault(e => Text(e["type"])?.Contains("mcp", StringComparison.OrdinalIgnoreCase) == true);
+
+    private static string View(string text, Uri? endpoint, bool linked = false) => string.IsNullOrEmpty(text) ? "unavailable" :
+        endpoint != null && text.Contains(endpoint.AbsoluteUri, StringComparison.Ordinal) ? "url" :
+        endpoint?.AbsolutePath.Length > 1 && text.Contains(endpoint.AbsolutePath, StringComparison.Ordinal) ? "path" :
+        linked ? "link" : "none";
+
+    private static bool ToolMatch(JsonObject? card, Dictionary<string, JsonObject> tools)
+    {
+        if (card?["tools"] is not JsonArray entries || entries.Count != tools.Count) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (entry is not JsonObject t || Text(t["name"]) is not string n || !seen.Add(n)
+                || !tools.TryGetValue(n, out var live)) return false;
+            foreach (var key in new[] { "inputSchema", "outputSchema", "annotations", "description", "title" })
+                if (t.ContainsKey(key) != live.ContainsKey(key) || !JsonNode.DeepEquals(t[key], live[key])) return false;
+        }
+        return true;
+    }
+
+    private static async Task<string> FrontDoor(DoctorReport r, Site site, Markup doc, SiteOptions opts,
+        List<string> signals, Page home, CancellationToken token)
+    {
+        var disabled = opts.Disable ?? [];
+        if (opts.Storefront)
+        {
+            var path = doc.Find("alternate", media: "text/markdown");
+            var alt = await site.Get(path, token, anonymous: true);
+            string linked = alt.Media == "text/markdown" ? alt.Body : "";
+            doc.Storefront(r, linked, path != null && string.IsNullOrWhiteSpace(linked));
+        }
+        if (!opts.FrontDoor) return "";
+        var md = await site.Get(site.Base.AbsoluteUri, token, accept: "text/markdown");
+        var head = await site.Get(site.Base.AbsoluteUri, token, accept: "text/html", head: true);
+        string text = md.Media == "text/markdown" ? md.Body : "";
+        var headers = Markup.FromHeader(head);
+        var address = Resolve(site.Base, doc.Find("mcp"));
+        bool consistent = address != null && headers.Any(l => l.Rel == "mcp") &&
+            headers.Concat(doc.Links).Where(l => l.Rel == "mcp" && l.Source != "body-link")
+                .All(l => Resolve(site.Base, l.Href) == address);
+        r.Add("front-door.links", Status(head.Status == 200 && head.Header("Link") != "" && (disabled.Contains("mcp") ||
+            consistent && signals.Contains("head-metadata") && signals.Contains("http-header"))));
+        var mdHead = await site.Get(site.Base.AbsoluteUri, token, accept: "text/markdown", head: true);
+        bool vary = new[] { home, head, md, mdHead }.All(p => p.Header("Vary").Split(',')
+            .Any(v => v.Trim().Equals("accept", StringComparison.OrdinalIgnoreCase)));
+        r.Add("front-door.markdown", Status(md.Status == 200 && mdHead.Status == 200 &&
+            mdHead.Media == "text/markdown" && !string.IsNullOrWhiteSpace(text) && vary));
+        var count = md.Header("X-Markdown-Tokens");
+        var other = mdHead.Header("X-Markdown-Tokens");
+        r.Add("front-door.tokens", count == "" && other == "" ? "warn" :
+            Status(count == other && Regex.IsMatch(count, @"\A[1-9]\d*\z")));
+        if (!disabled.Contains("ucp"))
+        {
+            var page = await site.Get(Ucp, token, anonymous: true);
+            var state = doc.Find("ucp", Ucp) != null ? "fail" : "skip";
+            if (page.Status == 200 && page.Media != "text/html")
+                state = Status(page.Document()?["ucp"] is JsonObject u &&
+                    Regex.IsMatch(Text(u["version"]) ?? "", @"\A\d{4}-\d{2}-\d{2}\z") &&
+                    u["services"] is JsonObject && u["payment_handlers"] is JsonObject);
+            r.Add("front-door.ucp", state, "Profile shape only");
+        }
+        return text;
+    }
+
+    private static bool HasRemote(JsonObject? card, Uri? target) =>
+        target != null && card?["remotes"] is JsonArray remotes &&
+        remotes.OfType<JsonObject>().Any(m => Text(m["type"]) == "streamable-http" &&
+            Resolve(null, Text(m["url"])) == target);
+
+    private static async Task Domain(DoctorReport r, Site site, Page alias, bool enabled, CancellationToken token)
+    {
+        bool matched = false, fallback = HasRemote(alias.Document(), site.Endpoint);
+        if (enabled && (await site.Get(Catalog, token, anonymous: true)).Document()?["entries"] is JsonArray entries)
+        {
+            var targets = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in entries.OfType<JsonObject>())
+            {
+                if (Text(e["type"]) != "application/mcp-server-card+json") continue;
+                if (e.ContainsKey("data"))
+                {
+                    if (!e.ContainsKey("url")) matched |= HasRemote(e["data"] as JsonObject, site.Endpoint);
+                }
+                else if (Text(e["url"]) is string path && targets.Count < 8 && targets.Add(path))
+                    matched |= HasRemote((await site.Get(path, token, anonymous: true)).Document(), site.Endpoint);
+            }
+        }
+        r.Add("domain-root.mcp", matched || fallback && !enabled ? "pass" : fallback ? "warn" : "fail");
+        r.Add("domain-root.alias", alias.Status == 404 ? "skip" : Status(fallback, "warn"));
+    }
+
+    private async Task InspectSite(DoctorReport r, Site site, SiteOptions opts, CancellationToken token)
+    {
+        var home = await site.Get(site.Base.AbsoluteUri, token, accept: "text/html");
+        if (home.Status == 0) { r.Incomplete = true; r.Add("home.reachable", "fail"); return; }
+        r.Add("home.reachable", "pass");
+        r.Add("home.status", Status(home.Status == 200), "HTTP " + home.Status);
+        r.Add("home.content-type", Status(home.Media is "text/html" or "application/xhtml+xml"));
+        if (home.Status != 200) return;
+        var doc = new Markup(home);
+        var signals = doc.Links.Where(l => l.Rel == "mcp" && l.Source != "body-link").Select(l => l.Source).Distinct().ToList();
+        var disabled = opts.Disable ?? [];
+        async Task Compare(string path, string label)
+        {
+            if (opts.Origin == null) return;
+            var baseline = await site.Get(path, token, anonymous: true);
+            var cors = await site.Get(path, token, anonymous: true, origin: opts.Origin);
+            var allow = cors.Header("Access-Control-Allow-Origin");
+            bool readable = Same(Resolve(null, opts.Origin)!, site.Base) || allow == opts.Origin || allow == "*";
+            r.Add("origin." + label, Status(baseline.Status == 200 && cors.Status == 200 && baseline.Media == cors.Media &&
+                baseline.Body != "" && baseline.Body == cors.Body && readable));
+        }
+        string llms = "";
+        foreach (var (area, path, label) in new[]
+        {
+            ("llmsTxt", "/llms.txt", "llms-txt"), ("guides", "/agents", "guides.agents"),
+            ("guides", "/agents.md", "guides.agents-md"), ("a2a", "/.well-known/agent-card.json", "a2a.agent-card")
+        })
+        {
+            if (disabled.Contains(area)) continue;
+            var link = doc.Find(area == "llmsTxt" ? "llms-txt" : "", path);
+            var p = await site.Get(link ?? path, token);
+            bool valid = p.Status == 200 && !string.IsNullOrWhiteSpace(p.Body) && area switch
+            {
+                "a2a" => p.Document()?["skills"] is JsonArray,
+                _ when path == "/agents" => p.Media is "text/html" or "application/xhtml+xml",
+                _ => p.Media is "text/plain" or "text/markdown"
+            };
+            r.Add("fetch." + label, Status(valid, link != null ? "fail" : "warn"));
+            if (area == "llmsTxt" && valid) llms = p.Body;
+            if (valid && path != "/agents") await Compare(link ?? path, label);
+        }
+        var markdown = await FrontDoor(r, site, doc, opts, signals, home, token);
+        var catalogLink = doc.Find("ai-catalog", Catalog);
+        JsonObject? catalog = null;
+        if (!disabled.Contains("aiCatalog"))
+        {
+            catalog = (await site.Get(catalogLink ?? Catalog, token)).Document();
+            if (catalog != null) await Compare(catalogLink ?? Catalog, "catalog");
+            r.Add("catalog.entries", Status(catalog?["entries"] is JsonArray, catalogLink == null ? "warn" : "fail"));
+        }
+        if (disabled.Contains("mcp")) { r.Add("mcp.handshake", "skip"); return; }
+        var direct = doc.Find("mcp", "/mcp");
+        var entry = Entry(catalog);
+        var cardUrl = Text(entry?["url"]);
+        var card = cardUrl == null ? entry?["data"] as JsonObject : (await site.Get(cardUrl, token)).Document();
+        if (cardUrl != null && card != null) await Compare(cardUrl, "connection-card");
+        var (remote, versions) = Remote(card);
+        if (remote != null && catalogLink != null) signals.Add("ai-catalog");
+        var aliasPage = await site.Get(Alias, token, anonymous: true);
+        var alias = Remote(aliasPage.Document());
+        if (remote == null && cardUrl == null) (remote, versions) = alias;
+        var toolLink = doc.Find("", CardPath);
+        var toolCard = (await site.Get(toolLink ?? CardPath, token)).Document();
+        var toolRemote = Remote(toolCard).Url;
+        if (toolLink != null && toolRemote != null) signals.Add("server-card");
+        site.Endpoint = Resolve(site.Base, direct ?? remote ?? toolRemote ?? "/mcp");
+        if (opts.DomainRoot) await Domain(r, site, aliasPage, !disabled.Contains("aiCatalog"), token);
+        var outcome = "handshake-failed";
+        if (site.Endpoint == null || direct == null && cardUrl != null && remote == null)
+            r.Add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint");
+        else if (!Same(site.Base, site.Endpoint))
+        {
+            r.Add("mcp.handshake", "skip", "Off-origin endpoint");
+            if (expected.Length > 0) r.Add("mcp.expected-tools", "fail");
+            outcome = "off-origin";
+        }
+        else
+        {
+            var tools = await InspectMcp(r, site, false, [], token);
+            bool listed = r.Checks.Any(c => c.Id == "mcp.tools-list" && c.Status is "pass" or "warn");
+            outcome = listed ? "ready" : site.Denied == 401 ? "unauthorized" : site.Denied == 403 ? "forbidden"
+                : r.Handshake != null ? "listing-failed" : "handshake-failed";
+            if (cardUrl != null || remote != null)
+                r.Add("mcp.connection-card", Status(Resolve(site.Base, remote) == site.Endpoint &&
+                    (versions is null or JsonArray { Count: 0 } || Contains(versions, site.Protocol ?? ""))));
+            if (listed && (toolCard != null || toolLink != null))
+                r.Add("mcp.tool-card-matches", Status(ToolMatch(toolCard, tools) &&
+                    (toolRemote == null || Resolve(site.Base, toolRemote) == site.Endpoint)));
+            if (opts.Registry != null)
+            {
+                var url = $"https://registry.modelcontextprotocol.io/v0.1/servers/{Uri.EscapeDataString(opts.Registry)}/versions/latest";
+                var listing = (await site.Get(url, token, anonymous: true, registry: true)).Document();
+                var reg = listing?["server"] as JsonObject;
+                var meta = (listing?["_meta"] as JsonObject)?["io.modelcontextprotocol.registry/official"] as JsonObject;
+                r.Add("registry.mcp", Status(reg != null && Text(reg["name"]) == opts.Registry && Nonblank(reg["version"])
+                    && meta != null && Text(meta["status"]) == "active" && (!meta.ContainsKey("isLatest") || Flag(meta["isLatest"]) == true)
+                    && HasRemote(reg, site.Endpoint)));
+            }
+        }
+        var html = View(doc.Body, site.Endpoint, doc.Links.Any(l => l.Source == "body-link" && l.Href == direct));
+        var md = opts.FrontDoor ? View(markdown, site.Endpoint) : "skip";
+        string machine = Status(signals.Count != 0, "warn");
+        r.Assessments = JsonSerializer.SerializeToNode(new
+        {
+            machineReadable = new { signals, status = machine },
+            textOnly = new { html, markdown = md, llmsTxt = View(llms, site.Endpoint), status = Status(html == "url" || md == "url", "warn") },
+            connection = new { outcome, status = outcome == "off-origin" ? "skip" : Status(outcome == "ready") },
+            clientNote = "Discovery cannot prove a client will use a tool."
+        })!.AsObject();
+        r.Add("discovery.mcp.endpoint", machine);
+        r.Add("doctor.never-calls-tools", "pass", "No business tools called");
+    }
+}

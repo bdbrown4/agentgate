@@ -1,0 +1,109 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace AgentGate.Connect;
+
+public sealed partial class Doctor
+{
+    private sealed class Local : Channel, IAsyncDisposable
+    {
+        private readonly Process process;
+        private readonly int timeout;
+        private readonly byte[] buffer = new byte[8192];
+        private int offset, end, total, messages;
+        private readonly Task discard;
+        private readonly CancellationTokenSource stop = new();
+
+        internal static ProcessStartInfo StartOptions(IReadOnlyList<string> args, string[] names)
+        {
+            if (args.Count == 0 || string.IsNullOrWhiteSpace(args[0]) || args.Any(s => s.Contains('\0')) ||
+                OperatingSystem.IsWindows() && Path.GetExtension(args[0]).ToLowerInvariant() is ".bat" or ".cmd")
+                throw new ArgumentException("Expected a trusted executable and literal arguments.");
+            var start = new ProcessStartInfo(args[0])
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            foreach (var arg in args.Skip(1)) start.ArgumentList.Add(arg);
+            start.Environment.Clear();
+            string[] keep = ["HOME", "PATH", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR", "LANG", "PATHEXT"];
+            foreach (var key in keep)
+                if (Environment.GetEnvironmentVariable(key) is string value) start.Environment[key] = value;
+            foreach (var key in names)
+            {
+                if (!Regex.IsMatch(key, @"\A[A-Za-z_][A-Za-z0-9_]*\z") || Environment.GetEnvironmentVariable(key) is not string value)
+                    throw new ArgumentException("Invalid or missing environment variable.");
+                start.Environment[key] = value;
+            }
+            return start;
+        }
+
+        public Local(ProcessStartInfo start, int timeout)
+        {
+            this.timeout = timeout;
+            process = Process.Start(start) ?? throw new IOException();
+            discard = process.StandardError.BaseStream.CopyToAsync(Stream.Null, stop.Token);
+        }
+
+        private async Task<JsonNode?> ReadMessage(CancellationToken cancel)
+        {
+            Require(++messages <= 2048);
+            using var line = new MemoryStream();
+            while (true)
+            {
+                if (offset == end)
+                {
+                    offset = 0;
+                    end = await process.StandardOutput.BaseStream.ReadAsync(buffer, cancel);
+                    if (end == 0) throw new EndOfStreamException();
+                }
+                int newline = Array.IndexOf(buffer, (byte)'\n', offset, end - offset);
+                int take = (newline < 0 ? end : newline + 1) - offset;
+                total += take;
+                Require(total <= 8 * 1024 * 1024 && line.Length + take <= 1024 * 1024);
+                line.Write(buffer, offset, take);
+                offset += take;
+                if (newline >= 0) return Parse(line.GetBuffer().AsSpan(0, (int)line.Length));
+            }
+        }
+
+        protected override async Task<JsonObject?> Exchange(JsonObject msg, int? id, CancellationToken cancel)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            limit.CancelAfter(timeout);
+            var stream = process.StandardInput.BaseStream;
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(msg.ToJsonString() + "\n"), limit.Token);
+            await stream.FlushAsync(limit.Token);
+            if (id == null) return null;
+            while (true)
+            {
+                var result = Unpack(await ReadMessage(limit.Token), id.Value);
+                if (result != null) return result;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                process.StandardInput.Close();
+                try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(400)); }
+                catch (TimeoutException)
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                }
+            }
+            finally
+            {
+                stop.Cancel();
+                process.Dispose();
+                try { await discard.WaitAsync(TimeSpan.FromMilliseconds(400)); }
+                catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or IOException or TimeoutException) { }
+                stop.Dispose();
+            }
+        }
+    }
+}

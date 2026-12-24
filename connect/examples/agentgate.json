@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "site": {
+    "name": "Connect Bakery",
+    "url": "http://127.0.0.1:3000",
+    "description": "Quote up to twelve sourdough loaves. No reservation or payment."
+  },
+  "clients": [
+    { "name": "inventory-reader", "keyEnv": "AGENTGATE_READER_KEY", "scopes": ["inventory:read"] }
+  ],
+  "mcp": ["bakery.json"]
+}

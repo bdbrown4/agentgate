@@ -5,6 +5,14 @@ integrations. This page records the clients and revisions we test. See the
 [payment matrix](payments.md#capability-matrix) for ACP, AP2 and MPP, and
 [feature maturity](support.md) for API stability and upgrade commitments.
 
+## AgentGate Connect preview
+
+The [3.12 gateway](connect.md) and four native 0.1.0 SDKs share a [bakery contract](../connect/contract.json).
+The test exercises the TypeScript, Python, ASP.NET Core, Go and Rust services behind the same gateway.
+It checks caller-specific tool visibility, quotes, rejected inputs and a generated WebMCP script.
+Each [native Doctor](native-doctor.md) checks the five deployments with both public and scoped access.
+This is a controlled interoperability test. It makes no claim of adoption by third-party clients.
+
 ## AgentGate 3.9 shopping
 
 The experimental [UCP integration](ucp.md) targets the 2026-08-25

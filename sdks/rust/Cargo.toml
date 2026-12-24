@@ -1,0 +1,30 @@
+[package]
+name = "agentgate-connect"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Ben Brown"]
+license = "MIT"
+description = "Serve typed Rust tools privately over MCP and run native Doctor website and stdio checks"
+repository = "https://github.com/bdbrown4/agentgate"
+homepage = "https://bdbrown4.github.io/agentgate/docs/connect/"
+readme = "README.md"
+keywords = ["mcp", "agentgate", "axum", "webmcp"]
+categories = ["web-programming::http-server"]
+include = ["src/**", "examples/**", "tests/**", "LICENSE", "README.md", "Cargo.toml", "Cargo.lock"]
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+rmcp = { version = "3.17.0", features = ["transport-streamable-http-server"] }
+serde_json = "1"
+subtle = "2.6"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
+scraper = { version = "0.29", default-features = false }
+clap = { version = "4.6", features = ["derive"] }
+regex = "1"
+url = "2"
+
+[dev-dependencies]
+schemars = "1"

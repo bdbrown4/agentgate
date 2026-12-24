@@ -1,0 +1,165 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace AgentGate.Connect;
+
+/// <summary>Optional website checks. Domain-root and registry reads are anonymous.</summary>
+public sealed record SiteOptions(bool FrontDoor = false, bool DomainRoot = false, bool Storefront = false,
+    string[]? Disable = null, string? Registry = null, string? Origin = null);
+
+/// <summary>Local-only options. Tool execution requires both a case file and its exact tool allowlist.</summary>
+public sealed record StdioOptions(bool Legacy = false, string[]? Env = null, string? Cases = null,
+    string[]? AllowTools = null);
+
+/// <summary>A finding with a stable identifier and one of pass, warn, fail or skip.</summary>
+public sealed record DoctorFinding(string Id, string Status, string Title, string Observed);
+
+/// <summary>A redacted inspection. Does not retain raw packets, arguments, credentials or server output.</summary>
+public sealed class DoctorReport
+{
+    private readonly List<DoctorFinding> checks = [];
+    private readonly long start = Stopwatch.GetTimestamp();
+    internal DoctorReport(string transport) => Transport = transport;
+
+    /// <summary>Either http or stdio.</summary>
+    public string Transport { get; }
+    /// <summary>Ordered observations.</summary>
+    public IReadOnlyList<DoctorFinding> Checks => checks.AsReadOnly();
+    /// <summary>Tool names in pagination order.</summary>
+    public IReadOnlyList<string> Listed { get; internal set; } = [];
+    /// <summary>Attempts to execute an explicitly allowed local tool.</summary>
+    public int ToolCalls { get; internal set; }
+    /// <summary>True for interrupted or unavailable transports.</summary>
+    public bool Incomplete { get; internal set; }
+    /// <summary>Elapsed time in milliseconds.</summary>
+    public long DurationMs { get; private set; }
+    /// <summary>Protocol, method and whether a session was issued.</summary>
+    public JsonObject? Handshake { get; internal set; }
+    /// <summary>Machine, text and connection observations for a site.</summary>
+    public JsonObject? Assessments { get; internal set; }
+    /// <summary>Warnings are advisory. Incomplete runs fail.</summary>
+    public bool Ok => !Incomplete && checks.All(c => c.Status != "fail");
+    /// <summary>Zero on success, one on failed checks, two on incomplete checks.</summary>
+    public int ExitCode => Incomplete ? 2 : Ok ? 0 : 1;
+
+    internal void Add(string id, string status, string? observed = null) =>
+        checks.Add(new(id, status, id.Replace('.', ' ').Replace('-', ' '), observed ?? status));
+
+    internal void End() => DurationMs = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+
+    /// <summary>Serialize the shared native Doctor report for CI.</summary>
+    public string ToJson() => JsonSerializer.Serialize(new
+    {
+        schemaVersion = 1, tool = "agentgate-doctor", engine = "dotnet", agentgate = Doctor.Version,
+        Transport, Ok, Incomplete, DurationMs, Checks,
+        summary = new[] { "pass", "warn", "fail", "skip" }.ToDictionary(s => s, s => checks.Count(c => c.Status == s)),
+        tools = new { count = Listed.Count, Listed }, ToolCalls, Handshake, Assessments
+    }, JsonSerializerOptions.Web);
+}
+
+/// <summary>Independent .NET Doctor for operator-selected sites and trusted local executables.</summary>
+public sealed partial class Doctor
+{
+    internal const string Version = "0.1.0";
+    private const string Modern = "2026-07-28";
+    private static readonly string[] Revisions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+    private static readonly Regex ToolName = new(@"\A[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}\z", RegexOptions.NonBacktracking);
+    private static readonly JsonDocumentOptions Strict = new() { MaxDepth = 48, AllowDuplicateProperties = false };
+    private readonly int timeout;
+    private readonly string[] expected;
+
+    /// <summary>Configure the per-request deadline and names that must be listed.</summary>
+    public Doctor(int timeoutMs = 5000, IEnumerable<string>? expectTools = null)
+    {
+        timeout = timeoutMs;
+        expected = expectTools?.ToArray() ?? [];
+        if (timeout is < 1 or > 120000 || expected.Any(n => !ToolName.IsMatch(n)))
+            throw new ArgumentException("Invalid timeout or expected tool names.");
+    }
+
+    private static string Status(bool ok, string failure = "fail") => ok ? "pass" : failure;
+    private static string? Text(JsonNode? v) => v is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
+    private static bool Nonblank(JsonNode? v) => !string.IsNullOrWhiteSpace(Text(v));
+    private static bool? Flag(JsonNode? v) => v is JsonValue value && value.TryGetValue<bool>(out var f) ? f : null;
+    private static double? Number(JsonNode? v) =>
+        v is JsonValue x && x.TryGetValue<double>(out var n) && double.IsFinite(n) ? n : null;
+    private static JsonNode? Parse(ReadOnlySpan<byte> bytes) => JsonNode.Parse(bytes, documentOptions: Strict);
+    private static bool Contains(JsonNode? v, string value) =>
+        v is JsonArray a && a.Any(item => Text(item) == value);
+    private static bool Optional(JsonObject o, string key, string value) => !o.ContainsKey(key) || Text(o[key]) == value;
+    private static void Require(bool valid)
+    {
+        if (!valid) throw new InvalidDataException("Invalid protocol data.");
+    }
+
+    private CancellationTokenSource Deadline(CancellationToken cancellation)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        source.CancelAfter(Math.Max(30000, timeout * 2));
+        return source;
+    }
+
+    /// <summary>Inspect one trusted URL. Redirects, environment proxies, cookies and off-origin probes are disabled.</summary>
+    public async Task<DoctorReport> CheckAsync(string url, SiteOptions? options = null,
+        IReadOnlyDictionary<string, string>? headers = null, CancellationToken cancellationToken = default)
+    {
+        var target = Resolve(null, url);
+        options ??= new();
+        var disabled = options.Disable ?? [];
+        if (target == null || disabled.Any(d => d is not ("mcp" or "a2a" or "aiCatalog" or "guides" or "ucp" or "llmsTxt")) ||
+            (disabled.Contains("mcp") && (expected.Length != 0 || options.Registry != null)) ||
+            (options.Registry != null && !Regex.IsMatch(options.Registry, @"\A[A-Za-z0-9.-]+/[A-Za-z0-9._-]+\z")))
+            throw new ArgumentException("Invalid website options or URL.");
+        if (options.Origin != null)
+        {
+            var origin = Resolve(null, options.Origin);
+            if (origin?.AbsolutePath != "/") throw new ArgumentException("Origin must not include a path.");
+            options = options with { Origin = origin.GetLeftPart(UriPartial.Authority) };
+        }
+        if (headers?.Count > 0 && target.Scheme != "https" && target.Host is not ("127.0.0.1" or "[::1]"))
+            throw new ArgumentException("Credentials require HTTPS or a literal loopback address.");
+        var auth = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (headers != null)
+            foreach (var (k, v) in headers)
+                if (k.ToLowerInvariant() is not ("authorization" or "x-api-key") || string.IsNullOrWhiteSpace(v)
+                    || v.Any(char.IsControl) || !auth.TryAdd(k, v))
+                    throw new ArgumentException("Use Authorization or X-API-Key.");
+        var report = new DoctorReport("http");
+        using var deadline = Deadline(cancellationToken);
+        using var site = new Site(target, timeout, auth);
+        try { await InspectSite(report, site, options, deadline.Token); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            report.Incomplete = ex is OperationCanceledException or IOException or HttpRequestException;
+            report.Add("doctor.transport", "fail", "Unable to complete same-origin inspection");
+        }
+        report.End();
+        return report;
+    }
+
+    /// <summary>Start a trusted executable with literal arguments. Only validated local cases may call tools.</summary>
+    public async Task<DoctorReport> CheckStdioAsync(IReadOnlyList<string> command, StdioOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        options ??= new();
+        var plan = LoadPlan(options.Cases, options.AllowTools ?? []);
+        var start = Local.StartOptions(command, options.Env ?? []);
+        var report = new DoctorReport("stdio");
+        using var deadline = Deadline(cancellationToken);
+        try
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            await using var local = new Local(start, timeout);
+            await InspectMcp(report, local, options.Legacy, plan, deadline.Token);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            report.Incomplete = true;
+            report.Add("doctor.transport", "fail", "Unable to complete local inspection");
+        }
+        report.End();
+        return report;
+    }
+}

@@ -13,7 +13,9 @@ The [changelog](../CHANGELOG.md) records release changes.
 | Fetch gateway, adapters and tool registration | Stable | Public entry points, handler contracts and explicit access declarations |
 | MCP, discovery helpers and public guides | Stable | SDK APIs and advertised contracts for the [tested revisions](compatibility.md). Draft document formats may gain fields. |
 | Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
-| Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
+| TypeScript Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
+| [AgentGate Connect](connect.md) | Preview | Standalone Node gateway, JSON configuration v1, Docker build and private typed Python, .NET, Go and Rust services. Pin and review each native package separately. |
+| [Native Doctor](native-doctor.md) | Preview | Independent website and stdio checks, report schema 1 and explicitly permitted local cases. Check coverage differs from TypeScript. |
 | [Release review](release-review.md) | Preview | Opt-in Doctor baselines, private policy reports and federation inventory. Pin the CLI and report format used for a release decision. |
 | A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |
 | [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |

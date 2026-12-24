@@ -1,0 +1,136 @@
+use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
+use clap::{Parser, error::ErrorKind};
+use std::{path::PathBuf, process::ExitCode};
+
+/// Inspect website discovery or a trusted MCP executable. Local cases can have side effects.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    url: Option<String>,
+    #[arg(long)]
+    json: bool,
+    #[arg(long, default_value_t = 5000)]
+    timeout: u64,
+    #[arg(long, value_delimiter = ',')]
+    expect_tools: Vec<String>,
+    #[arg(long)]
+    stdio: bool,
+    #[arg(long)]
+    legacy: bool,
+    #[arg(long)]
+    env: Vec<String>,
+    #[arg(long)]
+    cases: Option<PathBuf>,
+    #[arg(long, value_delimiter = ',')]
+    allow_tools: Vec<String>,
+    #[arg(long)]
+    front_door: bool,
+    #[arg(long)]
+    domain_root: bool,
+    #[arg(long)]
+    storefront: bool,
+    #[arg(long)]
+    registry: Option<String>,
+    #[arg(long)]
+    origin: Option<String>,
+    #[arg(long)]
+    bearer_env: Option<String>,
+    #[arg(long, value_delimiter = ',')]
+    disable: Vec<String>,
+    #[arg(last = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+}
+
+async fn run(a: Args) -> Result<Report, OptionsError> {
+    let doctor = Doctor {
+        timeout_ms: a.timeout,
+        expect_tools: a.expect_tools,
+    };
+    if a.stdio {
+        if a.url.is_some()
+            || a.front_door
+            || a.domain_root
+            || a.storefront
+            || a.registry.is_some()
+            || a.origin.is_some()
+            || a.bearer_env.is_some()
+            || !a.disable.is_empty()
+        {
+            return Err(OptionsError);
+        }
+        doctor
+            .check_stdio(
+                &a.command,
+                StdioOptions {
+                    legacy: a.legacy,
+                    cases: a.cases,
+                    env: a.env,
+                    allow_tools: a.allow_tools,
+                },
+            )
+            .await
+    } else {
+        if a.legacy
+            || !a.command.is_empty()
+            || a.cases.is_some()
+            || !a.allow_tools.is_empty()
+            || !a.env.is_empty()
+        {
+            return Err(OptionsError);
+        }
+        let mut opts = SiteOptions {
+            front_door: a.front_door,
+            storefront: a.storefront,
+            domain_root: a.domain_root,
+            registry: a.registry,
+            origin: a.origin,
+            disable: a.disable,
+            ..Default::default()
+        };
+        if let Some(key) = a.bearer_env {
+            let token = std::env::var(key).map_err(|_| OptionsError)?;
+            if token.trim().is_empty() {
+                return Err(OptionsError);
+            }
+            opts.headers
+                .insert("Authorization".into(), format!("Bearer {token}"));
+        }
+        doctor.check(&a.url.ok_or(OptionsError)?, opts).await
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let args = match Args::try_parse() {
+        Ok(a) => a,
+        Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
+            let _ = e.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(_) => {
+            eprintln!("Invalid Doctor invocation. Use --help.");
+            return ExitCode::from(2);
+        }
+    };
+    let json = args.json;
+    match run(args).await {
+        Ok(r) => {
+            if json {
+                let Ok(body) = serde_json::to_string(&r) else {
+                    return ExitCode::from(2);
+                };
+                println!("{body}")
+            } else {
+                for c in &r.checks {
+                    println!("{} {} {}", c.status, c.id, c.observed)
+                }
+                println!("{} tools listed, {} calls", r.tools.count, r.tool_calls)
+            }
+            ExitCode::from(r.exit_code())
+        }
+        Err(e) => {
+            eprintln!("{e}. Use --help.");
+            ExitCode::from(2)
+        }
+    }
+}
