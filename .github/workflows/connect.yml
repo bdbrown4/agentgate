@@ -107,7 +107,7 @@ jobs:
           export CARGO_TARGET_DIR="$PWD/target"
           manifest="$CARGO_TARGET_DIR/package/agentgate-connect-0.1.0/Cargo.toml"
           cargo test --manifest-path "$manifest" --locked
-          cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery --example gateway
+          cargo build --manifest-path "$manifest" --locked --all-features --bin agentgate-doctor-rs --example bakery --example gateway
           client="$RUNNER_TEMP/rust-client"
           cp -r ../../connect/clients/rust "$client"
           sed -i "s|../../../sdks/rust|$(dirname "$manifest")|" "$client/Cargo.toml"
@@ -166,6 +166,8 @@ jobs:
         run: python connect/ap2-conformance.py --external
       - name: Check paid HTTP and MCP resource recovery and renewal between SDKs
         run: python connect/mpp-conformance.py --external
+      - name: Verify journal migration commands, replay and refused rollbacks
+        run: python connect/migration-conformance.py --external
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

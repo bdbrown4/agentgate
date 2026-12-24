@@ -20,6 +20,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Condition="'$(UsePackedConnect)' != 'true'" Include="../AgentGate.Connect/AgentGate.Connect.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
     <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[0.1.0]" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

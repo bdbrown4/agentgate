@@ -34,8 +34,9 @@ try {
 - **One operation per id.** `begin()` returns the existing record for the same
   id + tool + arguments + principal; the same id with different arguments is a
   conflict (`OperationConflictError`), never a second operation. Ids are
-  generated when the caller has none. Creation is guarded by an atomic
-  `incr`, because `compareAndSet` cannot create a missing key on every store.
+  generated when the caller has none. Built-in stores claim the operation
+  using atomic create-if-absent (`add`). The TypeScript journal has a
+  short-lived lock fallback for older custom stores without `add`.
 - **One winner per transition.** `start`, `succeed`, `fail`, `cancel` and
   `retry` move the record with compare-and-set. Two concurrent `start()`s:
   exactly one wins, the other gets `OperationTransitionError`.
@@ -73,7 +74,7 @@ Records live under `operations:op:<id>` and creation locks under
 with `lock:` cannot be confused with a lock. 2.0.1 stored records at
 `operations:<id>`, sharing the namespace with locks.
 
-### Exclusive cutover: mixed-version operation is unsupported
+### Plan an exclusive cutover
 
 2.0.1 readers only see `operations:<id>`; this version only sees
 `operations:op:<id>`. A record copied forward once is never updated again, so
@@ -82,32 +83,65 @@ keeps reporting `unknown` after a reconciliation, for success and failure
 alike. Do not run both versions against the same store, and do not treat the
 one-time forward copy as a migration: it is a first-read convenience only.
 
-Upgrade:
+#### Upgrade an existing store
 
 1. Stop (drain) every 2.0.1 instance. A number left under `operations:<id>`
    is a live creation lock - find its writer before continuing.
 2. Take a backup of the store while every instance is stopped. It is the
    only supported way back to 2.0.1 (see "Rollback" below).
-3. Migrate, dry run first. The tool ships in the package:
-   `npx agentgate operations-migrate --store sqlite --file operations.db --to op`
-   (add `--apply` to write; Redis/Postgres via
-   `--store redis|postgres --url-env DATABASE_URL` or `--url ...`). From a
-   source checkout the same command is
-   `node --experimental-strip-types scripts/operations-migrate.ts ...`.
-   It copies only shape-valid records, keeps whichever copy has the newer
-   `updatedAt`, never deletes the source, and is idempotent.
+3. Run the migration in preview mode. Check the counts, then repeat with
+   `--apply`. The migration selects records whose ID matches the key and
+   which have a status string. It preserves the newer `updatedAt` and leaves
+   source records in place. Running it again skips records already current.
 4. Start this version only.
 
 Ids that start with `op:` or `lock:` cannot be migrated automatically in the
 forward direction because the legacy namespace is ambiguous; rename them
 before the cutover. Locks are transient and are never migrated.
 
+Use the CLI for the runtime already installed on the host. Example commands
+below preview the same operation. Choose **one**. There is no native SDK
+migration required for an empty store or for an existing `operations:op:`
+journal. Use a fresh copy of your backup for the rehearsal.
+
+```sh
+npx @bdbrown4/agentgate operations-migrate --store sqlite --file operations.db --to op
+agentgate-doctor-py operations-migrate --store sqlite --file operations.db --to op
+agentgate-doctor-dotnet operations-migrate --store sqlite --file operations.db --to op
+agentgate-doctor-go operations-migrate --store sqlite --file operations.db --to op
+agentgate-doctor-rs operations-migrate --store sqlite --file operations.db --to op
+```
+
+For PostgreSQL replace the storage arguments with `--store postgres
+--url-env DATABASE_URL`. For Redis use `--store redis --url-env REDIS_URL`.
+Supply the connection URL through the named environment variable to keep
+credentials out of command history. Use encrypted connections for remote
+databases. The SQL commands target `agentgate_state`. Redis uses the
+`agentgate:` namespace. `--prefix` overrides the journal prefix within that
+store. For a different SQL table or Redis namespace configure the SDK store
+yourself and use the journal API.
+
+| Runtime | Drivers | Offline application API |
+| --- | --- | --- |
+| TypeScript | Built-in Node SQLite or the project's `pg` or `redis` driver | `operations-migrate` CLI |
+| Python | Standard SQLite, `agentgate-connect[storage]` for network stores | `await migrate_operations(store, "op", apply=False)` |
+| .NET | The tool includes SQLite, Npgsql and StackExchange.Redis | `await journal.MigrateAsync("op", apply: false)` |
+| Go | The CLI links SQLite, pgx and go-redis | `journal.MigrateOperations(ctx, "op", false)` |
+| Rust | Build the CLI with `--features state-sqlite,state-postgres,state-redis` or the one driver you use | `journal.migrate("op", false).await?` |
+
+Exit 0 means the command finished successfully. Check whether the output
+says `dry run` or `migrated`. Exit 1 means a usage or store error. Check the
+connection, driver and selected store, then run another preview. Only the
+rollback refusal guarantees that a migration stopped before any record copy.
+Store initialization can create a missing SQL table even in preview mode.
+
 ### Rollback
 
 Rolling the journal back to 2.0.1 is **refused** as soon as this version has
 created a payment operation. `operations-migrate --to legacy` then exits with
-code 3, prints `REFUSED` and the blocked records on stderr, and writes
-nothing - with or without `--apply`. There is no override.
+code 3, prints `REFUSED` and the affected payment counts on stderr, and
+copies no records, with or without `--apply`. TypeScript also lists up to
+20 blocked keys. The native CLIs report aggregate counts. There is no override.
 
 There is no faithful translation for those records. This version keys a
 payment by its owner (`pay2:<scope>:<client key>`) and sends that scoped key
