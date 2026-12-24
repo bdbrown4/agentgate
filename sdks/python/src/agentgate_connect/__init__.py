@@ -64,7 +64,13 @@ from .registry import (
     REGISTRY_SCHEMA_URL, is_registry_name, build_registry_manifest, validate_registry_manifest
 )
 
+from .openapi import (
+    OpenApiOperation, ImportedTool, import_openapi_tools
+)
+
 __all__ = [
+    "OpenApiOperation", "ImportedTool", "import_openapi_tools",
+
     "REGISTRY_SCHEMA_URL", "is_registry_name", "build_registry_manifest", "validate_registry_manifest",
 
     "build_public_description", "render_agents_markdown", "render_agents_page", "render_llms_txt", "render_llms_txt_guide",

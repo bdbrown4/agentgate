@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_openapi
 import fixture_guides
 import fixture_traffic
 import fixture_links
@@ -96,6 +97,7 @@ class Consumer:
             case "links": return await fixture_links.run(call)
             case "traffic": return await fixture_traffic.run(call)
             case "guides": return fixture_guides.run(self.store,call)
+            case "openapi": return await fixture_openapi.run(self.store,call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

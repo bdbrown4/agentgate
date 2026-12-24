@@ -142,6 +142,8 @@ jobs:
         run: python connect/guides-conformance.py
       - name: Exercise offline MCP Registry exports and validation in all languages
         run: python connect/registry-conformance.py
+      - name: Test filter, access and dispatch through real OpenAPI upstream fixtures
+        run: python connect/openapi-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

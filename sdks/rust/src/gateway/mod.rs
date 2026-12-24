@@ -4,6 +4,7 @@ mod a2a;
 pub mod approval;
 pub mod auth;
 pub mod oauth;
+pub mod openapi;
 pub use oauth::{OAuthOptions, OAuthServer};
 mod discovery;
 mod guides;
@@ -228,6 +229,19 @@ where
     Fut: Future<Output = GatewayResult> + Send + 'static,
 {
     Arc::new(move |v, c| Box::pin(f(v, c)))
+}
+/// An adapter can return a declaration without modifying the live gateway.
+#[derive(Clone)]
+pub struct ImportedTool {
+    pub descriptor: Value,
+    pub handler: Handler,
+}
+impl ImportedTool {
+    /// Registration applies the same access and approval checks as local tools.
+    pub fn register(self, gateway: &mut AgentGateway) -> GatewayResult<()> {
+        gateway.register("tools", self.descriptor, self.handler)?;
+        Ok(())
+    }
 }
 pub type RouteHandler = Arc<
     dyn Fn(Arc<AgentGateway>, Arc<HttpRequest>, Principal) -> BoxFuture<'static, Response>

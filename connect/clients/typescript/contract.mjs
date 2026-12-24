@@ -261,6 +261,23 @@ async function guides(c){
     hosted:g.options.surfaces.llmsTxt?await llms.text():null};
 }
 
+async function openapi(c) {
+  try {
+    const tools=sdk.importOpenApiTools({
+      document:c.raw ? JSON.stringify(c.doc) : c.doc,parseDocument:JSON.parse,
+      baseUrl:c.endpoint,filter:o=>o.operationId!=='omit',
+      ...(c.rename?{name:o=>'new!'+(o.operationId??'daily')}:{}),
+      headers:()=>({'X-Host-Code':'host'}),upstreamAuth:{value:async()=>'Bearer service-test'},
+      public:()=>!c.implicit,includeSensitiveHeaders:c.sensitive,
+      scopes:o=>['create','private'].includes(o.operationId)?['api']:[],
+      requireApproval:o=>o.method==='delete',
+    });
+    const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Import'},rateLimit:false,approvals:{},
+      auth:{keys:[{key:'agent-key',scopes:['api']}]},mcp:{tools}});
+    return await exchange(g,c);
+  } catch {return {invalid:true};}
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -276,6 +293,7 @@ async function command(call) {
     case 'links': return links(call);
     case 'traffic': return traffic(call);
     case 'guides': return guides(call);
+    case 'openapi': return openapi(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);
