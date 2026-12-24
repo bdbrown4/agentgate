@@ -27,6 +27,7 @@ const list = [
   ['Integrations',
     ['connect','AgentGate Connect','Keep typed handlers in Python, .NET, Go or Rust. Run a public gateway with JSON configuration and a local two-loaf example.'],
     ['ucp','Universal Commerce Protocol','Expose a versioned shopping catalog over REST and MCP. Gate cart, checkout and order operations separately.'],
+    ['native-ucp','Native UCP shopping','Offer the same catalog, cart transfer, checkout and order operations from a native application.'],
     ['mcp-registry','MCP Registry','Export a remote server manifest, verify the publisher and compare the listing with the live endpoint.'],
     ['payments','Payments','Explore experimental ACP, AP2 and MPP integration paths.'],
     ['openapi','OpenAPI import','Map selected API operations to tools.'],
@@ -116,7 +117,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();
