@@ -12,7 +12,7 @@ SDK = ROOT / "sdks/go"
 OUT = ROOT / "connect/artifacts"
 MODULE = "github.com/bdbrown4/agentgate/sdks/go"
 VERSION = "v0.1.0"
-FILES = ("go.mod", "go.sum", "LICENSE", "README.md", "gateway/webmcp.js",
+FILES = ("go.mod", "go.sum", "LICENSE", "README.md", "gateway/webmcp.js", "gateway/webmcp.mjs",
          "gateway/governance.schema.json",
          "gateway/ucp.schema.json",
          *(p.relative_to(SDK).as_posix() for p in sorted(SDK.rglob("*.go"))))
