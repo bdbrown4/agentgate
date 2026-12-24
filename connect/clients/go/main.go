@@ -81,6 +81,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.policy(ctx, call)
 	case "approval":
 		return c.approval(ctx, call)
+	case "rate":
+		return c.rate(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

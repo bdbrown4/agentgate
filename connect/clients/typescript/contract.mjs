@@ -110,6 +110,21 @@ async function approval(c) {
   }
 }
 
+async function rate(c) {
+  let checked = 0;
+  const g = sdk.createAgentGateway({site:{url:fixtureUrl,name:'Quota test'},
+    rateLimit:{max:c.max,windowMs:c.windowMs,store:c.local?undefined:store,trustProxy:c.trust===true},
+    auth:{required:!!c.required,keys:[{key:'static'}],verify:async key=>{
+      checked++;
+      if(c.parallel) await new Promise(resolve=>setTimeout(resolve,150));
+      return ['alice','renewed','bob'].includes(key)?reviewer(key==='renewed'?'alice':key):undefined;
+    }}});
+  const replies=[];
+  if (c.parallel) replies.push(...await Promise.all(c.requests.map(x=>exchange(g,x))));
+  else for(const req of c.requests) replies.push(await exchange(g,req));
+  return {checked,replies};
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -117,6 +132,7 @@ async function command(call) {
     case 'journal': return journal(call);
     case 'policy': return policy(call);
     case 'approval': return approval(call);
+    case 'rate': return rate(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

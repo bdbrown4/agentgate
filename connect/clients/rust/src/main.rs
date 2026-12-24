@@ -1,6 +1,7 @@
 mod approval;
 mod journal;
 mod policy;
+mod rate;
 use agentgate_connect::state::{
     MemoryStore, PostgresStore, RedisStore, SharedStore, SqliteStore, StoreResult,
 };
@@ -49,6 +50,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "journal" => journal::run(store, c).await?,
         "policy" => policy::run(store, c).await?,
         "approval" => approval::run(store, c).await?,
+        "rate" => rate::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

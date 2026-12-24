@@ -475,12 +475,16 @@ func (g *Gateway) emit(event Object) {
 		g.opts.OnEvent(event)
 	}
 }
-func (g *Gateway) identify(r *http.Request) *Principal {
+func credential(r *http.Request) string {
 	token := strings.TrimSpace(r.Header.Get("X-Api-Key"))
 	auth := strings.Fields(r.Header.Get("Authorization"))
 	if len(auth) == 2 && strings.EqualFold(auth[0], "bearer") {
 		token = auth[1]
 	}
+	return token
+}
+func (g *Gateway) identify(r *http.Request) *Principal {
+	token := credential(r)
 	if token == "" {
 		if g.opts.Required {
 			return nil
@@ -611,17 +615,37 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	gated := path == "/mcp" || path == ToolCardPath || path == "/a2a" && verb == "POST" || custom.protected
 	var caller *Principal
-	if gated {
-		caller = g.identify(r)
-	}
-	if g.opts.RateLimit != nil {
-		headers, ok := g.opts.RateLimit.Check(r, caller, gated)
-		for k, v := range headers {
+	if limiter, ok := g.opts.RateLimit.(*RateLimiter); ok {
+		var d RateDecision
+		caller, d = limiter.admit(g, r, gated)
+		for k, v := range d.Headers() {
 			h[k] = v
 		}
-		if !ok {
-			jsonResponse(w, 429, Object{"error": "rate_limited"})
+		if !d.OK {
+			jsonResponse(w, 429, Object{"error": "rate_limited", "message": "Too many requests", "retryAfterMs": d.retry()})
 			return
+		}
+	} else {
+		if gated {
+			caller = g.identify(r)
+		}
+		if g.opts.RateLimit != nil {
+			headers, ok := g.opts.RateLimit.Check(r, caller, gated)
+			for k, v := range headers {
+				h[k] = v
+			}
+			if !ok {
+				jsonResponse(w, 429, Object{"error": "rate_limited"})
+				return
+			}
+		}
+	}
+	if path == ToolCardPath && (verb == "GET" || verb == "HEAD") && caller == nil {
+		h.Set("Cache-Control", "private, no-store")
+		h.Add("Vary", "authorization, x-api-key")
+		if r.Header.Get("Authorization") == "" && r.Header.Get("X-Api-Key") == "" {
+			guest := anonymous("")
+			caller = &guest
 		}
 	}
 	if gated && caller == nil {

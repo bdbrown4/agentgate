@@ -302,12 +302,18 @@ public sealed partial class AgentGateway
         catch (Exception ex) { Trace.TraceError("AgentGate audit hook failed: {0}", ex.GetType().Name); }
     }
 
-    private async ValueTask<Principal?> IdentifyAsync(HttpContext context)
+    internal static string Credential(HttpContext context)
     {
         var headers = context.Request.Headers;
         var auth = headers.Authorization.ToString().Trim();
-        var token = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+        return auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             ? auth[7..].Trim() : headers["X-Api-Key"].ToString().Trim();
+    }
+
+    private async ValueTask<Principal?> IdentifyAsync(HttpContext context)
+    {
+        var headers = context.Request.Headers;
+        var token = Credential(context);
         if (token.Length == 0) return options.Required ? null : Principal.Guest(headers["Mcp-Session-Id"]);
         var sum = SHA256.HashData(Encoding.UTF8.GetBytes(token));
         foreach (var pair in keys)
@@ -420,11 +426,36 @@ public sealed partial class AgentGateway
                 }
             }
         var gated = path is "/mcp" or ToolCardPath || path == "/a2a" && r.Method == "POST" || route.Protected;
-        var caller = gated ? await IdentifyAsync(c) : null;
-        if (options.RateLimit != null && !await options.RateLimit.CheckAsync(c, caller, gated))
+        Principal? caller;
+        if (options.RateLimit is RateLimiter limiter)
         {
-            await JsonAsync(c, new JsonObject { ["error"] = "rate_limited" }, 429);
-            return;
+            var token = Credential(c);
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+            var known = token.Length > 0 && keys.Any(k => CryptographicOperations.FixedTimeEquals(k.Hash, hash));
+            RateDecision decision;
+            (caller, decision) = await limiter.Admit(c, gated, known, IdentifyAsync);
+            if (!decision.Apply(c))
+            {
+                await JsonAsync(c, new JsonObject { ["error"] = "rate_limited", ["message"] = "Too many requests",
+                    ["retryAfterMs"] = decision.RetryAfterMs }, 429);
+                return;
+            }
+        }
+        else
+        {
+            caller = gated ? await IdentifyAsync(c) : null;
+            if (options.RateLimit != null && !await options.RateLimit.CheckAsync(c, caller, gated))
+            {
+                await JsonAsync(c, new JsonObject { ["error"] = "rate_limited" }, 429);
+                return;
+            }
+        }
+        if (path == ToolCardPath && r.Method is "GET" or "HEAD" && caller == null)
+        {
+            h.CacheControl = "private, no-store";
+            h.Append("Vary", "authorization, x-api-key");
+            if (string.IsNullOrEmpty(r.Headers.Authorization) && string.IsNullOrEmpty(r.Headers["X-Api-Key"]))
+                caller = Principal.Guest();
         }
         if (gated && caller == null)
         {

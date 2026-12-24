@@ -4,6 +4,8 @@ mod a2a;
 pub mod approval;
 mod discovery;
 mod mcp;
+pub mod rate_limit;
+pub use rate_limit::{RateDecision, RateLimiter};
 pub mod schema;
 pub use a2a::{AgentOptions, AgentTaskStore, MemoryTaskStore};
 use async_trait::async_trait;
@@ -58,6 +60,13 @@ fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 fn header<'a>(h: &'a HeaderMap, key: &str) -> &'a str {
     h.get(key).and_then(|v| v.to_str().ok()).unwrap_or_default()
+}
+fn credential(h: &HeaderMap) -> &str {
+    header(h, "authorization")
+        .trim()
+        .split_once(' ')
+        .filter(|(k, _)| k.eq_ignore_ascii_case("bearer"))
+        .map_or_else(|| header(h, "x-api-key").trim(), |(_, v)| v.trim())
 }
 fn set(h: &mut HeaderMap, k: &'static str, v: &str) {
     if let Ok(value) = HeaderValue::from_str(v) {
@@ -225,6 +234,20 @@ pub type Validator = Arc<dyn Fn(&Value, &Value, bool) -> Result<(), String> + Se
 
 #[async_trait]
 pub trait Quota: Send + Sync {
+    async fn admit(
+        &self,
+        g: &AgentGateway,
+        r: Arc<HttpRequest>,
+        protected: bool,
+    ) -> (Option<Principal>, bool, HeaderMap) {
+        let p = if protected {
+            g.identify(r.clone()).await
+        } else {
+            None
+        };
+        let (ok, h) = self.check(&r, p.as_ref(), protected).await;
+        (p, ok, h)
+    }
     async fn check(
         &self,
         request: &HttpRequest,
@@ -631,11 +654,7 @@ impl AgentGateway {
     }
     async fn identify(&self, request: Arc<HttpRequest>) -> Option<Principal> {
         let h = &request.headers;
-        let auth = header(h, "authorization").trim();
-        let token = auth
-            .split_once(' ')
-            .filter(|(k, _)| k.eq_ignore_ascii_case("bearer"))
-            .map_or_else(|| header(h, "x-api-key").trim(), |(_, v)| v.trim());
+        let token = credential(h);
         if token.is_empty() {
             return (!self.opts.required).then(|| Principal::guest(header(h, "mcp-session-id")));
         }
@@ -785,20 +804,41 @@ impl AgentGateway {
             || path == discovery::TOOLS
             || path == "/a2a" && verb == Method::POST
             || custom.is_some_and(|r| r.0);
-        let caller = if protected {
-            self.identify(request.clone()).await
+        let (caller, ok, mut quota) = if let Some(q) = &self.opts.quota {
+            q.admit(self, request.clone(), protected).await
         } else {
-            None
+            (
+                if protected {
+                    self.identify(request.clone()).await
+                } else {
+                    None
+                },
+                true,
+                HeaderMap::new(),
+            )
         };
-        let (ok, quota) = if let Some(q) = &self.opts.quota {
-            q.check(&request, caller.as_ref(), protected).await
-        } else {
-            (true, HeaderMap::new())
-        };
+        let caller = caller.or_else(|| {
+            (path == discovery::TOOLS
+                && (verb == Method::GET || verb == Method::HEAD)
+                && header(&request.headers, "authorization").is_empty()
+                && header(&request.headers, "x-api-key").is_empty())
+            .then(|| Principal::guest(""))
+        });
         let mut reply = if !ok {
-            json_response(429, json!({"error":"rate_limited"}))
+            let retry = quota
+                .remove("agentgate-retry-ms")
+                .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
+                .unwrap_or(1000);
+            json_response(
+                429,
+                json!({"error":"rate_limited","message":"Too many requests","retryAfterMs":retry}),
+            )
         } else if protected && caller.is_none() {
             let mut out = json_response(401, json!({"error":"unauthorized"}));
+            if path == discovery::TOOLS {
+                set(out.headers_mut(), "cache-control", "private, no-store");
+                set(out.headers_mut(), "vary", "authorization, x-api-key");
+            }
             set(
                 out.headers_mut(),
                 "www-authenticate",

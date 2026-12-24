@@ -23,7 +23,13 @@ from .approval import (
     ApprovalGate
 )
 
+from .rate_limit import (
+    RateLimiter, RateDecision
+)
+
 __all__ = [
+    "RateLimiter", "RateDecision",
+
     "ApprovalGate",
 
     "ToolPolicy", "PolicyRule", "PolicyDecision",

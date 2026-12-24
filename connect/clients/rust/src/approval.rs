@@ -4,7 +4,7 @@ use agentgate_connect::gateway::{AgentGateway, GatewayError, Options, Principal,
 
 pub const SITE: &str = "https://review.example";
 
-fn reviewer(name: &str) -> Option<Principal> {
+pub fn reviewer(name: &str) -> Option<Principal> {
     (!name.is_empty()).then(|| Principal {
         id: name.into(),
         name: name.into(),
@@ -19,6 +19,9 @@ fn reviewer(name: &str) -> Option<Principal> {
 }
 
 pub async fn exchange(g: AgentGateway, c: &Value) -> StoreResult<Value> {
+    exchange_shared(Arc::new(g), c).await
+}
+pub async fn exchange_shared(g: Arc<AgentGateway>, c: &Value) -> StoreResult<Value> {
     use axum::{
         body::{Body, to_bytes},
         extract::ConnectInfo,
@@ -42,7 +45,7 @@ pub async fn exchange(g: AgentGateway, c: &Value) -> StoreResult<Value> {
         let ip = c["remote"].as_str().unwrap_or("127.0.0.1").parse()?;
         builder = builder.extension(ConnectInfo(std::net::SocketAddr::new(ip, 1234)))
     }
-    let r = Arc::new(g)
+    let r = g
         .handle(builder.body(Body::from(text(c, "body").to_owned()))?)
         .await;
     let mut headers = json!({});

@@ -1,6 +1,8 @@
 """An ASGI application with its own registry, caller identity and protocol handlers."""
 from __future__ import annotations
 
+from .rate_limit import RateLimiter, credential
+
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -254,9 +256,7 @@ class AgentGateway:
                 log.exception("Audit hook failed")
 
     async def identify(self, request: Request) -> Principal | None:
-        auth = request.headers.get("authorization", "").strip()
-        bearer = re.fullmatch(r"Bearer\s+(.+)", auth, re.I)
-        key = bearer[1] if bearer else request.headers.get("x-api-key", "").strip()
+        key = credential(request)
         if not key:
             return None if self.required else anonymous(request.headers.get("mcp-session-id"))
         digest = hashlib.sha256(key.encode()).digest()
@@ -353,18 +353,27 @@ class AgentGateway:
                     break
         needs_auth = (path == "/mcp" or path == discovery.TOOLS or path == "/a2a" and verb == "POST"
                       or custom and custom[1])
-        principal = None
-        if needs_auth:
-            principal = await self.identify(req)
         quota = {}
-        if self.rate_limit:
-            ok, quota = await self.rate_limit.check(req, principal, bool(needs_auth))
-            if not ok:
-                return JSONResponse({"error": "rate_limited"}, 429, headers=quota)
+        if isinstance(self.rate_limit, RateLimiter):
+            principal, decision = await self.rate_limit._admit(self, req, bool(needs_auth))
+            if not decision.ok:
+                return decision.refused()
+            quota = decision.headers()
+        else:
+            principal = await self.identify(req) if needs_auth else None
+            if self.rate_limit:
+                ok, quota = await self.rate_limit.check(req, principal, bool(needs_auth))
+                if not ok:
+                    return JSONResponse({"error": "rate_limited"}, 429, headers=quota)
+        if (path == discovery.TOOLS and verb in ("GET", "HEAD") and not principal
+                and not req.headers.get("authorization") and not req.headers.get("x-api-key")):
+            principal = anonymous()
         if needs_auth and not principal:
             challenge = 'Bearer realm="agentgate"'
             if self.oauth:
                 challenge += ', resource_metadata="' + self.absolute("/.well-known/oauth-protected-resource") + '"'
+            if path == discovery.TOOLS:
+                quota.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})
             return JSONResponse({"error": "unauthorized"}, 401, headers={**quota, "www-authenticate": challenge})
         if custom:
             response = await invoke(custom[0], req, principal) if custom[1] else await invoke(custom[0], req)
