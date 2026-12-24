@@ -85,7 +85,11 @@ class Upstream(BaseHTTPRequestHandler):
         for k,v in (headers or {}).items():
             self.send_header(k,v)
         self.send_header("content-type",mime)
-        self.send_header("content-length",str(len(data)))
+        # This HTTP/1.0 peer closes the socket after each exchange. Tell pooled
+        # clients explicitly, especially while DELETE races a new initialize.
+        self.send_header("Connection", "close")
+        if status != 204:
+            self.send_header("content-length",str(len(data)))
         self.end_headers()
         try:
             self.wfile.write(data)
@@ -229,7 +233,8 @@ def probe(p,server):
             assert r["result"]==dict(content=[dict(type="text",text="Fresh")],structuredContent={"price":800}),(p.name,r)
         assert rejected["result"]["isError"] and "upstream secret" not in str(rejected),(p.name,rejected)
         methods=[m for _,m,_,_ in server.events]
-        assert methods.count("tools/call")==3 and methods.count("tools/list")==2, (p.name,methods)
+        assert methods.count("tools/call")==3 and methods.count("tools/list")==2, (
+            p.name, methods, [(e["operation"],e["outcome"]) for e in reply["events"]])
         if revision==LEGACY:
             assert methods.count("initialize")==methods.count("notifications/initialized")==methods.count("DELETE")==4,(p.name,methods)
             assert len({h.get("mcp-session-id") for _,m,h,_ in server.events if m=="tools/call"})==3
