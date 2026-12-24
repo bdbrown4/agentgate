@@ -7,7 +7,9 @@ pub mod oauth;
 pub use oauth::{OAuthOptions, OAuthServer};
 mod discovery;
 mod links;
+mod traffic;
 pub use links::*;
+pub use traffic::*;
 mod mcp;
 pub mod rate_limit;
 pub use rate_limit::{RateDecision, RateLimiter};
@@ -809,7 +811,9 @@ impl AgentGateway {
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|v| v.0);
         let verb = parts.method;
-        let custom = if discovery::reserved(&path) {
+        let custom = if discovery::reserved(&path)
+            || matches!(verb, Method::GET | Method::HEAD) && self.is_document(parts.uri.path())
+        {
             None
         } else {
             self.route_order

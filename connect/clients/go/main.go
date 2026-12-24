@@ -93,6 +93,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.markup(ctx, call)
 	case "links":
 		return c.links(ctx, call)
+	case "traffic":
+		return c.traffic(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

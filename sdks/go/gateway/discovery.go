@@ -92,8 +92,11 @@ func MergeVary(fields ...string) string {
 }
 func vary(h http.Header, names string) { h.Set("Vary", MergeVary(h.Get("Vary"), names)) }
 func MarkdownPage(w http.ResponseWriter, body string, tokens bool) {
+	vary(w.Header(), "Accept")
+	writeMarkdownDocument(w, body, tokens)
+}
+func writeMarkdownDocument(w http.ResponseWriter, body string, tokens bool) {
 	h := w.Header()
-	vary(h, "Accept")
 	h.Set("Content-Type", "text/markdown; charset=utf-8")
 	if tokens {
 		h.Set("X-Markdown-Tokens", strconv.Itoa(EstimateMarkdownTokens(body)))
@@ -290,7 +293,9 @@ func (g *Gateway) document(w http.ResponseWriter, r *http.Request, path string, 
 		if path == LegacyAgentPath || explicit && preferred > 0 && preferred >= card {
 			typ = "application/json"
 		}
-		vary(h, "Accept, A2A-Version")
+		if path != LegacyAgentPath {
+			vary(h, "Accept, A2A-Version")
+		}
 		doc(typ, g.Agent.Card(path != LegacyAgentPath && a2aModern(r)))
 	case path == "/webmcp.js" && g.enabled("mcp"):
 		h.Set("Content-Type", "text/javascript; charset=utf-8")
@@ -304,7 +309,7 @@ func (g *Gateway) document(w http.ResponseWriter, r *http.Request, path string, 
 			_, _ = w.Write([]byte(g.AgentsPage()))
 		}
 	case path == "/llms.txt" && g.enabled("llmsTxt") || path == "/agents.md" && g.opts.Guides.AgentsMarkdown:
-		MarkdownPage(w, g.AgentsMarkdown(path == "/llms.txt"), g.opts.Guides.Tokens)
+		writeMarkdownDocument(w, g.AgentsMarkdown(path == "/llms.txt"), g.opts.Guides.Tokens)
 	default:
 		return false
 	}

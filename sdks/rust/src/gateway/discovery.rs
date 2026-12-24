@@ -70,9 +70,13 @@ pub fn estimate_markdown_tokens(body: &str) -> usize {
     body.len().div_ceil(4)
 }
 pub fn markdown_page(body: String, tokens: bool) -> Response {
+    let mut reply = markdown_document(body, tokens);
+    vary(reply.headers_mut(), "Accept");
+    reply
+}
+fn markdown_document(body: String, tokens: bool) -> Response {
     let estimate = estimate_markdown_tokens(&body);
     let mut reply = text(200, "text/markdown", body);
-    vary(reply.headers_mut(), "Accept");
     if tokens {
         set(
             reply.headers_mut(),
@@ -361,7 +365,9 @@ impl AgentGateway {
                     self.agent_card(path == AGENT && a2a::modern(req))
                         .to_string(),
                 );
-                vary(r.headers_mut(), "Accept, A2A-Version");
+                if path == AGENT {
+                    vary(r.headers_mut(), "Accept, A2A-Version");
+                }
                 r
             }
             "/webmcp.js" if self.enabled("mcp") => {
@@ -377,10 +383,10 @@ impl AgentGateway {
                 }
             }
             "/llms.txt" if self.enabled("llmsTxt") => {
-                markdown_page(self.agents_markdown(true), guides.tokens)
+                markdown_document(self.agents_markdown(true), guides.tokens)
             }
             "/agents.md" if guides.agents_markdown => {
-                markdown_page(self.agents_markdown(false), guides.tokens)
+                markdown_document(self.agents_markdown(false), guides.tokens)
             }
             _ => return None,
         })

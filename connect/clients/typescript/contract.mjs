@@ -221,6 +221,33 @@ async function links(c) {
   } catch {return {invalid:true}}
 }
 
+async function traffic(c) {
+  try{
+    if(c.action==='count'){
+      const events=[];
+      const counter=sdk.createAgentCounter({basePath:c.basePath,hours:c.hours,domainRoot:c.domainRoot,
+        onCount:e=>{events.push(e); if(c.broken)throw Error('offline')}});
+      const reqs=c.requests.map(([method,path])=>new Request(fixtureUrl+path,{method,headers:{'x-api-key':'private'}}));
+      for (const [i,status,original,markdown] of c.calls) {
+        counter.record(reqs[i],status,{original:reqs[original],markdown});
+      }
+      return {events,snapshot:counter.snapshot()};
+    }
+    const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Bakery'},basePath:'/api',guides:{agents:true,agentsMarkdown:true},
+      surfaces:Object.fromEntries((c.off??[]).map(k=>[k,false])),rateLimit:false});
+    if (c.custom) g.route('GET','/api/llms.txt',()=>new Response('secret'));
+    let seen=null;
+    const handle=sdk.publicDocumentHandler(g,{documents:c.documents,origins:c.origins,signals:c.signals,
+      render:!c.render?undefined:req=>{
+        seen={url:req.url,method:req.method,headers:Object.fromEntries(req.headers)};
+        return new Response('static',{headers:c.extra});
+      }});
+    const r=await handle(new Request(fixtureUrl+c.path,{method:c.method,headers:c.headers}));
+    if(!r)return {skip:true};
+    return {status:r.status,headers:Object.fromEntries(r.headers),body:(await r.text()).length>0,seen};
+  } catch {return {invalid:true}}
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -234,6 +261,7 @@ async function command(call) {
     case 'tasks': return tasks(call);
     case 'markup': return markup(call);
     case 'links': return links(call);
+    case 'traffic': return traffic(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

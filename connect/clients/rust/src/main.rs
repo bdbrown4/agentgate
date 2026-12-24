@@ -7,6 +7,7 @@ mod oauth;
 mod policy;
 mod rate;
 mod tasks;
+mod traffic;
 use agentgate_connect::state::{
     MemoryStore, PostgresStore, RedisStore, SharedStore, SqliteStore, StoreResult,
 };
@@ -61,6 +62,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "tasks" => tasks::run(store, c).await?,
         "markup" => markup::run(store, c).await?,
         "links" => links::run(store, c).await?,
+        "traffic" => traffic::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

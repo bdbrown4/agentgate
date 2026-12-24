@@ -440,7 +440,7 @@ public sealed partial class AgentGateway
         }
         (GatewayRoute Handler, bool Protected) route = default;
         var custom = false;
-        if (!Reserved.Contains(path))
+        if (!Reserved.Contains(path) && !(r.Method is "GET" or "HEAD" && IsDocument(options.BasePath+path)))
             foreach (var ((method, pattern), entry) in routes)
             {
                 if ((method == r.Method || method == "ANY") && (pattern == path ||

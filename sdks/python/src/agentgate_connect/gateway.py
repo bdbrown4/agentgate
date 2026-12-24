@@ -197,6 +197,12 @@ class AgentGateway:
         plugin(self)
         return self
 
+    def is_document(self, pathname: str) -> bool:
+        """Return whether a fixed path is a mounted GET/HEAD document, including scoped tool cards."""
+        from .traffic import document_enabled
+        path = pathname.rstrip("/")
+        return path.startswith(self.base_path + "/") and document_enabled(self, path[len(self.base_path):])
+
     def route(self, method: str, path: str, *, authenticated: bool = False):
         def register(fn):
             key = method.upper(), path
@@ -358,7 +364,7 @@ class AgentGateway:
             req._body = b"".join(chunks)
         # Keep SDK routes authoritative and match custom routes in registration order.
         custom = None
-        if path not in discovery.BUILTINS:
+        if path not in discovery.BUILTINS and not (verb in ('GET', 'HEAD') and self.is_document(raw)):
             for (method, pattern), target in self._routes.items():
                 if method in ("ANY", verb) and (pattern == path or
                         (pattern.endswith("/*") and path.startswith(pattern[:-1]))):

@@ -52,7 +52,13 @@ from .links import (
     merge_vary, parse_link_header, merge_link_header, discovery_links, agent_notice, escape_html, catalog_link_tag, agent_robots_txt, markdown_headers, estimate_markdown_tokens, negotiate_markdown
 )
 
+from .traffic import (
+    AgentCounter, public_document_handler
+)
+
 __all__ = [
+    "AgentCounter", "public_document_handler",
+
     "merge_vary", "parse_link_header", "merge_link_header", "discovery_links", "agent_notice", "escape_html", "catalog_link_tag", "agent_robots_txt", "markdown_headers", "estimate_markdown_tokens", "negotiate_markdown",
 
     "CatalogBusiness", "CatalogPickup", "CatalogProperty", "CatalogProduct", "catalog_product_json_ld", "catalog_menu_json_ld", "serialize_json_ld", "WebMcpForm", "content_signal", "content_signal_headers",

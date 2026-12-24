@@ -162,7 +162,7 @@ def document(g, path, req, principal):
             use_json = path == LEGACY or (as_json[1] and as_json[0] and as_json[0] >= standard[0])
             return JSONResponse(g.a2a.card(path != LEGACY and g.a2a.modern(req)),
                                 media_type="application/json" if use_json else AGENT_TYPE,
-                                headers={"vary": "Accept, A2A-Version"})
+                                headers={} if path == LEGACY else {"vary": "Accept, A2A-Version"})
     if path == "/webmcp.js" and g.surfaces["mcp"]:
         return Response(web_mcp_script(g), media_type="text/javascript")
     if path == "/agents" and g.guides.get("agents"):
@@ -170,5 +170,7 @@ def document(g, path, req, principal):
             return markdown_page(render_agents_markdown(g), tokens=g.guides.get("tokens"))
         return Response(render_agents_page(g), media_type="text/html", headers={"vary": "Accept"})
     if path == "/agents.md" and g.guides.get("agentsMarkdown") or path == "/llms.txt" and g.surfaces["llmsTxt"]:
-        return markdown_page(render_agents_markdown(g, llms=path == "/llms.txt"), tokens=g.guides.get("tokens"))
+        result = markdown_page(render_agents_markdown(g, llms=path == "/llms.txt"), tokens=g.guides.get("tokens"))
+        del result.headers["vary"]
+        return result
     return None

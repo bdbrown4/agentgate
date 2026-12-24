@@ -136,6 +136,8 @@ jobs:
         run: python connect/markup-conformance.py
       - name: Check host page discovery headers and negotiation
         run: python connect/links-conformance.py
+      - name: Check fixed-label counters and anonymous public documents
+        run: python connect/traffic-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

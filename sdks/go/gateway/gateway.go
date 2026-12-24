@@ -625,7 +625,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var custom route
 	found := false
-	if !reserved[path] {
+	if !reserved[path] && !((verb == "GET" || verb == "HEAD") && g.IsDocument(routePath)) {
 		for _, key := range g.routeOrder {
 			method, pattern, _ := strings.Cut(key, " ")
 			if (method == verb || method == "ANY") && (pattern == path || strings.HasSuffix(pattern, "/*") && strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))) {

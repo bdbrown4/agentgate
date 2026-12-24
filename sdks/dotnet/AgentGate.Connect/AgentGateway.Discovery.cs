@@ -60,10 +60,10 @@ public sealed partial class AgentGateway
     }
 
     /// <summary>Write a Markdown response with content negotiation and optional token estimate.</summary>
-    public static Task MarkdownPageAsync(HttpContext c, string text, bool tokens = false)
+    public static Task MarkdownPageAsync(HttpContext c, string text, bool tokens = false, bool negotiated = true)
     {
         var h = c.Response.Headers;
-        h.Vary = MergeVary(h.Vary.ToString(), "Accept");
+        if (negotiated) h.Vary = MergeVary(h.Vary.ToString(), "Accept");
         if (tokens) h["X-Markdown-Tokens"] = EstimateMarkdownTokens(text).ToString(CultureInfo.InvariantCulture);
         return TextAsync(c, text, "text/markdown");
     }
@@ -239,7 +239,7 @@ public sealed partial class AgentGateway
             case AgentCardPath or OldAgent when Enabled("a2a"):
                 var json = Preference(accept, "application/json");
                 var asJson = path == OldAgent || json.Explicit && json.Q > 0 && json.Q >= Preference(accept, AgentType).Q;
-                h.Vary = MergeVary(h.Vary.ToString(), "Accept, A2A-Version");
+                if (path != OldAgent) h.Vary = MergeVary(h.Vary.ToString(), "Accept, A2A-Version");
                 await JsonAsync(c, AgentCard(path != OldAgent && ModernAgent(c)), type: asJson ? "application/json" : AgentType);
                 break;
             case "/webmcp.js" when Enabled("mcp"):
@@ -252,7 +252,7 @@ public sealed partial class AgentGateway
                 break;
             case "/agents.md" when options.Guides!.AgentsMarkdown:
             case "/llms.txt" when Enabled("llmsTxt"):
-                await MarkdownPageAsync(c, AgentsMarkdown(path == "/llms.txt"), options.Guides!.Tokens);
+                await MarkdownPageAsync(c, AgentsMarkdown(path == "/llms.txt"), options.Guides!.Tokens, negotiated:false);
                 break;
             default: return false;
         }
