@@ -103,7 +103,8 @@ public static class GatewaySchema
         Dictionary<string, SchemaPattern> patterns = [];
         void Charge(int depth)
         {
-            if (--remaining < 0 || depth > 64) throw new InvalidDataException("schema validation exceeds the work limit");
+            if (depth > 64) throw new InvalidDataException("Schema nesting exceeds the depth limit");
+            if (--remaining < 0) throw new InvalidDataException("schema validation exceeds the work limit");
         }
         bool Equal(JsonNode? a, JsonNode? b, int depth)
         {
@@ -235,8 +236,9 @@ public static class GatewaySchema
                 if (Outside("Length", length)) return path + ": invalid length";
                 if (s.ContainsKey("pattern"))
                 {
-                    if (Str(s["pattern"]) is not { } pattern || pattern.Length > 512 || text.Length > 4096 ||
-                        (budget -= (text.Length + 1) * (pattern.Length + 1)) < 0) throw new InvalidDataException("schema pattern exceeds the work limit");
+                    if (Str(s["pattern"]) is not { } pattern || pattern.Length > 512 || text.Length > 4096)
+                        throw new InvalidDataException("Oversized pattern or input");
+                    if ((budget -= (text.Length + 1) * (pattern.Length + 1)) < 0) throw new InvalidDataException("schema pattern exceeds the work limit");
                     if (!patterns.TryGetValue(pattern, out var regex))
                     {
                         if ((sourceBudget -= pattern.Length + 1) < 0) throw new InvalidDataException("pattern compilation exceeds the work limit");
@@ -263,6 +265,15 @@ public static class GatewaySchema
 
     private sealed record Change(JsonObject? Small, Func<JsonNode?, JsonNode?>? Apply, bool Remove = false);
 
+    private static readonly string[] CompactInputConstraints = [
+        "$ref", "$dynamicRef", "$recursiveRef", "allOf", "anyOf", "oneOf", "not", "if", "const", "enum",
+        "minProperties", "maxProperties", "patternProperties", "dependentSchemas", "dependentRequired", "dependencies", "propertyNames"
+    ];
+    private static readonly string[] CompactOutputConstraints = [
+        "allOf", "anyOf", "oneOf", "prefixItems", "not", "if", "then", "else", "const", "enum",
+        "dependencies", "dependentRequired", "dependentSchemas", "minProperties", "maxProperties", "patternProperties",
+        "propertyNames", "unevaluatedProperties", "contains", "minContains", "maxContains", "additionalItems", "unevaluatedItems"
+    ];
     internal static Func<JsonNode?, JsonNode?>? Compact(JsonObject tool)
     {
         if (tool["outputSchema"] is not JsonObject root) return null;
@@ -275,8 +286,15 @@ public static class GatewaySchema
             var remove = node.ContainsKey(Marker);
             if (remove && (!named || Str(node[Marker]) != "omit")) throw Invalid();
             node.Remove(Marker);
-            foreach (var path in Unsupported.Concat(["$defs", "definitions", "allOf", "oneOf", "anyOf", "additionalProperties", "contentSchema"]))
-                if (node[path]?.ToJsonString().Contains("\"" + Marker + "\"", StringComparison.Ordinal) == true) throw Invalid();
+            // Visit schema positions only. A literal in an example can have a
+            // property called x-agentgate-compact without opting into projection.
+            foreach (var key in new[] { "$defs", "definitions", "dependentSchemas", "dependencies", "patternProperties" })
+                if (node[key] is JsonObject map && map.Any(kv => Walk(kv.Value as JsonObject) != null)) throw Invalid();
+            foreach (var key in new[] { "allOf", "anyOf", "oneOf", "items", "prefixItems" })
+                if (node[key] is JsonArray alternatives && alternatives.Any(v => Walk(v as JsonObject) != null)) throw Invalid();
+            foreach (var key in new[] { "not", "if", "then", "else", "contains", "propertyNames", "additionalProperties",
+                "additionalItems", "unevaluatedProperties", "unevaluatedItems", "contentSchema" })
+                if (Walk(node[key] as JsonObject) != null) throw Invalid();
             Dictionary<string, Change> changes = [];
             var small = Copy(node);
             if (node["properties"] is JsonObject props)
@@ -292,7 +310,7 @@ public static class GatewaySchema
             var items = Walk(node["items"] as JsonObject);
             if (remove) return new(null, null, true);
             if (items == null && changes.Count == 0) return null;
-            if (items != null && changes.Count != 0 || Unsupported.Concat(["oneOf", "allOf", "anyOf", "const", "enum"]).Any(node.ContainsKey))
+            if (items != null && changes.Count != 0 || CompactOutputConstraints.Any(node.ContainsKey))
                 throw Invalid();
             var kind = items == null ? "object" : "array";
             if (node["type"] is JsonArray kinds && (kinds.All(k => Str(k) != kind) || kinds.Any(k => Str(k) != kind && Str(k) != "null"))
@@ -322,7 +340,7 @@ public static class GatewaySchema
         if (Walk(root) is not { } plan) return null;
         var input = tool["inputSchema"]!.AsObject();
         if (references || Str(root["type"]) != "object" || Str(input["type"]) != "object" ||
-            Unsupported.Concat(["$ref", "allOf", "anyOf", "oneOf", "const", "enum"]).Any(input.ContainsKey) ||
+            CompactInputConstraints.Any(input.ContainsKey) ||
             (input["required"] as JsonArray)?.Any(k => Str(k) == "responseMode") == true) throw Invalid();
         input["properties"] ??= new JsonObject();
         if (input["properties"]!.AsObject().ContainsKey("responseMode")) throw Invalid();

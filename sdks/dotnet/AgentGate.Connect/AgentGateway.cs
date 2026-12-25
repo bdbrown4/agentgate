@@ -51,10 +51,16 @@ public delegate ValueTask<JsonObject> GatewayHandler(JsonObject arguments, CallC
 /// <summary>An application-specific HTTP route receives an optional authenticated identity.</summary>
 public delegate Task GatewayRoute(HttpContext context, Principal caller);
 
+/// <summary>Replace JSON input validation and return the object sent to approval, hooks and execution.</summary>
+public delegate ValueTask<JsonObject> InputParser(JsonObject arguments, CancellationToken cancellation);
+
+/// <summary>An intentional, caller-visible validation error. Keep secrets out of this message.</summary>
+public sealed class InputIssue(string message) : Exception(message);
+
 /// <summary>A single explicitly scoped or public tool.</summary>
 public sealed record GatewayTool(string Name, string Description, JsonObject InputSchema, GatewayHandler Handler,
     bool Public = false, string[]? Scopes = null, string? Title = null, JsonObject? OutputSchema = null,
-    JsonObject? Annotations = null, int? TimeoutMs = null, bool RequiresApproval = false);
+    JsonObject? Annotations = null, int? TimeoutMs = null, bool RequiresApproval = false, InputParser? ParseInput = null);
 
 /// <summary>Configure independent gateway routes and application integration hooks before registration.</summary>
 public sealed record GatewayOptions(string Name, string Url, string Description = "", string BasePath = "",
@@ -121,7 +127,8 @@ public sealed partial class AgentGateway
     private bool started;
 
     private sealed record Entry(JsonObject Info, GatewayHandler Handler, string[] Scopes,
-        Func<JsonNode?, JsonNode?>? Project = null, int Timeout = 30_000);
+        Func<JsonNode?, JsonNode?>? Project = null, int Timeout = 30_000, InputParser? ParseInput = null,
+        JsonObject? OriginalInput = null);
     private readonly Dictionary<string, Registry<Entry>> entries = new()
     {
         ["tools"] = new(e=>Str(e.Info["name"])??""),
@@ -298,12 +305,17 @@ public sealed partial class AgentGateway
         if (tool.Public) descriptor["public"] = true;
         if (scopes.Length != 0) descriptor["scopes"] = Strings(scopes);
         if (tool.Title != null) descriptor["title"] = tool.Title;
-        if (tool.OutputSchema != null) descriptor["outputSchema"] = Copy(tool.OutputSchema);
+        if (tool.OutputSchema != null)
+        {
+            if (Str(tool.OutputSchema["type"]) != "object") throw new ArgumentException("Tool output schema needs an object root.");
+            descriptor["outputSchema"] = Copy(tool.OutputSchema);
+        }
         if (tool.Annotations != null) descriptor["annotations"] = Copy(tool.Annotations);
         if (tool.RequiresApproval) descriptor["requiresApproval"] = true;
         if (tool.TimeoutMs != null) descriptor["timeoutMs"] = tool.TimeoutMs.Value;
         var project = GatewaySchema.Compact(descriptor);
-        return Register("tools", owner, new Entry(descriptor, tool.Handler, scopes, project, tool.TimeoutMs ?? 30_000));
+        return Register("tools", owner, new Entry(descriptor, tool.Handler, scopes, project, tool.TimeoutMs ?? 30_000,
+            tool.ParseInput, Copy(tool.InputSchema)));
     }
 
     /// <summary>Register an MCP resource. Use scopes for private data.</summary>

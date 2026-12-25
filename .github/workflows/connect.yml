@@ -178,6 +178,8 @@ jobs:
           python connect/schema-conformance.py
       - name: Match findings, assessments and discovery evidence across all five Doctors
         run: python connect/doctor-matrix.py
+      - name: Compare tool registration, parsing, hooks, projections and error envelopes
+        run: python connect/tool-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

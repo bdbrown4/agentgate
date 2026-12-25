@@ -6,6 +6,7 @@ import (
 	"github.com/bdbrown4/agentgate/sdks/go/gateway"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -97,9 +98,15 @@ func (c *consumer) approval(ctx context.Context, r obj) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err = g.Tool(gateway.Tool{Name: "reserve", Description: "Request a hold", Public: true, Handle: func(call *gateway.Call, args obj) (obj, error) {
+		if err = g.Tool(gateway.Tool{Name: "reserve", Description: "Request a hold", Public: true, ParseInput: func(ctx context.Context, args obj) (obj, error) {
+			if text, ok := args["quantity"].(string); ok {
+				units, err := strconv.Atoi(text)
+				return obj{"units": units}, err
+			}
+			return args, nil
+		}, Handle: func(call *gateway.Call, args obj) (obj, error) {
 			n, err := c.store.Incr(call, "effects", 0)
-			return obj{"content": []obj{{"type": "text", "text": "Executed"}}, "structuredContent": obj{"executed": n}}, err
+			return obj{"content": []obj{{"type": "text", "text": "Executed"}}, "structuredContent": obj{"executed": n, "units": args["units"]}}, err
 		}}); err != nil {
 			return nil, err
 		}

@@ -69,6 +69,16 @@ type Handler func(*Call, Object) (Object, error)
 type Route func(http.ResponseWriter, *http.Request, Principal)
 type Plugin func(*Gateway) error
 type Validator func(Object, any, bool) error
+
+// InputParser replaces the tool's input validation. It receives business arguments,
+// without the generated responseMode, and returns the values for approval and execution.
+type InputParser func(context.Context, Object) (Object, error)
+
+// InputIssue is safe to show to a caller. Other parser failures are internal errors.
+type InputIssue string
+
+func (e InputIssue) Error() string { return string(e) }
+
 type SessionAuth interface {
 	VerifyToken(context.Context, string) (*Principal, error)
 	Mount(*Gateway) error
@@ -136,6 +146,7 @@ type Tool struct {
 	RequiresApproval                       bool
 	TimeoutMS                              int
 	Handle                                 Handler
+	ParseInput                             InputParser
 }
 type Resource struct {
 	URI, Name, Title, Description, MIMEType string
@@ -150,12 +161,14 @@ type Prompt struct {
 }
 
 type entry struct {
-	key     string
-	info    Object
-	scopes  []string
-	handle  Handler
-	project projection
-	timeout int
+	key      string
+	info     Object
+	scopes   []string
+	handle   Handler
+	project  projection
+	timeout  int
+	parse    InputParser
+	original Object
 }
 type keyRecord struct {
 	digest    [32]byte
@@ -473,7 +486,7 @@ func (w *statusWriter) FlushError() error {
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-func (g *Gateway) register(owner, kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int) error {
+func (g *Gateway) register(owner, kind, key string, info Object, scopes []string, handle Handler, plan projection, timeout int, parser InputParser, original Object) error {
 	if handle == nil || key == "" {
 		return errors.New("invalid entry")
 	}
@@ -484,7 +497,7 @@ func (g *Gateway) register(owner, kind, key string, info Object, scopes []string
 	if copy == nil {
 		return errors.New("not a JSON descriptor")
 	}
-	return g.entries[kind].Register(&entry{key: key, info: copy, scopes: slices.Clone(scopes), handle: handle, project: plan, timeout: timeout}, owner)
+	return g.entries[kind].Register(&entry{key: key, info: copy, scopes: slices.Clone(scopes), handle: handle, project: plan, timeout: timeout, parse: parser, original: clone(original)}, owner)
 }
 func (g *Gateway) Tool(t Tool) error { return g.addTool(t, "gateway") }
 func (g *Gateway) addTool(t Tool, owner string) error {
@@ -506,6 +519,9 @@ func (g *Gateway) addTool(t Tool, owner string) error {
 		info["annotations"] = t.Annotations
 	}
 	if t.OutputSchema != nil {
+		if t.OutputSchema["type"] != "object" {
+			return errors.New("tool output schema must be an object")
+		}
 		info["outputSchema"] = t.OutputSchema
 	}
 	if t.RequiresApproval {
@@ -524,7 +540,7 @@ func (g *Gateway) addTool(t Tool, owner string) error {
 	if err != nil {
 		return err
 	}
-	return g.register(owner, "tools", t.Name, info, t.Scopes, t.Handle, plan, t.TimeoutMS)
+	return g.register(owner, "tools", t.Name, info, t.Scopes, t.Handle, plan, t.TimeoutMS, t.ParseInput, t.InputSchema)
 }
 func (g *Gateway) Resource(r Resource) error { return g.addResource(r, "gateway") }
 func (g *Gateway) addResource(r Resource, owner string) error {
@@ -532,7 +548,7 @@ func (g *Gateway) addResource(r Resource, owner string) error {
 	put(v, "description", r.Description)
 	put(v, "title", r.Title)
 	put(v, "mimeType", r.MIMEType)
-	return g.register(owner, "resources", r.URI, v, r.Scopes, r.Read, nil, 0)
+	return g.register(owner, "resources", r.URI, v, r.Scopes, r.Read, nil, 0, nil, nil)
 }
 func (g *Gateway) Prompt(p Prompt) error { return g.addPrompt(p, "gateway") }
 func (g *Gateway) addPrompt(p Prompt, owner string) error {
@@ -542,7 +558,7 @@ func (g *Gateway) addPrompt(p Prompt, owner string) error {
 	if p.Arguments != nil {
 		v["arguments"] = p.Arguments
 	}
-	return g.register(owner, "prompts", p.Name, v, p.Scopes, p.Get, nil, 0)
+	return g.register(owner, "prompts", p.Name, v, p.Scopes, p.Get, nil, 0, nil, nil)
 }
 func (g *Gateway) Visible(kind string, caller Principal) []Object {
 	visible := []Object{}

@@ -28,10 +28,13 @@ async def run(store, c):
         g = AgentGateway(name="Approval test", url=SITE, base_path="/api", approvals=gate, state=store,
                          verify=lambda key, _: reviewer(key) if key in ("alice", "bob") else None)
 
-        @g.tool("reserve", description="Request a hold", public=True, input_schema={"type": "object"})
+        def parse(args):
+            return {"units": int(args["quantity"])} if "quantity" in args else args
+
+        @g.tool("reserve", description="Request a hold", public=True, input_schema={"type": "object"}, parse_input=parse)
         async def reserve(args, ctx):
             return {"content": [{"type": "text", "text": "Executed"}],
-                    "structuredContent": {"executed": await store.incr("effects")}}
+                    "structuredContent": {"executed": await store.incr("effects"), "units": args.get("units")}}
         return await exchange(g, c)
     gate = ApprovalGate(store, url=lambda ident: SITE + "/api/review/" + ident, pending_limit=c.get("limit", 100),
                         ttl_ms=c.get("ttlMs", 300_000))

@@ -58,17 +58,24 @@ struct Session {
     streams: Vec<mpsc::Sender<String>>,
 }
 type Key = (String, String, String);
+type ActiveCalls = HashMap<Key, Vec<Arc<CancellationToken>>>;
 /// The application may use the cloned handle to notify or disconnect active sessions.
 #[derive(Clone, Default)]
 pub struct McpRuntime {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
-    active: Arc<Mutex<HashMap<Key, CancellationToken>>>,
+    active: Arc<Mutex<ActiveCalls>>,
 }
-struct Guard<'a>(&'a McpRuntime, Key, CancellationToken);
+struct Guard<'a>(&'a McpRuntime, Key, Arc<CancellationToken>);
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
         self.2.cancel();
-        self.0.active.lock().unwrap().remove(&self.1);
+        let mut calls = self.0.active.lock().unwrap();
+        if let Some(group) = calls.get_mut(&self.1) {
+            group.retain(|other| !Arc::ptr_eq(other, &self.2));
+            if group.is_empty() {
+                calls.remove(&self.1);
+            }
+        }
     }
 }
 impl McpRuntime {
@@ -364,7 +371,11 @@ impl AgentGateway {
         headers: &mut HeaderMap,
         progress: Option<mpsc::Sender<Value>>,
     ) -> Option<Value> {
-        let (p, sid, modern) = (mode.caller, mode.sid, mode.modern);
+        let (p, sid, modern) = (
+            mode.caller,
+            if mode.modern { "" } else { mode.sid },
+            mode.modern,
+        );
         let rid = id(b);
         let params = &b["params"];
         let method = str_field(b, "method");
@@ -374,8 +385,12 @@ impl AgentGateway {
                 sid.to_owned(),
                 params["requestId"].to_string(),
             );
-            if let Some(scope) = self.mcp.active.lock().unwrap().get(&key) {
-                scope.cancel()
+            let target = &params["requestId"];
+            if (target.is_number() || target.is_string())
+                && let Some(group) = self.mcp.active.lock().unwrap().get(&key)
+                && group.len() == 1
+            {
+                group[0].cancel()
             }
             return None;
         }
@@ -435,33 +450,90 @@ impl AgentGateway {
                 call.capabilities = call.meta[CAPS].clone();
                 if kind == "tools" {
                     if !args.is_object() {
-                        return Some(error(&rid, -32602, "Expected an object"));
-                    }
-                    if let Err(reason) = self.validate(&entry.info["inputSchema"], &args, false) {
+                        let category = match &args {
+                            Value::Array(_) => "array",
+                            Value::Bool(_) => "boolean",
+                            Value::String(_) => "string",
+                            Value::Number(n) if n.as_f64().is_some_and(|x| x.fract() == 0.0) => {
+                                "integer"
+                            }
+                            _ => "number",
+                        };
                         return Some(error(
                             &rid,
                             -32602,
-                            &format!("Invalid arguments for {name}: {reason}"),
+                            &format!(
+                                "Invalid arguments for {name}: $: expected object, got {category}"
+                            ),
                         ));
                     }
-                    let compact = entry.project.is_some() && args["responseMode"] == "compact";
-                    if entry.project.is_some() {
-                        args.as_object_mut().unwrap().remove("responseMode");
+                    let mut compact = false;
+                    if entry.project.is_some()
+                        && let Some(mode) = args.as_object_mut().unwrap().remove("responseMode")
+                    {
+                        match mode.as_str() {
+                            Some("compact") => compact = true,
+                            Some("full") => {}
+                            _ => {
+                                return Some(error(
+                                    &rid,
+                                    -32602,
+                                    "responseMode must be \"full\" or \"compact\".",
+                                ));
+                            }
+                        }
                     }
+                    let key = (p.id.clone(), sid.to_owned(), rid.to_string());
+                    let token = Arc::new(call.cancellation.clone());
+                    self.mcp
+                        .active
+                        .lock()
+                        .unwrap()
+                        .entry(key.clone())
+                        .or_default()
+                        .push(token.clone());
+                    let _guard = Guard(&self.mcp, key, token.clone());
+                    let parse = async {
+                        if let Some(parse) = &entry.parse {
+                            let parsed = parse(args).await?;
+                            if !parsed.is_object() {
+                                return Err(GatewayError::internal(
+                                    "Input parser must return an object",
+                                ));
+                            }
+                            Ok(parsed)
+                        } else {
+                            self.validate(&entry.original, &args, false)
+                                .map_err(GatewayError::input)?;
+                            Ok(args)
+                        }
+                    };
+                    let parsed = tokio::select! {
+                        biased;
+                        _=token.cancelled()=>return None,
+                        result=AssertUnwindSafe(parse).catch_unwind()=>result,
+                    };
+                    if !self.current_tool(&entry) {
+                        return Some(error(&rid, -32602, &format!("Unknown tool: {name}")));
+                    }
+                    let args = match parsed {
+                        Ok(Ok(v)) => v,
+                        Ok(Err(e)) if e.code == Some(-32602) => {
+                            return Some(error(
+                                &rid,
+                                -32602,
+                                &format!("Invalid arguments for {name}: {}", e.message),
+                            ));
+                        }
+                        Ok(Err(e)) if self.opts.expose_errors => {
+                            return Some(error(&rid, -32603, &e.message));
+                        }
+                        _ => return Some(error(&rid, -32603, "Internal error")),
+                    };
                     call.tool = name.into();
                     call.deadline =
                         Instant::now().checked_add(Duration::from_millis(entry.timeout));
                     call.progress = progress;
-                    let key = (p.id.clone(), sid.to_owned(), rid.to_string());
-                    let token = call.cancellation.clone();
-                    {
-                        let mut active = self.mcp.active.lock().unwrap();
-                        if active.contains_key(&key) {
-                            return Some(error(&rid, -32600, "Request id is already active"));
-                        }
-                        active.insert(key.clone(), token.clone());
-                    }
-                    let _guard = Guard(&self.mcp, key, token.clone());
                     let mut value = tokio::select! {
                     biased;
                     _=token.cancelled()=>return None,
@@ -537,6 +609,11 @@ impl AgentGateway {
             None => schema::validate(schema, data, output),
         }
     }
+    fn current_tool(&self, entry: &Entry) -> bool {
+        self.entries["tools"]
+            .get(&entry.key)
+            .is_some_and(|live| std::ptr::eq(live.as_ref(), entry))
+    }
     async fn evaluate(
         &self,
         entry: &Entry,
@@ -553,6 +630,10 @@ impl AgentGateway {
         {
             return Ok(out);
         }
+        let retired = || error(&call.id, -32602, &format!("Unknown tool: {}", entry.key));
+        if !self.current_tool(entry) {
+            return Ok(retired());
+        }
         let hook_failure = |err: GatewayError| {
             failure(if self.opts.expose_errors {
                 &err.message
@@ -567,6 +648,9 @@ impl AgentGateway {
             },
             None => Value::Null,
         };
+        if !self.current_tool(entry) {
+            return Ok(retired());
+        }
         if value.is_null() {
             value = (entry.run)(args.clone(), call.clone()).await?
         }
@@ -599,23 +683,31 @@ impl AgentGateway {
         } else {
             schema
         };
-        let invalid = || failure("Tool result did not match its output schema.");
-        if !value["structuredContent"].is_object()
-            || self
-                .validate(full, &value["structuredContent"], true)
-                .is_err()
-        {
-            return Ok(invalid());
+        let invalid = |reason: &str| {
+            if self.opts.validator.is_none() && reason.ends_with("exceeds the work limit") {
+                eprintln!(
+                    "[agentgate] tool {}: output validation exceeded its work limit",
+                    entry.key
+                );
+                failure("Tool result withheld because output validation exceeded its work limit.")
+            } else {
+                failure("Tool result did not match its output schema.")
+            }
+        };
+        if !value["structuredContent"].is_object() {
+            return Ok(invalid(""));
+        }
+        if let Err(problem) = self.validate(full, &value["structuredContent"], true) {
+            return Ok(invalid(&problem));
         }
         if compact {
             if let Some(plan) = &entry.project {
                 plan.apply(&mut value["structuredContent"])
             }
-            if self
-                .validate(&schema["anyOf"][1], &value["structuredContent"], true)
-                .is_err()
+            if let Err(problem) =
+                self.validate(&schema["anyOf"][1], &value["structuredContent"], true)
             {
-                return Ok(invalid());
+                return Ok(invalid(&problem));
             }
             value["content"] =
                 json!([{"type":"text","text":value["structuredContent"].to_string()}]);

@@ -96,6 +96,7 @@ sealed partial class Consumer : IDisposable
             case "ap2": return await TestAp2(c);
             case "mpp": return await MppTest(c);
             case "schema": return ValidateSchemas(c);
+            case "lifecycle": return await Lifecycle(c);
             case "open": return await Open((string)c["store"]!, (string)c["namespace"]!);
             case "race":
                 var commands = Enumerable.Range(0, (int)c["count"]!).Select(_ => c["request"]!.DeepClone().AsObject()).ToArray();

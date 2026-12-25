@@ -13,7 +13,7 @@ import uuid
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .discovery import media, merge_vary
-from .gateway import CallContext, MCP_VERSIONS, anonymous, invoke
+from .gateway import CallContext, InputIssue, MCP_VERSIONS, anonymous, invoke
 from .schema import dumps, validate_json_schema
 
 log = logging.getLogger("agentgate")
@@ -67,7 +67,7 @@ class McpServer:
     def __init__(self, gateway):
         self.g = gateway
         self.sessions: OrderedDict[str, Session] = OrderedDict()
-        self.inflight: dict[tuple, tuple[asyncio.Task, CallContext]] = {}
+        self.inflight: dict[tuple, dict[asyncio.Task, CallContext]] = {}
 
     def ids(self):
         return list(self.sessions)
@@ -265,10 +265,10 @@ class McpServer:
 
         if method == "notifications/cancelled":
             target = params.get("requestId")
-            if type(target) in (int, str, float) and (active := self.inflight.get((principal.id, sid, target))):
-                task, context = active
-                context.canceled.set()
-                task.cancel()
+            if type(target) in (int, str, float):
+                active = self.inflight.get((principal.id, None if modern else sid, target))
+                if active and len(active) == 1:
+                    next(iter(active.values())).canceled.set()
             return Response(status_code=202)
         if (isinstance(method, str) and "id" not in body or body.get("jsonrpc") == "2.0"
                 and not isinstance(method, str) and body.keys() & {"result", "error"}):
@@ -311,38 +311,66 @@ class McpServer:
         info = entry.info
         args = {} if params.get("arguments") is None else params["arguments"]
         if not isinstance(args, dict):
-            return error(rid, -32602, "Expected an object")
-        if issue := g.validator(info["inputSchema"], args):
-            return error(rid, -32602, f"Invalid arguments for {name}: {issue}")
+            kind = ("array" if isinstance(args, list) else "boolean" if isinstance(args, bool)
+                    else "string" if isinstance(args, str) else "integer" if isinstance(args, int) or args.is_integer() else "number")
+            return error(rid, -32602, f"Invalid arguments for {name}: $: expected object, got {kind}")
         compact = False
-        if entry.project:
+        if entry.project and "responseMode" in args:
             args = dict(args)
-            compact = args.pop("responseMode", "full") == "compact"
+            mode = args.pop("responseMode")
+            if mode not in ("full", "compact"):
+                return error(rid, -32602, 'responseMode must be "full" or "compact".')
+            compact = mode == "compact"
         caps = params["_meta"][CAPS_KEY] if modern else {}
-        ctx = CallContext(g, principal, request, rid, progress, caps)
-        ctx.meta = params.get("_meta", {})
-        key = (principal.id, sid, rid)
-        if key in self.inflight:
-            return error(rid, -32600, "Request id is already active")
+        ctx = CallContext(g, principal, request, rid, progress, caps, meta=params.get("_meta") or {})
+        key = (principal.id, None if modern else sid, rid)
+        loop = asyncio.get_running_loop()
         timeout = info.get("timeoutMs", 30000)
-        ctx.deadline = asyncio.get_running_loop().time() + timeout / 1000
-        task = asyncio.create_task(self._execute(entry, args, ctx, compact, params, modern))
-        self.inflight[key] = (task, ctx)
-        try:
-            value = await asyncio.wait_for(task, timeout / 1000)
-        except asyncio.TimeoutError:
+        timer = None
+        timed_out = False
+
+        def expire():
+            nonlocal timed_out
+            timed_out = True
             ctx.canceled.set()
-            value = failed(f"Tool timed out after {timeout}ms")
-        except asyncio.CancelledError:
-            if ctx.canceled.is_set():
+
+        def start_timer():
+            nonlocal timer
+            ctx.deadline = loop.time() + timeout / 1000
+            timer = loop.call_at(ctx.deadline, expire)
+
+        task = asyncio.create_task(self._execute(entry, args, ctx, compact, params, modern, start_timer))
+        stop = asyncio.create_task(ctx.canceled.wait())
+        group = self.inflight.setdefault(key, {})
+        group[task] = ctx
+        try:
+            await asyncio.wait((task, stop), return_when=asyncio.FIRST_COMPLETED)
+            if timed_out:
+                value = failed(f"Tool timed out after {timeout}ms")
+            elif ctx.canceled.is_set():
                 return Response(status_code=202)
+            else:
+                value = task.result()
+                if isinstance(value, Response):
+                    return value
+        except asyncio.CancelledError:
             ctx.canceled.set()
             raise
         except Exception as exc:
             log.exception("Tool %s failed", name)
             value = failed(str(exc) if g.expose_errors else "Tool failed")
         finally:
-            self.inflight.pop(key, None)
+            if timer:
+                timer.cancel()
+            stop.cancel()
+            if ctx.canceled.is_set():
+                task.cancel()
+                # A host callback may suppress cancellation. Its late output
+                # cannot answer this request or trigger a later pipeline stage.
+                task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+            group.pop(task, None)
+            if not group:
+                self.inflight.pop(key, None)
         await g.emit("tool_call", tool=name, agent=principal.name, ok=not value.get("isError") and not value.get("error"))
         if err := value.get("error"):
             return error(rid, err["code"], err["message"], data=err.get("data"))
@@ -351,19 +379,52 @@ class McpServer:
             value.setdefault("_meta", {})["io.github.bdbrown4.agentgate/errorData"] = data
         return reply(value)
 
-    async def _execute(self, entry, args, ctx, compact, params, modern):
+    async def _execute(self, entry, args, ctx, compact, params, modern, start_timer):
         g, info = self.g, entry.info
+        name = info["name"]
+
+        def refused():
+            if ctx.canceled.is_set():
+                return Response(status_code=202)
+            if g._entries["tools"].get(name) is not entry:
+                return error(ctx.request_id, -32602, f"Unknown tool: {name}")
+            return None
+
+        try:
+            issue = None
+            if entry.parse_input:
+                args = await invoke(entry.parse_input, args)
+                if not isinstance(args, dict):
+                    raise TypeError("parse_input must return an object")
+            else:
+                issue = g.validator(entry.original_schema, args)
+        except InputIssue as exc:
+            issue = str(exc) or "Invalid input"
+        except Exception as exc:
+            log.exception("Input parser failed for %s", name)
+            return error(ctx.request_id, -32603, str(exc) if g.expose_errors else "Internal error")
+        if rejection := refused():
+            return rejection
+        if issue:
+            return error(ctx.request_id, -32602, f"Invalid arguments for {name}: {issue}")
         if g.approvals:
             notice = await g.approvals.authorize(info, args, ctx, params, modern)
+            if rejection := refused():
+                return rejection
             if notice is not None:
                 return notice
+        start_timer()
         hook = {"tool": info["name"], "args": args, "principal": ctx.principal}
         try:
             early = await invoke(g.before, hook) if g.before else None
         except Exception as exc:
             log.exception("Before-tool hook failed")
             return failed(str(exc) if g.expose_errors else "Hook failed")
+        if rejection := refused():
+            return rejection
         value = early if early is not None else await invoke(entry.handler, args, ctx)
+        if ctx.canceled.is_set():
+            return Response(status_code=202)
         if g.after:
             try:
                 changed = await invoke(g.after, hook, value)
@@ -372,6 +433,8 @@ class McpServer:
                 return failed(str(exc) if g.expose_errors else "Hook failed")
             if changed is not None:
                 value = changed
+        if ctx.canceled.is_set():
+            return Response(status_code=202)
         wire = json.loads(dumps(value))
         if not isinstance(wire, dict):
             raise TypeError("Tool result must be an object")
@@ -385,18 +448,19 @@ class McpServer:
 
         def invalid(contract, payload):
             if not isinstance(payload, dict):
-                return True
+                return failed("Tool result did not match its output schema.")
             problem = (validate_json_schema(contract, payload, output=True) if g.validator is validate_json_schema
                        else g.validator(contract, payload))
-            if problem and "work limit" in problem:
+            if problem and g.validator is validate_json_schema and problem.endswith("exceeds the work limit"):
                 log.warning("Output validation work limit exceeded for %s", info["name"])
-            return bool(problem)
+                return failed("Tool result withheld because output validation exceeded its work limit.")
+            return failed("Tool result did not match its output schema.") if problem else None
 
-        if invalid(full, data):
-            return failed("Tool result did not match its output schema.")
+        if failure := invalid(full, data):
+            return failure
         if compact:
             small = entry.project(data)
-            if invalid(schema["anyOf"][1], small):
-                return failed("Tool result did not match its output schema.")
+            if failure := invalid(schema["anyOf"][1], small):
+                return failure
             wire.update(structuredContent=small, content=[{"type": "text", "text": dumps(small)}])
         return wire

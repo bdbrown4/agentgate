@@ -96,8 +96,11 @@ async function approval(c) {
         {name:'host',deliver: d=>d.arguments.channel ? {isError:true,content:[{type:'text',text:'Sent'}]}:undefined}]};
     const g = sdk.createAgentGateway({site:{url:fixtureUrl,name:'Approval test'},basePath:'/api',state:store,
       rateLimit:false,auth:{verify:key=>['alice','bob'].includes(key)?reviewer(key):undefined},approvals:grant,
-      mcp:{tools:[{name:'reserve',description:'Request a hold',public:true,inputSchema:{type:'object'},
-        handler:async()=>({content:[{type:'text',text:'Executed'}],structuredContent:{executed:await store.incr('effects')}})}]}});
+      mcp:{tools:[{name:'reserve',description:'Request a hold',public:true,
+        inputSchema:{'~standard':{version:1,vendor:'fixture',validate:args=>({
+          value:args.quantity===undefined?args:{units:Number(args.quantity)},
+        })}},
+        handler:async args=>({content:[{type:'text',text:'Executed'}],structuredContent:{executed:await store.incr('effects'),units:args.units}})}]}});
     return exchange(g,c);
   }
   const gate = new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/api/review/'+id,ttlMs:c.ttlMs,pendingLimit:c.limit??100});
@@ -626,6 +629,56 @@ function schema(c) {
   });
 }
 
+async function lifecycle(c) {
+  const trace = [];
+  let g;
+  const record = (step, args) => trace.push([step, structuredClone(args)]);
+  const { action, schema, input, reply, parser, hidden } = c;
+  const inputSchema = parser ? {
+    '~standard': { vendor: 'fixture', version: 1, async validate(args) {
+      record('parse', args);
+      if (action === 'reject') return { issues: [{ path: [{ key: 'qty' }], message: 'invalid' }] };
+      if (action === 'fault') throw Error('private diagnostic');
+      if (action === 'retire') g.registry.tools.unregister('fold');
+      return { value: { count: Number(args.qty) } };
+    } },
+  } : input;
+  const tool = {
+    name: 'fold', description: 'Price it.', inputSchema, outputSchema: schema,
+    ...(hidden ? { scopes: ['read'] } : { public: true }),
+    async handler(args, ctx) {
+      record('run', { args, mark: ctx.meta?.mark });
+      if (action === 'fail') throw Error('private diagnostic');
+      return reply;
+    },
+  };
+  try {
+    g = sdk.createAgentGateway({
+      site: { name: 'Tools', url: fixtureUrl },
+      auth: { keys: [{ key: 'trusted', scopes: ['read'] }] }, rateLimit: false,
+      mcp: { tools: [tool], jsonSchema: () => input },
+      hooks: {
+        beforeToolCall(ctx) {
+          record('before', ctx.args);
+          if (action === 'block') throw Error('private diagnostic');
+          if (action === 'remove') g.registry.tools.unregister('fold');
+          if (action === 'early') return reply;
+        },
+        afterToolCall(ctx, data) {
+          record('after', ctx.args);
+          if (action === 'error') throw Error('private diagnostic');
+          if (action === 'replace') return c.replacement;
+        },
+      },
+      ...(c.custom && { validator(schema, value) {
+        record('validate', schema);
+        return c.custom === 'reject' ? 'declined' : sdk.validateJsonSchema(schema, value);
+      } }),
+    });
+  } catch { return { declared: false }; }
+  return { declared: true, response: await exchange(g, c.request), trace };
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -653,6 +706,7 @@ async function command(call) {
     case 'ap2': return ap2Test(call);
     case 'mpp': return mppTest(call);
     case 'schema': return schema(call);
+    case 'lifecycle': return lifecycle(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

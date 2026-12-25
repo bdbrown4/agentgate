@@ -47,7 +47,9 @@ sealed partial class Consumer
             var g = new AgentGateway(new("Approval test",Site,BasePath:"/api",Approvals:mounted,
                 Verify:(key,_)=>ValueTask.FromResult(key is "alice" or "bob" ? Reviewer(key) : null)));
             g.Tool(new("reserve","Request a hold",new JsonObject{["type"]="object"},
-                async (_,_)=>new JsonObject { ["executed"]=await store.IncrAsync("effects") }, Public:true));
+                async (args,_)=>new JsonObject { ["executed"]=await store.IncrAsync("effects"), ["units"]=args["units"]?.DeepClone() },
+                Public:true, ParseInput:(args,_)=>ValueTask.FromResult(args["quantity"] is JsonValue quantity
+                    ? new JsonObject{ ["units"] = int.Parse((string)quantity!) } : args)));
             return await Exchange(g,c);
         }
         var gate = new ApprovalGate(store,new(TtlMs:(int?)c["ttlMs"]??300_000,PendingLimit:(int?)c["limit"]??100,

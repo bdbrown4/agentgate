@@ -138,6 +138,7 @@ func validFormat(s, key string) bool {
 	return true
 }
 
+var errWorkLimit = errors.New("schema validation exceeds the work limit")
 var errInvalid = errors.New("invalid or unsupported schema")
 
 type mismatch string
@@ -168,8 +169,11 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 	sourceBudget := 32768
 	charge := func(depth int) error {
 		remaining--
-		if depth > 64 || remaining < 0 {
-			return errors.New("schema validation exceeds the work limit")
+		if depth > 64 {
+			return errInvalid
+		}
+		if remaining < 0 {
+			return errWorkLimit
 		}
 		return nil
 	}
@@ -464,14 +468,17 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 				}
 				width, units := schemaUnits(p), schemaUnits(v)
 				budget -= (width + 1) * (units + 1)
-				if width > 512 || units > 4096 || budget < 0 {
+				if width > 512 || units > 4096 {
 					return errInvalid
+				}
+				if budget < 0 {
+					return errWorkLimit
 				}
 				reg, exists := patterns[p]
 				if !exists {
 					sourceBudget -= width + 1
 					if sourceBudget < 0 {
-						return errInvalid
+						return errWorkLimit
 					}
 					var err error
 					reg, err = compileSchemaPattern(p)
@@ -499,6 +506,9 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 	return visit(root, value, 0, "$")
 }
 
+var compactOutputConstraints = strings.Fields("allOf anyOf oneOf prefixItems not if then else const enum dependencies dependentRequired dependentSchemas minProperties maxProperties patternProperties propertyNames unevaluatedProperties contains minContains maxContains additionalItems unevaluatedItems")
+var compactInputConstraints = strings.Fields("$ref $dynamicRef $recursiveRef allOf anyOf oneOf not if const enum minProperties maxProperties patternProperties dependentSchemas dependentRequired dependencies propertyNames")
+
 func compact(info Object) (projection, error) {
 	root := obj(info["outputSchema"])
 	if root == nil {
@@ -521,9 +531,34 @@ func compact(info Object) (projection, error) {
 			return nil, nil, false, errInvalid
 		}
 		delete(n, marker)
-		for _, key := range strings.Fields("$defs definitions patternProperties dependentSchemas dependencies allOf oneOf anyOf prefixItems additionalProperties if then else not additionalItems contains unevaluatedProperties unevaluatedItems propertyNames contentSchema") {
-			if v, ok := n[key]; ok && strings.Contains(string(jsonBytes(v)), `"x-agentgate-compact"`) {
-				return nil, nil, false, errInvalid
+		// Only schema positions are significant. A literal in const or examples
+		// can have the same property name as the opt-in marker.
+		rejectMarker := func(v any) error {
+			_, projection, drop, err := walk(obj(v), false, depth+1)
+			if err != nil || drop || projection != nil {
+				return errInvalid
+			}
+			return nil
+		}
+		for _, key := range []string{"$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"} {
+			for _, child := range obj(n[key]) {
+				if err := rejectMarker(child); err != nil {
+					return nil, nil, false, err
+				}
+			}
+		}
+		for _, key := range []string{"allOf", "oneOf", "anyOf", "prefixItems", "items"} {
+			for _, child := range list(n[key]) {
+				if err := rejectMarker(child); err != nil {
+					return nil, nil, false, err
+				}
+			}
+		}
+		for _, key := range []string{"additionalProperties", "if", "then", "else", "not", "additionalItems", "contains", "unevaluatedProperties", "unevaluatedItems", "propertyNames", "contentSchema"} {
+			if child, ok := n[key]; ok {
+				if err := rejectMarker(child); err != nil {
+					return nil, nil, false, err
+				}
 			}
 		}
 		changes := map[string]projection{}
@@ -558,7 +593,7 @@ func compact(info Object) (projection, error) {
 		if items == nil && !changed {
 			return nil, nil, false, nil
 		}
-		if changed && items != nil || has(n, unsupported...) || has(n, "oneOf", "allOf", "anyOf", "enum", "const") {
+		if changed && items != nil || has(n, compactOutputConstraints...) {
 			return nil, nil, false, errInvalid
 		}
 		kind := "object"
@@ -630,7 +665,7 @@ func compact(info Object) (projection, error) {
 	}
 	input := obj(info["inputSchema"])
 	props := obj(input["properties"])
-	if reference || root["type"] != "object" || input["type"] != "object" || has(props, "responseMode") || slices.Contains(asStrings(input["required"]), "responseMode") || has(input, unsupported...) || has(input, "$ref", "allOf", "anyOf", "oneOf", "const", "enum") {
+	if reference || root["type"] != "object" || input["type"] != "object" || has(props, "responseMode") || slices.Contains(asStrings(input["required"]), "responseMode") || has(input, compactInputConstraints...) {
 		return nil, errors.New("ambiguous automatic compact schema")
 	}
 	if props == nil {

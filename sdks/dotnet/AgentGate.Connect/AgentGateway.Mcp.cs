@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -18,7 +17,8 @@ public sealed partial class AgentGateway
         internal readonly List<Channel<string>> Streams = [];
     }
     private readonly Dictionary<string, Session> sessions = [];
-    private readonly ConcurrentDictionary<(string, string, string), CancellationTokenSource> activeCalls = [];
+    private readonly Dictionary<(string, string, string), HashSet<CancellationTokenSource>> activeCalls = [];
+    private readonly object callLock = new();
 
     private static JsonObject RpcError(JsonNode? id, int code, string message, JsonObject? data = null)
     {
@@ -275,8 +275,14 @@ public sealed partial class AgentGateway
         }
         if (method == "notifications/cancelled")
         {
-            if (parameters["requestId"] is { } target && activeCalls.TryGetValue((p.Id, sid, target.ToJsonString()), out var scope))
-                try { await scope.CancelAsync(); } catch (ObjectDisposedException) { }
+            if (parameters["requestId"] is { } target)
+            {
+                CancellationTokenSource? scope;
+                lock (callLock)
+                    scope = activeCalls.TryGetValue((p.Id, modern ? "" : sid, target.ToJsonString()), out var group)
+                        && group.Count == 1 ? group.First() : null;
+                if (scope != null) try { await scope.CancelAsync(); } catch (ObjectDisposedException) { }
+            }
             return null;
         }
         if (method != null && !body!.ContainsKey("id") || method == null && Str(body?["jsonrpc"]) == "2.0" &&
@@ -319,16 +325,30 @@ public sealed partial class AgentGateway
             try { return Reply(Copy(await item.Handler(args, call))); }
             catch (Exception ex) { return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error"); }
         }
-        var validate = options.Validator ?? GatewaySchema.Validate;
-        if (parameters["arguments"] is not (null or JsonObject))
-            return RpcError(id, -32602, "Expected an object");
-        if (validate(item.Info["inputSchema"]!.AsObject(), args, false) is { } issue)
-            return RpcError(id, -32602, $"Invalid arguments for {name}: {issue}");
-        var compact = item.Project != null && Str(args["responseMode"]) == "compact";
-        if (item.Project != null) args.Remove("responseMode");
-        var callKey = (p.Id, sid, id?.ToJsonString() ?? "null");
+        if (parameters["arguments"] is { } nonObject && nonObject is not JsonObject)
+        {
+            var actual = nonObject.GetValueKind() switch {
+                JsonValueKind.Array => "array", JsonValueKind.String => "string",
+                JsonValueKind.True or JsonValueKind.False => "boolean",
+                _ => nonObject.GetValue<double>() % 1 == 0 ? "integer" : "number"
+            };
+            return RpcError(id, -32602, $"Invalid arguments for {name}: $: expected object, got {actual}");
+        }
+        var compact = false;
+        if (item.Project != null && args.ContainsKey("responseMode"))
+        {
+            var mode = Str(args["responseMode"]);
+            if (mode is not ("compact" or "full")) return RpcError(id, -32602, "responseMode must be \"full\" or \"compact\".");
+            compact = mode == "compact";
+            args.Remove("responseMode");
+        }
+        var callKey = (p.Id, modern ? "" : sid, id?.ToJsonString() ?? "null");
         using var scopeToken = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted);
-        if (!activeCalls.TryAdd(callKey, scopeToken)) return RpcError(id, -32600, "Request id is already active");
+        lock (callLock)
+        {
+            if (!activeCalls.TryGetValue(callKey, out var group)) activeCalls[callKey] = group = [];
+            group.Add(scopeToken);
+        }
         async Task Report(double value, double? total, string? message)
         {
             if (!progress || scopeToken.IsCancellationRequested) return;
@@ -342,6 +362,24 @@ public sealed partial class AgentGateway
         try
         {
             call = call with { Cancellation = scopeToken.Token, Progress = Report, TimeoutElapsed = () => Volatile.Read(ref timedOut) };
+            string? issue = null;
+            try
+            {
+                if (item.ParseInput != null)
+                    args = await item.ParseInput(args, call.Cancellation).AsTask().WaitAsync(call.Cancellation)
+                        ?? throw new InvalidOperationException("ParseInput returned no object");
+                else
+                    issue = (options.Validator ?? GatewaySchema.Validate)(item.OriginalInput!, args, false);
+            }
+            catch (InputIssue ex) { issue = ex.Message; }
+            catch (Exception ex)
+            {
+                if (scopeToken.IsCancellationRequested) return null;
+                return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error");
+            }
+            if (scopeToken.IsCancellationRequested) return null;
+            if (!ReferenceEquals(entries[kind].Get(name), item)) return RpcError(id, -32602, $"Unknown tool: {name}");
+            if (issue != null) return RpcError(id, -32602, $"Invalid arguments for {name}: {issue}");
             final = await ExecuteAsync(item, args, call, parameters, modern, compact)
                 .WaitAsync(TimeSpan.FromMilliseconds(item.Timeout), scopeToken.Token);
             if (scopeToken.IsCancellationRequested) return null;
@@ -358,15 +396,23 @@ public sealed partial class AgentGateway
             Trace.TraceError("Gateway tool failed: {0}", ex.GetType().Name);
             final = Failed(options.ExposeErrors ? ex.Message : "Tool failed");
         }
-        finally { activeCalls.TryRemove(callKey, out _); }
+        finally
+        {
+            lock (callLock)
+            {
+                var group = activeCalls[callKey];
+                group.Remove(scopeToken);
+                if (group.Count == 0) activeCalls.Remove(callKey);
+            }
+        }
         Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
             ["ok"] = !Bool(final["isError"]) && final["error"] == null });
         if (final["error"] != null)
             return new() { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = final["error"]!.DeepClone() };
-        if (item.Info["outputSchema"] != null && Bool(final["isError"]) && final["structuredContent"] != null)
+        if (item.Info["outputSchema"] != null && Bool(final["isError"]) && final.ContainsKey("structuredContent"))
         {
             final["_meta"] ??= new JsonObject();
-            final["_meta"]!["io.github.bdbrown4.agentgate/errorData"] = final["structuredContent"]!.DeepClone();
+            final["_meta"]!["io.github.bdbrown4.agentgate/errorData"] = final["structuredContent"]?.DeepClone();
             final.Remove("structuredContent");
         }
         return Reply(final);
@@ -377,6 +423,9 @@ public sealed partial class AgentGateway
     {
         if (options.Approvals != null && await options.Approvals.AuthorizeAsync(call, Copy(entry.Info), args,
             parameters, modern) is { } notice) return notice;
+        bool Retired() => !ReferenceEquals(entries["tools"].Get(call.Tool!), entry);
+        call.Cancellation.ThrowIfCancellationRequested();
+        if (Retired()) return RpcError(call.RequestId, -32602, $"Unknown tool: {call.Tool}");
         JsonObject HookFailure(Exception ex)
         {
             Trace.TraceError("AgentGate hook failed: {0}", ex.GetType().Name);
@@ -385,9 +434,13 @@ public sealed partial class AgentGateway
         JsonObject? early;
         try { early = options.BeforeToolCall == null ? null : await options.BeforeToolCall(args, call); }
         catch (Exception ex) when (ex is not OperationCanceledException) { return HookFailure(ex); }
+        call.Cancellation.ThrowIfCancellationRequested();
+        if (Retired()) return RpcError(call.RequestId, -32602, $"Unknown tool: {call.Tool}");
         var reply = early ?? await entry.Handler(args, call);
+        call.Cancellation.ThrowIfCancellationRequested();
         try { if (options.AfterToolCall != null) reply = await options.AfterToolCall(args, call, reply) ?? reply; }
         catch (Exception ex) when (ex is not OperationCanceledException) { return HookFailure(ex); }
+        call.Cancellation.ThrowIfCancellationRequested();
         var wire = Copy(reply);
         if (!new[] { "content", "error", "isError", "structuredContent" }.Any(wire.ContainsKey))
             wire = new() { ["content"] = TextContent(wire.ToJsonString()), ["structuredContent"] = wire };
@@ -395,13 +448,21 @@ public sealed partial class AgentGateway
             return wire;
         var validate = options.Validator ?? GatewaySchema.Validate;
         var full = entry.Project == null ? schema : schema["anyOf"]![0]!.AsObject();
-        if (wire["structuredContent"] is not JsonObject data || validate(full, data, true) != null)
+        JsonObject Invalid(string? problem)
+        {
+            if (options.Validator == null && problem?.EndsWith("exceeds the work limit", StringComparison.Ordinal) == true)
+            {
+                Trace.TraceWarning("[agentgate] tool {0}: output validation exceeded its work limit", call.Tool);
+                return Failed("Tool result withheld because output validation exceeded its work limit.");
+            }
             return Failed("Tool result did not match its output schema.");
+        }
+        if (wire["structuredContent"] is not JsonObject data) return Invalid(null);
+        if (validate(full, data, true) is { } invalid) return Invalid(invalid);
         if (compact)
         {
             var projected = entry.Project!(data);
-            if (validate(schema["anyOf"]![1]!.AsObject(), projected, true) != null)
-                return Failed("Tool result did not match its output schema.");
+            if (validate(schema["anyOf"]![1]!.AsObject(), projected, true) is { } issue) return Invalid(issue);
             wire["structuredContent"] = projected;
             wire["content"] = TextContent(projected!.ToJsonString());
         }

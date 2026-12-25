@@ -108,7 +108,10 @@ struct Work<'a> {
 }
 impl Work<'_> {
     fn charge(&mut self, depth: usize) -> Result<(), Failure> {
-        if self.remaining == 0 || depth > 64 {
+        if depth > 64 {
+            return Err(Failure::Schema("schema nesting exceeds the depth limit"));
+        }
+        if self.remaining == 0 {
             return Err(Failure::Schema("schema validation exceeds the work limit"));
         }
         self.remaining -= 1;
@@ -350,12 +353,14 @@ impl Work<'_> {
                 self.pattern_budget = self
                     .pattern_budget
                     .checked_sub((size + 1) * (width + 1))
-                    .ok_or_else(invalid)?;
+                    .ok_or(Failure::Schema("pattern validation exceeds the work limit"))?;
                 if !self.patterns.contains_key(p) {
-                    self.source_budget = self
-                        .source_budget
-                        .checked_sub(width + 1)
-                        .ok_or_else(invalid)?;
+                    self.source_budget =
+                        self.source_budget
+                            .checked_sub(width + 1)
+                            .ok_or(Failure::Schema(
+                                "pattern compilation exceeds the work limit",
+                            ))?;
                     let compiled = Pattern::compile(p).map_err(|_| invalid())?;
                     self.patterns.insert(p.into(), compiled);
                 }
@@ -474,19 +479,49 @@ fn walk(
         return Err(bad());
     }
     n.as_object_mut().unwrap().remove(OMIT);
-    for key in UNSUPPORTED.split_whitespace().chain([
+    // Look for annotations only in subschemas. Literal data in examples,
+    // defaults and enum members is never a projection instruction.
+    let mut reject_marker = |v: &mut Value| -> GatewayResult<()> {
+        if walk(v, false, refs, depth + 1)?.is_some() {
+            return Err(bad());
+        }
+        Ok(())
+    };
+    for key in [
         "$defs",
         "definitions",
-        "allOf",
-        "oneOf",
-        "anyOf",
+        "patternProperties",
+        "dependentSchemas",
+        "dependencies",
+    ] {
+        if let Some(map) = n.get_mut(key).and_then(Value::as_object_mut) {
+            for child in map.values_mut() {
+                reject_marker(child)?
+            }
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf", "items", "prefixItems"] {
+        if let Some(options) = n.get_mut(key).and_then(Value::as_array_mut) {
+            for child in options {
+                reject_marker(child)?
+            }
+        }
+    }
+    for key in [
+        "not",
+        "if",
+        "then",
+        "else",
+        "contains",
+        "propertyNames",
         "additionalProperties",
+        "additionalItems",
+        "unevaluatedProperties",
+        "unevaluatedItems",
         "contentSchema",
-    ]) {
-        if n.get(key)
-            .is_some_and(|sub| sub.to_string().contains("\"x-agentgate-compact\""))
-        {
-            return Err(bad());
+    ] {
+        if let Some(child) = n.get_mut(key) {
+            reject_marker(child)?
         }
     }
     let mut changes = HashMap::new();
@@ -515,8 +550,10 @@ fn walk(
         return Ok(None);
     }
     if item.is_some() && !changes.is_empty()
-        || has(n, UNSUPPORTED)
-        || has(n, "oneOf anyOf allOf const enum")
+        || has(
+            n,
+            "oneOf anyOf allOf const enum prefixItems not if then else dependencies dependentRequired dependentSchemas minProperties maxProperties patternProperties propertyNames unevaluatedProperties contains minContains maxContains additionalItems unevaluatedItems",
+        )
     {
         return Err(bad());
     }
@@ -560,8 +597,10 @@ pub(super) fn compact(info: &mut Value) -> GatewayResult<Option<Projection>> {
     *output = json!({"type":"object","anyOf":[full,small]});
     let input = &mut info["inputSchema"];
     if input["type"] != "object"
-        || has(input, UNSUPPORTED)
-        || has(input, "$ref allOf anyOf oneOf const enum")
+        || has(
+            input,
+            "$ref $dynamicRef $recursiveRef allOf anyOf oneOf const enum not if minProperties maxProperties patternProperties dependentSchemas dependentRequired dependencies propertyNames",
+        )
         || input["properties"].get("responseMode").is_some()
         || input["required"]
             .as_array()

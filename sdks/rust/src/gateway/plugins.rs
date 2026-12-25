@@ -201,6 +201,28 @@ impl PluginApi<'_> {
         }
         Ok(descriptor)
     }
+    /// The advertised input schema describes the wire object. The parser replaces
+    /// plain input validation and returns the object for approval, hooks and execution.
+    pub fn tool_with_parser<P, PFut, F, Fut>(
+        &self,
+        descriptor: Value,
+        parse: P,
+        f: F,
+    ) -> GatewayResult<()>
+    where
+        P: Fn(Value) -> PFut + Send + Sync + 'static,
+        PFut: Future<Output = GatewayResult> + Send + 'static,
+        F: Fn(Value, Call) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = GatewayResult> + Send + 'static,
+    {
+        self.gateway.register_parsed(
+            "tools",
+            self.prefixed(descriptor, "name")?,
+            handler(f),
+            self.name,
+            Some(Arc::new(move |v| Box::pin(parse(v)))),
+        )
+    }
     pub fn tool<F, Fut>(&self, descriptor: Value, f: F) -> GatewayResult<()>
     where
         F: Fn(Value, Call) -> Fut + Send + Sync + 'static,

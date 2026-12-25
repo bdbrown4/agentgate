@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_lifecycle
 import fixture_schema
 import fixture_mpp
 import fixture_ap2
@@ -120,6 +121,7 @@ class Consumer:
             case "ap2": return await fixture_ap2.run(self.store,call)
             case "mpp": return await fixture_mpp.run(self.store,call)
             case "schema": return fixture_schema.run(call)
+            case "lifecycle": return await fixture_lifecycle.run(call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

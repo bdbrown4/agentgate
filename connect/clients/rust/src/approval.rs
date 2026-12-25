@@ -111,13 +111,22 @@ pub async fn run(s: &SharedStore, c: &Value) -> StoreResult<Value> {
             ..Options::site("Approval test", SITE)
         })?;
         let store = s.clone();
-        g.tool(json!({"name":"reserve","description":"Request a hold","public":true,"inputSchema":{"type":"object"}}),move |_,_|{
-    let s=store.clone();
-    async move{
-     let n=s.incr("effects",None).await.map_err(|e|GatewayError::internal(e.to_string()))?;
-     Ok(json!({"content":[{"type":"text","text":"Executed"}],"structuredContent":{"executed":n}}))
-    }
-  })?;
+        g.tool_with_parser(
+            json!({"name":"reserve","description":"Request a hold","public":true,"inputSchema":{"type":"object"}}),
+            |args| async move {
+                Ok(match args["quantity"].as_str(){
+                    Some(q)=>json!({"units":q.parse::<u64>().unwrap()}),
+                    None=>args
+                })
+            },
+            move |args,_|{
+                let s=store.clone();
+                async move{
+                    let n=s.incr("effects",None).await.map_err(|e|GatewayError::internal(e.to_string()))?;
+                    Ok(json!({"content":[{"type":"text","text":"Executed"}],"structuredContent":{"executed":n,"units":args["units"]}}))
+                }
+            }
+        )?;
         return exchange(g, c).await;
     }
     let gate = ApprovalGate::new(

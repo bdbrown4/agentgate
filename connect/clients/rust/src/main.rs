@@ -6,6 +6,7 @@ mod federation;
 mod governance;
 mod guides;
 mod journal;
+mod lifecycle;
 mod links;
 mod markup;
 mod money;
@@ -89,6 +90,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "ap2" => ap2::run(store, c).await?,
         "mpp" => mpp::run(store, c).await?,
         "schema" => schema::run(store, c).await?,
+        "lifecycle" => lifecycle::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

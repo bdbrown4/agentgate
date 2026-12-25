@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,11 +36,11 @@ type MCPServer struct {
 	g        *Gateway
 	mu       sync.Mutex
 	sessions map[string]*session
-	active   map[activeKey]context.CancelFunc
+	active   map[activeKey]map[*Call]context.CancelFunc
 }
 
 func newMCP(g *Gateway) *MCPServer {
-	return &MCPServer{g: g, sessions: map[string]*session{}, active: map[activeKey]context.CancelFunc{}}
+	return &MCPServer{g: g, sessions: map[string]*session{}, active: map[activeKey]map[*Call]context.CancelFunc{}}
 }
 func (m *MCPServer) start(p Principal, requested string) (string, string) {
 	m.mu.Lock()
@@ -381,7 +383,15 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 	if method == "notifications/cancelled" {
 		if rid := rpcID(Object{"id": params["requestId"]}); rid != nil {
 			m.mu.Lock()
-			cancel := m.active[activeKey{p.ID, sid, rid}]
+			if modern {
+				sid = ""
+			}
+			var cancel context.CancelFunc
+			if group := m.active[activeKey{p.ID, sid, rid}]; len(group) == 1 {
+				for _, fn := range group {
+					cancel = fn
+				}
+			}
 			m.mu.Unlock()
 			if cancel != nil {
 				cancel()
@@ -445,17 +455,42 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 		}
 		call.Tool = name
 		if args == nil {
-			return rpcError(id, -32602, "Expected an object")
-		}
-		if err := g.opts.Validate(obj(e.info["inputSchema"]), args, false); err != nil {
-			return rpcError(id, -32602, "Invalid arguments for "+name+": "+err.Error())
+			kind := "number"
+			switch v := params["arguments"].(type) {
+			case []any:
+				kind = "array"
+			case bool:
+				kind = "boolean"
+			case string:
+				kind = "string"
+			case float64:
+				if math.Trunc(v) == v {
+					kind = "integer"
+				}
+			}
+			return rpcError(id, -32602, "Invalid arguments for "+name+": $: expected object, got "+kind)
 		}
 		compact := false
-		if e.project != nil {
-			compact = args["responseMode"] == "compact"
+		if mode, hasMode := args["responseMode"]; e.project != nil && hasMode {
+			if mode != "full" && mode != "compact" {
+				return rpcError(id, -32602, `responseMode must be "full" or "compact".`)
+			}
+			compact = mode == "compact"
 			delete(args, "responseMode")
 		}
-		value := m.execute(call, w, e, args, params, modern, progress, sid, compact)
+		if modern {
+			sid = ""
+		}
+		stop := m.track(call, sid)
+		defer stop()
+		args, problem := m.parse(call, e, args)
+		if call.Err() != nil {
+			return nil
+		}
+		if problem != nil {
+			return problem
+		}
+		value := m.execute(call, w, e, args, params, modern, progress, compact)
 		if value == nil {
 			return nil
 		}
@@ -494,20 +529,69 @@ func safeInvoke(fn Handler, c *Call, args Object) (value Object, err error) {
 	}
 	return
 }
-func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args, params Object, modern, progress bool, sid string, small bool) Object {
-	key := activeKey{c.Principal.ID, sid, c.ID}
-	ctx, cancel := context.WithTimeout(c.Context, time.Duration(e.timeout)*time.Millisecond)
+func (m *MCPServer) parse(c *Call, e *entry, args Object) (out Object, problem Object) {
+	problemFor := func(code int, reason string) Object { return rpcError(c.ID, code, reason) }
+	defer func() {
+		if recover() != nil {
+			out = nil
+			problem = problemFor(-32603, "Internal error")
+		}
+	}()
+	var err error
+	if e.parse == nil {
+		out = args
+		err = m.g.opts.Validate(e.original, args, false)
+	} else {
+		out, err = e.parse(c.Context, args)
+		var public InputIssue
+		if err != nil && !errors.As(err, &public) {
+			return nil, problemFor(-32603, m.g.message(err, "Internal error"))
+		}
+		if err != nil {
+			err = public
+		}
+	}
+	if current, _ := m.g.entries["tools"].Get(e.key); current != e {
+		return nil, problemFor(-32602, "Unknown tool: "+e.key)
+	}
+	if err != nil {
+		return nil, problemFor(-32602, "Invalid arguments for "+e.key+": "+err.Error())
+	}
+	if out == nil {
+		return nil, problemFor(-32603, "Internal error")
+	}
+	return out, nil
+}
+
+func (m *MCPServer) track(c *Call, session string) func() {
+	key := activeKey{c.Principal.ID, session, c.ID}
+	ctx, cancel := context.WithCancel(c.Context)
 	c.Context = ctx
 	c.Request = c.Request.WithContext(ctx)
 	m.mu.Lock()
-	if m.active[key] != nil {
-		m.mu.Unlock()
-		cancel()
-		return Object{"error": Object{"code": -32600, "message": "Request id is already active"}}
+	group := m.active[key]
+	if group == nil {
+		group = make(map[*Call]context.CancelFunc)
+		m.active[key] = group
 	}
-	m.active[key] = cancel
+	group[c] = cancel
 	m.mu.Unlock()
-	defer func() { cancel(); m.mu.Lock(); delete(m.active, key); m.mu.Unlock() }()
+	return func() {
+		cancel()
+		m.mu.Lock()
+		delete(group, c)
+		if len(group) == 0 {
+			delete(m.active, key)
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args, params Object, modern, progress bool, small bool) Object {
+	ctx, cancel := context.WithTimeout(c.Context, time.Duration(e.timeout)*time.Millisecond)
+	c.Context = ctx
+	c.Request = c.Request.WithContext(ctx)
+	defer cancel()
 	output := make(chan Object, 1)
 	updates := make(chan Object)
 	if progress {
@@ -560,6 +644,10 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args, params Object, modern, sma
 			return v
 		}
 	}
+	stale := func() bool { current, _ := g.entries["tools"].Get(e.key); return current != e || c.Err() != nil }
+	if stale() {
+		return rpcError(c.ID, -32602, "Unknown tool: "+e.key)
+	}
 	var v Object
 	var err error
 	if g.opts.Before != nil {
@@ -568,11 +656,17 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args, params Object, modern, sma
 			return failure(g.message(err, "Hook failed"))
 		}
 	}
+	if stale() {
+		return rpcError(c.ID, -32602, "Unknown tool: "+e.key)
+	}
 	if v == nil {
 		v, err = e.handle(c, args)
 		if err != nil {
 			return failure(g.message(err, "Tool failed"))
 		}
+	}
+	if c.Err() != nil {
+		return nil
 	}
 	if g.opts.After != nil {
 		next, err := g.opts.After(c, args, v)
@@ -600,13 +694,23 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args, params Object, modern, sma
 	if e.project != nil {
 		full = obj(list(schema["anyOf"])[0])
 	}
-	if data == nil || g.opts.Validate(full, data, true) != nil {
+	invalid := func(err error) Object {
+		if errors.Is(err, errWorkLimit) {
+			log.Printf("[agentgate] tool %s: output validation exceeded its work limit", e.key)
+			return failure("Tool result withheld because output validation exceeded its work limit.")
+		}
 		return failure("Tool result did not match its output schema.")
+	}
+	if data == nil {
+		return invalid(nil)
+	}
+	if err := g.opts.Validate(full, data, true); err != nil {
+		return invalid(err)
 	}
 	if small {
 		v := e.project(data)
-		if g.opts.Validate(obj(list(schema["anyOf"])[1]), v, true) != nil {
-			return failure("Tool result did not match its output schema.")
+		if err := g.opts.Validate(obj(list(schema["anyOf"])[1]), v, true); err != nil {
+			return invalid(err)
 		}
 		wire["structuredContent"] = v
 		wire["content"] = []Object{{"type": "text", "text": string(jsonBytes(v))}}

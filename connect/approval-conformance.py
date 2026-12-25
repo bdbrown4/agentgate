@@ -114,6 +114,19 @@ def web(c, next_client):
     assert tool(c, {}, modern=True, requestState=state)["structuredContent"]["executed"] == 2
     tool(next_client, {}, modern=True, requestState=state, code=-32602)
     assert next_client("get", key="effects") == 2
+    # Consent must bind the parsed argument even when another implementation
+    # consumes it or the sender uses another equivalent wire representation.
+    path = pending(tool(c, {"quantity": "002"}))
+    assert pending(tool(next_client, {"quantity": "2"})) == path
+    assert pending(tool(next_client, {"quantity": "3"})) != path
+    page = call(next_client, path, reviewer="manager")
+    assert "units" in page and "quantity" not in page
+    call(c, path, reviewer="manager", form={"csrf": token(page), "decision": "approve"})
+    assert pending(tool(next_client, {"quantity": "3"})) != path
+    result = tool(next_client, {"quantity": "02"})
+    assert result["structuredContent"] == {"executed": 3, "units": 2}, result
+    assert pending(tool(c, {"quantity": "2"})) != path
+    assert c("get", key="effects") == 3
     c("clear")
 
 

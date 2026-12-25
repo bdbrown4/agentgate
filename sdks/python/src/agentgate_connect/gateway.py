@@ -31,6 +31,10 @@ MCP_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11
 _JSON = dict[str, Any]
 
 
+class InputIssue(ValueError):
+    """Raise from parse_input to return a public validation message to the caller."""
+
+
 class ConfigurationError(ValueError):
     """Raised before serving a conflicting or underspecified policy."""
 
@@ -64,6 +68,7 @@ class CallContext:
     accepted_output_modes: list[str] | None = None
     canceled: asyncio.Event = field(default_factory=asyncio.Event)
     deadline: float | None = None
+    meta: _JSON = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -72,6 +77,8 @@ class Entry:
     handler: Callable
     scopes: tuple[str, ...]
     project: Callable | None = None
+    parse_input: Callable | None = None
+    original_schema: _JSON | None = None
 
 
 async def invoke(handler, *args):
@@ -277,7 +284,8 @@ class AgentGateway:
         """Register one renderer and access policy for both GET and HEAD."""
         return self._mount(("GET", "HEAD"), path, authenticated, True)
 
-    def _register(self, collection, key, info, scopes, project=None, owner="gateway"):
+    def _register(self, collection, key, info, scopes, project=None, owner="gateway",
+                  parse_input=None, original_schema=None):
         scopes = _scopes(scopes)
         if scopes and not self.has_identity:
             raise ConfigurationError("Scoped entries require an identity source")
@@ -286,14 +294,19 @@ class AgentGateway:
             entries = self._entries[collection]
             if not key or not callable(fn):
                 raise ConfigurationError("Invalid declaration")
-            entries.register(Entry(deepcopy(info), fn, scopes, project), owner)
+            entries.register(Entry(deepcopy(info), fn, scopes, project, parse_input, deepcopy(original_schema)), owner)
             return fn
         return register
 
     def tool(self, name: str, *, description: str = "", input_schema: _JSON | None = None,
              public: bool = False, scopes: Sequence[str] = (), output_schema: _JSON | None = None,
              title: str | None = None, annotations: _JSON | None = None, requires_approval: bool = False,
-             timeout_ms: int | None = None, _owner="gateway", **metadata):
+             timeout_ms: int | None = None, parse_input: Callable | None = None, _owner="gateway", **metadata):
+        """Bind a parser to this tool. It replaces JSON Schema input validation and may return a transformed object."""
+        if parse_input is not None and not callable(parse_input):
+            raise ConfigurationError("parse_input must be callable")
+        if output_schema is not None and (not isinstance(output_schema, dict) or output_schema.get("type") != "object"):
+            raise ConfigurationError("Tool output schema requires an object root")
         if (type(public) is not bool or public and scopes or self.strict and not (public or scopes)
                 or requires_approval and not self.approvals or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
                 or timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms < 1)):
@@ -306,8 +319,9 @@ class AgentGateway:
                      ("requiresApproval", requires_approval or None), ("timeoutMs", timeout_ms)):
             if v is not None:
                 info[k] = v
+        original = info["inputSchema"]
         info, project = compact_descriptor(info)
-        return self._register("tools", name, info, scopes, project, _owner)
+        return self._register("tools", name, info, scopes, project, _owner, parse_input, original)
 
     def resource(self, uri: str, *, name: str, mime_type: str | None = None, scopes=(), _owner="gateway", **metadata):
         info = {**metadata, "uri": uri, "name": name}

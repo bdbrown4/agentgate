@@ -109,7 +109,9 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
     def charge(depth):
         nonlocal remaining
         remaining -= 1
-        if depth > 64 or remaining < 0:
+        if depth > 64:
+            raise ValueError("schema nesting exceeds the depth limit")
+        if remaining < 0:
             raise ValueError("schema validation exceeds the work limit")
 
     def item_key(item, depth):
@@ -215,10 +217,12 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
             if "pattern" in s:
                 p = s["pattern"]
                 if not isinstance(p, str) or len(p) > 512 or len(v) > 4096:
-                    raise ValueError("schema pattern exceeds the work limit")
+                    raise ValueError("oversized pattern or input")
                 width, size = units(p), units(v)
+                if width > 512 or size > 4096:
+                    raise ValueError("oversized pattern or input")
                 pattern_budget -= (width + 1) * (size + 1)
-                if size > 4096 or pattern_budget < 0:
+                if pattern_budget < 0:
                     raise ValueError("schema pattern exceeds the work limit")
                 if p not in patterns:
                     pattern_source -= width + 1
@@ -251,6 +255,15 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
         return check(schema, value)
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError, RecursionError) as exc:
         return str(exc) if type(exc) is ValueError else "invalid schema"
+
+
+_COMPACT_INPUT = frozenset(
+    "$ref $dynamicRef $recursiveRef allOf anyOf oneOf not if const enum minProperties maxProperties "
+    "patternProperties dependentSchemas dependentRequired dependencies propertyNames".split())
+_COMPACT_OUTPUT = frozenset(
+    "allOf anyOf oneOf prefixItems not if then else const enum dependencies dependentRequired "
+    "dependentSchemas minProperties maxProperties patternProperties propertyNames unevaluatedProperties "
+    "contains minContains maxContains additionalItems unevaluatedItems".split())
 
 
 def compact_descriptor(tool: dict) -> tuple[dict, Any]:
@@ -302,7 +315,7 @@ def compact_descriptor(tool: dict) -> tuple[dict, Any]:
         types = node.get("type", kind)
         types = set(types if isinstance(types, list) else [types])
         if (kind not in types or types - {kind, "null"} or changes and array or
-                node.keys() & (_UNSUPPORTED | {"allOf", "oneOf", "anyOf", "const", "enum"})):
+                node.keys() & _COMPACT_OUTPUT):
             raise ValueError("Ambiguous compact output constraints")
         for key in ("default", "example", "examples"):
             small.pop(key, None)
@@ -325,7 +338,7 @@ def compact_descriptor(tool: dict) -> tuple[dict, Any]:
         return tool, None
     input_schema = tool["inputSchema"]
     if (references or root.get("type") != "object" or input_schema.get("type") != "object" or
-            input_schema.keys() & (_UNSUPPORTED | {"$ref", "allOf", "oneOf", "anyOf", "const", "enum"}) or
+            input_schema.keys() & _COMPACT_INPUT or
             "responseMode" in input_schema.get("required", []) or "responseMode" in input_schema.get("properties", {})):
         raise ValueError("Automatic compact projection requires plain objects and an unused responseMode")
     input_schema.setdefault("properties", {})["responseMode"] = deepcopy(_RESPONSE_MODE)

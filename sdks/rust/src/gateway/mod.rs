@@ -129,6 +129,10 @@ impl GatewayError {
             conflict: None,
         }
     }
+    /// A caller-visible parse error. Never put private values in this message.
+    pub fn input(message: impl Into<String>) -> Self {
+        Self::public(-32602, message)
+    }
     pub fn public(code: i32, reason: impl Into<String>) -> Self {
         Self {
             code: Some(code),
@@ -240,6 +244,7 @@ impl Call {
     }
 }
 
+type InputParser = Arc<dyn Fn(Value) -> BoxFuture<'static, GatewayResult> + Send + Sync>;
 pub type Handler = Arc<dyn Fn(Value, Call) -> BoxFuture<'static, GatewayResult> + Send + Sync>;
 pub fn handler<F, Fut>(f: F) -> Handler
 where
@@ -384,6 +389,8 @@ struct Entry {
     scopes: Vec<String>,
     run: Handler,
     project: Option<schema::Projection>,
+    parse: Option<InputParser>,
+    original: Value,
     timeout: u64,
 }
 
@@ -709,9 +716,19 @@ impl AgentGateway {
     fn register_named(
         &self,
         kind: &'static str,
+        info: Value,
+        run: Handler,
+        owner: &str,
+    ) -> GatewayResult<()> {
+        self.register_parsed(kind, info, run, owner, None)
+    }
+    fn register_parsed(
+        &self,
+        kind: &'static str,
         mut info: Value,
         run: Handler,
         owner: &str,
+        parse: Option<InputParser>,
     ) -> GatewayResult<()> {
         let key = str_field(&info, if kind == "resources" { "uri" } else { "name" }).to_owned();
         if key.trim().is_empty() {
@@ -734,6 +751,7 @@ impl AgentGateway {
             ));
         }
         let mut project = None;
+        let mut original = Value::Null;
         let timeout = info
             .get("timeoutMs")
             .map_or(30000, |v| v.as_u64().unwrap_or(0));
@@ -757,6 +775,15 @@ impl AgentGateway {
             if !info["inputSchema"].is_object() {
                 return Err(GatewayError::internal("Expected tool input schema"));
             }
+            if info
+                .get("outputSchema")
+                .is_some_and(|s| s["type"] != "object")
+            {
+                return Err(GatewayError::internal(
+                    "Tool output schema requires an object root",
+                ));
+            }
+            original = info["inputSchema"].clone();
             project = schema::compact(&mut info)?;
         } else {
             info.as_object_mut().unwrap().remove("scopes");
@@ -770,11 +797,36 @@ impl AgentGateway {
                     scopes,
                     run,
                     project,
+                    parse,
+                    original,
                     timeout,
                 },
                 owner,
             )
             .map_err(GatewayError::conflict)
+    }
+    /// The advertised input schema describes the wire object. The parser replaces
+    /// plain input validation and returns the object for approval, hooks and execution.
+    pub fn tool_with_parser<P, PFut, F, Fut>(
+        &mut self,
+        descriptor: Value,
+        parse: P,
+        f: F,
+    ) -> GatewayResult<&mut Self>
+    where
+        P: Fn(Value) -> PFut + Send + Sync + 'static,
+        PFut: Future<Output = GatewayResult> + Send + 'static,
+        F: Fn(Value, Call) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = GatewayResult> + Send + 'static,
+    {
+        self.register_parsed(
+            "tools",
+            descriptor,
+            handler(f),
+            "gateway",
+            Some(Arc::new(move |v| Box::pin(parse(v)))),
+        )?;
+        Ok(self)
     }
     pub fn tool<F, Fut>(&mut self, descriptor: Value, f: F) -> GatewayResult<&mut Self>
     where

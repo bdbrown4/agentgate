@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .state import StateStore, MemoryStore, SQLiteStore, PostgresStore, RedisStore
-from .gateway import AgentGateway, Principal, CallContext, ConfigurationError, MCP_VERSIONS
+from .gateway import AgentGateway, Principal, CallContext, ConfigurationError, InputIssue, MCP_VERSIONS
 from .a2a import A2ARequestError, MemoryTaskStore
 from .schema import validate_json_schema
 from .discovery import web_mcp_script, web_mcp_loader
@@ -121,7 +121,7 @@ __all__ = [
 
     "OperationJournal", "OperationConflictError", "OperationTransitionError", "OperationOwnershipError", "migrate_operations", "stable_stringify", "hash_arguments",
     "StateStore", "MemoryStore", "SQLiteStore", "PostgresStore", "RedisStore",
-           "AgentGateway", "Principal", "CallContext", "ConfigurationError", "MCP_VERSIONS",
+           "AgentGateway", "Principal", "CallContext", "ConfigurationError", "InputIssue", "MCP_VERSIONS",
            "A2ARequestError", "MemoryTaskStore", "validate_json_schema", "agent_head_tags", "agent_discovery_headers",
            "markdown_page", "prefers_markdown", "web_mcp_script", "web_mcp_loader", "Connect", "Doctor", "DoctorReport", "BaselineError", "capture_baseline", "compare_baseline"]
 
