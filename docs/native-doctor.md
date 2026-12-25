@@ -229,6 +229,8 @@ A tool card may use different wording. The comparison covers names, input and ou
 
 By default reads are bounded to 512 KiB per HTTP response. Stdio uses newline-delimited JSON-RPC, at most 1 MiB per frame, 8 MiB total and 2,048 messages. Listings stop at 20 pages or 4,096 tools. Duplicate names, repeated cursors and malformed replies fail inspection. Scripts and forms are never executed by website checks.
 
+A local process has one request outstanding at a time. The response ID must match that request, including the JSON type. A well-formed notification can arrive between responses. Doctor ignores its contents. A notification with a result, an error, an empty method or a non-object `params` fails inspection even if a correct response follows. One late reply to a timed-out `server/discover` may arrive while Doctor tries `initialize`. A version rejection with a blank entry in `supported` fails negotiation.
+
 ## Capture and compare a contract
 
 Collect the view available to one caller before a release. Choose a private directory, a stable profile name and the site's canonical URL. The CLI refuses to overwrite an existing candidate.

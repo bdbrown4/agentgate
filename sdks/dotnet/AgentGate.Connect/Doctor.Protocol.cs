@@ -42,7 +42,7 @@ public sealed partial class Doctor
                 if (Number(error["code"]) is -32601 or -32600 ||
                     Number(error["code"]) == -32022 && error["data"] is JsonObject dataObject &&
                     dataObject["supported"] is JsonArray versions &&
-                    versions.All(v => Text(v) is string s && string.CompareOrdinal(s, Modern) < 0) &&
+                    versions.All(v => Nonblank(v) && string.CompareOrdinal(Text(v), Modern) < 0) &&
                     versions.Any(v => Revisions.Contains(Text(v))))
                     throw new DiscoveryUnsupported();
                 throw new InvalidDataException();

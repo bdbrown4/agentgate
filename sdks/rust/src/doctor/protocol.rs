@@ -14,16 +14,16 @@ pub(super) trait Channel {
 
 pub(super) fn unpack(msg: &Value, id: usize) -> Probe<Option<Value>> {
     require(msg["jsonrpc"] == "2.0")?;
-    if msg.get("method").is_some() || msg["id"] != id {
+    if msg.get("method").is_some() || msg["id"].as_f64() != Some(id as f64) {
         return Ok(None);
     }
     if let Some(e) = msg.get("error") {
         require(e.is_object() && msg.get("result").is_none())?;
-        let legacy_only = e["code"].as_i64() == Some(-32022)
+        let legacy_only = e["code"].as_f64() == Some(-32022.0)
             && e["data"]["supported"].as_array().is_some_and(|versions| {
                 versions
                     .iter()
-                    .all(|v| v.as_str().is_some_and(|s| s < MODERN))
+                    .all(|v| nonblank(v) && v.as_str().is_some_and(|s| s < MODERN))
                     && versions
                         .iter()
                         .any(|v| v.as_str().is_some_and(|s| LEGACY.contains(&s)))

@@ -23,6 +23,7 @@ pub(super) struct Local {
     per: Duration,
     bytes: usize,
     messages: usize,
+    expired_probe: Option<usize>,
 }
 
 fn executable(name: &str) -> Probe<Command> {
@@ -88,6 +89,7 @@ impl Local {
             per,
             bytes: 0,
             messages: 0,
+            expired_probe: None,
         })
     }
     pub async fn close(&mut self) {
@@ -131,26 +133,32 @@ impl Local {
 
 impl Channel for Local {
     async fn exchange(&mut self, message: Value, id: Option<usize>, version: &str) -> Probe<Value> {
+        let discovering = message["method"] == "server/discover";
         timeout(self.per, async {
             self.send(&message).await?;
             let Some(id) = id else { return Ok(Value::Null) };
             loop {
                 let msg = self.next().await?;
-                if let (Some(method), Some(peer_id)) = (msg.get("method"), msg.get("id")) {
+                require(msg["jsonrpc"] == "2.0")?;
+                if let Some(method) = msg.get("method") {
                     require(
-                        message["method"] != "server/discover"
+                        method.as_str().is_some_and(|s| !s.is_empty())
+                            && msg.get("params").is_none_or(Value::is_object)
+                            && msg.get("result").is_none()
+                            && msg.get("error").is_none(),
+                    )?;
+                    let Some(peer_id) = msg.get("id") else {
+                        continue;
+                    };
+                    require(
+                        !discovering
                             && version != MODERN
-                            && msg["jsonrpc"] == "2.0"
-                            && method.as_str().is_some_and(|s| !s.is_empty())
                             && (peer_id
                                 .as_str()
                                 .is_some_and(|s| s.encode_utf16().count() <= 256)
                                 || peer_id.as_f64().is_some_and(|n| {
                                     n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
-                                }))
-                            && msg.get("params").is_none_or(Value::is_object)
-                            && msg.get("result").is_none()
-                            && msg.get("error").is_none(),
+                                })),
                     )?;
                     let mut reply = serde_json::json!({"jsonrpc":"2.0","id":peer_id});
                     if method == "ping" {
@@ -162,13 +170,39 @@ impl Channel for Local {
                     self.send(&reply).await?;
                     continue;
                 }
-                if let Some(v) = unpack(&msg, id)? {
-                    return Ok(v);
+                // The single outstanding request may be preceded by one
+                // late reply to a timed-out discovery probe.
+                let response_id = msg["id"].as_f64().ok_or(Fault::Protocol)?;
+                if self
+                    .expired_probe
+                    .is_some_and(|probe| probe as f64 == response_id)
+                {
+                    self.expired_probe = None;
+                    continue;
                 }
+                require(response_id == id as f64)?;
+                if let Some(err) = msg.get("error") {
+                    let code = err["code"].as_f64().ok_or(Fault::Protocol)?;
+                    require(
+                        msg.get("result").is_none()
+                            && err["message"].is_string()
+                            && code.abs() <= 9_007_199_254_740_991.0
+                            && code.fract() == 0.0,
+                    )?;
+                    if discovering && code != -32022.0 {
+                        return Err(Fault::Legacy);
+                    }
+                }
+                return unpack(&msg, id)?.ok_or(Fault::Protocol);
             }
         })
         .await
-        .map_err(|_| Fault::Timeout)?
+        .map_err(|_| {
+            if discovering {
+                self.expired_probe = id;
+            }
+            Fault::Timeout
+        })?
     }
 }
 

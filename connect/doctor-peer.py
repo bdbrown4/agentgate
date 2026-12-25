@@ -22,7 +22,14 @@ for line in sys.stdin:
         continue
     out = {"jsonrpc": "2.0", "id": msg["id"]}
     if method == "server/discover":
-        if mode in ("legacy-version", "unsupported", "mixed-revisions", "invalid-revisions"):
+        if mode in ("blank-revision", "space-revision"):
+            versions = ["" if mode == "blank-revision" else " \t ", "2025-11-25"]
+            out["error"] = {"code": -32022, "message": "Unsupported protocol", "data": {"supported": versions}}
+        elif mode == "bad-legacy-error":
+            out["error"] = {"code": -32601}
+        elif mode == "other-legacy-error":
+            out["error"] = {"code": -32001, "message": "Legacy peer"}
+        elif mode in ("legacy-version", "unsupported", "mixed-revisions", "invalid-revisions"):
             supported = {"legacy-version": ["2025-11-25"], "unsupported": ["2023-01-01"],
                          "mixed-revisions": ["2025-11-25", modern], "invalid-revisions": ["2025-11-25", None]}
             out["error"] = {"code": -32022, "message": "Unsupported protocol", "data": {"supported": supported[mode]}}
@@ -47,6 +54,25 @@ for line in sys.stdin:
         out["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
                          "serverInfo": {"name": "test", "version": "1"}}
     elif method == "tools/list":
+        # Each malformed line is followed by a correct response. A reader
+        # that silently skips invalid frames will mistakenly report success.
+        notice = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}}
+        frames = {
+            "notice": notice,
+            "notice-array": dict(notice, params=[]),
+            "notice-null": dict(notice, params=None),
+            "notice-result": dict(notice, result={}),
+            "notice-error": dict(notice, error={"code": -32601, "message": "Bad notice"}),
+            "notice-empty": dict(notice, method=""),
+            "notice-typed": dict(notice, method=1),
+            "wrong-id": dict(out, id=29, result={}),
+            "string-id": dict(out, id=str(msg["id"]), result={}),
+            "no-id": {"jsonrpc": "2.0", "result": {}},
+        }
+        if mode in frames:
+            print(json.dumps(frames[mode]), flush=True)
+        if mode == "decimal-id":
+            out["id"] = float(msg["id"])
         if mode in ("modern-request", "long-request", "bad-params"):
             request = {"jsonrpc": "2.0", "method": "ping", "id": "x" * 257 if mode == "long-request" else "health"}
             if mode == "bad-params":

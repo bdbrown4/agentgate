@@ -19,7 +19,7 @@ from contextlib import nullcontext
 def unpack(message, expected: int):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         raise ValueError()
-    if "method" in message or type(message.get("id")) is not int or message["id"] != expected:
+    if "method" in message or type(message.get("id")) not in (int, float) or message["id"] != expected:
         return None
     if "error" in message:
         if not isinstance(message["error"], dict) or "result" in message:
@@ -29,7 +29,7 @@ def unpack(message, expected: int):
             raise NotImplementedError()
         if error.get("code") == -32022 and isinstance(error.get("data"), dict):
             versions = error["data"].get("supported")
-            if (isinstance(versions, list) and all(isinstance(v, str) and v < MODERN for v in versions)
+            if (isinstance(versions, list) and all(isinstance(v, str) and v.strip() and v < MODERN for v in versions)
                     and any(v in LEGACY for v in versions)):
                 raise NotImplementedError()
         raise ValueError()
@@ -49,6 +49,7 @@ class Stdio:
     def __init__(self, proc: asyncio.subprocess.Process, timeout: float):
         self.proc = proc
         self.timeout = timeout
+        self._expired_probe: int | None = None
 
     async def _send(self, obj):
         assert self.proc.stdin is not None
@@ -61,6 +62,14 @@ class Stdio:
 
     async def request(self, method: str, params: dict):
         self.count += 1
+        try:
+            return await self._exchange(method, params)
+        except TimeoutError:
+            if method == "server/discover":
+                self._expired_probe = self.count
+            raise
+
+    async def _exchange(self, method: str, params: dict):
         async with asyncio.timeout(self.timeout):
             if method == "tools/call":
                 self.calls += 1
@@ -75,21 +84,42 @@ class Stdio:
                 if self.messages > 2048 or self.size > 8 << 20 or len(raw) > 1 << 20 or not raw.endswith(b"\n"):
                     raise ValueError()
                 msg = strict_json(raw)
-                if isinstance(msg, dict) and "method" in msg and "id" in msg:
+                if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+                    raise ValueError()
+                if "method" in msg:
+                    if (not isinstance(msg["method"], str) or not msg["method"] or "result" in msg or
+                            "error" in msg or not isinstance(msg.get("params", {}), dict)):
+                        raise ValueError()
+                    if "id" not in msg:
+                        continue
                     peer_id = msg["id"]
                     valid_id = (isinstance(peer_id, str) and len(peer_id.encode("utf-16-le")) <= 512 or
                                 type(peer_id) in (int, float) and abs(peer_id) <= 2**53 - 1 and peer_id == int(peer_id))
-                    if (method == "server/discover" or self.version == MODERN or not valid_id or
-                            msg.get("jsonrpc") != "2.0" or not isinstance(msg["method"], str) or not msg["method"] or
-                            not isinstance(msg.get("params", {}), dict) or "result" in msg or "error" in msg):
+                    if method == "server/discover" or self.version == MODERN or not valid_id:
                         raise ValueError()
                     reply = {"result": {}} if msg["method"] == "ping" else {
                         "error": {"code": -32601, "message": "Method not found"}}
                     await self._send({"jsonrpc": "2.0", "id": msg["id"], **reply})
                     continue
-                result = unpack(msg, self.count)
-                if result is not None:
-                    return result
+                # Stdio has one outstanding request. Only a delayed discovery
+                # response may arrive while we negotiate with a legacy peer.
+                if type(msg.get("id")) not in (int, float):
+                    raise ValueError()
+                if msg["id"] == self._expired_probe:
+                    self._expired_probe = None
+                    continue
+                if msg["id"] != self.count:
+                    raise ValueError()
+                if "error" in msg:
+                    error = msg["error"]
+                    if not isinstance(error, dict) or "result" in msg or not isinstance(error.get("message"), str):
+                        raise ValueError()
+                    code = error.get("code")
+                    if type(code) not in (int, float) or abs(code) > 2**53 - 1 or code != int(code):
+                        raise ValueError()
+                    if method == "server/discover" and code != -32022:
+                        raise NotImplementedError()
+                return unpack(msg, self.count)
 
     async def close(self):
         if self.proc.stdin:

@@ -40,7 +40,7 @@ func unpack(v any, id int) (object, error) {
 			compatible := false
 			for _, v := range arr(obj(rpcError["data"])["supported"]) {
 				s, ok := v.(string)
-				if !ok || s >= modern {
+				if !ok || !nonblank(s) || s >= modern {
 					return nil, errProtocol
 				}
 				compatible = compatible || slices.Contains(revisions, s)

@@ -56,6 +56,9 @@ def stdio_scenarios():
     for name in ("modern", "legacy", "legacy-version", "conversation", "conflict", "compact",
                  "duplicate", "loop", "bad-hint", "bad-schema", "modern-request", "long-request",
                  "bad-params", "unsupported", "mixed-revisions", "invalid-revisions", "mixed-success",
+                 "notice", "notice-array", "notice-null", "notice-result", "notice-error", "notice-empty",
+                 "notice-typed", "wrong-id", "string-id", "no-id", "decimal-id", "bad-legacy-error",
+                 "other-legacy-error", "blank-revision", "space-revision",
                  "null-info", "fractional-length", "integral-values", "unknown-name", "bad-title",
                  "compact-unrelated-word", "compact-named", "compact-both", "compact-implicit",
                  "compact-ambiguous", "compact-unrelated", "compact-any", "compact-not-string", "compact-no-choice"):
@@ -117,6 +120,12 @@ def capture(language, options):
             trace.write_bytes(b"")
             run(label, "--stdio", "--timeout", "12000", "--json", *flags, "--", sys.executable, str(LOCAL), mode, str(trace))
             assert "tools/call" not in trace.read_text().splitlines()
+            if mode in ("blank-revision", "space-revision", "bad-legacy-error"):
+                assert trace.read_text().splitlines() == ["server/discover"] and not results[label]["ok"]
+            if mode in ("notice", "decimal-id", "other-legacy-error"):
+                assert results[label]["ok"], (language, label, results[label]["checks"])
+            if mode.startswith("notice-") or mode in ("wrong-id", "string-id", "no-id"):
+                assert not results[label]["ok"] and not results[label].get("incomplete"), (language, label)
         plan=folder/"cases.json"
         example={"tool":"lookup", "arguments":{"id":"private-case-marker"},
                  "expect":{"textIncludes":"private-result-marker", "structuredContent":{"ok":True,"rows":[1,2]}}}

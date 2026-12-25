@@ -13,6 +13,7 @@ public sealed partial class Doctor
         private readonly int timeout;
         private readonly byte[] buffer = new byte[8192];
         private int offset, end, total, messages;
+        private int? expiredProbe;
         private readonly Task discard;
         private readonly CancellationTokenSource stop = new();
 
@@ -112,24 +113,49 @@ public sealed partial class Doctor
             if (id == null) return null;
             while (true)
             {
-                var frame = await ReadMessage(limit.Token);
-                if (frame is JsonObject request && request.ContainsKey("method") && request.ContainsKey("id"))
+                JsonNode? frame;
+                try { frame = await ReadMessage(limit.Token); }
+                catch (OperationCanceledException) when (Text(msg["method"]) == "server/discover")
+                {
+                    expiredProbe = id;
+                    throw;
+                }
+                if (frame is not JsonObject request || Text(request["jsonrpc"]) != "2.0")
+                    throw new InvalidDataException();
+                if (request.ContainsKey("method"))
                 {
                     var method = Text(request["method"]);
-                    Require(Text(msg["method"]) != "server/discover" && Protocol != Modern &&
-                        Text(request["jsonrpc"]) == "2.0" && !string.IsNullOrEmpty(method) &&
-                        (Text(request["id"]) is { Length: <= 256 } || Number(request["id"]) is double n &&
-                            Math.Abs(n) <= 9007199254740991d && n == Math.Truncate(n)) &&
+                    Require(!string.IsNullOrEmpty(method) &&
                         (!request.ContainsKey("params") || request["params"] is JsonObject) &&
                         !request.ContainsKey("result") && !request.ContainsKey("error"));
+                    if (!request.ContainsKey("id")) continue;
+                    Require(Text(msg["method"]) != "server/discover" && Protocol != Modern &&
+                        (Text(request["id"]) is { Length: <= 256 } || Number(request["id"]) is double n &&
+                            Math.Abs(n) <= 9007199254740991d && n == Math.Truncate(n)));
                     var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone() };
                     if (method == "ping") reply["result"] = new JsonObject();
                     else reply["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Method not found" };
                     await Write(reply);
                     continue;
                 }
-                var result = Unpack(frame, id.Value);
-                if (result != null) return result;
+                // A timed-out discovery request can leave exactly one late
+                // reply. Every other response must match our current ID.
+                if (expiredProbe.HasValue && Number(request["id"]) == expiredProbe.Value)
+                {
+                    expiredProbe = null;
+                    continue;
+                }
+                Require(Number(request["id"]) == id.Value);
+                if (request.ContainsKey("error"))
+                {
+                    if (request.ContainsKey("result") || request["error"] is not JsonObject error ||
+                        Text(error["message"]) is null || Number(error["code"]) is not double code ||
+                        Math.Abs(code) > 9007199254740991d || code != Math.Truncate(code))
+                        throw new InvalidDataException();
+                    if (Text(msg["method"]) == "server/discover" && code != -32022)
+                        throw new DiscoveryUnsupported();
+                }
+                return Unpack(frame, id.Value) ?? throw new InvalidDataException();
             }
         }
 
