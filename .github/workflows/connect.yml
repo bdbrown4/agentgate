@@ -199,6 +199,7 @@ jobs:
           done
       - name: Check standalone public gateways and all 25 Doctor pairings
         run: |
+          python connect/gateway-cleanup-test.py
           node connect/browser-asset.mjs --check
           for lang in typescript python go dotnet rust; do
             python connect/gateway-conformance.py "$lang"

@@ -108,6 +108,24 @@ class App:
         return reply, result
 
 
+class GatewayDirectory(tempfile.TemporaryDirectory):
+    """Windows can retain the gateway's cwd briefly after its launcher exits."""
+
+    def cleanup(self):
+        remove = super().cleanup
+        for attempt in range(11):
+            try:
+                remove()
+                return
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 32 or exc.filename != self.name or attempt == 10:
+                    raise
+                # TemporaryDirectory already removed the contents and detached
+                # its finalizer. Only retry removing this exact, empty root.
+                remove = Path(self.name).rmdir
+                time.sleep(0.025)
+
+
 @contextmanager
 def serve(language, extra=None, command=None):
     with socket.socket() as sock:
@@ -117,7 +135,7 @@ def serve(language, extra=None, command=None):
     custom = os.environ.get("AGENTGATE_GATEWAY_" + language.upper())
     if custom:
         program[0] = custom
-    with tempfile.TemporaryDirectory(prefix="agentgate-path-") as empty, tempfile.TemporaryFile() as log:
+    with GatewayDirectory(prefix="agentgate-path-") as empty, tempfile.TemporaryFile() as log:
         # Keep OS runtime requirements. No ambient tokens, proxies, TS process or discovery services.
         env = {k: v for k, v in os.environ.items() if k.upper() in {
             "SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "TEMP", "TMPDIR", "TMP", "DOTNET_ROOT",
