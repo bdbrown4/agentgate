@@ -5,7 +5,7 @@ import { liveDoctor } from './doctor.mjs';
 
 const cards=[
   ['rocket','TypeScript quickstart','Embed the gateway and call your first MCP tool on localhost.','docs/quickstart/'],
-  ['blocks','AgentGate Connect','Serve a $20 quote from Python, .NET, Go or Rust behind a shared gateway.','docs/connect/'],
+  ['blocks','Native gateways','Serve a $20 quote directly from Python, .NET, Go or Rust.','docs/languages/'],
   ['stethoscope','Native Doctor','Inspect a site or local MCP server from your language without Node.js.','docs/native-doctor/'],
   ['waypoints','Protocol adoption','Compare integrations, tested workflows and support levels.','docs/protocol-adoption/'],
   ['shield-check','Access control','Set scopes, authenticate callers and require human approval.','docs/permissions/'],
@@ -39,7 +39,7 @@ export const gateway = createAgentGateway({
       <div class="intro">
         <a class="release" href="${base}changelog/"><span>v${version}</span> What’s new ${icon('arrow-right',14)}</a>
         <h1>One gateway<br>for <em>AI agents.</em></h1>
-        <p>Connect your app to AI agents through MCP, WebMCP and A2A. Choose which tools agents can discover and who can call them.</p>
+        <p>Expose your app through MCP, WebMCP and A2A. Run the gateway and Doctor in your language. Decide which tools agents can find and who can call them.</p>
         <div class="ctas">
         <a class="primary" href="${base}docs/languages/">Get started ${icon('arrow-right',18)}</a>
         <a class="secondary" href="${base}playground/">${icon('square-terminal',18)} Open playground</a>
@@ -49,7 +49,7 @@ export const gateway = createAgentGateway({
       ${architecture()}
     </div>
     <div class="facts"><div class="wrap">
-      ${[['file-code-2','TypeScript core','reference/'],['blocks','Connect preview','docs/connect/'],['stethoscope','Native Doctor','docs/native-doctor/'],['scale','MIT licensed',git+'/blob/main/LICENSE']].map(([name,text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${icon(name,19)}${text}</a>`).join('')}
+      ${[['file-code-2','Compare SDKs','docs/language-reference/'],['blocks','Connect preview','docs/connect/'],['stethoscope','Native Doctor','docs/native-doctor/'],['scale','MIT licensed',git+'/blob/main/LICENSE']].map(([name,text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${icon(name,19)}${text}</a>`).join('')}
     </div></div>
     <section class="wrap explore">
     <div class="section-title"><h2>Explore the docs</h2><a href="${base}docs/">All documentation ${icon('arrow-right',16)}</a></div>

@@ -1,6 +1,6 @@
 # AgentGate documentation
 
-**[Choose your language](/docs/languages/)** to embed the gateway in TypeScript or serve tools written in Python, .NET, Go or Rust through AgentGate Connect. All five languages have an independent Doctor.
+**[Choose your language](/docs/languages/)** to host the public gateway and run Doctor in TypeScript, Python, .NET, Go or Rust. Each implementation works independently. The four AgentGate Connect SDKs are previews.
 
 Choose the operations in your application, describe their inputs and decide who can call them. AgentGate serves discovery documents, routes requests and checks tool policies. Your application supplies the answer.
 
@@ -15,7 +15,9 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | I want to… | Start here |
 | --- | --- |
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
-| Keep my handlers in Python, .NET, Go or Rust | [Serve a local quote with AgentGate Connect](/docs/connect/) |
+| Run the gateway inside my application | [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/), [Rust](/docs/native-rust/) or [TypeScript](/docs/quickstart/) |
+| Look up a TypeScript function in another SDK | [Compare SDKs side by side](/docs/language-reference/) |
+| Put a gateway in front of a private service | [Serve a local quote with AgentGate Connect](/docs/connect/) |
 | Inspect a website or MCP server without Node | [Run a native Doctor](/docs/native-doctor/) |
 | Check a local MCP tool's response | [Run functional cases over stdio](/doctor/#run-functional-cases-over-stdio) |
 | Choose a protocol and check its test coverage | [Compare protocols and adoption criteria](/docs/protocol-adoption/) |
@@ -33,7 +35,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 
 ## Fit the gateway into your application
 
-A gateway accepts a Fetch `Request` and returns a `Response`. Use the adapter for the server that already handles HTTP in your application.
+Use the server that already handles HTTP in your application. Python supplies an ASGI callable. .NET maps ASP.NET Core routes. Go supplies an `http.Handler`. Rust builds an Axum router. TypeScript accepts a Fetch `Request` and returns a `Response` using one of these adapters.
 
 - [Node.js](/docs/node/) runs a dedicated server or shares an existing listener.
 - [Express](/docs/express/) passes unrelated requests to the next route.

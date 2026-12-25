@@ -10,7 +10,7 @@ export const git = 'https://github.com/bdbrown4/agentgate';
 export const languages = [
   ['typescript', 'TypeScript'], ['python', 'Python'], ['net', '.NET'], ['go', 'Go'], ['rust', 'Rust']
 ];
-export const overview = 'Connect your app to AI agents through MCP, WebMCP and A2A. Embed the gateway in TypeScript or connect tools written in Python, .NET, Go or Rust.';
+export const overview = 'Connect your app to AI agents through MCP, WebMCP and A2A. Run the gateway and Doctor in TypeScript, Python, .NET, Go or Rust.';
 export const npm = 'https://www.npmjs.com/package/'+pkg.name;
 export const esc = s => String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const shapes = new Map();

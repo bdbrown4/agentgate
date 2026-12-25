@@ -54,7 +54,7 @@ const intro=`# AgentGate ${version}
 
 > ${overview}
 
-Start with “Choose your language” below. AgentGate Connect and the four native SDKs are previews. Their Doctors run independently. This site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
+Start with “Choose your language” below. Each SDK has a native gateway and Doctor. The Python, .NET, Go and Rust packages are previews. This site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
 
 ## Documentation
 
@@ -78,7 +78,7 @@ Start with the [documentation index](${url('llms.txt')}) and [choose a language]
 Choose an integration using the [protocol adoption policy](${url('docs/protocol-adoption/index.md')}) and [tested revisions](${url('docs/compatibility/index.md')}).
 
 - For an embedded gateway, follow the [TypeScript quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). The [API signatures](${url('api.json')}) cover npm exports.
-- For Python, .NET, Go or Rust, follow the [Connect preview](${url('docs/connect/index.md')}). Run private services behind the Node.js or Docker gateway. The service token grants access to every handler. Keep it separate from caller keys.
+- For [Python](${url('docs/native-python/index.md')}), [.NET](${url('docs/native-dotnet/index.md')}), [Go](${url('docs/native-go/index.md')}) and [Rust](${url('docs/native-rust/index.md')}), use the independent public gateways and [compare the APIs](${url('docs/language-reference/index.md')}). A [separate private service](${url('docs/connect/index.md')}) is optional. Keep its service token separate from caller credentials.
 - For inspection, use [Node Doctor](${url('doctor/index.md')}) or [native Doctor](${url('docs/native-doctor/index.md')}). Website checks never call business tools. Only start a trusted local executable. Functional cases require explicit authorization.
 
 In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only.

@@ -6,32 +6,45 @@ This guide uses a local example with fixed data. It never touches a real store, 
 
 ## Choose where your code runs
 
-| You have | What to run |
+Every supported runtime can own its public HTTP routes. The same language can also run Doctor or expose a private tool service. You can deploy just one process for a single application.
+
+| Goal | What to run |
 | --- | --- |
-| A TypeScript application | Embed the [TypeScript SDK](https://bdbrown4.github.io/agentgate/docs/quickstart/) or run the [TypeScript example](../connect/examples/bakery.ts) behind Connect |
-| A Python, .NET, Go or Rust application | Register typed handlers with the native SDK and serve its private MCP route |
-| A working remote MCP server or A2A agent | Select tools or skills in a JSON file and point the gateway at the existing endpoint |
-| A REST API with an OpenAPI document | Select individual GET and POST operations and supply the upstream base URL |
-| A deployment to inspect | Run [native Doctor](native-doctor.md) with your language runtime, or use [Doctor for Node](doctor.md) |
+| Host a public endpoint inside an application | Embed the [TypeScript gateway](https://bdbrown4.github.io/agentgate/docs/quickstart/), [Python ASGI app](native-python.md), [.NET middleware](native-dotnet.md), [Go HTTP handler](native-go.md) or [Rust Axum router](native-rust.md) |
+| Share an origin across separate applications | Run `connect FILE` in any runtime and keep the business handlers behind it |
+| Attach an existing remote MCP server or A2A agent | Select tools or skills in a JSON file and point the gateway at the existing endpoint |
+| Attach a REST API with an OpenAPI document | Select individual GET or POST operations and supply the upstream base URL |
+| Inspect a deployment | Run [native Doctor](native-doctor.md) or [Doctor for Node](doctor.md) independently |
 
-The **gateway** in `@bdbrown4/agentgate` 3.12 runs on Node or in the supplied container. It owns public discovery, MCP and WebMCP, A2A routing, caller keys, scopes and rate limits. Each **native SDK** uses its language’s MCP implementation to expose an internal tool service. A native **Doctor** runs independently from both. There is no protocol translation inside a business handler.
+The gateway process owns discovery, MCP and WebMCP, A2A routing, caller authentication, tool policy and rate limits. An embedded gateway can use application hooks, per-user authorization and shared state. A separate gateway can translate a public name such as `bakery__quote_cart` into an upstream `quote_cart` request with a service credential. The service implementation chooses how to price the order.
 
-The four native SDKs are independently versioned **0.1.0 previews**. The commands below use the repository so you can try them before registry publication. The zero-runtime-dependency guarantee applies to the TypeScript package. Native dependency manifests list the libraries each language uses.
+Use the [one-process examples](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) if your handlers and gateway belong together. The next exercise demonstrates the two-process option. Each of the five gateway implementations can face any of the five private examples. The four native SDKs have their own **0.1.0 preview** release process. Use the source tree until packages are approved. Only the npm package promises zero runtime dependencies.
 
 ## Run a two-loaf quote
 
-Use a checkout of [the repository](https://github.com/bdbrown4/agentgate) containing `connect/`. Run the commands from its root. The examples bind to loopback. Use Node.js 22.6+ and one of the language toolchains below. The Node commands can run in a separate process or container from the application.
+Use a checkout of [the repository](https://github.com/bdbrown4/agentgate) containing `connect/`. Run the commands from its root in a POSIX shell. Both processes bind to loopback. Choose any gateway and any private service. The simplest pair uses the same language twice.
 
 ### 1. Build the gateway and validate local files
 
+Start with an empty working terminal and choose **one** row. The variable `ag` names the CLI executable. Use a virtual environment for Python, .NET 10 for C#, Go 1.26+ or current stable Rust. For the TypeScript option use Node.js 22.6+ and npm. The Rust path assumes the default Cargo target directory.
+
 ```sh
-npm ci
-npm run build
 mkdir -p connect/artifacts
-node bin/agentgate.js connect connect/examples/agentgate.json --validate
 ```
 
-Validation reads the local configuration, tool policies and referenced JSON files. It does not need credentials or a running service. A valid file still needs a matching upstream contract.
+| Gateway | Build or install | Select the command |
+| --- | --- | --- |
+| TypeScript | `npm ci && npm run build` | `ag=./bin/agentgate.js` |
+| Python | `python -m pip install "./sdks/python[example]"` | `ag=agentgate-doctor-py` |
+| .NET | `dotnet build sdks/dotnet/DoctorCli -c Release -o connect/artifacts/cli` | `ag=./connect/artifacts/cli/DoctorCli` |
+| Go | `(cd sdks/go && go build -o ../../connect/artifacts/agentgate-doctor-go ./cmd/agentgate-doctor-go)` | `ag=./connect/artifacts/agentgate-doctor-go` |
+| Rust | `cargo build --locked --manifest-path sdks/rust/Cargo.toml --bin agentgate-doctor-rs` | `ag=./sdks/rust/target/debug/agentgate-doctor-rs` |
+
+```sh
+"$ag" connect connect/examples/agentgate.json --validate
+```
+
+The name `agentgate-doctor-…` is also the native CLI for running a gateway. No second runtime is required. Validation reads the local configuration, tool policies and referenced JSON files. It needs neither credentials nor a running service. A valid file still needs a matching upstream contract.
 
 ### 2. Start one private service
 
@@ -45,7 +58,7 @@ Run **one** row in the same shell. The trailing `&` keeps the shell available fo
 
 | Runtime | Preparation | Start the example |
 | --- | --- | --- |
-| TypeScript | Use the build above | `node --experimental-strip-types connect/examples/bakery.ts 8001 &` |
+| TypeScript | `npm ci && npm run build` if you chose a different gateway | `node --experimental-strip-types connect/examples/bakery.ts 8001 &` |
 | Python 3.11+ | In an active virtual environment, `python -m pip install "./sdks/python[example]"` | `python sdks/python/examples/bakery.py 8001 &` |
 | .NET 10 | `dotnet build sdks/dotnet/Bakery -c Release` | `dotnet sdks/dotnet/Bakery/bin/Release/net10.0/Bakery.dll 8001 &` |
 | Go 1.26+ | `(cd sdks/go && go build -o ../../connect/artifacts/bakery-go ./examples/bakery)` | `connect/artifacts/bakery-go 8001 &` |
@@ -58,8 +71,8 @@ Each program also accepts `--source 8001` in place of `8001`. It prints the same
 ```sh
 service_pid=$!
 export AGENTGATE_READER_KEY="$(openssl rand -hex 32)"
-node bin/agentgate.js connect connect/examples/agentgate.json --check
-node bin/agentgate.js connect connect/examples/agentgate.json &
+"$ag" connect connect/examples/agentgate.json --check
+"$ag" connect connect/examples/agentgate.json &
 gateway_pid=$!
 ```
 
@@ -68,7 +81,7 @@ Wait for the private listener before running `--check`. This mode resolves crede
 Open the local gateway at `http://127.0.0.1:3000/` or check it with Doctor.
 
 ```sh
-node bin/agentgate.js doctor http://127.0.0.1:3000 \
+"$ag" doctor http://127.0.0.1:3000 \
   --domain-root --front-door --disable a2a,ucp --expect-tools bakery__quote_cart
 ```
 
@@ -91,10 +104,10 @@ All five examples require exactly two fields. `quantity` is an integer from 1 th
 {"totalCents":2000,"currency":"USD","sliced":true}
 ```
 
-The gateway prefixes each tool with its namespace and two underscores. A request for `bakery__check_inventory` without a key receives the same unknown-tool response as a nonexistent name. Check the scoped listing with the [native Python Doctor](native-doctor.md), or substitute any of the other three native commands.
+The gateway prefixes each tool with its namespace and two underscores. A request for `bakery__check_inventory` without a key receives the same unknown-tool response as a nonexistent name. Check the scoped listing with the same CLI. Any [native Doctor](native-doctor.md) or the [TypeScript Doctor](doctor.md) can independently verify it.
 
 ```sh
-agentgate-doctor-py http://127.0.0.1:3000 --disable a2a,ucp \
+"$ag" doctor http://127.0.0.1:3000 --disable a2a,ucp \
   --bearer-env AGENTGATE_READER_KEY \
   --expect-tools bakery__quote_cart,bakery__check_inventory --json
 ```
@@ -107,6 +120,8 @@ unset AGENTGATE_READER_KEY AGENTGATE_BAKERY_TOKEN
 ```
 
 ## Use your own handlers
+
+The registrations in this section are for the **private listener**. For an embedded public gateway, use the [SDK comparison](language-reference.md) to find the matching gateway type and tool registration method.
 
 Start with the input contract. The examples express the same constraints through each language's schema support.
 
@@ -169,7 +184,7 @@ The [sample config](../connect/examples/agentgate.json) uses the default rate li
 - Choose `public: true` or a nonempty `scopes` array for each selected MCP tool and OpenAPI operation. A2A applies one policy to its selected skills. Optional MCP and OpenAPI `annotations` accept the four boolean hints. A read-only hint conveys intent and grants no permission.
 - `mcp` accepts source objects or sibling file names. An optional `protocolVersion` pins `2025-11-25` or `2026-07-28` for the upstream. Selection follows the [federation rules](federation.md).
 - `--host` defaults to `127.0.0.1`. `--port` defaults to the explicit site port or 3000. Keep the site origin aligned with the public Host and Origin seen by AgentGate. The CLI serves HTTP. Terminate public TLS at a trusted reverse proxy.
-- The standalone configuration uses process-local counters. For shared state, OAuth, custom approvals or other application hooks, embed the [TypeScript gateway](config-reference.md) and configure those policies there.
+- The standalone configuration uses process-local counters. For shared state, OAuth, custom approvals or other application hooks, use an embedded [gateway](language-reference.md). The [TypeScript configuration reference](config-reference.md) and [native identity guide](native-identity.md) cover the relevant integration points.
 
 ### Existing A2A and HTTP services
 
@@ -228,4 +243,4 @@ With ordinary isolated containers, loopback belongs to that container. Use a sha
 
 The [cross-language test](../connect/conformance.mjs) starts each example with fresh credentials and compares its output with [the contract](../connect/contract.json). It checks the $20 quote, the quantity limits, malformed baskets, both MCP handshakes, hidden inventory, authenticated inventory and a browser tool registered through a test provider. No live merchant is contacted. See the [release review checklist](../connect/RELEASING.md) for package names, archive verification and the separate approval steps.
 
-[CI](../.github/workflows/connect.yml) installs each candidate, exercises the native Doctors against every service and runs the container check. Use `node connect/conformance.mjs --doctors` after building all four packages or `node connect/conformance.mjs typescript` for a Node-only run. The independent [Doctor tests](../connect/doctor-conformance.py) use controlled HTTP and stdio peers with Node removed from the search path.
+[CI](../.github/workflows/connect.yml) installs each candidate, exercises the native Doctors against every service and runs the container check. Use `node connect/conformance.mjs --gateway=all --installed --doctors` after building the installed consumers as in CI. This checks all 25 private service and gateway pairings. The harness uses Node to orchestrate the tests. Each native gateway runs its own transport, validation and routing. Use `node connect/conformance.mjs typescript` for a Node-only run. The independent [Doctor tests](../connect/doctor-conformance.py) use controlled HTTP and stdio peers with Node removed from the search path.

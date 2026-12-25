@@ -7,6 +7,13 @@ import { playground } from './playground.mjs';
 
 const list = [
   ['Getting started', ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.']],
+  ['Getting started',
+    ['language-reference','SDKs side by side','Look up a TypeScript API and find the Python, .NET, Go and Rust counterparts, import paths and framework conventions.']],
+  ['Frameworks',
+    ['native-python','Python and ASGI','Run the Python gateway with Uvicorn, send a two-loaf MCP quote and inspect the endpoint with Python Doctor.'],
+    ['native-dotnet','.NET and ASP.NET Core','Map an AgentGateway in C#, call a local MCP tool and verify the response with the .NET SDK.'],
+    ['native-go','Go and net/http','Register a Go handler, serve it with net/http and check a real local quote.'],
+    ['native-rust','Rust and Axum','Serve an MCP tool with a native Axum router on Tokio. Run Rust Doctor against it.']],
   ['Protocols',
     ['protocol-adoption','Protocol adoption policy','Compare MCP, A2A, WebMCP, AI Catalog and commerce integrations. See the evidence behind each classification and how to propose a protocol.'],
     ['a2a-reply','A2A reply formats','Respond with text, structured data or both based on client preferences.'],
@@ -26,7 +33,7 @@ const list = [
     ['data-boundaries','Data boundaries','Understand outbound requests and which data leaves the application.'],
     ['validation','Schema validation','Check inputs and structured tool results.']],
   ['Integrations',
-    ['connect','AgentGate Connect','Keep typed handlers in Python, .NET, Go or Rust. Run a public gateway with JSON configuration and a local two-loaf example.'],
+    ['connect','AgentGate Connect','Choose an embedded gateway or a separate service. Route a local quote across languages and check permissions.'],
     ['ucp','Universal Commerce Protocol','Expose a versioned shopping catalog over REST and MCP. Gate cart, checkout and order operations separately.'],
     ['native-ucp','Native UCP shopping','Offer the same catalog, cart transfer, checkout and order operations from a native application.'],
     ['native-payments','Native payments','Retry a $20 sandbox payment, read the receipt and recover from an uncertain provider outcome.'],
@@ -64,7 +71,8 @@ ${overview}
 
 - [Choose your language](/docs/languages/) to find the example, runtime and first command for each SDK.
 - [Embed the TypeScript gateway](/docs/quickstart/) with the npm package.
-- [Connect Python, .NET, Go or Rust](/docs/connect/) using a private MCP service and the Node.js or Docker gateway. These SDKs are previews.
+- Host a gateway directly in [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/) or [Rust](/docs/native-rust/) with the native previews.
+- [Compare the five SDKs](/docs/language-reference/) or [run a separate gateway](/docs/connect/) to connect services.
 - [Run native Doctor](/docs/native-doctor/) independently of the gateway.
 
 ## Learn more
@@ -121,7 +129,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({'language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();

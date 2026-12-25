@@ -59,6 +59,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+          node connect/check-sdk-reference.mjs
           mkdir -p connect/artifacts
           npm pack --ignore-scripts --pack-destination connect/artifacts
           npm install --prefix connect/artifacts/installed --no-package-lock --offline \

@@ -1,5 +1,7 @@
 """Compile native guide snippets directly from Markdown. Use only reviewed repository content."""
 import argparse
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -7,9 +9,12 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
+from guide_server import verify_server
+
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
+SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
 GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools")
 
 
@@ -17,10 +22,16 @@ def check(folder, *args):
     subprocess.run(args, cwd=folder, check=True, timeout=360)
 
 
-def run(lang, code, folder, packed):
+def run(lang, code, folder, packed, request=None):
+    def launch(*args):
+        if request:
+            verify_server(folder, list(args), request, "dotnet" if lang == "csharp" else lang)
+        else:
+            check(folder, *args)
+
     def write(name, content):
         f = folder / name
-        f.parent.mkdir(exist_ok=True)
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(content, encoding="utf-8")
 
     def template(sdk, name):
@@ -29,7 +40,7 @@ def run(lang, code, folder, packed):
 
     if lang == "python":
         write("snippet.py", code)
-        check(folder, sys.executable, "-I", "snippet.py")
+        launch(sys.executable, "-I", "snippet.py")
     if lang == "go":
         module = ROOT / "sdks/go"
         if packed:
@@ -49,7 +60,11 @@ def run(lang, code, folder, packed):
               '=> "' + module.as_posix() + '"'))
         write("go.sum", template("go", "go.sum"))
         write("snippet.go", code)
-        if re.search(r"^func main\(\)", code, re.M):
+        if request:
+            exe = folder / ("quote.exe" if os.name == "nt" else "quote")
+            check(folder, "go", "build", "-mod=readonly", "-o", str(exe), "snippet.go")
+            launch(str(exe))
+        elif re.search(r"^func main\(\)", code, re.M):
             check(folder, "go", "run", "-mod=readonly", "snippet.go")
         else:
             check(folder, "go", "test", "-mod=readonly", "./...")
@@ -58,7 +73,7 @@ def run(lang, code, folder, packed):
         write("Program.cs", code)
         extra = ["-p:UsePackedConnect=true", "-p:RestoreAdditionalProjectSources=" + str(ARTIFACTS)] if packed else []
         check(folder, "dotnet", "build", "-c", "Release", "-warnaserror", "--nologo", *extra)
-        check(folder, "dotnet", "bin/Release/net10.0/Snippet.dll")
+        launch("dotnet", "bin/Release/net10.0/Snippet.dll")
     if lang == "rust":
         manifest = template("rust", "Cargo.toml")
         if packed:
@@ -67,6 +82,16 @@ def run(lang, code, folder, packed):
             manifest = manifest.replace((ROOT / "sdks/rust").as_posix(), crate.as_posix())
         write("Cargo.toml", manifest)
         write("Cargo.lock", template("rust", "Cargo.lock"))
+        if request:
+            write("src/bin/guide_quote.rs", code)
+            output = subprocess.check_output([
+                "cargo", "build", "--bin", "guide_quote", "--message-format=json", "--locked", "--offline"
+            ], cwd=folder, timeout=360)
+            binaries = [row["executable"] for row in map(json.loads, output.splitlines()) if row.get("executable")
+                        and row.get("target", {}).get("name") == "guide_quote"]
+            assert len(binaries) == 1, binaries
+            launch(binaries[0])
+            return
         executable = re.search(r"^async fn main\(\) -> ", code, re.M)
         if executable:
             code += "\n#[test]\nfn documented_example() { main().unwrap(); }\n"
@@ -77,17 +102,24 @@ def run(lang, code, folder, packed):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--packed", action="store_true")
-    parser.add_argument("--guide", choices=GUIDES)
+    parser.add_argument("--guide", choices=(*GUIDES, *SERVERS))
     parser.add_argument("languages", nargs="*")
     args = parser.parse_args()
     ARTIFACTS.mkdir(exist_ok=True)
-    for name in ([args.guide] if args.guide else GUIDES):
+    for name in ([args.guide] if args.guide else (*GUIDES, *SERVERS)):
         source = (ROOT / "docs" / (name + ".md")).read_text(encoding="utf-8")
+        request = None
+        if name in SERVERS:
+            [request] = re.findall(r"^```json\n(.*?)^```$", source, re.S | re.M)
         for lang in args.languages or LANGUAGES:
             assert lang in LANGUAGES
+            if name in SERVERS and lang != SERVERS[name]:
+                if args.guide and args.languages:
+                    parser.error(f"{name} expects {SERVERS[name]}, got {lang}")
+                continue
             snippets = re.findall("^```" + lang + r"\n(.*?)^```$", source, re.S | re.M)
             assert snippets, (name, lang)
             for example in snippets:
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
-                    run(lang, example, Path(folder), args.packed)
+                    run(lang, example, Path(folder), args.packed, request)
                 print("PASS", name, lang, flush=True)
