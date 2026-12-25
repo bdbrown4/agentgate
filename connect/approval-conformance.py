@@ -164,6 +164,55 @@ def interop(clients):
     first("clear")
 
 
+def staggered(clients):
+    # A short-lived reservation must not lend its expiry to a longer one.
+    # Keep the elapsed time small by varying TTLs between the two workers.
+    first=clients[0]
+    first("clear")
+    checks=[]
+    for i,c in enumerate(clients):
+        other=clients[(i+1)%len(clients)]
+        def request(value, limit, ms, who=f"owner-{i}"):
+            return dict(CHECK,caller=who,limit=limit,ttlMs=ms,args={"n":value})
+        a=c("approval", **request("a",1,1000))
+        assert other("approval",action="revoke",id=a["id"])
+        b=c("approval", **request("b",1,10000))
+        # With two slots, precisely the short one should expire by itself.
+        c("approval", **request("early",2,1000,who=f"pair-{i}"))
+        c("approval", **request("late",2,10000,who=f"pair-{i}"))
+        checks.append((c,other,b,request))
+    time.sleep(1.15)
+    for i,(c,other,b,request) in enumerate(checks):
+        third=request("c",1,10000)
+        assert other("approval",action="get",id=b["id"])["status"]=="pending"
+        owner = third["caller"]
+        key = "approval-pending:" + owner
+        live = c("get",key=key)
+        assert sorted(live)==[b["id"]]
+        for trial in [third, request("d",2,10000,who=f"pair-{i}")]:
+            if trial["limit"]==2:
+                added=other("approval", **request("c",2,10000,who=f"pair-{i}"))
+                assert added["kind"]=="pending"
+            try:
+                unexpected=other("approval", **trial)
+            except RuntimeError as error:
+                assert error.args[0][1]=="approval" and other.process.poll() is None
+            else:
+                raise AssertionError((c.name,other.name,"exceeded pending cap",trial["limit"],unexpected))
+        assert sorted(c("get", key="approval-pending:"+f"pair-{i}")) == sorted([
+            added["id"], c("approval", **request("late",2,10000,who=f"pair-{i}"))["id"]])
+        # Simulate a 3.12.x numeric record and rebuild from the live
+        # approvals. Another principal's records must not fill these slots.
+        c("set",key=key,value=1,ttlMs=5000)
+        migrated = other("approval", **request("upgrade",2,10000))
+        restored=c("get",key=key)
+        assert restored[b["id"]]==live[b["id"]] and sorted(restored)==sorted([b["id"],migrated["id"]])
+        assert c("approval",action="revoke",id=migrated["id"])
+        assert other("approval",action="revoke",id=b["id"])
+        assert other("approval", **third)["kind"]=="pending"
+    first("clear")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("languages", nargs="*")
@@ -175,6 +224,7 @@ if __name__ == "__main__":
             direct(c)
             web(c, c)
             interop([c])
+            staggered([c])
             print("PASS", c.name, "approval API, tenant, CSRF, channel, MCP, continuation and independent decisions", flush=True)
         for backend in ["sqlite"] + (["postgres", "redis"] if opts.external else []):
             namespace = "approval_" + secrets.token_hex(5)
@@ -183,4 +233,5 @@ if __name__ == "__main__":
             for i, c in enumerate(clients):
                 web(c, clients[(i+1) % len(clients)])
             interop(clients)
+            staggered(clients)
             print("PASS", len(clients), backend, "approval requests, decisions and single consumption", flush=True)

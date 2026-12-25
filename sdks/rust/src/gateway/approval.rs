@@ -153,24 +153,76 @@ impl ApprovalGate {
             .await?
             .filter(|v| v["id"] == id && v["expiresAt"].as_i64().is_some_and(|n| n > now())))
     }
-    async fn release(&self, principal: &str) -> StoreResult<()> {
+    // The ledger TTL follows its latest deadline. Each reservation still
+    // expires independently and each release removes only its own ID.
+    async fn slots(&self, principal: &str, id: &str, expires: Option<i64>) -> StoreResult<bool> {
         let key = format!("approval-pending:{principal}");
         for _ in 0..64 {
-            let Some(old) = self.store.get(&key).await? else {
-                break;
+            let old = self.store.get(&key).await?;
+            if old.is_none() && expires.is_none() {
+                return Ok(true);
+            }
+            let at = now();
+            let mut next = serde_json::Map::new();
+            let legacy = old.as_ref().is_some_and(Value::is_number);
+            if let Some(value) = &old {
+                if legacy {
+                    if value.as_i64().is_some_and(|n| n > 0) {
+                        for binding in self.store.list("approval:").await? {
+                            if let Some(other) = binding.strip_prefix("approval:")
+                                && let Some(row) = self.get(other).await?
+                                && row["status"] == "pending"
+                                && row["principalId"] == principal
+                            {
+                                next.insert(other.into(), row["expiresAt"].clone());
+                            }
+                        }
+                    }
+                } else {
+                    for (other, deadline) in
+                        value.as_object().ok_or("invalid pending approval slots")?
+                    {
+                        if deadline
+                            .as_i64()
+                            .ok_or("invalid pending approval deadline")?
+                            > at
+                        {
+                            next.insert(other.clone(), deadline.clone());
+                        }
+                    }
+                }
+            }
+            let allowed = expires.is_none() || next.len() < self.opts.pending_limit as usize;
+            match expires {
+                Some(until) if allowed => {
+                    next.insert(id.into(), until.into());
+                }
+                Some(_) if !legacy => return Ok(false),
+                None => {
+                    next.remove(id);
+                }
+                _ => {}
+            }
+            let latest = next
+                .values()
+                .filter_map(Value::as_i64)
+                .max()
+                .unwrap_or(at)
+                .max(at + 1000);
+            let ttl = Some(Duration::from_millis((latest - at) as u64));
+            let won = match old {
+                Some(previous) => {
+                    self.store
+                        .compare_and_set(&key, &previous, Value::Object(next), ttl)
+                        .await?
+                }
+                None => self.store.add(&key, Value::Object(next), ttl).await?,
             };
-            let Some(n) = old.as_i64().filter(|n| *n > 0) else {
-                break;
-            };
-            if self
-                .store
-                .compare_and_set(&key, &old, (n - 1).into(), None)
-                .await?
-            {
-                break;
+            if won {
+                return Ok(allowed);
             }
         }
-        Ok(())
+        Err("could not update pending approval slots".into())
     }
     async fn finish(
         &self,
@@ -198,7 +250,7 @@ impl ApprovalGate {
         {
             return Ok(None);
         }
-        self.release(str_field(&row, "principalId")).await?;
+        self.slots(str_field(&row, "principalId"), id, None).await?;
         let agent = if status == "revoked" {
             "revoked"
         } else {
@@ -264,7 +316,7 @@ impl ApprovalGate {
                             continue;
                         }
                         if status == "pending" {
-                            self.release(&p.id).await?
+                            self.slots(&p.id, old, None).await?;
                         }
                         self.emit(&row, &p.name, false)
                     }
@@ -315,13 +367,7 @@ impl ApprovalGate {
             if let Some(ref describe) = self.opts.describe {
                 fresh["terms"] = describe(tool, args).into()
             }
-            if self
-                .store
-                .incr(&format!("approval-pending:{}", p.id), ttl)
-                .await?
-                > self.opts.pending_limit
-            {
-                self.release(&p.id).await?;
+            if !self.slots(&p.id, &id, Some(expires)).await? {
                 if self.store.get(&index).await? != previous {
                     continue;
                 }
@@ -342,7 +388,7 @@ impl ApprovalGate {
             .await;
             if !matches!(result, Ok(true)) {
                 self.store.delete(&key).await?;
-                self.release(&p.id).await?;
+                self.slots(&p.id, &id, None).await?;
                 result?;
                 continue;
             }

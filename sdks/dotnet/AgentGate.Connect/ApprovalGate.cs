@@ -69,14 +69,52 @@ public sealed class ApprovalGate : IApprovalService
         await store.GetAsync("approval:" + id,token) is JsonObject row &&
         Str(row["id"]) == id && (long?)row["expiresAt"] > Now ? row : null;
 
-    private async ValueTask Release(string principal, CancellationToken token)
+    private async ValueTask<bool> Slots(JsonObject approval, bool reserve, CancellationToken token)
     {
+        var principal = (string)approval["principalId"]!;
+        var id = (string)approval["id"]!;
         var key = "approval-pending:" + principal;
-        for (var i=0; i<64; i++)
+        for (var i = 0; i < 64; i++)
         {
-            var old = await store.GetAsync(key,token);
-            if (old == null || (long)old < 1 || await store.CompareAndSetAsync(key,old,(long)old-1,token:token)) return;
+            var old = await store.GetAsync(key, token);
+            if (old == null && !reserve) return true;
+            var now = Now;
+            var slots = new JsonObject();
+            if (old is JsonValue)
+            {
+                // Read through a pre-upgrade numeric counter once.
+                if ((long)old > 0)
+                {
+                    foreach (var binding in await store.ListAsync("approval:", token))
+                    {
+                        if (await store.GetAsync(binding, token) is JsonObject row &&
+                            Str(row["status"]) == "pending" && Str(row["principalId"]) == principal &&
+                            Str(row["id"]) is string other && binding == "approval:" + other &&
+                            (long?)row["expiresAt"] > now)
+                            slots[other] = (long)row["expiresAt"]!;
+                    }
+                }
+            }
+            else if (old != null)
+            {
+                foreach (var (name, value) in old.AsObject())
+                {
+                    long until = (long)value!;
+                    if (until > now) slots[name] = until;
+                }
+            }
+            bool allowed = !reserve || slots.Count < options.PendingLimit;
+            if (reserve && allowed) slots[id] = (long)approval["expiresAt"]!;
+            if (!reserve) slots.Remove(id);
+            if (!allowed && old is not JsonValue) return false;
+            long latest = now + 1000;
+            foreach (var entry in slots) latest = Math.Max(latest, (long)entry.Value!);
+            var lifetime = TimeSpan.FromMilliseconds(latest - now);
+            bool won = old == null ? await store.AddAsync(key, slots, lifetime, token) :
+                await store.CompareAndSetAsync(key, old, slots, lifetime, token);
+            if (won) return allowed;
         }
+        throw new InvalidOperationException("Could not update pending approval slots.");
     }
 
     private async ValueTask<JsonObject?> Finish(string id, string status, Principal? who, CancellationToken token)
@@ -93,7 +131,7 @@ public sealed class ApprovalGate : IApprovalService
             if (who.Tenant != null) next["approverTenant"] = who.Tenant;
         }
         if (!await store.CompareAndSetAsync("approval:" + id,row,next,token:token)) return null;
-        await Release((string)row["principalId"]!,token);
+        await Slots(row, false, CancellationToken.None);
         Event(row,status == "revoked" ? "revoked" : who?.Id ?? (string)row["principalName"]!,status == "granted");
         return next;
     }
@@ -134,7 +172,7 @@ public sealed class ApprovalGate : IApprovalService
                         var superseded = Copy(row);
                         superseded["status"] = "superseded";
                         if (!await store.CompareAndSetAsync(key,row,superseded,token:token)) continue;
-                        if (status == "pending") await Release(principal.Id,token);
+                        if (status == "pending") await Slots(row, false, CancellationToken.None);
                         Event(row,principal.Name,false);
                     }
                 }
@@ -165,9 +203,8 @@ public sealed class ApprovalGate : IApprovalService
             if (principal.Tenant != null) fresh["tenant"]=principal.Tenant;
             if (revision != null) fresh["revision"]=revision;
             if (options.Describe != null) fresh["terms"]=options.Describe(tool,args?.DeepClone());
-            if (await store.IncrAsync("approval-pending:" + principal.Id,ttl,token)>options.PendingLimit)
+            if (!await Slots(fresh, true, token))
             {
-                await Release(principal.Id,token);
                 if (Str(await store.GetAsync(match,token)) != previous) continue;
                 throw new InvalidOperationException("Too many pending approvals.");
             }
@@ -183,7 +220,7 @@ public sealed class ApprovalGate : IApprovalService
                 if (!won)
                 {
                     await store.DeleteAsync("approval:" + id,token);
-                    await Release(principal.Id,token);
+                    await Slots(fresh, false, CancellationToken.None);
                 }
             }
             if (!won) continue;

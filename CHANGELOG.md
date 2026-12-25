@@ -6,7 +6,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Python, .NET, Go and Rust previews can each run a public gateway, application tools and Doctor in their own runtime. Compare the [SDK APIs](docs/language-reference.md) and the [test matrix](docs/compatibility.md). Private services remain an optional deployment mode.
+- The [portable starter](docs/native-cli.md) gives all five CLIs the same JSON project. The TypeScript CLI keeps its existing starter by default.
+
+### Upgrade notes
+
+- [Upgrade approval workers together](docs/migration.md#upgrading-shared-approval-workers) when sharing persistent state. Each pending approval now has an independent deadline. A withdrawal or expiry can no longer free the slot occupied by a newer request.
+
 ### Fixed
+
+- Recovery distinguishes evidence writes before and after a payment is dispatched. An interrupted, undispatched attempt can be retried under the same key. A possible provider commit requires reconciliation. Whole JSON quantities such as `2.0` and `2e0` select the same basket as `2`.
+- The Python ASGI gateway observes client disconnects during MCP tool execution. Python and Rust preserve the ability to reconcile an interrupted dispatch.
+- Native Doctors check local notification envelopes, reply IDs and blank version entries before falling back to an older protocol. Valid notifications can still precede a reply.
+- A2A cards include skill tags in both response formats. Custom MCP names, versions and instructions survive discovery. A long Unicode card description ends at a complete code point.
 
 - The experimental AP2 verifier now checks the requested line items,
   revision, precision and holder proof. Delegation constraints must be

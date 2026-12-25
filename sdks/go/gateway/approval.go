@@ -143,17 +143,86 @@ func (a *ApprovalGate) Get(ctx context.Context, id string) (Object, error) {
 	}
 	return row, nil
 }
-func (a *ApprovalGate) release(ctx context.Context, principal string) {
+
+// slots removes expired entries before enforcing the cap. Moving the
+// ledger's TTL cannot extend the individual deadlines inside it.
+func (a *ApprovalGate) slots(ctx context.Context, principal, id string, expires int64) (bool, error) {
 	key := "approval-pending:" + principal
+	reserve := expires != 0
 	for range 64 {
 		old, err := a.store.Get(ctx, key)
-		if err != nil || epoch(old) <= 0 {
-			return
+		if err != nil {
+			return false, err
 		}
-		if done, err := a.store.CompareAndSet(ctx, key, old, epoch(old)-1, 0); done || err != nil {
-			return
+		if old == nil && !reserve {
+			return true, nil
+		}
+		now := approvalNow()
+		next := Object{}
+		legacy := old != nil && obj(old) == nil
+		if legacy {
+			if epoch(old) > 0 {
+				bindings, err := a.store.List(ctx, "approval:")
+				if err != nil {
+					return false, err
+				}
+				for _, binding := range bindings {
+					other := strings.TrimPrefix(binding, "approval:")
+					row, err := a.Get(ctx, other)
+					if err != nil {
+						return false, err
+					}
+					if row["status"] == "pending" && row["principalId"] == principal {
+						next[other] = row["expiresAt"]
+					}
+				}
+			}
+		} else {
+			for other, value := range obj(old) {
+				deadline := epoch(value)
+				if deadline <= 0 {
+					return false, errors.New("invalid pending approval deadline")
+				}
+				if deadline > now {
+					next[other] = deadline
+				}
+			}
+		}
+		allowed := !reserve || len(next) < a.opts.PendingLimit
+		if reserve && allowed {
+			next[id] = expires
+		}
+		if !reserve {
+			delete(next, id)
+		}
+		if !allowed && !legacy {
+			return false, nil
+		}
+		latest := now + 1000
+		for _, value := range next {
+			latest = max(latest, epoch(value))
+		}
+		ttl := time.Duration(latest-now) * time.Millisecond
+		var won bool
+		if old == nil {
+			won, err = a.store.Add(ctx, key, next, ttl)
+		} else {
+			won, err = a.store.CompareAndSet(ctx, key, old, next, ttl)
+		}
+		if err != nil {
+			return false, err
+		}
+		if won {
+			return allowed, nil
 		}
 	}
+	return false, errors.New("could not update pending approval slots")
+}
+func (a *ApprovalGate) release(ctx context.Context, principal, id string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err := a.slots(ctx, principal, id, 0)
+	return err
 }
 
 func (a *ApprovalGate) finish(ctx context.Context, id, status string, who *Principal) (Object, error) {
@@ -178,7 +247,9 @@ func (a *ApprovalGate) finish(ctx context.Context, id, status string, who *Princ
 	if err != nil || !won {
 		return nil, err
 	}
-	a.release(ctx, str(row["principalId"]))
+	if err = a.release(ctx, str(row["principalId"]), id); err != nil {
+		return nil, err
+	}
 	a.emit(row, agent, status == "granted")
 	return next, nil
 }
@@ -238,7 +309,9 @@ func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args
 							continue
 						}
 						if status == "pending" {
-							a.release(ctx, p.ID)
+							if err = a.release(ctx, p.ID, previous); err != nil {
+								return empty, err
+							}
 						}
 						a.emit(row, p.Name, false)
 					}
@@ -284,12 +357,11 @@ func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args
 			}
 			fresh["terms"] = a.opts.Describe(tool, detached)
 		}
-		pending, err := a.store.Incr(ctx, "approval-pending:"+p.ID, ttl)
+		reserved, err := a.slots(ctx, p.ID, id, expires)
 		if err != nil {
 			return empty, err
 		}
-		if pending > int64(a.opts.PendingLimit) {
-			a.release(ctx, p.ID)
+		if !reserved {
 			current, err := a.store.Get(ctx, match)
 			if err != nil {
 				return empty, err
@@ -309,7 +381,9 @@ func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args
 		}
 		if !won {
 			_ = a.store.Delete(ctx, "approval:"+id)
-			a.release(ctx, p.ID)
+			if releaseErr := a.release(ctx, p.ID, id); releaseErr != nil {
+				return empty, releaseErr
+			}
 			if err != nil {
 				return empty, err
 			}

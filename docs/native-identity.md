@@ -214,6 +214,10 @@ An approval request is a record of proposed arguments. It holds no inventory by 
 
 Defaults are a five-minute lifetime, ten pending requests per principal and `/approvals/<id>` under the configured base path. A missing reviewer callback leaves HTTP decisions disabled unless anonymous decisions were explicitly allowed. Treat a review URL as sensitive. Without a reviewer callback someone who has that link can see the proposed arguments. Never include card data, passwords or access tokens in the argument list.
 
+Each pending request has its own deadline. For a limit of one, suppose Alice opens A, withdraws it and opens B just before A would have expired. When A’s original deadline passes, B still occupies the slot. A second request for B returns its existing review link. A different operation must wait for a decision, withdrawal or B’s expiry. Another requester has a separate limit.
+
+An atomic update records the pending IDs and deadlines for one principal. A withdrawal removes its own ID. The storage TTL cleans up after the last deadline. For installations upgrading from numeric pending counts, read the [worker upgrade sequence](migration.md#upgrading-shared-approval-workers) before deploying.
+
 The direct decision API is for trusted host code. It does not authenticate an HTTP caller. If your application owns the UI, enforce the same reviewer identity, tenant, requester and CSRF rules before recording a decision. Use the independent-decision option when consuming a grant to require a named reviewer distinct from the requester.
 
 ## Reproduce the checks

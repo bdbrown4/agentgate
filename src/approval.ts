@@ -134,7 +134,6 @@ export class ApprovalGate {
     const match = matchKey(principal.id, tool, argsHash);
     const ttlSeconds = this.ttlMs / 1000;
 
-    const key = pendingKey(principal.id);
     for (let attempt = 0; attempt < 12; attempt++) {
       const knownId = await this.store.get<string>(match);
       if (knownId) {
@@ -189,8 +188,7 @@ export class ApprovalGate {
         createdAt: now,
         expiresAt: now + this.ttlMs,
       };
-      if (await this.store.incr(key, ttlSeconds) > this.pendingLimit) {
-        await this.release(record);
+      if (!await this.slots(record, true)) {
         if (await this.store.get<string>(match) !== knownId) continue;
         throw new Error(`Too many pending approvals for ${principal.name} (limit ${this.pendingLimit}); decide or withdraw the open ones first`);
       }
@@ -288,25 +286,50 @@ export class ApprovalGate {
     return updated;
   }
 
-  /**
-   * A decided or withdrawn approval frees its slot in the pending cap, so the
-   * cap counts open approvals rather than every request ever made in the TTL
-   * window. The counter keeps the window of the approvals it counts.
-   */
   private async release(record: ApprovalRecord): Promise<void> {
+    await this.slots(record, false);
+  }
+
+  // Each pending ID owns its own deadline. A fixed-window counter can
+  // expire underneath a newer request, or count a slot whose owner expired.
+  private async slots(record: ApprovalRecord, reserve: boolean): Promise<boolean> {
     const key = pendingKey(record.principalId);
     for (let attempt = 0; attempt < 64; attempt++) {
-      const current = await this.store.get<number>(key);
-      if (typeof current !== 'number' || current <= 0) return;
-      if (this.store.compareAndSet) {
-        if (await this.store.compareAndSet(key, current, current - 1)) return;
+      const current = await this.store.get<number | Record<string, number>>(key);
+      if (current === undefined && !reserve) return true;
+      const now = Date.now();
+      const next: Record<string, number> = Object.create(null);
+      // On a coordinated upgrade only, convert a legacy numeric counter
+      // from authoritative pending records. Unrelated principals stay out.
+      if (typeof current === 'number') {
+        if (current > 0) for (const binding of await this.store.list('approval:')) {
+          const row = await this.store.get<ApprovalRecord>(binding);
+          if (row?.status === 'pending' && row.principalId === record.principalId &&
+              row.expiresAt > now && binding === approvalKey(row.id)) next[row.id] = row.expiresAt;
+        }
       } else {
-        const remaining = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
-        await this.store.set(key, current - 1, remaining);
-        return;
+        for (const [id, expires] of Object.entries(current ?? {})) {
+          if (!Number.isSafeInteger(expires)) throw new Error('Invalid pending approval deadline');
+          if (expires > now) next[id] = expires;
+        }
+      }
+      const allowed = !reserve || Object.keys(next).length < this.pendingLimit;
+      if (reserve && allowed) next[record.id] = record.expiresAt;
+      if (!reserve) delete next[record.id];
+      if (!allowed && typeof current !== 'number') return false;
+      let latest = now + 1000;
+      for (const deadline of Object.values(next)) latest = Math.max(latest, deadline);
+      const ttl = (latest - now) / 1000;
+      if (current === undefined && this.store.add) {
+        if (await this.store.add(key, next, ttl)) return allowed;
+      } else if (current !== undefined && this.store.compareAndSet) {
+        if (await this.store.compareAndSet<number | Record<string, number>>(key, current, next, ttl)) return allowed;
+      } else {
+        await this.store.set(key, next, ttl);
+        return allowed;
       }
     }
-    throw new Error('Could not release pending approval slot');
+    throw new Error('Could not update pending approval slots');
   }
 
   private emit(event: Omit<AuditEvent, 'ts'> & { ts?: string }): void {

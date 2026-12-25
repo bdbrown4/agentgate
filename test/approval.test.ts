@@ -339,3 +339,20 @@ test('simultaneous decisions release exactly their own pending slots', async () 
   await Promise.all((await ids()).map(id => gate.revoke(id)));
   assert.equal(new Set(await ids()).size, 10);
 });
+
+test('pending slots expire by approval, even when an earlier slot was reused', async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const store = new MemoryStore({now: () => now});
+  const gate = new ApprovalGate({ store, url: id => id, ttlMs: 1000, pendingLimit: 1 });
+  const check = (n: number) => gate.check(agentPrincipal, 'quote', { n });
+  const first = pendingId(await check(1));
+  now += 700;
+  assert.ok(await gate.revoke(first));
+  const second = pendingId(await check(2));
+  now += 450;
+  await assert.rejects(check(3), /too many pending/i);
+  assert.equal(pendingId(await check(2)), second);
+  now += 551;
+  assert.notEqual(pendingId(await check(3)), second);
+});

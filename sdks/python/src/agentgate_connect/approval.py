@@ -117,12 +117,42 @@ class ApprovalGate:
         row = await self.store.get("approval:" + ident)
         return row if row and row["expiresAt"] > _now() and row["id"] == ident else None
 
-    async def _release(self, principal_id):
-        key = "approval-pending:" + principal_id
+    async def _slots(self, record, *, reserve=False):
+        """Keep one expiry per pending ID. Replace only the snapshot we read."""
+        principal = record["principalId"]
+        key = "approval-pending:" + principal
         for _ in range(64):
             current = await self.store.get(key)
-            if not current or await self.store.compare_and_set(key, current, current - 1):
-                return
+            if current is None and not reserve:
+                return True
+            now = _now()
+            slots = {}
+            if type(current) is int:
+                if current > 0:
+                    for binding in await self.store.list("approval:"):
+                        row = await self.store.get(binding)
+                        if (row and row.get("status") == "pending" and row.get("principalId") == principal
+                                and row["expiresAt"] > now and binding == "approval:" + row["id"]):
+                            slots[row["id"]] = row["expiresAt"]
+            elif current is not None:
+                for ident, deadline in current.items():
+                    if type(deadline) is not int:
+                        raise ValueError("Invalid pending approval deadline")
+                    if deadline > now:
+                        slots[ident] = deadline
+            allowed = not reserve or len(slots) < self.limit
+            if reserve and allowed:
+                slots[record["id"]] = record["expiresAt"]
+            elif not reserve:
+                slots.pop(record["id"], None)
+            if not allowed and type(current) is not int:
+                return False
+            ttl = max(1, (max(slots.values(), default=now) - now) / 1000)
+            won = (await self.store.add(key, slots, ttl) if current is None else
+                   await self.store.compare_and_set(key, current, slots, ttl))
+            if won:
+                return allowed
+        raise RuntimeError("Could not update pending approval slots")
 
     async def _finish(self, ident, status, approver=None):
         row = await self.get(ident)
@@ -135,7 +165,7 @@ class ApprovalGate:
                 changed["approverTenant"] = approver.tenant
         if not await self.store.compare_and_set("approval:" + ident, row, changed):
             return None
-        await self._release(row["principalId"])
+        await self._slots(row)
         await self._emit(row, "revoked" if status == "revoked" else approver.id if approver else row["principalName"],
                          status == "granted")
         return changed
@@ -170,7 +200,7 @@ class ApprovalGate:
                         if not await self.store.compare_and_set(key, row, {**row, "status": "superseded"}):
                             continue
                         if state == "pending":
-                            await self._release(principal.id)
+                            await self._slots(row)
                         await self._emit(row, principal.name, False)
                 elif state == "pending":
                     return self._pending(previous)
@@ -194,8 +224,7 @@ class ApprovalGate:
                 fresh["tenant"] = principal.tenant
             if self.describe:
                 fresh["terms"] = await invoke(self.describe, tool, copy.deepcopy(args))
-            if await self.store.incr("approval-pending:" + principal.id, ttl) > self.limit:
-                await self._release(principal.id)
+            if not await self._slots(fresh, reserve=True):
                 if await self.store.get(match) != previous:
                     continue
                 raise RuntimeError("Too many pending approvals")
@@ -207,7 +236,7 @@ class ApprovalGate:
             finally:
                 if not won:
                     await self.store.delete("approval:" + ident)
-                    await self._release(principal.id)
+                    await self._slots(fresh)
             if won:
                 notice = self._pending(ident)
                 if self.on_request:
