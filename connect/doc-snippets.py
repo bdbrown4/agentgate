@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
 SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
-GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations")
+GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth")
 
 
 def receipt(folder):
@@ -120,7 +120,7 @@ if __name__ == "__main__":
     ARTIFACTS.mkdir(exist_ok=True)
     for name in ([args.guide] if args.guide else (*GUIDES, *SERVERS)):
         source = (ROOT / "docs" / (name + ".md")).read_text(encoding="utf-8")
-        request = None
+        request = "oauth" if name == "native-oauth" else None
         if name in SERVERS:
             [request] = re.findall(r"^```json\n(.*?)^```$", source, re.S | re.M)
         for lang in args.languages or LANGUAGES:

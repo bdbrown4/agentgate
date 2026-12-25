@@ -12,7 +12,7 @@ This guide covers the embedded Python, .NET, Go and Rust gateways. They authenti
 | A provider issuing signed access tokens | JWT verifier, exact issuer, expected audience, public JWKS | The SDK verifies the signature locally and periodically refreshes public keys. |
 | A provider issuing opaque tokens | Introspection endpoint, client ID and client secret | The gateway sends the bearer token to that provider on each verification. |
 | Your application already verifies identity | Host verification callback | Return a stable principal with ID, display name and scopes. Return no identity on failure. |
-| A user needs to authorize a client | The built-in authorization server or an external provider | The client receives a token after consent and code exchange. |
+| A user needs to authorize a client | The [built-in authorization server](native-oauth.md) or an external provider | The client receives a token after consent and code exchange. |
 
 Accept a bearer token in `Authorization` or supply a static key in `X-Api-Key`. Keep credentials out of URLs, public cards, WebMCP definitions and logs. Configure credentials and routes before starting the server. Give each gateway one long-lived verifier per issuer. Constructing a verifier inside a request handler loses the key cache and the protection against duplicate fetches.
 

@@ -1,8 +1,9 @@
-"""Run one documented gateway in its own process and send a real, local quote."""
+"""Run a documented gateway in isolation and exercise it over loopback HTTP."""
 
 from http.client import HTTPConnection
 import json
 import os
+import secrets
 from pathlib import Path
 import socket
 import subprocess
@@ -10,6 +11,7 @@ import tempfile
 import time
 
 from cli_peer import Peer
+import try_oauth
 
 
 def verify_server(folder: Path, command: list[str], request: str, language: str):
@@ -18,6 +20,8 @@ def verify_server(folder: Path, command: list[str], request: str, language: str)
         port = sock.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     environment = {**os.environ, "PORT": str(port), "DOTNET_NOLOGO": "1"}
+    if request == "oauth":
+        environment["AGENTGATE_DEMO_KEY"] = "local-" + secrets.token_urlsafe(32)
     for name in ("NODE_OPTIONS", "NODE_PATH", "AGENTGATE_TEST_INSTALL", "ASPNETCORE_URLS"):
         environment.pop(name, None)
 
@@ -48,6 +52,9 @@ def verify_server(folder: Path, command: list[str], request: str, language: str)
                     if app.poll() is not None or time.monotonic() > until:
                         raise
                     time.sleep(0.05)
+            if request == "oauth":
+                try_oauth.exercise(port, environment["AGENTGATE_DEMO_KEY"])
+                return
             urls = [entry["url"] for entry in catalog["entries"]]
             assert origin + "/mcp/server-card" in urls and origin + "/.well-known/agent-card.json" not in urls, urls
             card = fetch("/mcp/server-card")
@@ -72,8 +79,9 @@ def verify_server(folder: Path, command: list[str], request: str, language: str)
                 refused = fetch("/mcp", json.dumps(parsed))
                 assert refused.get("error", {}).get("code") == -32602, refused
         except Exception:
-            log.seek(0)
-            print(log.read()[-2500:].decode("utf-8", errors="replace"))
+            if request != "oauth":
+                log.seek(0)
+                print(log.read()[-2500:].decode("utf-8", errors="replace"))
             raise
         finally:
             if app.poll() is None:
