@@ -121,10 +121,13 @@ public sealed partial class AgentGateway
     {
         var a = options.A2A!;
         var skills = new JsonArray(Provider("skills").List().Cast<JsonNode>().ToArray());
+        foreach (var skill in skills.OfType<JsonObject>())
+            skill["tags"] ??= new JsonArray();
         var href = Absolute("/a2a");
         var card = new JsonObject
         {
-            ["name"] = options.Name, ["description"] = options.Description, ["version"] = options.Version,
+            ["name"] = options.Name, ["version"] = "1.0.0",
+            ["description"] = options.Description.Length == 0 ? options.Name + " agent endpoint." : options.Description,
             ["skills"] = skills, ["capabilities"] = new JsonObject { ["streaming"] = true, ["pushNotifications"] = false },
             ["defaultInputModes"] = Strings(["text/plain", "application/json"]),
             ["defaultOutputModes"] = Strings(["text/plain", "application/json"])
@@ -136,7 +139,7 @@ public sealed partial class AgentGateway
             card["supportedInterfaces"] = new JsonArray(new[] { "1.0", "0.3" }.Select(v => new JsonObject
                 { ["url"] = href, ["protocolBinding"] = "JSONRPC", ["protocolVersion"] = v }).ToArray<JsonNode>());
             foreach (var skill in skills.OfType<JsonObject>())
-                foreach (var key in new[] { "tags", "examples", "inputModes", "outputModes", "securityRequirements" })
+                foreach (var key in new[] { "examples", "inputModes", "outputModes", "securityRequirements" })
                     skill[key] ??= new JsonArray();
         }
         else { card["url"] = href; card["protocolVersion"] = "0.3.0"; }

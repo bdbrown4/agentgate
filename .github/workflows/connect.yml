@@ -202,6 +202,8 @@ jobs:
             python connect/gateway-conformance.py "$lang"
             python connect/gateway-matrix.py "$lang"
           done
+      - name: Connect official MCP and A2A clients to each standalone gateway
+        run: python connect/client-interop.py
       - name: Exercise installed WebMCP assets in a clean browser against each local gateway
         run: |
           npm ci --prefix site --ignore-scripts

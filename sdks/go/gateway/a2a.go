@@ -166,8 +166,11 @@ func (s *AgentServer) Card(modern bool) Object {
 	modes := []string{"text/plain", "application/json"}
 	skills := []Object{}
 	for _, v := range g.Provider("skills").List() {
+		if v["tags"] == nil {
+			v["tags"] = []string{}
+		}
 		if modern {
-			for _, key := range []string{"tags", "examples", "inputModes", "outputModes", "securityRequirements"} {
+			for _, key := range []string{"examples", "inputModes", "outputModes", "securityRequirements"} {
 				if !has(v, key) {
 					v[key] = []string{}
 				}
@@ -175,7 +178,11 @@ func (s *AgentServer) Card(modern bool) Object {
 		}
 		skills = append(skills, v)
 	}
-	card := Object{"name": g.opts.Name, "description": g.opts.Description, "version": g.opts.Version, "capabilities": Object{"streaming": true, "pushNotifications": false}, "skills": skills, "defaultInputModes": modes, "defaultOutputModes": modes}
+	description := g.opts.Description
+	if description == "" {
+		description = g.opts.Name + " agent endpoint."
+	}
+	card := Object{"name": g.opts.Name, "description": description, "version": "1.0.0", "capabilities": Object{"streaming": true, "pushNotifications": false}, "skills": skills, "defaultInputModes": modes, "defaultOutputModes": modes}
 	if o.Provider != nil {
 		card["provider"] = o.Provider
 	}

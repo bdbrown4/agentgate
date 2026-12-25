@@ -292,11 +292,13 @@ impl AgentGateway {
         let a = &o.a2a;
         let url = self.absolute("/a2a");
         let mut skills = self.provider("skills").list();
-        if is_v1 {
-            for skill in &mut skills {
-                if let Some(map) = skill.as_object_mut() {
+        for skill in &mut skills {
+            if let Some(map) = skill.as_object_mut() {
+                if map.get("tags").is_none_or(Value::is_null) {
+                    map.insert("tags".to_string(), json!([]));
+                }
+                if is_v1 {
                     for key in [
-                        "tags",
                         "examples",
                         "inputModes",
                         "outputModes",
@@ -308,7 +310,12 @@ impl AgentGateway {
             }
         }
         let modes = ["text/plain", "application/json"];
-        let mut card = json!({"name":o.name,"description":o.description,"version":o.version,
+        let description = if o.description.is_empty() {
+            format!("{} agent endpoint.", o.name)
+        } else {
+            o.description.clone()
+        };
+        let mut card = json!({"name":o.name,"description":description,"version":"1.0.0",
  "capabilities":{"streaming":true,"pushNotifications":false},"skills":skills,"defaultInputModes":modes,"defaultOutputModes":modes});
         if let Some(provider) = &a.provider {
             card["provider"] = provider.clone()

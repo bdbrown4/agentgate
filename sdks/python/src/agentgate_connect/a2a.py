@@ -153,7 +153,10 @@ class A2AServer:
         url = g.absolute("/a2a")
         modes = ["text/plain", "application/json"]
         skills = g.provider("skills").list()
-        card = {"name": g.name, "description": g.description, "version": opts.get("version", "1.0.0"),
+        for skill in skills:
+            if skill.get("tags") is None:
+                skill["tags"] = []
+        card = {"name": g.name, "description": g.description or f"{g.name} agent endpoint.", "version": opts.get("version", "1.0.0"),
                 "capabilities": {"streaming": True, "pushNotifications": False}, "skills": skills,
                 "defaultInputModes": modes, "defaultOutputModes": modes}
         if "provider" in opts:
@@ -174,7 +177,7 @@ class A2AServer:
             card["supportedInterfaces"] = [{"url": url, "protocolBinding": "JSONRPC", "protocolVersion": v}
                                            for v in ("1.0", "0.3")]
             for skill in skills:
-                for key in ("tags", "examples", "inputModes", "outputModes", "securityRequirements"):
+                for key in ("examples", "inputModes", "outputModes", "securityRequirements"):
                     skill.setdefault(key, [])
         else:
             card.update(protocolVersion="0.3.0", url=url)

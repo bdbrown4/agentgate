@@ -397,7 +397,8 @@
       {
         "id": "plan",
         "name": "Plan pickup",
-        "description": "Check pickup details."
+        "description": "Check pickup details.",
+        "tags": []
       }
     ],
     "defaultInputModes": [
