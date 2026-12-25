@@ -59,11 +59,16 @@ export async function homepage(request: Request) {
   const html = '<!doctype html><html lang="en"><head>' +
     '<title>Harbor Library</title>' + agentHeadTags(gateway, options) +
     '</head><body><h1>Harbor Library</h1>' +
-    agentNotice(gateway, options) + '</body></html>';
+    agentNotice(gateway, options) +
+    '<p><a href="/mcp">MCP endpoint</a> · ' +
+    '<a href="/.well-known/mcp-server-card.json">MCP tool card</a></p>' +
+    '</body></html>';
   headers.set('Content-Type', 'text/html; charset=utf-8');
   return new Response(request.method === 'HEAD' ? null : html, { headers });
 }
 ```
+
+`agentNotice` links to the guides and catalog. The two extra links put the endpoint and tool card in the page body so readers that discard the HTML head can still find them. They match the quickstart’s root mount. Adjust both links if you use a prefix or custom routes.
 
 A reader sending `Accept: text/markdown` gets the Markdown body. A normal visit gets HTML. `Vary: Accept` keeps a shared cache from handing the second reader the first reader’s representation. If you also serve a dedicated `/index.md`, set `markdownUrl` to that path for clients that follow links without setting headers.
 

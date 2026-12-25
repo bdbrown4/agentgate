@@ -68,7 +68,15 @@ assert.equal((await rpc(resources, 'prompts/get', { name: 'plan_visit' })).resul
 const { homepage } = await run(guide('discovery').ts[0]);
 const page = await homepage(new Request(origin));
 assert.match(page.headers.get('link'), /ai-catalog/);
-assert.match(await page.text(), /rel="mcp"/);
+const discoveryHtml = await page.text();
+assert.match(discoveryHtml, /rel="mcp"/);
+const discoveryBody = discoveryHtml.match(/<body\b[^>]*>(.*?)<\/body>/s)?.[1] ?? '';
+const bodyLinks = Array.from(discoveryBody.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g),
+  ([, href]) => new URL(href, origin).href);
+for (const path of ['/mcp', '/.well-known/mcp-server-card.json']) {
+  assert.ok(bodyLinks.includes(origin + path), 'Missing discovery guide body link to ' + path);
+}
+assert.equal((await get(gateway, '/.well-known/mcp-server-card.json')).status, 200);
 const md = await homepage(new Request(origin, { headers: { accept: 'text/markdown' } }));
 assert.match(md.headers.get('vary'), /Accept/);
 assert.match(await md.text(), /Harbor Library/);
