@@ -2,8 +2,8 @@
 
 <a href="https://bdbrown4.github.io/agentgate/playground/">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="assets/agentgate-poster.png">
-    <img src="assets/agentgate-demo.webp" width="1440" alt="AgentGate connects one bakery pricing function to MCP, WebMCP and A2A. Two sliced loaves cost $20. Open the playground.">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/agentgate-poster.png">
+    <img src="docs/assets/agentgate-demo.webp" width="1440" alt="AgentGate connects one bakery pricing function to MCP, WebMCP and A2A. Two sliced loaves cost $20. Open the playground.">
   </picture>
 </a>
 
@@ -544,11 +544,9 @@ for explicit tool policies and renewed OAuth consent.
 
 ## Examples and development
 
-Visit the [documentation](https://bdbrown4.github.io/agentgate/docs/),
-[API reference](https://bdbrown4.github.io/agentgate/reference/) or
-[showcase instructions](https://github.com/bdbrown4/agentgate/blob/main/demo/showcase/README.md).
-The [SubQ Savant demo](https://github.com/bdbrown4/agentgate/blob/main/demo/contextmax/README.md)
-includes the whole-corpus workflow, offline replay, recorded results and project credits.
+Start with a [working application](examples/README.md), [run a demo](demo/README.md)
+or [inspect the cross-language tests](connect/README.md).
+The [repository layout](CONTRIBUTING.md#repository-layout) shows where each part lives.
 
 The repository root is a private npm workspace. The TypeScript package
 lives in `sdks/typescript`. Run these commands from the root to build and

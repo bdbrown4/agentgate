@@ -4,7 +4,7 @@
  *   node --experimental-strip-types examples/production/sustained.ts \
  *     --rate 100 --duration 1800 --warmup 300 --out run1.json
  *
- * Protocol (docs/savant-execution-spec.md, E1): two gateway instances share one
+ * Protocol (docs/archive/savant-execution-spec.md, E1): two gateway instances share one
  * real state store; after a five-minute warm-up, sustain `--rate` requests per
  * second for `--duration` seconds with 90% catalog searches and 10% quote
  * previews (which always wait for an approval), against a deterministic local

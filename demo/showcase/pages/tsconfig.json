@@ -1,0 +1,14 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": false,
+    "outDir": "./out",
+    "rootDir": "../../.."
+  },
+  "include": [
+    "../../../sdks/typescript/src/index.ts",
+    "../gateway.ts",
+    "../browser/**/*.ts"
+  ]
+}

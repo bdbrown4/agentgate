@@ -1,7 +1,7 @@
 // Inspect the actual GitHub Pages artifact. No server, network, or source writes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked } from 'marked';
@@ -153,6 +153,35 @@ function target(from, href) {
     if (ids.has(rendered) && !ids.get(rendered).includes(fragment)) return 'missing ID in ' + rendered;
   }
 }
+
+test('repository navigation, README artwork and links to Pages resolve', () => {
+  const indexes = [
+    'README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'GOVERNANCE.md',
+    'connect/README.md', 'demo/README.md', 'examples/README.md',
+    'docs/README.md', 'docs/archive/README.md', 'sdks/README.md', 'sdks/dotnet/DoctorCli/README.md',
+    ...['typescript', 'python', 'dotnet', 'go', 'rust'].map(sdk => 'sdks/' + sdk + '/README.md'),
+  ];
+  for (const file of indexes) {
+    const url = new URL('../' + file, import.meta.url);
+    const source = readFileSync(url, 'utf8');
+    const links = linksOf(source);
+    if (file === 'README.md') {
+      // The demo and its reduced-motion poster live in an HTML picture element.
+      const picture = source.match(/<picture>([\s\S]+?)<\/picture>/)?.[1] ?? '';
+      for (const attr of ['src', 'srcset']) {
+        const path = picture.match(new RegExp(`\\b${attr}="([^"]+)"`))?.[1];
+        assert.ok(path, 'Missing README ' + attr);
+        links.push(path);
+      }
+    }
+    for (const href of links) {
+      const destination = new URL(href, url);
+      const context = file + ' → ' + href;
+      if (destination.protocol === 'file:') assert.ok(existsSync(destination), context);
+      if (destination.origin === home.origin) assert.equal(target('', href), undefined, context);
+    }
+  }
+});
 
 test('HTML, Markdown and stylesheet destinations exist, including cross-page fragments', () => {
   const problems = [];

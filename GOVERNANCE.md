@@ -22,16 +22,19 @@ owner until explicitly shared.
 
 - Semver: `MAJOR` for breaking changes, `MINOR` for new surfaces and protocol
   versions, `PATCH` for fixes.
-- Backwards compatibility: the gateway keeps serving the previous protocol
-  lines (MCP `2025-06-18`, `2025-03-26`, `2024-11-05`; A2A `0.3`) even when a
-  newer one is the default.
+- The gateway keeps serving previous protocol revisions when a newer one
+  becomes the default. The [compatibility matrix](docs/compatibility.md)
+  lists the MCP and A2A revisions and the clients used to test them.
 - Published from a tagged commit with a green `npm test && npm run
   typecheck && npm run build`, a CHANGELOG entry, and the packed artifact
   inspected (`npm pack --workspace sdks/typescript --dry-run`).
+- The [Connect release guide](connect/RELEASING.md) covers package review
+  for Python, .NET, Go and Rust. The [support policy](docs/support.md)
+  describes the release and compatibility commitments for each SDK.
 - Deprecations are announced one minor release ahead and removed at the next
   major.
 
 ## Code of conduct
 
-Participation is covered by `CODE_OF_CONDUCT.md`. Security reports follow
-`SECURITY.md`.
+Participation is covered by the [code of conduct](CODE_OF_CONDUCT.md).
+Security reports follow the [security policy](SECURITY.md).

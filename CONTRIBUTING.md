@@ -7,11 +7,14 @@ run the checks for the part you change.
 
 ## Repository layout
 
-Each SDK owns its sources, tests and package metadata in `sdks/<language>`.
-Shared behavioral tests and installed-package clients live in `connect/`.
-Examples, demonstrations, site generation and release checks live at the
-repository root. A change to a shared contract needs a fixture that runs
-against each affected implementation.
+| If you want to change… | Start here |
+| --- | --- |
+| A gateway, Doctor or package | [sdks/](sdks/README.md) contains one directory per language, including that SDK’s tests and package metadata. |
+| Behavior shared by multiple SDKs | [connect/](connect/README.md) holds the contracts, installed clients and interoperability checks. Add a fixture that runs against each affected implementation. |
+| An integration someone can copy | [examples/](examples/README.md) covers application code, plugins, stores and deployment examples. |
+| A running demo | [demo/](demo/README.md) separates the browser storefront, hosted services and local examples. |
+| A guide or the published site | [docs/](docs/README.md) holds the technical guides. [site/](site/README.md) builds Pages, the playground and the API reference. |
+| Checks, builds or publication | [scripts/](scripts/) contains workspace utilities. [GitHub Actions](.github/workflows/) runs the build and release workflows. |
 
 The repository root is a private npm workspace. It forwards `npm test` and
 `npm run build` to the TypeScript package. `npm run typecheck` also checks
@@ -26,7 +29,7 @@ installed files with a fresh pack.
 ```bash
 git clone https://github.com/bdbrown4/agentgate
 cd agentgate
-npm ci                 # Node 22+
+npm ci                 # Node 22.6+ with TypeScript stripping enabled
 npm test               # unit tests
 npm run typecheck
 npm run build

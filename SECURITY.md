@@ -2,9 +2,17 @@
 
 ## Supported versions
 
-| Version | Supported |
+The current releases are [TypeScript 4.0.0](sdks/typescript/README.md) and
+[AgentGate Connect 1.0.0](sdks/README.md) for Python, .NET, Go and Rust.
+Each SDK has its own version. Please identify the language, package and
+version in your report, including the Doctor CLI version if relevant.
+
+Before upgrading TypeScript from 3.x, read the [4.0 migration guide](docs/migration.md#typescript-40-upgrade)
+for changes to identity, approvals, shared stores and payments.
+
+| Earlier TypeScript versions | Supported |
 |---|---|
-| 3.x | yes, update to 3.4.0 or later for the current security fixes |
+| 3.x | yes, see the [3.4.0 authentication changes](#340-security-update) |
 | 2.x | yes |
 | 1.x | security fixes only |
 | < 1.0 | no |

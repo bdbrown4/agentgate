@@ -17,7 +17,7 @@ const publicDir = join(repo, 'demo/showcase/public');
 
 console.log('1/5 compiling for the browser');
 rmSync(out, { recursive: true, force: true });
-execSync('npx tsc -p tsconfig.browser.json', { cwd: repo, stdio: 'inherit' });
+execSync('npx tsc -p demo/showcase/pages/tsconfig.json', { cwd: repo, stdio: 'inherit' });
 
 console.log('2/5 copying the storefront');
 cpSync(publicDir, out, { recursive: true });

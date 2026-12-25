@@ -1,3 +1,8 @@
+# Local project notes and operating system metadata
+/HERMES.md
+.DS_Store
+Thumbs.db
+
 node_modules/
 dist/
 *.log

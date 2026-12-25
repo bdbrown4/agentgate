@@ -1,0 +1,24 @@
+# AgentGate documentation
+
+Choose an [SDK and install Doctor](https://bdbrown4.github.io/agentgate/docs/languages/)
+or [follow a request](native-protocols.md) from discovery to a $20 quote.
+
+| I want to… | Read |
+| --- | --- |
+| Start in my application | [TypeScript](../site/guides/quickstart.md) · [Python](native-python.md) · [.NET](native-dotnet.md) · [Go](native-go.md) · [Rust](native-rust.md) |
+| Compare APIs or use a separate process | [SDK reference](language-reference.md) · [Connect](connect.md) |
+| Decide what each caller can see | [Permissions](permissions.md) · [Identity](native-identity.md) · [Approvals](approver-integration.md) |
+| Inspect a deployment | [Doctor](doctor.md) · [Native Doctor](native-doctor.md) · [Release review](release-review.md) |
+| Understand the storefront | [Production walkthrough](rustbelt-bakehouse.md) · [Catalogs and forms](storefront.md) |
+| Upgrade safely | [Migration](migration.md) · [Support](support.md) · [Compatibility](compatibility.md) · [Changelog](../CHANGELOG.md) |
+
+## Editing the guides
+
+The [site](../site/README.md) builds these technical guides and the
+[introductory and framework guides](../site/guides/) into HTML and Markdown.
+Run `npm run pages:build` and `npm run pages:test` from the repository root
+after installing the workspace and site dependencies.
+
+The [archive](archive/README.md) contains early designs and project records.
+For a previous release’s documentation, use the version selector on the
+[published site](https://bdbrown4.github.io/agentgate/docs/).
