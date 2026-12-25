@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 REGISTRY_SCHEMA_URL = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
-_CARD = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+SERVER_CARD_SCHEMA_URL = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
 _DNS = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 _LOCAL = re.compile(r"(?:^|\.)(?:localhost|local|internal|home\.arpa|invalid|onion|lan|localtest\.me|lvh\.me|vcap\.me|nip\.io|sslip\.io|xip\.io|traefik\.me)$")
 _KEYS = "$schema name title description version websiteUrl icons remotes"
@@ -60,7 +60,7 @@ def _url(value, path, limit=4096):
 def _parse(doc, card):
     _fields(doc, _KEYS + (" capabilities protocolVersion supportedProtocolVersions transport" if card else ""),
             "connection card" if card else "server.json")
-    _check(doc.get("$schema") == (_CARD if card else REGISTRY_SCHEMA_URL),
+    _check(doc.get("$schema") == (SERVER_CARD_SCHEMA_URL if card else REGISTRY_SCHEMA_URL),
            "expected a v1 MCP connection card" if card else "expected the 2025-12-11 MCP Registry $schema")
     _check(is_registry_name(doc.get("name")), "name must identify a server in a reverse-DNS namespace")
     version = doc.get("version")

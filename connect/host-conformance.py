@@ -65,6 +65,18 @@ if __name__ == "__main__":
     with sessions(sys.argv[1:] or COMMANDS) as peers:
         for p in peers:
             p("open", store="memory", namespace="host")
+            assert p("host", constants=True) == dict(
+                mandates=dict(checkoutClosed="mandate.checkout.1", checkoutOpen="mandate.checkout.open.1",
+                              paymentClosed="mandate.payment.1", paymentOpen="mandate.payment.open.1"),
+                paths={"llms": "/llms.txt", "agents-md": "/agents.md", "agents": "/agents",
+                       "catalog": "/.well-known/ai-catalog.json", "a2a-card": "/.well-known/agent-card.json",
+                       "a2a-alias": "/.well-known/agent.json", "webmcp-script": "/webmcp.js",
+                       "mcp-tool-card": "/.well-known/mcp-server-card.json",
+                       "mcp-connection-card": "/mcp/server-card",
+                       "mcp-connection-alias": "/.well-known/mcp/server-card.json"},
+                schema="https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+                media=["application/mcp-server-card+json", "application/a2a-agent-card+json", "application/ai-catalog+json"],
+            ), p.name
             for mandatory in (False, True):
                 for index, (headers, token) in enumerate(CASES):
                     exercise(p, mandatory, headers, token, CARDS[index % len(CARDS)])

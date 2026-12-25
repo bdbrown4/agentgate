@@ -7,18 +7,21 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/bdbrown4/agentgate/sdks/go/registry"
 )
 
 const (
-	CatalogPath     = "/.well-known/ai-catalog.json"
-	ToolCardPath    = "/.well-known/mcp-server-card.json"
-	ServerCardPath  = "/mcp/server-card"
-	ServerCardAlias = "/.well-known/mcp/server-card.json"
-	AgentCardPath   = "/.well-known/agent-card.json"
-	LegacyAgentPath = "/.well-known/agent.json"
-	CatalogType     = "application/ai-catalog+json"
-	ServerCardType  = "application/mcp-server-card+json"
-	AgentCardType   = "application/a2a-agent-card+json"
+	ServerCardSchemaURL = registry.ServerCardSchemaURL
+	CatalogPath         = "/.well-known/ai-catalog.json"
+	ToolCardPath        = "/.well-known/mcp-server-card.json"
+	ServerCardPath      = "/mcp/server-card"
+	ServerCardAlias     = "/.well-known/mcp/server-card.json"
+	AgentCardPath       = "/.well-known/agent-card.json"
+	LegacyAgentPath     = "/.well-known/agent.json"
+	CatalogType         = "application/ai-catalog+json"
+	ServerCardType      = "application/mcp-server-card+json"
+	AgentCardType       = "application/a2a-agent-card+json"
 )
 
 var reserved = map[string]bool{CatalogPath: true, ToolCardPath: true, ServerCardPath: true, ServerCardAlias: true, AgentCardPath: true, LegacyAgentPath: true, "/mcp": true, "/a2a": true, "/health": true, "/webmcp.js": true}
@@ -198,7 +201,7 @@ func (g *Gateway) ConnectionCard() Object {
 		desc = desc[:100]
 	}
 	o["description"] = strings.TrimSpace(string(desc))
-	o["$schema"] = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+	o["$schema"] = ServerCardSchemaURL
 	o["remotes"] = []Object{{"url": g.Absolute("/mcp"), "type": "streamable-http", "supportedProtocolVersions": g.versions}}
 	return o
 }

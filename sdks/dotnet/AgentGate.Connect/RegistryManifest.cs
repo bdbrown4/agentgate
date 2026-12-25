@@ -10,7 +10,6 @@ public static class RegistryManifest
 {
     /// <summary>Supported remote-only registry profile.</summary>
     public const string SchemaUrl = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json";
-    private const string Card = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
     private const string Keys = "$schema name title description version websiteUrl icons remotes";
     private const RegexOptions Flags = RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly Regex Dns = new(@"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z", Flags);
@@ -91,7 +90,7 @@ public static class RegistryManifest
     private static JsonObject Parse(JsonNode? data, bool card)
     {
         var doc = Fields(data, card ? Keys + " capabilities protocolVersion supportedProtocolVersions transport" : Keys, card ? "connection card" : "server.json");
-        if (Text(doc["$schema"]) != (card ? Card : SchemaUrl)) throw new FormatException("unsupported $schema");
+        if (Text(doc["$schema"]) != (card ? AgentGateway.ServerCardSchemaUrl : SchemaUrl)) throw new FormatException("unsupported $schema");
         if (!IsName(Text(doc["name"]))) throw new FormatException("name must identify a server in a reverse-DNS namespace");
         var version = Text(doc["version"]);
         if (version.Length>255 || !Regex.IsMatch(version, @"\A[A-Za-z0-9][A-Za-z0-9._+-]*\z", Flags) ||

@@ -213,8 +213,7 @@ impl AgentGateway {
             .collect::<String>()
             .trim()
             .into();
-        card["$schema"] =
-            "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json".into();
+        card["$schema"] = SERVER_CARD_SCHEMA_URL.into();
         card["remotes"] = json!([{"type":"streamable-http","url":self.absolute("/mcp"),"supportedProtocolVersions":self.versions}]);
         card
     }

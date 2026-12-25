@@ -178,7 +178,7 @@ public sealed partial class Ap2Verifier
             foreach(var open in chain.AsArray())
             {
                 var proof=Presentation(Txt(open)??throw Invalid(),keys);
-                Require(!proof.Hidden&&Txt(proof.Claims["vct"])==$"mandate.{kind}.open.1","Invalid or undisclosed constraints","unresolved_constraint");
+                Require(!proof.Hidden&&Txt(proof.Claims["vct"])==MandateTypes[kind+"Open"],"Invalid or undisclosed constraints","unresolved_constraint");
                 var key=proof.Claims["cnf"]?["jwk"]?.AsObject()??throw Invalid();
                 Require(Algorithm(key)!=null);
                 endorsed.Add(key);
@@ -190,7 +190,7 @@ public sealed partial class Ap2Verifier
         }
         var closed=Presentation(text,keys.Concat(endorsed));
         var claims=closed.Claims;
-        Require(Txt(claims["vct"])==$"mandate.{kind}.1","Wrong mandate type","invalid_mandate");
+        Require(Txt(claims["vct"])==MandateTypes[kind+"Closed"],"Wrong mandate type","invalid_mandate");
         if(closed.Binding.Length==0)
         {
             Require(endorsed.Count==0&&!options.ContainsKey("nonce")&&!claims.ContainsKey("cnf")&&!claims.ContainsKey("aud"),"Holder proof required");

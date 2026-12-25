@@ -680,6 +680,11 @@ async function lifecycle(c) {
 }
 
 async function hostView(c) {
+  if (c.constants) return {
+    mandates: pm.AP2_VERSIONS,
+    paths: require('@bdbrown4/agentgate/traffic').documentPaths, schema: sdk.SERVER_CARD_SCHEMA_URL,
+    media: [sdk.MCP_SERVER_CARD_TYPE, sdk.A2A_AGENT_CARD_TYPE, sdk.AI_CATALOG_TYPE],
+  };
   const noop = () => { throw new Error("Discovery should never invoke the handler"); };
   const gate = sdk.createAgentGateway({
     site: { url: fixtureUrl, name: 'Host' }, basePath: '/api', rateLimit: false,

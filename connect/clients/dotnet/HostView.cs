@@ -5,6 +5,10 @@ sealed partial class Consumer
 {
     private static async Task<object> HostView(JsonObject c)
     {
+        if ((bool?)c["constants"] == true)
+            return new { paths = AgentGateway.DocumentPaths, schema = AgentGateway.ServerCardSchemaUrl,
+                mandates = AgentGate.Connect.Payments.Ap2Verifier.MandateTypes,
+                media = new[] { AgentGateway.McpServerCardType, AgentGateway.A2AAgentCardType, AgentGateway.AiCatalogType } };
         var keys = c["keys"]!.AsArray().Select(k => new GatewayKey((string)k!["key"]!, (string?)k["name"],
             k["scopes"]!.AsArray().Select(s => (string)s!).ToArray())).ToArray();
         var g = new AgentGateway(new GatewayOptions("Host", Site, BasePath: "/api", Keys: keys,

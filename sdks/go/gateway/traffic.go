@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -24,6 +25,10 @@ var documentPaths = map[string]string{
 	"mcp-connection-alias": "/.well-known/mcp/server-card.json",
 	"webmcp-script":        "/webmcp.js",
 }
+
+// DocumentPaths returns a fresh map of the unprefixed discovery routes.
+// Modifying the result never changes routing or counter labels.
+func DocumentPaths() map[string]string { return maps.Clone(documentPaths) }
 
 // AgentCount contains only fixed dimensions and a UTC-hour bucket in milliseconds.
 type AgentCount struct {

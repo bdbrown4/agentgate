@@ -6,7 +6,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const DOCUMENTS: [(&str, &str); 10] = [
+/// Fixed document labels and unprefixed discovery paths.
+pub const DOCUMENT_PATHS: [(&str, &str); 10] = [
     ("llms", "/llms.txt"),
     ("agents-md", "/agents.md"),
     ("agents", "/agents"),
@@ -58,7 +59,7 @@ impl AgentCounter {
             format!("/{base}")
         };
         let mut paths = HashMap::new();
-        for (k, path) in DOCUMENTS
+        for (k, path) in DOCUMENT_PATHS
             .into_iter()
             .chain([("mcp", "/mcp"), ("a2a", "/a2a")])
         {
@@ -244,7 +245,7 @@ impl AgentGateway {
     ) -> GatewayResult<PublicDocumentHandler> {
         let mut paths = HashMap::new();
         for key in options.documents {
-            let Some((_, path)) = DOCUMENTS
+            let Some((_, path)) = DOCUMENT_PATHS
                 .iter()
                 .find(|(k, _)| *k == key && *k != "mcp-tool-card")
             else {

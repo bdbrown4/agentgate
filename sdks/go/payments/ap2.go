@@ -15,6 +15,14 @@ const AP2CheckoutOpen = "mandate.checkout.open.1"
 const AP2PaymentClosed = "mandate.payment.1"
 const AP2PaymentOpen = "mandate.payment.open.1"
 
+// AP2Versions returns a copy of the supported mandate type identifiers.
+func AP2Versions() map[string]string {
+	return map[string]string{
+		"checkoutClosed": AP2CheckoutClosed, "checkoutOpen": AP2CheckoutOpen,
+		"paymentClosed": AP2PaymentClosed, "paymentOpen": AP2PaymentOpen,
+	}
+}
+
 type AP2Error struct{ Code, Message string }
 
 func (e *AP2Error) Error() string { return e.Message }

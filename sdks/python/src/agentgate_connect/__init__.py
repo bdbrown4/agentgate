@@ -57,7 +57,7 @@ from .links import (
 )
 
 from .traffic import (
-    AgentCounter, public_document_handler
+    DOCUMENT_PATHS, AgentCounter, public_document_handler
 )
 
 from .guides import (
@@ -65,7 +65,7 @@ from .guides import (
 )
 
 from .registry import (
-    REGISTRY_SCHEMA_URL, is_registry_name, build_registry_manifest, validate_registry_manifest
+    REGISTRY_SCHEMA_URL, SERVER_CARD_SCHEMA_URL, is_registry_name, build_registry_manifest, validate_registry_manifest
 )
 
 from .openapi import (
@@ -89,6 +89,7 @@ from .ucp import (
 )
 
 __all__ = [
+    "DOCUMENT_PATHS", "SERVER_CARD_SCHEMA_URL",
     "ToolCallDecision", "mcp_server_card_url", "build_mcp_server_card", "build_mcp_connection_card",
     "build_ai_catalog", "build_agent_card", "A2A_AGENT_CARD_TYPE", "MCP_SERVER_CARD_TYPE", "AI_CATALOG_TYPE",
     "UCP_VERSION", "UcpCommerce", "UcpError", "UcpGateway", "UcpRequest", "create_ucp_gateway", "ucp_catalog_platform",

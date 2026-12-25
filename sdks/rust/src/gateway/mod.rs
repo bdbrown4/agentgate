@@ -23,6 +23,7 @@ pub mod rate_limit;
 pub use rate_limit::{RateDecision, RateLimiter};
 pub mod schema;
 mod schema_pattern;
+pub use crate::registry::SERVER_CARD_SCHEMA_URL;
 pub use a2a::{
     AgentOptions, AgentTaskStore, MemoryTaskStore, ReplyModes, StateTaskStore, a2a_reply_modes,
     a2a_reply_parts,

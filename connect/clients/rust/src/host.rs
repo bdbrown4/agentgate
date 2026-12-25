@@ -3,6 +3,14 @@ use agentgate_connect::gateway::{AgentGateway, ApiKey, HttpRequest, Options};
 use axum::http::{HeaderMap, HeaderName, Method};
 
 pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
+    if c["constants"] == true {
+        use agentgate_connect::gateway::*;
+        return Ok(
+            json!({"paths":std::collections::BTreeMap::from(DOCUMENT_PATHS),
+            "mandates":std::collections::BTreeMap::from(agentgate_connect::payments::AP2_VERSIONS),
+            "schema":SERVER_CARD_SCHEMA_URL, "media":[MCP_SERVER_CARD_TYPE,A2A_AGENT_CARD_TYPE,AI_CATALOG_TYPE]}),
+        );
+    }
     let keys = c["keys"]
         .as_array()
         .unwrap()

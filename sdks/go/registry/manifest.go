@@ -14,7 +14,9 @@ import (
 )
 
 const SchemaURL = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
-const cardSchema = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+
+// ServerCardSchemaURL identifies a connection card before registry export.
+const ServerCardSchemaURL = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
 const fields = "$schema name title description version websiteUrl icons remotes"
 
 var (
@@ -166,7 +168,7 @@ func parse(value any, card bool) (object, error) {
 	}
 	schema, keys, endpoints := SchemaURL, fields, "type url"
 	if card {
-		schema = cardSchema
+		schema = ServerCardSchemaURL
 		keys += " capabilities protocolVersion supportedProtocolVersions transport"
 		endpoints += " supportedProtocolVersions"
 	}

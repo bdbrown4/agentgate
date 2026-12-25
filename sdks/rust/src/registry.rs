@@ -6,7 +6,9 @@ use url::Url;
 
 pub const SCHEMA_URL: &str =
     "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json";
-const CARD: &str = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
+/// The MCP connection card schema used when exporting a registry manifest.
+pub const SERVER_CARD_SCHEMA_URL: &str =
+    "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
 const KEYS: &str = "$schema name title description version websiteUrl icons remotes";
 static DNS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$").unwrap());
@@ -134,7 +136,13 @@ fn parse(value: &Value, card: bool) -> Result<Value, String> {
     } else {
         fields(value, KEYS, "server.json")?
     };
-    if value["$schema"] != if card { CARD } else { SCHEMA_URL } {
+    if value["$schema"]
+        != if card {
+            SERVER_CARD_SCHEMA_URL
+        } else {
+            SCHEMA_URL
+        }
+    {
         return Err("unsupported $schema".into());
     }
     if !value["name"].as_str().is_some_and(is_registry_name) {

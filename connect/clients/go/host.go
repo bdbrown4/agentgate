@@ -3,10 +3,18 @@ package main
 import (
 	"context"
 	"github.com/bdbrown4/agentgate/sdks/go/gateway"
+	"github.com/bdbrown4/agentgate/sdks/go/payments"
 	"net/http/httptest"
 )
 
 func (c *consumer) host(ctx context.Context, r obj) (any, error) {
+	if r["constants"] == true {
+		modified := gateway.DocumentPaths()
+		delete(modified, "llms")
+		return obj{"paths": gateway.DocumentPaths(), "schema": gateway.ServerCardSchemaURL,
+			"mandates": payments.AP2Versions(),
+			"media":    []string{gateway.ServerCardType, gateway.AgentCardType, gateway.CatalogType}}, nil
+	}
 	var keys []gateway.APIKey
 	for _, raw := range r["keys"].([]any) {
 		k := raw.(obj)

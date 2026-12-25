@@ -28,7 +28,14 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
     /// <summary>Digest algorithm for selective disclosures and mandate references.</summary>
     public const string HashAlgorithm="sha-256";
     /// <summary>Signed mandate types accepted by this verifier.</summary>
-    public static IReadOnlyList<string> Versions=>["mandate.checkout.1","mandate.checkout.open.1","mandate.payment.1","mandate.payment.open.1"];
+    public static IReadOnlyList<string> Versions => MandateTypes.Values.ToArray();
+    /// <summary>Signed mandate type identifiers by role and delegation state.</summary>
+    public static IReadOnlyDictionary<string, string> MandateTypes { get; } =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["checkoutClosed"] = "mandate.checkout.1", ["checkoutOpen"] = "mandate.checkout.open.1",
+            ["paymentClosed"] = "mandate.payment.1", ["paymentOpen"] = "mandate.payment.open.1",
+        });
     private readonly JsonObject merchant;
     private readonly JsonObject[] checkoutKeys,paymentKeys;
     private readonly JsonObject? receiptKey;

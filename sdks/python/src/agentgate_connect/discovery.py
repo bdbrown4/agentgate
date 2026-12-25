@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlsplit
 from starlette.responses import JSONResponse, Response
 
 from .schema import dumps
+from .registry import SERVER_CARD_SCHEMA_URL
 from .links import agent_head_tags, media, merge_vary, prefers_markdown, markdown_page, agent_robots_txt
 from .guides import guide_markdown, guide_page
 
@@ -75,7 +76,7 @@ def build_mcp_server_card(g, principal=None, *, connection=False):
             slug = re.sub("[^a-z0-9._-]+", "-", name.lower()).strip("-") or "server"
             base["name"] = ".".join(reversed(host.split("."))) + "/" + slug
         base["description"] = desc.strip()[:100].strip() or "MCP server."
-        base["$schema"] = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+        base["$schema"] = SERVER_CARD_SCHEMA_URL
         base["remotes"] = [{**base["transport"], "supportedProtocolVersions": g.versions}]
     else:
         for kind in ("tools", "resources", "prompts"):

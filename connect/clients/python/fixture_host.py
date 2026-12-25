@@ -6,6 +6,12 @@ from fixture_approval import SITE, exchange
 
 
 async def run(c):
+    if c.get("constants"):
+        import agentgate_connect as sdk
+        from agentgate_connect.payments import AP2_VERSIONS
+        return dict(paths=dict(sdk.DOCUMENT_PATHS), schema=sdk.SERVER_CARD_SCHEMA_URL,
+                    mandates=dict(AP2_VERSIONS),
+                    media=[sdk.MCP_SERVER_CARD_TYPE, sdk.A2A_AGENT_CARD_TYPE, sdk.AI_CATALOG_TYPE])
     g = AgentGateway(name="Host", url=SITE, base_path="/api", required=c["required"], keys=c["keys"],
                      server_card_url=c.get("card"), server_info={"name": "Host", "version": "1.0.0"})
 

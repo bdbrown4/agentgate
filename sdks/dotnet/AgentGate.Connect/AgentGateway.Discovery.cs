@@ -22,6 +22,8 @@ public sealed partial class AgentGateway
     public const string A2AAgentCardType = "application/a2a-agent-card+json";
     /// <summary>Media type for MCP cards.</summary>
     public const string McpServerCardType = "application/mcp-server-card+json";
+    /// <summary>Schema for the public MCP connection card used by registry export.</summary>
+    public const string ServerCardSchemaUrl = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
     /// <summary>The public connection card URL advertised in the catalog.</summary>
     public string McpServerCardUrl() => string.IsNullOrEmpty(options.ServerCardUrl) ? Absolute(ConnectionPath) : ResolvePublic(options.ServerCardUrl);
     private static readonly HashSet<string> Reserved = [CatalogPath, AgentCardPath, OldAgent, ToolCardPath,
@@ -142,7 +144,7 @@ public sealed partial class AgentGateway
         }
         var desc = Str(card["description"])!.Trim();
         card["description"] = string.Concat(desc.EnumerateRunes().Take(100)).Trim();
-        card["$schema"] = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
+        card["$schema"] = ServerCardSchemaUrl;
         card["remotes"] = new JsonArray(new JsonObject { ["type"] = "streamable-http", ["url"] = Absolute("/mcp"),
             ["supportedProtocolVersions"] = Strings(versions) });
         return card;

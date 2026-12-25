@@ -15,6 +15,13 @@ pub const AP2_CHECKOUT_CLOSED: &str = "mandate.checkout.1";
 pub const AP2_CHECKOUT_OPEN: &str = "mandate.checkout.open.1";
 pub const AP2_PAYMENT_CLOSED: &str = "mandate.payment.1";
 pub const AP2_PAYMENT_OPEN: &str = "mandate.payment.open.1";
+/// Signed mandate type identifiers indexed by role and delegation state.
+pub const AP2_VERSIONS: [(&str, &str); 4] = [
+    ("checkoutClosed", AP2_CHECKOUT_CLOSED),
+    ("checkoutOpen", AP2_CHECKOUT_OPEN),
+    ("paymentClosed", AP2_PAYMENT_CLOSED),
+    ("paymentOpen", AP2_PAYMENT_OPEN),
+];
 
 /// Policy and signature errors expose a fixed diagnostic and no signed claims.
 #[derive(Debug)]

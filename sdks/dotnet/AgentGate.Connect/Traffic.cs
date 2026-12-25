@@ -97,7 +97,9 @@ public sealed record PublicDocumentOptions(string[] Documents, string[] Origins,
 
 public sealed partial class AgentGateway
 {
-    internal static readonly IReadOnlyDictionary<string,string> DocumentPaths = new Dictionary<string,string>(StringComparer.Ordinal)
+    /// <summary>Fixed document labels and unprefixed discovery paths.</summary>
+    public static IReadOnlyDictionary<string,string> DocumentPaths { get; } =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string,string>(new Dictionary<string,string>(StringComparer.Ordinal)
     {
         ["llms"]="/llms.txt",
         ["agents-md"]="/agents.md",
@@ -109,7 +111,7 @@ public sealed partial class AgentGateway
         ["mcp-connection-card"]="/mcp/server-card",
         ["mcp-connection-alias"]="/.well-known/mcp/server-card.json",
         ["webmcp-script"]="/webmcp.js",
-    };
+    });
 
     /// <summary>Whether the path is a mounted GET/HEAD document. The tool card can still require credentials.</summary>
     public bool IsDocument(string path)
