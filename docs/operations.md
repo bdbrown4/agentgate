@@ -3,8 +3,9 @@
 Long-running and side-effecting tool calls need more than "try again": an
 operation needs an id, a status, a safe retry rule and a way to settle an
 outcome that was lost on the wire. `OperationJournal` provides that on top of
-any `StateStore` (memory, file, SQLite, Redis, PostgreSQL), exported from the
-package root:
+a `StateStore` backed by memory, SQLite, Redis or PostgreSQL. For Python, .NET,
+Go and Rust, [recover a lost receipt with SQLite](native-operations.md). The
+TypeScript package exports `OperationJournal` from its root.
 
 ```ts
 import { OperationJournal } from '@bdbrown4/agentgate';
@@ -17,10 +18,11 @@ const { record } = await journal.begin({
   principal,
   upstreamIdempotent: true, // the card processor deduplicates by key
 });
-if (record.status === 'succeeded') return replay(record);
+if (record.status === 'succeeded' || record.reconciledAs === 'succeeded') return replay(record);
+if (record.status !== 'pending') return reportStatus(record);
 await journal.start(record.id);
 try {
-  const receipt = await charge();
+  const receipt = await charge({ idempotencyKey: record.id });
   await journal.succeed(record.id, receipt.id);
 } catch (error) {
   if (isDefinitelyRejected(error)) await journal.fail(record.id, String(error));

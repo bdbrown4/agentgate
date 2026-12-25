@@ -48,6 +48,7 @@ const list = [
     ['multi-instance','State & storage','Choose between memory, Redis, PostgreSQL and SQLite.'],
     ['deployment','Deployment','Prepare a release and plan recovery.'],
     ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
+    ['native-operations','Native state & recovery','Recover an uncertain operation in four native runtimes. Move from a local SQLite exercise to shared storage.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
     ['doctor','AgentGate Doctor','Check website discovery and MCP connections. Use the CLI to inspect local stdio servers or run explicitly authorized tool tests.'],
     ['native-doctor','Native Doctor','Inspect websites and stdio servers with independent Python, .NET, Go and Rust engines.'],
@@ -130,7 +131,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({'native-cli':'Preview','language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({'native-cli':'Preview','language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-operations':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();

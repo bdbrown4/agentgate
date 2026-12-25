@@ -2,8 +2,10 @@
 import argparse
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,7 +17,17 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
 SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
-GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools")
+GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations")
+
+
+def receipt(folder):
+    with closing(sqlite3.connect((folder / "labels.db").as_uri() + "?mode=ro", uri=True)) as db:
+        [(key, data)] = db.execute("SELECT key, value FROM label_state").fetchall()
+    row = json.loads(data)
+    assert key == "operations:op:label-117"
+    assert row["attempt"] == 1 and row["status"] == "reconciled"
+    assert row["reconciledAs"] == "succeeded" and row["resultRef"] == "receipt-117"
+    return row
 
 
 def check(folder, *args):
@@ -121,5 +133,10 @@ if __name__ == "__main__":
             assert snippets, (name, lang)
             for example in snippets:
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
-                    run(lang, example, Path(folder), args.packed, request)
+                    path = Path(folder)
+                    run(lang, example, path, args.packed, request)
+                    if name == "native-operations":
+                        original = receipt(path)
+                        run(lang, example, path, args.packed, request)
+                        assert receipt(path) == original, "A restart must preserve the first decision"
                 print("PASS", name, lang, flush=True)
