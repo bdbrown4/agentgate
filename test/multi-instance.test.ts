@@ -134,18 +134,31 @@ test('sqlite: two instances share one quota per identity', async () => {
   await quotaRun(sqlite());
 });
 
-test('the quota window resets after it expires', async () => {
-  const store = new MemoryStore();
-  const windowMs = 200;
-  const gateway = makeGateway({ store, rateMax: 2, windowMs });
-  // Align to the start of a fresh window so the three calls below share one.
-  await new Promise((r) => setTimeout(r, windowMs - (Date.now() % windowMs)));
-  assert.notEqual((await gateway.handle(request('acme-key'))).status, 429);
-  assert.notEqual((await gateway.handle(request('acme-key'))).status, 429);
-  assert.equal((await gateway.handle(request('acme-key'))).status, 429);
-  await new Promise((r) => setTimeout(r, windowMs + 50));
-  assert.notEqual((await gateway.handle(request('acme-key'))).status, 429);
-});
+for (const backend of ['memory', 'sqlite']) {
+  test(`${backend}: shared quotas reset exactly at the window boundary`, async (t) => {
+    const windowMs = 200;
+    const start = 1_800_000_000_000;
+    let now = start - 1;
+    t.mock.method(Date, 'now', () => now);
+    const store = backend === 'sqlite' ? sqlite() : new MemoryStore();
+    const one = makeGateway({ store, rateMax: 2, windowMs });
+    const two = makeGateway({ store, rateMax: 2, windowMs });
+    const status = async (gateway: Gateway) => (await gateway.handle(request('acme-key'))).status;
+
+    // A call one millisecond early belongs to the preceding window.
+    assert.equal(await status(one), 200);
+    now = start;
+    assert.equal(await status(two), 200);
+    assert.equal(await status(one), 200);
+    assert.equal(await status(two), 429);
+    now = start + windowMs - 1;
+    assert.equal(await status(one), 429);
+    now += 1;
+    assert.equal(await status(two), 200);
+    assert.equal(await status(one), 200);
+    assert.equal(await status(two), 429);
+  });
+}
 
 test('a quota-store outage degrades to per-instance limits, never to no limit', async () => {
   const store = new MemoryStore();
