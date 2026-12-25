@@ -24,7 +24,7 @@ agentgate-doctor-py = "agentgate_connect.__main__:main"
 
 [project.urls]
 Repository = "https://github.com/bdbrown4/agentgate/tree/main/sdks/python"
-Documentation = "https://bdbrown4.github.io/agentgate/docs/connect/"
+Documentation = "https://bdbrown4.github.io/agentgate/docs/native-python/"
 Issues = "https://github.com/bdbrown4/agentgate/issues"
 
 [project.optional-dependencies]

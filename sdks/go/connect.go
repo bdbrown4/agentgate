@@ -1,4 +1,6 @@
 // Package connect serves private Go tools for AgentGate using the official MCP Go SDK.
+// For in-process public endpoints import github.com/bdbrown4/agentgate/sdks/go/gateway.
+// For independent website and stdio checks import github.com/bdbrown4/agentgate/sdks/go/doctor.
 // Register tools at startup. Source and Handler seal the registry.
 package connect
 

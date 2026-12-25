@@ -9,7 +9,7 @@
     <PackageId>AgentGate.Connect.Doctor</PackageId>
     <Authors>Ben Brown</Authors>
     <Version>0.1.0</Version>
-    <Description>Inspect website discovery and local MCP servers with the native AgentGate Connect .NET Doctor.</Description>
+    <Description>Run the native .NET gateway CLI, check websites and local MCP servers, and compare release baselines.</Description>
     <PackageTags>agentgate;mcp;dotnet-tool;doctor</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

@@ -1,6 +1,9 @@
 # Configuration reference
 
-Every option `createAgentGateway(options)` accepts. Only `site` is required.
+This is the **TypeScript** configuration for `createAgentGateway(options)`.
+Only `site` is required. For the other runtimes, see the [SDK comparison](language-reference.md).
+A [portable project](native-cli.md) and a [standalone Connect configuration](connect.md#configuration-reference)
+are separate JSON formats.
 Types live in `src/types.ts`; defaults in `resolveOptions` and the surfaces.
 
 ```ts

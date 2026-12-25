@@ -49,7 +49,7 @@ def start(p,folder):
         port=sock.getsockname()[1]
     config=p.folder/folder/CONFIG
     previous=config.read_bytes()
-    if folder=="one":
+    if folder in ("one", "kitchen"):
         original=json.loads(previous)
         original["site"]["url"]=f"http://127.0.0.1:{port}"
         config.write_bytes(json.dumps(original).encode())
@@ -107,7 +107,7 @@ def serve(p,folder,auth=None):
                 assert json.loads(body)["skills"][0]["name"]==ECHO
             if folder=="locked" and path!="/.well-known/agent-card.json":
                 assert b"search_products" not in body,(p.language,path)
-        if not auth and folder=="one":
+        if not auth and folder in ("one", "kitchen"):
             report=p.command_line("doctor",f"http://127.0.0.1:{number}","--json","--expect-tools",names[0],
                                   "--disable","ucp")
             body=json.loads(report.stdout)
@@ -161,6 +161,14 @@ def checks(p):
     assert sorted(outcomes)==[0,1]
     assert json.loads((p.folder/"race"/CONFIG).read_bytes())==SAMPLE
     serve(p,"one")
+    # Read the exact documented JSON and exercise it with every installed CLI.
+    docs = Path(__file__).resolve().parents[1] / "docs/native-cli.md"
+    [example] = re.findall(r"^```json\n(.*?)^```$", docs.read_text(encoding="utf-8"), re.M | re.S)
+    run("init", "--portable", "kitchen")
+    (p.folder / "kitchen" / CONFIG).write_text(example, encoding="utf-8")
+    assert "No problems found" in run("check", "--portable", "kitchen")
+    assert "No products match." in run("simulate", "--portable", "kitchen")
+    serve(p, "kitchen")
     p.env.update(AGENT_API_KEY=SECRET)
     assert "search_products (scopes: starter:read)" in run("check","--portable","locked")
     run("simulate","--portable","locked",code=1)
@@ -179,7 +187,7 @@ def checks(p):
         run("init","native")
         assert json.loads((p.folder/"native"/CONFIG).read_bytes())==SAMPLE
         run("check","native",code=1)
-    print("PASS",p.language,p.runs,"starter commands and four isolated listener launches",flush=True)
+    print("PASS",p.language,p.runs,"starter commands and five isolated listener launches",flush=True)
 
 
 if __name__=="__main__":

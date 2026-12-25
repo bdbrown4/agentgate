@@ -8,7 +8,7 @@ Choose the operations in your application, describe their inputs and decide who 
 
 Imagine a reader asks, “What time does the library close on Saturday?” An assistant can follow a link from the library homepage to its MCP server, read the schema for `get_hours` and request Saturday’s hours. A reader can understand the sentence it returns and a calendar app can use the structured time and time zone.
 
-The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost with Node.js 22.6 or later and npm. To run the same two-loaf quote in any of the five languages, use the [Connect example](/docs/connect/#run-a-two-loaf-quote). You can also [try the playground](/playground/) without installing anything.
+The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost with Node.js 22.6 or later and npm. To run the same two-loaf quote in any of the five languages, use the [embedded bakery examples](/docs/languages/#try-the-same-quote). You can also [try the playground](/playground/) without installing anything.
 
 ## Start with your goal
 
@@ -16,6 +16,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | --- | --- |
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
 | Run the gateway inside my application | [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/), [Rust](/docs/native-rust/) or [TypeScript](/docs/quickstart/) |
+| Start with JSON and a sample catalog | [Try the CLI in any of the five languages](/docs/native-cli/) |
 | Look up a TypeScript function in another SDK | [Compare SDKs side by side](/docs/language-reference/) |
 | Put a gateway in front of a private service | [Serve a local quote with AgentGate Connect](/docs/connect/) |
 | Inspect a website or MCP server without Node | [Run a native Doctor](/docs/native-doctor/) |

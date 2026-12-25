@@ -10,7 +10,7 @@
     <PackageTags>agentgate;mcp;aspnetcore;webmcp</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageProjectUrl>https://bdbrown4.github.io/agentgate/docs/connect/</PackageProjectUrl>
+    <PackageProjectUrl>https://bdbrown4.github.io/agentgate/docs/native-dotnet/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/bdbrown4/agentgate</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <Deterministic>true</Deterministic>
