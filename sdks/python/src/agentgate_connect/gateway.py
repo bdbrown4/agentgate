@@ -133,7 +133,7 @@ class AgentGateway:
                  allow_private_network: bool = False, allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
                  ai_catalog: _JSON | None = None, web_mcp: _JSON | None = None, a2a: _JSON | None = None,
                  expose_errors: bool = False, before_tool_call=None, after_tool_call=None, on_event=None,
-                 rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 4 << 20):
+                 rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 1 << 20):
         from .mcp import McpServer
         from .a2a import A2AServer
         self.name, self.url, self.description = name, _origin(url), description
@@ -186,6 +186,8 @@ class AgentGateway:
         self.before, self.after = before_tool_call, after_tool_call
         self.approvals, self.rate_limit, self.state = approvals, rate_limit, state
         self.validator = validator or validate_json_schema
+        if type(max_body_bytes) is not int or max_body_bytes < 1:
+            raise ConfigurationError("max_body_bytes must be a positive integer")
         self.max_body_bytes = max_body_bytes
         self._entries = {
             "tools": Registry(lambda e:e.info["name"]),
@@ -542,7 +544,10 @@ class AgentGateway:
             async for block in req.stream():
                 size += len(block)
                 if size > self.max_body_bytes:
-                    return JSONResponse({"error": "payload_too_large"}, 413)
+                    return JSONResponse({
+                        "error": "payload_too_large",
+                        "message": f"Request body exceeds {self.max_body_bytes} bytes",
+                    }, 413)
                 chunks.append(block)
             req._body = b"".join(chunks)
         # Keep SDK routes authoritative and match custom routes in registration order.

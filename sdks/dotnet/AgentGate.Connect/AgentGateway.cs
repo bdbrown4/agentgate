@@ -76,7 +76,7 @@ public sealed record GatewayOptions(string Name, string Url, string Description 
     string[]? Origins = null, string[]? AllowedHosts = null,
     GuideOptions? Guides = null, BrowserTransport? WebMcp = null, JsonArray? CatalogEntries = null,
     string CatalogVersion = "0.9", AgentOptions? A2A = null, bool ExposeErrors = false,
-    int MaxBodyBytes = 4 << 20, Action<JsonObject>? OnEvent = null,
+    int MaxBodyBytes = 1 << 20, Action<JsonObject>? OnEvent = null,
     Func<JsonObject, JsonNode?, bool, string?>? Validator = null,
     Func<JsonObject, CallContext, ValueTask<JsonObject?>>? BeforeToolCall = null,
     Func<JsonObject, CallContext, JsonObject, ValueTask<JsonObject?>>? AfterToolCall = null,
@@ -540,14 +540,19 @@ public sealed partial class AgentGateway
         }
         if (r.Method is not ("GET" or "HEAD"))
         {
-            if (r.ContentLength > options.MaxBodyBytes) { c.Response.StatusCode = 413; return; }
+            Task TooLarge() => JsonAsync(c, new JsonObject
+            {
+                ["error"] = "payload_too_large",
+                ["message"] = FormattableString.Invariant($"Request body exceeds {options.MaxBodyBytes} bytes")
+            }, 413);
+            if (r.ContentLength > options.MaxBodyBytes) { await TooLarge(); return; }
             var body = new MemoryStream();
             c.Response.RegisterForDispose(body);
             var buffer = new byte[16384];
             int read;
             while ((read = await r.Body.ReadAsync(buffer, c.RequestAborted)) > 0)
             {
-                if (read + body.Length > options.MaxBodyBytes) { c.Response.StatusCode = 413; return; }
+                if (read + body.Length > options.MaxBodyBytes) { await TooLarge(); return; }
                 body.Write(buffer, 0, read);
             }
             body.Position = 0;

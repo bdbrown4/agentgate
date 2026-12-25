@@ -483,7 +483,7 @@ impl AgentGateway {
             opts.instructions = format!("Agent endpoint for {}.", opts.name)
         }
         if opts.max_body_bytes == 0 {
-            opts.max_body_bytes = 4 << 20
+            opts.max_body_bytes = 1 << 20
         }
         if !matches!(
             str_field(&opts.web_mcp, "credentials"),
@@ -1134,7 +1134,13 @@ impl AgentGateway {
             return reply;
         }
         let Ok(data) = to_bytes(body, self.opts.max_body_bytes).await else {
-            return empty(413);
+            return json_response(
+                413,
+                json!({
+                    "error": "payload_too_large",
+                    "message": format!("Request body exceeds {} bytes", self.opts.max_body_bytes),
+                }),
+            );
         };
         let remote_addr = parts
             .extensions

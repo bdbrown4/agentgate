@@ -242,6 +242,25 @@ def authorization(a):
     a.rpc("tools/list", headers=origin)
 
 
+def body_limits(a):
+    """The public examples share the Node adapter's inclusive 1 MiB limit in bytes."""
+    bound = 1 << 20
+    msg = json.dumps({"jsonrpc": "2.0", "method": "tools/list", "id": "café"}, ensure_ascii=False)
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    for chunked in (False, True):
+        for length in (bound, bound + 1):
+            payload = msg.encode("utf-8").ljust(length)
+            body = (payload[i:i + 32768] for i in range(0, length, 32768)) if chunked else payload
+            _, result = a.doc("/mcp", method="POST", headers=headers, body=body,
+                              media="application/json", status=200 if length == bound else 413)
+            if length == bound:
+                a.verify(result.get("id") == "café" and [t["name"] for t in result["result"]["tools"]] == ["quote_cart"],
+                         ("1 MiB request", chunked))
+            else:
+                a.verify(result == {"error": "payload_too_large", "message": f"Request body exceeds {bound} bytes"},
+                         ("413 response", chunked, result))
+
+
 def sessions(a):
     for i, version in enumerate(VERSIONS[1:]):
         h, obj = a.rpc("initialize", {"protocolVersion": version}, auth=True)
@@ -356,6 +375,6 @@ if __name__ == "__main__":
         if args.record:
             assert app.language == "typescript"
             SNAPSHOT.write_text(json.dumps(inventory(app), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        for suite in [discovery, authorization, sessions, tools, agents, guide]:
+        for suite in [discovery, authorization, sessions, tools, agents, guide, body_limits]:
             suite(app)
         print(f"PASS {app.language} standalone gateway, {app.requests} requests, {app.checks} assertions")

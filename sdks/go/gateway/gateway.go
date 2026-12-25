@@ -1,5 +1,5 @@
-// Package gateway implements an in-process net/http gateway. All configuration
-// and registration must finish before the first call to ServeHTTP.
+// Package gateway implements an in-process net/http gateway. Configure HTTP
+// routes before serving. Named plugins can change registry entries at runtime.
 package gateway
 
 import (
@@ -290,8 +290,11 @@ func New(o Options) (*Gateway, error) {
 	if o.Instructions == "" {
 		o.Instructions = "Agent endpoint for " + o.Name + "."
 	}
+	if o.MaxBodyBytes < 0 {
+		return nil, errors.New("MaxBodyBytes must be positive or zero for the default")
+	}
 	if o.MaxBodyBytes == 0 {
-		o.MaxBodyBytes = 4 << 20
+		o.MaxBodyBytes = 1 << 20
 	}
 	if o.Validate == nil {
 		o.Validate = Validate
@@ -805,7 +808,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && verb != "GET" && verb != "HEAD" {
 		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.opts.MaxBodyBytes))
 		if err != nil {
-			jsonResponse(w, 413, Object{"error": "payload_too_large"})
+			jsonResponse(w, 413, Object{
+				"error":   "payload_too_large",
+				"message": fmt.Sprintf("Request body exceeds %d bytes", g.opts.MaxBodyBytes),
+			})
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
