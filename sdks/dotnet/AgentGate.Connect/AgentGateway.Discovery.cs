@@ -114,7 +114,7 @@ public sealed partial class AgentGateway
 
     private JsonObject CardBase() => new()
     {
-        ["name"] = info["name"]!.DeepClone(), ["version"] = options.Version,
+        ["name"] = options.ServerName ?? options.Name, ["version"] = options.Version,
         ["description"] = options.Description.Length > 0 ? options.Description : $"MCP server for {options.Name}.",
         ["protocolVersion"] = Current, ["supportedProtocolVersions"] = Strings(versions),
         ["transport"] = new JsonObject { ["type"] = "streamable-http", ["url"] = Absolute("/mcp") },
@@ -139,13 +139,14 @@ public sealed partial class AgentGateway
     {
         var card = CardBase();
         var name = Str(card["name"])!;
-        if (name.Length > 200 || !Regex.IsMatch(name, @"\A[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+\z"))
+        if (options.ServerName is null || name.Length > 200 || !Regex.IsMatch(name, @"\A[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+\z"))
         {
-            var slug = Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9._-]+", "-").Trim('-');
-            card["name"] = string.Join(".", origin.Host.Split('.').Reverse()) + "/" + (slug.Length == 0 ? "server" : slug);
+            var slug = Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9._-]+", "-").Trim('-', '.');
+            if (slug.Length > 60) slug = slug[..60];
+            card["name"] = string.Join(".", origin.Host.Split('.').Reverse()) + "/" + (slug.Length == 0 ? "mcp" : slug);
         }
         var desc = Str(card["description"])!.Trim();
-        card["description"] = string.Concat(desc.EnumerateRunes().Take(100)).Trim();
+        card["description"] = desc.Length == 0 ? "MCP server." : string.Concat(desc.EnumerateRunes().Take(100)).Trim();
         card["$schema"] = ServerCardSchemaUrl;
         card["remotes"] = new JsonArray(new JsonObject { ["type"] = "streamable-http", ["url"] = Absolute("/mcp"),
             ["supportedProtocolVersions"] = Strings(versions) });

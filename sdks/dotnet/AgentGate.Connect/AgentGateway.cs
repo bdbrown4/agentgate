@@ -206,7 +206,7 @@ public sealed partial class AgentGateway
             hosts.Add(Origin(origin.Scheme + "://" + authority)?.Authority ?? throw new ArgumentException("Invalid allowed host."));
         }
         versions = [.. configuration.ProtocolVersions ?? [], .. ProtocolVersions];
-        info = new() { ["name"] = options.ServerName ?? options.Name, ["version"] = options.Version };
+        info = new() { ["name"] = options.ServerName ?? "agentgate", ["version"] = options.Version };
         if (options.OAuth != null) options.OAuth.Mount(this);
         else if (HasIssuer)
             Route("GET", OAuthServer.ProtectedPath, (ctx, _) => JsonAsync(ctx, new JsonObject

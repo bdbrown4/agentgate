@@ -1,5 +1,5 @@
 use super::*;
-use agentgate_connect::gateway::{AgentGateway, ApiKey, Guides, Options};
+use agentgate_connect::gateway::{AgentGateway, AgentOptions, ApiKey, Guides, Options};
 use axum::{
     http::Method,
     response::{IntoResponse, Response},
@@ -11,6 +11,15 @@ fn render(label: &'static str) -> Response {
 
 pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
     let mut g = AgentGateway::new(Options {
+        description: text(c, "description").into(),
+        server_name: text(&c["server"], "name").into(),
+        version: text(&c["server"], "version").into(),
+        instructions: text(c, "instructions").into(),
+        extra_versions: serde_json::from_value(c["versions"].clone()).unwrap_or_default(),
+        a2a: AgentOptions {
+            skills: serde_json::from_value(c["skills"].clone()).unwrap_or_default(),
+            ..Default::default()
+        },
         guides: Guides {
             agents: true,
             agents_markdown: true,
@@ -34,7 +43,7 @@ pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
             name: None,
             scopes: vec!["*".into()],
         }],
-        ..Options::site("Routes", approval::SITE)
+        ..Options::site(c["siteName"].as_str().unwrap_or("Routes"), approval::SITE)
     })?;
     g.route(Method::GET, "/stock/*", false, |_, _, _| async {
         render("first")

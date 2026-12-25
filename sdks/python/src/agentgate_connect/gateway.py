@@ -141,7 +141,8 @@ class AgentGateway:
                 k in (".", "..") for k in base_path.split("/")):
             raise ConfigurationError("Supply a site name, an HTTP(S) origin and a safe base path")
         self.base_path = base_path.rstrip("/")
-        self.info = dict(server_info or {"name": name, "version": "0.1.0"})
+        self._server_name = server_info["name"] if server_info else None
+        self.info = dict(server_info or {"name": "agentgate", "version": "0.1.0"})
         self._instructions = instructions.strip() or f"Agent endpoint for {name}."
         self.versions = [*protocol_versions, *MCP_VERSIONS]
         self.server_card_url = server_card_url

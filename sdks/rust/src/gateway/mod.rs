@@ -472,16 +472,14 @@ impl AgentGateway {
         }
         opts.url = origin.origin().ascii_serialization();
         opts.base_path = opts.base_path.trim_end_matches('/').into();
-        if opts.server_name.is_empty() {
-            opts.server_name = opts.name.clone()
-        }
         if opts.version.is_empty() {
             opts.version = "0.1.0".into()
         }
         if opts.catalog_version.is_empty() {
             opts.catalog_version = "0.9".into()
         }
-        if opts.instructions.trim().is_empty() {
+        opts.instructions = opts.instructions.trim().to_owned();
+        if opts.instructions.is_empty() {
             opts.instructions = format!("Agent endpoint for {}.", opts.name)
         }
         if opts.max_body_bytes == 0 {
@@ -560,7 +558,12 @@ impl AgentGateway {
             .cloned()
             .chain(VERSIONS.map(String::from))
             .collect();
-        let info = json!({"name":opts.server_name,"version":opts.version});
+        let server_name = if opts.server_name.is_empty() {
+            "agentgate"
+        } else {
+            &opts.server_name
+        };
+        let info = json!({"name":server_name,"version":opts.version});
         let agent = a2a::Runtime::new(&opts.a2a);
         let mut gateway = Self {
             opts,

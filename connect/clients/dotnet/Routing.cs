@@ -13,7 +13,10 @@ sealed partial class Consumer
             _ when long.TryParse(counter, out var n) => _ => n,
             _ => null
         };
-        var g=new AgentGateway(new("Routes",Site, BasePath:"/api", Origins:Items("origins"),
+        var g=new AgentGateway(new((string?)c["siteName"] ?? "Routes", Site, BasePath:"/api", Origins:Items("origins"),
+            Description:(string?)c["description"] ?? "", ServerName:(string?)c["server"]?["name"],
+            Version:(string?)c["server"]?["version"] ?? "0.1.0", ProtocolVersions:c["versions"] == null ? [] : Items("versions"),
+            Instructions:(string?)c["instructions"], A2A:new(Skills:c["skills"]?.AsArray()),
             Guides:new(true, true, (bool?)c["rich"] == true, counter == "true", CountTokens:count),
             AllowPrivateNetwork:(bool)c["private"]!, Required:true, Keys:[new("read")]));
         static GatewayRoute Render(string label) => (ctx, _) => {

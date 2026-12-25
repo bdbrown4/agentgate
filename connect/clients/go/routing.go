@@ -14,7 +14,24 @@ func (c *consumer) routing(ctx context.Context, r obj) (any, error) {
 	case float64:
 		guides.CountTokens = func(string) int { return int(v) }
 	}
-	g, err := gateway.New(gateway.Options{Name: "Routes", URL: site, BasePath: "/api", Guides: guides, Origins: stringsOf(r["origins"]), AllowPrivateNetwork: r["private"] == true, Required: true, Keys: []gateway.APIKey{{Key: "read"}}})
+	name := str(r["siteName"])
+	if name == "" {
+		name = "Routes"
+	}
+	server, _ := r["server"].(obj)
+	var versions []string
+	if r["versions"] != nil {
+		versions = stringsOf(r["versions"])
+	}
+	var agent gateway.AgentOptions
+	skills, _ := r["skills"].([]any)
+	for _, item := range skills {
+		agent.Skills = append(agent.Skills, item.(obj))
+	}
+	g, err := gateway.New(gateway.Options{Name: name, URL: site, Description: str(r["description"]), BasePath: "/api",
+		ServerName: str(server["name"]), Version: str(server["version"]), Instructions: str(r["instructions"]),
+		ProtocolVersions: versions, A2A: agent, Guides: guides, Origins: stringsOf(r["origins"]),
+		AllowPrivateNetwork: r["private"] == true, Required: true, Keys: []gateway.APIKey{{Key: "read"}}})
 	if err != nil {
 		return nil, err
 	}

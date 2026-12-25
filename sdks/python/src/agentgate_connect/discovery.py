@@ -66,14 +66,14 @@ def build_ai_catalog(g):
 
 def build_mcp_server_card(g, principal=None, *, connection=False):
     host = urlsplit(g.url).hostname
-    name = g.info["name"]
+    name = g._server_name or g.name
     desc = g.description or f"MCP server for {g.name}."
     base = {"name": name, "description": desc, "version": g.info["version"], "protocolVersion": "2026-07-28",
             "supportedProtocolVersions": g.versions, "capabilities": g.capabilities(),
             "transport": {"type": "streamable-http", "url": g.absolute("/mcp")}}
     if connection:
-        if not re.fullmatch(r"[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+", name) or len(name) > 200:
-            slug = re.sub("[^a-z0-9._-]+", "-", name.lower()).strip("-") or "server"
+        if not g._server_name or len(name) > 200 or not re.fullmatch(r"[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+", name):
+            slug = re.sub("[^a-z0-9._-]+", "-", name.lower()).strip("-.")[:60] or "mcp"
             base["name"] = ".".join(reversed(host.split("."))) + "/" + slug
         base["description"] = desc.strip()[:100].strip() or "MCP server."
         base["$schema"] = SERVER_CARD_SCHEMA_URL

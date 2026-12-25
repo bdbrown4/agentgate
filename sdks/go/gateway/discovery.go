@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	_ "embed"
 	"net/http"
 	"net/url"
@@ -174,7 +175,7 @@ func (g *Gateway) cardBase() Object {
 	if desc == "" {
 		desc = "MCP server for " + g.opts.Name + "."
 	}
-	return Object{"name": g.opts.ServerName, "version": g.opts.Version, "description": desc, "protocolVersion": Current, "supportedProtocolVersions": g.versions, "capabilities": g.capabilities(), "transport": Object{"type": "streamable-http", "url": g.Absolute("/mcp")}}
+	return Object{"name": cmp.Or(g.opts.ServerName, g.opts.Name), "version": g.opts.Version, "description": desc, "protocolVersion": Current, "supportedProtocolVersions": g.versions, "capabilities": g.capabilities(), "transport": Object{"type": "streamable-http", "url": g.Absolute("/mcp")}}
 }
 func (g *Gateway) ToolCard(p Principal) Object {
 	card := g.cardBase()
@@ -195,17 +196,15 @@ func (g *Gateway) ConnectionCard() Object {
 		for l, r := 0, len(parts)-1; l < r; l, r = l+1, r-1 {
 			parts[l], parts[r] = parts[r], parts[l]
 		}
-		slug := strings.Trim(regexp.MustCompile(`[^a-z0-9._-]+`).ReplaceAllString(strings.ToLower(s), "-"), "-")
-		if slug == "" {
-			slug = "server"
-		}
+		slug := strings.Trim(regexp.MustCompile(`[^a-z0-9._-]+`).ReplaceAllString(strings.ToLower(cmp.Or(s, g.opts.Name)), "-"), "-.")
+		slug = cmp.Or(slug[:min(60, len(slug))], "mcp")
 		o["name"] = strings.Join(parts, ".") + "/" + slug
 	}
 	desc := []rune(strings.TrimSpace(str(o["description"])))
 	if len(desc) > 100 {
 		desc = desc[:100]
 	}
-	o["description"] = strings.TrimSpace(string(desc))
+	o["description"] = cmp.Or(strings.TrimSpace(string(desc)), "MCP server.")
 	o["$schema"] = ServerCardSchemaURL
 	o["remotes"] = []Object{{"url": g.Absolute("/mcp"), "type": "streamable-http", "supportedProtocolVersions": g.versions}}
 	return o

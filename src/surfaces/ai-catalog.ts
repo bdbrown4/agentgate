@@ -100,8 +100,15 @@ function connectionCardName(gateway: AgentGateway): string {
 /** A description the Server Card schema accepts: 1-100 characters. */
 function connectionCardDescription(gateway: AgentGateway): string {
   const site = gateway.options.site;
-  const text = (site.description ?? `MCP server for ${site.name}.`).trim().slice(0, 100).trim();
-  return text || 'MCP server.';
+  // JSON Schema counts Unicode code points. Slicing UTF-16 at 100 can
+  // introduce a lone surrogate where the last character was an emoji.
+  const source = (site.description ?? `MCP server for ${site.name}.`).trim();
+  const points: string[] = [];
+  for (const point of source) {
+    if (points.length === 100) break;
+    points.push(point);
+  }
+  return points.join('').trim() || 'MCP server.';
 }
 
 /**

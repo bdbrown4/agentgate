@@ -16,6 +16,7 @@ The following comparisons use the same checkout and local fixtures.
 | Comparison | Evidence |
 | --- | --- |
 | Embedded public gateways | The [wire contract](../connect/gateway-conformance.py) covers discovery, scoped tools, resource and prompt visibility, sessions, revisions, event streams, errors, WebMCP and A2A. |
+| Discovery defaults | The [card comparison](../connect/card-conformance.py) checks 208 responses per SDK for an empty configuration and custom identities, Unicode descriptions, revision lists, instructions and skills. Each package reports its own version unless the host sets one. |
 | Independent MCP and A2A clients | The [client tests](../connect/client-interop.mjs) use the official JavaScript clients against all five [live local processes](../connect/client-interop.py). Both MCP client generations list tools, resources and prompts, call a compact and a full quote, and verify access with and without a key. Both A2A client modes resolve the card and consume single and streamed replies. |
 | Website and stdio Doctors | The [report matrix](../connect/doctor-matrix.py) compares the five engines on identical responses. The [advanced suite](../connect/doctor-advanced.py) checks UCP, media types, redirects, credential boundaries and cross-runtime baselines. |
 | Every Doctor against every public gateway | The [pairing test](../connect/gateway-matrix.py) checks three caller or surface configurations for all 25 pairs. |

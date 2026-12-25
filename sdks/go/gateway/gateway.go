@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -282,12 +283,10 @@ func New(o Options) (*Gateway, error) {
 	if o.Version == "" {
 		o.Version = "0.1.0"
 	}
-	if o.ServerName == "" {
-		o.ServerName = o.Name
-	}
 	if o.CatalogVersion == "" {
 		o.CatalogVersion = "0.9"
 	}
+	o.Instructions = strings.TrimSpace(o.Instructions)
 	if o.Instructions == "" {
 		o.Instructions = "Agent endpoint for " + o.Name + "."
 	}
@@ -304,7 +303,7 @@ func New(o Options) (*Gateway, error) {
 	o.Audience = slices.Clone(o.Audience)
 	o.AuthorizationServers = slices.Clone(o.AuthorizationServers)
 	o.A2A.Scopes = slices.Clone(o.A2A.Scopes)
-	g := &Gateway{url: root, info: Object{"name": o.ServerName, "version": o.Version},
+	g := &Gateway{url: root, info: Object{"name": cmp.Or(o.ServerName, "agentgate"), "version": o.Version},
 		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{}, hosts: map[string]bool{root.Host: true},
 		skills: newEntries(), entries: map[string]*Registry[*entry]{"tools": newEntries(), "resources": newEntries(), "prompts": newEntries()}, routes: map[string]route{}}
 	for _, s := range o.Origins {

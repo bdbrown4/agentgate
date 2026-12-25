@@ -186,7 +186,12 @@ impl AgentGateway {
         } else {
             self.opts.description.clone()
         };
-        json!({"name":self.opts.server_name,"version":self.opts.version,"description":desc,"protocolVersion":CURRENT,
+        let name = if self.opts.server_name.is_empty() {
+            &self.opts.name
+        } else {
+            &self.opts.server_name
+        };
+        json!({"name":name,"version":self.opts.version,"description":desc,"protocolVersion":CURRENT,
  "supportedProtocolVersions":self.versions,"transport":{"type":"streamable-http","url":self.absolute("/mcp")},"capabilities":self.capabilities()})
     }
     pub fn tool_card(&self, caller: &Principal) -> Value {
@@ -202,8 +207,9 @@ impl AgentGateway {
     }
     pub fn connection_card(&self) -> Value {
         let mut card = self.base_card();
-        let name = &self.opts.server_name;
-        if name.len() > 200
+        let name = str_field(&card, "name");
+        if self.opts.server_name.is_empty()
+            || name.len() > 200
             || !regex::Regex::new(r"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$")
                 .unwrap()
                 .is_match(name)
@@ -217,19 +223,24 @@ impl AgentGateway {
                 .join(".");
             let slug = regex::Regex::new(r"[^a-z0-9._-]+")
                 .unwrap()
-                .replace_all(&name.to_ascii_lowercase(), "-")
-                .trim_matches('-')
-                .to_owned();
-            card["name"] =
-                format!("{host}/{}", if slug.is_empty() { "server" } else { &slug }).into();
+                .replace_all(&name.to_lowercase(), "-")
+                .trim_matches(['-', '.'])
+                .chars()
+                .take(60)
+                .collect::<String>();
+            card["name"] = format!("{host}/{}", if slug.is_empty() { "mcp" } else { &slug }).into();
         }
-        card["description"] = str_field(&card, "description")
+        let description = str_field(&card, "description")
             .trim()
             .chars()
             .take(100)
-            .collect::<String>()
-            .trim()
-            .into();
+            .collect::<String>();
+        card["description"] = if description.is_empty() {
+            "MCP server."
+        } else {
+            description.trim()
+        }
+        .into();
         card["$schema"] = SERVER_CARD_SCHEMA_URL.into();
         card["remotes"] = json!([{"type":"streamable-http","url":self.absolute("/mcp"),"supportedProtocolVersions":self.versions}]);
         card
