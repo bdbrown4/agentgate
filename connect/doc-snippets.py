@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
 SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
-GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth")
+GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
 
 
 def receipt(folder):
@@ -120,6 +120,12 @@ if __name__ == "__main__":
     ARTIFACTS.mkdir(exist_ok=True)
     for name in ([args.guide] if args.guide else (*GUIDES, *SERVERS)):
         source = (ROOT / "docs" / (name + ".md")).read_text(encoding="utf-8")
+        if name == "native-plugins" and not args.languages:
+            [script] = re.findall(r"^```js\n(.*?)^```$", source, re.S | re.M)
+            installed = Path(os.environ.get("AGENTGATE_TEST_INSTALL", ARTIFACTS / "installed"))
+            subprocess.run(["node", "--input-type=module"], input=script, cwd=installed if args.packed else ROOT,
+                           encoding="utf-8", check=True, timeout=30)
+            print("PASS", name, "typescript", flush=True)
         request = "oauth" if name == "native-oauth" else None
         if name in SERVERS:
             [request] = re.findall(r"^```json\n(.*?)^```$", source, re.S | re.M)

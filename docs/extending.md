@@ -11,6 +11,8 @@ The sample plugin, custom store and consumer project are in `examples/extension/
 
 ## Plugins
 
+[Register, inspect and retire a named tool in all five languages](native-plugins.md).
+
 A plugin is a plain object. `gateway.use(plugin, options?)` runs `setup` once and
 every registration becomes live for the next request.
 

@@ -66,6 +66,8 @@ The language owns the HTTP boundary. Use [Choose your language](https://bdbrown4
 
 ## Authorize a call
 
+[Register a plugin](native-plugins.md) to group related tools under one owner and follow the lifecycle of a registration.
+
 Use [native identity](native-identity.md) to authenticate host requests. The scope test accepts an already verified principal. An approval or policy decision can still block a scoped call. [Tool parsing](native-tools.md) explains how native tools accept a schema and an optional parser. Standard Schema v1 objects belong to JavaScript. Other runtimes have explicit parser slots so there is no JavaScript detection step.
 
 | TypeScript | Python | .NET | Go | Rust |
