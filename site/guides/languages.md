@@ -40,7 +40,9 @@ Start the server in that same terminal. Then [request the quote](#request-the-qu
 
 ## TypeScript
 
-The [TypeScript gateway](/docs/quickstart/) has zero runtime dependencies. Use the [API reference](/reference/) for exported symbols. For the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs), build the checkout with Node.js 22.6+ and npm, then select the compiled entry point.
+The [TypeScript SDK](/docs/quickstart/) lives at the repository root. Its [public API](https://github.com/bdbrown4/agentgate/blob/main/src/index.ts) exports [`createAgentGateway`](https://github.com/bdbrown4/agentgate/blob/main/src/gateway.ts) to serve requests and [`probeSite`](https://github.com/bdbrown4/agentgate/blob/main/src/doctor.ts) to run Doctor. The [SDK directory](https://github.com/bdbrown4/agentgate/tree/main/sdks) links to the source for all five implementations.
+
+The npm package has zero runtime dependencies. Use the [API reference](/reference/) for exported symbols. For the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs), build the checkout with Node.js 22.6+ and npm, then select the compiled entry point.
 
 ```sh
 npm ci

@@ -2,7 +2,7 @@
 
 Build a local gateway with the TypeScript SDK that answers a question about library hours. You’ll list a tool, call it and check both the human-readable answer and the structured result. You can run the entire exercise without a model account, database or API key.
 
-Using Python, .NET, Go or Rust? [Choose your language](/docs/languages/) to run a private tool service or use Doctor directly.
+Using Python, .NET, Go or Rust? [Choose your language](/docs/languages/) to host a public gateway, connect a private tool service or run Doctor in your application’s language.
 
 ## Install the package
 
