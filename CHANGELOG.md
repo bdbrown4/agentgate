@@ -17,6 +17,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The native public gateways match the TypeScript Node adapter’s default 1 MiB request limit and JSON response for an oversized body. See [gateway settings](docs/native-configuration.md) for per-host configuration.
 - Recovery distinguishes evidence writes before and after a payment is dispatched. An interrupted, undispatched attempt can be retried under the same key. A possible provider commit requires reconciliation. Whole JSON quantities such as `2.0` and `2e0` select the same basket as `2`.
 - The Python ASGI gateway observes client disconnects during MCP tool execution. Python and Rust preserve the ability to reconcile an interrupted dispatch.
 - Native Doctors check local notification envelopes, reply IDs and blank version entries before falling back to an older protocol. Valid notifications can still precede a reply.

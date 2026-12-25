@@ -4,7 +4,7 @@ Find the TypeScript name in the left column and read across to the API in your a
 
 This is a task and symbol index. Function arguments, return types and host adapters follow each language. The [TypeScript API reference](https://bdbrown4.github.io/agentgate/reference/) includes the npm signatures and type-only exports. The [language guide](https://bdbrown4.github.io/agentgate/docs/languages/) has installation and runnable examples for the native previews.
 
-[Follow the same quote on the wire](native-protocols.md) to compare the requests and replies across all five implementations.
+[Compare gateway settings](native-configuration.md) before moving an existing configuration. [Follow the same quote on the wire](native-protocols.md) to compare the requests and replies across all five implementations.
 
 ## Read the names
 

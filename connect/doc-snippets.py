@@ -12,12 +12,13 @@ import tempfile
 from zipfile import ZipFile
 
 from guide_server import verify_server
+from guide_options import binding_check
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
 SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
-GUIDES = ("native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
+GUIDES = ("native-configuration", "native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
 
 
 def receipt(folder):
@@ -136,6 +137,8 @@ if __name__ == "__main__":
                     parser.error(f"{name} expects {SERVERS[name]}, got {lang}")
                 continue
             snippets = re.findall("^```" + lang + r"\n(.*?)^```$", source, re.S | re.M)
+            if name == "native-configuration":
+                snippets.append(binding_check(source, lang))
             assert snippets, (name, lang)
             for example in snippets:
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
