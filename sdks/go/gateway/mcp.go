@@ -483,14 +483,17 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 		}
 		stop := m.track(call, sid)
 		defer stop()
-		args, problem := m.parse(call, e, args)
+		ready := m.prepare(call, e, args, params, modern)
 		if call.Err() != nil {
 			return nil
 		}
-		if problem != nil {
-			return problem
+		if ready.problem != nil {
+			return ready.problem
 		}
-		value := m.execute(call, w, e, args, params, modern, progress, compact)
+		value := ready.notice
+		if value == nil {
+			value = m.execute(call, w, e, ready.args, progress, compact)
+		}
 		if value == nil {
 			return nil
 		}
@@ -587,7 +590,47 @@ func (m *MCPServer) track(c *Call, session string) func() {
 	}
 }
 
-func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args, params Object, modern, progress bool, small bool) Object {
+type preparedCall struct {
+	args, problem, notice Object
+}
+
+// Parsing and approval are cancellable but precede the tool execution budget.
+// A host callback that ignores cancellation must never start a later stage.
+func (m *MCPServer) prepare(c *Call, e *entry, args, params Object, modern bool) preparedCall {
+	ready := make(chan preparedCall, 1)
+	go func() {
+		var result preparedCall
+		defer func() {
+			if recover() != nil {
+				result = preparedCall{notice: failure("Approval service unavailable; the call was not executed. Try again later.")}
+			}
+			ready <- result
+		}()
+		if c.Err() != nil {
+			return
+		}
+		result.args, result.problem = m.parse(c, e, args)
+		if result.problem != nil || c.Err() != nil || m.g.opts.Approvals == nil {
+			return
+		}
+		var err error
+		result.notice, err = m.g.opts.Approvals.Authorize(c, clone(e.info), result.args, params, modern)
+		if err != nil {
+			result.notice = failure("Approval service unavailable; the call was not executed. Try again later.")
+		}
+		if current, _ := m.g.entries["tools"].Get(e.key); current != e {
+			result.problem = rpcError(c.ID, -32602, "Unknown tool: "+e.key)
+		}
+	}()
+	select {
+	case <-c.Done():
+		return preparedCall{}
+	case result := <-ready:
+		return result
+	}
+}
+
+func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args Object, progress, small bool) Object {
 	ctx, cancel := context.WithTimeout(c.Context, time.Duration(e.timeout)*time.Millisecond)
 	c.Context = ctx
 	c.Request = c.Request.WithContext(ctx)
@@ -611,7 +654,7 @@ func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args, para
 				output <- failure("Tool failed")
 			}
 		}()
-		output <- m.evaluate(c, e, args, params, modern, small)
+		output <- m.evaluate(c, e, args, small)
 	}()
 	for {
 		select {
@@ -633,17 +676,8 @@ func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args, para
 		}
 	}
 }
-func (m *MCPServer) evaluate(c *Call, e *entry, args, params Object, modern, small bool) Object {
+func (m *MCPServer) evaluate(c *Call, e *entry, args Object, small bool) Object {
 	g := m.g
-	if g.opts.Approvals != nil {
-		v, err := g.opts.Approvals.Authorize(c, clone(e.info), args, params, modern)
-		if err != nil {
-			return failure("Approval service unavailable")
-		}
-		if v != nil {
-			return v
-		}
-	}
 	stale := func() bool { current, _ := g.entries["tools"].Get(e.key); return current != e || c.Err() != nil }
 	if stale() {
 		return rpcError(c.ID, -32602, "Unknown tool: "+e.key)

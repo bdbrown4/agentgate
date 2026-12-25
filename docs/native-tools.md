@@ -299,6 +299,37 @@ calls. An interrupted client cannot know whether a write already occurred.
 For retries, record an [operation](operations.md) and reconcile uncertain
 outcomes before allowing another attempt.
 
+### What the deadline covers
+
+The default tool execution limit is 30 seconds. Set `timeoutMs` in the
+TypeScript or Rust descriptor, `timeout_ms` in Python, `TimeoutMs` in
+.NET or `TimeoutMS` in Go. The clock starts just before the before hook.
+It covers that hook, the handler and the after hook. The parser and the
+approval check run earlier and can be cancelled. Give external validators
+and approval delivery services their own network deadlines. Also set an
+overall request budget in the application or reverse proxy.
+
+| Event | What the caller gets | What the application should do |
+| --- | --- | --- |
+| A tool runs past its execution limit | A tool result with `isError: true` and the limit in milliseconds | Stop outstanding work and check durable state before trying again. |
+| A matching `notifications/cancelled` arrives | HTTP 202 without a JSON-RPC result for the cancelled JSON request | End pending work. An in-progress write may already have committed. |
+| The request ID is ambiguous | The notification is acknowledged. The calls keep running. | Give each concurrent request a distinct ID. |
+| The client disconnects | No further response can be relied on | Pass through the request's abort signal or cancellation token and close resources in cleanup code. |
+
+The gateway matches a cancellation to the caller and the active session,
+when there is one. The number `7` and the string `"7"` are distinct.
+Concurrent requests with the same ID, principal and session cannot be
+distinguished. A cancellation notification for that combination stops
+neither request. The [interruption tests](../connect/cancel-conformance.py)
+hold callbacks open during each phase and check which later phases ran.
+
+Cancellation is cooperative. A synchronous callback that blocks the event
+loop can also delay an in-process timer. Use cancellable asynchronous I/O,
+avoid long CPU-bound callbacks on a request thread, and make every write
+safe to reconcile.
+
+### Reading a result
+
 For a typed success, clients read `result.structuredContent`. When a tool
 with a declared output schema returns `isError: true`, the gateway moves
 any structured error payload into

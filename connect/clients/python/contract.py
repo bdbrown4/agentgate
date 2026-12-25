@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import fixture_cancel
 import fixture_host
 import fixture_lifecycle
 import fixture_schema
@@ -124,6 +125,7 @@ class Consumer:
             case "schema": return fixture_schema.run(call)
             case "lifecycle": return await fixture_lifecycle.run(call)
             case "host": return await fixture_host.run(call)
+            case "cancel": return await fixture_cancel.run(self.store, call)
             case "open":
                 return await self.open(call["store"], call["namespace"])
             case "race":

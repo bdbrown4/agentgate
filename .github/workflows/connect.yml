@@ -182,6 +182,8 @@ jobs:
         run: python connect/tool-conformance.py
       - name: Compare host-route policy and MCP discovery across all five gateways
         run: python connect/host-conformance.py
+      - name: Exercise cancellation across asynchronous parser, approval, hook and handler boundaries
+        run: python connect/cancel-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers

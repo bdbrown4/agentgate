@@ -531,18 +531,55 @@ impl AgentGateway {
                         _ => return Some(error(&rid, -32603, "Internal error")),
                     };
                     call.tool = name.into();
-                    call.deadline =
-                        Instant::now().checked_add(Duration::from_millis(entry.timeout));
-                    call.progress = progress;
+                    let notice = if let Some(service) = &self.opts.approvals {
+                        let authorize =
+                            service.authorize(&call, &entry.info, &args, params, modern);
+                        let response = tokio::select! {
+                            biased;
+                            _=token.cancelled()=>return None,
+                            reply=AssertUnwindSafe(authorize).catch_unwind()=>reply,
+                        };
+                        if !self.current_tool(&entry) {
+                            return Some(error(&rid, -32602, &format!("Unknown tool: {name}")));
+                        }
+                        match response {
+                            Ok(Ok(value)) => value,
+                            _ => Some(failure(
+                                "Approval service unavailable; the call was not executed. Try again later.",
+                            )),
+                        }
+                    } else {
+                        None
+                    };
+                    // Start the execution deadline after admission and approval.
+                    let run = async {
+                        if let Some(value) = notice {
+                            return Ok(value);
+                        }
+                        let budget = Duration::from_millis(entry.timeout);
+                        call.deadline = Instant::now().checked_add(budget);
+                        call.progress = progress;
+                        match tokio::time::timeout(
+                            budget,
+                            self.evaluate(&entry, args, call, compact),
+                        )
+                        .await
+                        {
+                            Ok(value) => value,
+                            Err(_) => Ok(failure(&format!(
+                                "Tool timed out after {}ms",
+                                entry.timeout
+                            ))),
+                        }
+                    };
                     let mut value = tokio::select! {
-                    biased;
-                    _=token.cancelled()=>return None,
-                    reply=tokio::time::timeout(Duration::from_millis(entry.timeout),AssertUnwindSafe(self.evaluate(&entry,args,call,params,modern,compact)).catch_unwind())=>match reply{
-                    Err(_)=>failure(&format!("Tool timed out after {}ms",entry.timeout)),
-                    Ok(Ok(Ok(value)))=>value,
-                    Ok(Ok(Err(e)))if self.opts.expose_errors=>failure(&e.message),
-                    _=>failure("Tool failed")
-                    }
+                        biased;
+                        _=token.cancelled()=>return None,
+                        reply=AssertUnwindSafe(run).catch_unwind()=>match reply{
+                            Ok(Ok(value))=>value,
+                            Ok(Err(e))if self.opts.expose_errors=>failure(&e.message),
+                            _=>failure("Tool failed")
+                        }
                     };
                     self.emit(json!({"type":"tool_call","tool":name,"agent":p.name,"ok":value["isError"]!=true&&value.get("error").is_none()}));
                     if let Some(err) = value.get("error") {
@@ -619,17 +656,8 @@ impl AgentGateway {
         entry: &Entry,
         args: Value,
         call: Call,
-        params: &Value,
-        modern: bool,
         compact: bool,
     ) -> GatewayResult {
-        if let Some(service) = &self.opts.approvals
-            && let Some(out) = service
-                .authorize(&call, &entry.info, &args, params, modern)
-                .await?
-        {
-            return Ok(out);
-        }
         let retired = || error(&call.id, -32602, &format!("Unknown tool: {}", entry.key));
         if !self.current_tool(entry) {
             return Ok(retired());

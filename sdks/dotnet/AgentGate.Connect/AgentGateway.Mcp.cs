@@ -380,7 +380,24 @@ public sealed partial class AgentGateway
             if (scopeToken.IsCancellationRequested) return null;
             if (!ReferenceEquals(entries[kind].Get(name), item)) return RpcError(id, -32602, $"Unknown tool: {name}");
             if (issue != null) return RpcError(id, -32602, $"Invalid arguments for {name}: {issue}");
-            final = await ExecuteAsync(item, args, call, parameters, modern, compact)
+            JsonObject? notice = null;
+            if (options.Approvals != null)
+            {
+                try
+                {
+                    notice = await options.Approvals.AuthorizeAsync(call, Copy(item.Info), args, parameters, modern)
+                        .AsTask().WaitAsync(call.Cancellation);
+                }
+                catch (Exception)
+                {
+                    notice = Failed("Approval service unavailable; the call was not executed. Try again later.");
+                }
+                if (scopeToken.IsCancellationRequested) return null;
+                if (!ReferenceEquals(entries[kind].Get(name), item)) return RpcError(id, -32602, $"Unknown tool: {name}");
+            }
+            // The execution budget starts at the before hook. Approval delivery has
+            // its own cancellation and must not turn a pending decision into a timeout.
+            final = notice ?? await ExecuteAsync(item, args, call, compact)
                 .WaitAsync(TimeSpan.FromMilliseconds(item.Timeout), scopeToken.Token);
             if (scopeToken.IsCancellationRequested) return null;
         }
@@ -418,11 +435,8 @@ public sealed partial class AgentGateway
         return Reply(final);
     }
 
-    private async Task<JsonObject> ExecuteAsync(Entry entry, JsonObject args, CallContext call,
-        JsonObject parameters, bool modern, bool compact)
+    private async Task<JsonObject> ExecuteAsync(Entry entry, JsonObject args, CallContext call, bool compact)
     {
-        if (options.Approvals != null && await options.Approvals.AuthorizeAsync(call, Copy(entry.Info), args,
-            parameters, modern) is { } notice) return notice;
         bool Retired() => !ReferenceEquals(entries["tools"].Get(call.Tool!), entry);
         call.Cancellation.ThrowIfCancellationRequested();
         if (Retired()) return RpcError(call.RequestId, -32602, $"Unknown tool: {call.Tool}");

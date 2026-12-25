@@ -2,6 +2,7 @@ mod acp;
 mod ap2;
 mod approval;
 mod auth;
+mod cancel;
 mod federation;
 mod governance;
 mod guides;
@@ -93,6 +94,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         "schema" => schema::run(store, c).await?,
         "lifecycle" => lifecycle::run(store, c).await?,
         "host" => host::run(store, c).await?,
+        "cancel" => cancel::run(store, c).await?,
         "set" => {
             store.set(key, value, ttl).await?;
             Value::Null

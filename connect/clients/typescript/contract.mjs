@@ -708,6 +708,55 @@ async function hostView(c) {
     card:sdk.mcpServerCardUrl(gate) };
 }
 
+// Stall a selected phase until the actual MCP response has been observed.
+// An application callback may ignore abort, so the latch ignores it too.
+async function cancellation(c) {
+  const latch = () => {
+    let resolve;
+    return { promise: new Promise(done => { resolve = done; }), resolve };
+  };
+  const allEntered = latch(), release = latch(), trace = [];
+  let remaining = c.calls.length, timer;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error('Stalled cancellation fixture ' + c.phase)), 5000);
+  });
+  const step = async stage => {
+    trace.push(stage);
+    if (c.phase !== stage) return;
+    if (!--remaining) allEntered.resolve();
+    await release.promise;
+  };
+  const g = sdk.createAgentGateway({
+    site: { name: 'Deadline', url: fixtureUrl }, state: store, rateLimit: false,
+    auth: { keys: [{key: 'alice'}, {key: 'bob'}] },
+    approvals: c.phase !== 'approval' ? undefined : {
+      path: '/review', csrfSecret: 'fixture-only', require: ['fold'],
+      channels: [{name:'fixture', deliver:async () => { await step('approval'); }}],
+    },
+    mcp: { tools: [{
+      name: 'fold', public: true, timeoutMs:c.timeout,
+      inputSchema: { '~standard': { vendor:'fixture', version:1,
+        async validate(args) { await step('parse'); return {value:args}; } } },
+      async handler() { await step('run'); return {content:[{type:'text', text:'done'}]}; },
+    }] },
+    hooks: { beforeToolCall: () => step('before'), afterToolCall: () => step('after') },
+  });
+  const calls = c.calls.map(r => exchange(g,r));
+  try {
+    await Promise.race([guard,allEntered.promise]);
+    const ack = c.cancel ? (await exchange(g, c.cancel)).status : 0;
+    if (c.delay) await new Promise(resolve=>setTimeout(resolve,c.delay));
+    if (c.wait) await Promise.race([guard,calls[0]]);
+    release.resolve();
+    const replies = await Promise.race([guard,Promise.all(calls)]);
+    await new Promise(resolve=>setImmediate(resolve));
+    return {ack,replies,trace};
+  } finally {
+    release.resolve();
+    clearTimeout(timer);
+  }
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -737,6 +786,7 @@ async function command(call) {
     case 'schema': return schema(call);
     case 'lifecycle': return lifecycle(call);
     case 'host': return hostView(call);
+    case 'cancel': return cancellation(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);
