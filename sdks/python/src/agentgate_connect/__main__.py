@@ -7,16 +7,25 @@ from pathlib import Path
 import sys
 
 from .doctor import Doctor
+from ._version import __version__
+
+
+def _run_server(coro):
+    try:
+        return asyncio.run(coro)
+    except KeyboardInterrupt:
+        # Uvicorn re-raises the signal after draining active requests.
+        return 0
 
 
 def main():
     if sys.argv[1:2] in (["--version"], ["version"], ["-v"]):
-        from importlib.metadata import version
-        print("agentgate-doctor-py", version("agentgate-connect"))
+        print("agentgate-doctor-py", __version__)
         return 0
     if len(sys.argv) > 1 and sys.argv[1] in ("init", "check", "serve", "simulate"):
         from ._starter_cli import run
-        return asyncio.run(run(sys.argv[1], sys.argv[2:]))
+        runner = _run_server if sys.argv[1] == "serve" else asyncio.run
+        return runner(run(sys.argv[1], sys.argv[2:]))
     if sys.argv[1:2] == ["efficiency"]:
         from ._efficiency_cli import run
         return run(sys.argv[2:])
@@ -31,7 +40,7 @@ def main():
         return asyncio.run(run(sys.argv[2:]))
     if sys.argv[1:2] == ["connect"]:
         from ._connect_cli import run
-        return asyncio.run(run(sys.argv[2:]))
+        return _run_server(run(sys.argv[2:]))
     if sys.argv[1:2] == ["baseline"]:
         from ._baseline_cli import run
         return asyncio.run(run(sys.argv[2:]))
@@ -64,7 +73,10 @@ def main():
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--allow-tools", default="")
     argv = sys.argv[2:] if sys.argv[1:2] == ["doctor"] else sys.argv[1:]
-    if argv == ["help"] or len(sys.argv) == 1:
+    if not argv:
+        parser.print_help(file=sys.stderr)
+        return 2
+    if argv == ["help"]:
         parser.print_help()
         return 0
     split = argv.index("--") if "--" in argv else len(argv)
@@ -111,6 +123,8 @@ def main():
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=True))
     else:
+        if os.name == "nt" and hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+            sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
         print(report.format())
     return report.exit_code
 

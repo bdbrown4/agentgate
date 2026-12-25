@@ -5,7 +5,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MemoryStore } from '../../../src/state.ts';
+import { MemoryStore } from '../../../sdks/typescript/src/state.ts';
 import { createFileStore } from '../file-store.ts';
 import { checkStore } from './state-store-conformance.ts';
 

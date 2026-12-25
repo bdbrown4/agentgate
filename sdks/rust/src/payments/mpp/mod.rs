@@ -12,14 +12,16 @@ use crate::{
 };
 use async_trait::async_trait;
 use base64::prelude::*;
+use futures_util::FutureExt;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 mod leases;
 mod surface;
+mod verification;
 pub use surface::*;
 
 pub const MPP_DRAFT: &str = "draft-httpauth-payment-01";
@@ -50,6 +52,16 @@ impl std::fmt::Display for MppError {
     }
 }
 impl std::error::Error for MppError {}
+impl MppError {
+    /// A definitive refusal. Only use this when the verifier knows no payment
+    /// was accepted. Other errors leave the proof bound to the challenge.
+    pub fn refused() -> Self {
+        Self {
+            code: "verification_failed",
+            receipt: None,
+        }
+    }
+}
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 fn rejected(code: &'static str) -> Failure {
     Box::new(MppError {
@@ -175,10 +187,16 @@ pub fn decode_credential(value: &str) -> StoreResult<Value> {
     Ok(data)
 }
 
-/// The processor returns a reference when it accepts a proof. Keep errors private.
+/// Return a reference on acceptance, or `MppError::refused()` for an
+/// explicit refusal. Any other error may follow a successful payment.
 #[async_trait]
 pub trait MppMethod: Send + Sync {
     fn capabilities(&self) -> Value;
+    /// Only opt in when another verify call with the same challenge and
+    /// proof cannot cause a second charge, including after a lost reply.
+    fn idempotent(&self) -> bool {
+        self.capabilities()["idempotent"] == true
+    }
     async fn verify(&self, challenge: &Value, payload: &Value) -> StoreResult<String>;
 }
 pub struct SandboxMppMethod {
@@ -187,8 +205,10 @@ pub struct SandboxMppMethod {
 impl SandboxMppMethod {
     pub fn new(secret: Option<&str>) -> StoreResult<Self> {
         let secret = secret.filter(|s| !s.is_empty());
-        if secret.is_none() && std::env::var("NODE_ENV").as_deref() == Ok("production") {
-            return Err("SandboxMppMethod needs an explicit secret in production".into());
+        if !super::sandbox_enabled() {
+            return Err(
+                "SandboxMppMethod requires AGENTGATE_ALLOW_SANDBOX=1 outside production".into(),
+            );
         }
         Ok(Self {
             secret: secret.unwrap_or("mpp-sandbox-secret").into(),
@@ -200,6 +220,9 @@ impl SandboxMppMethod {
 }
 #[async_trait]
 impl MppMethod for SandboxMppMethod {
+    fn idempotent(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Value {
         json!({"name":"sandbox","versions":["1"],"simulated":true})
     }
@@ -232,7 +255,7 @@ impl Mpp {
         methods: Vec<Arc<dyn MppMethod>>,
         default_method: &str,
     ) -> StoreResult<Self> {
-        if realm.is_empty() || !valid(realm) || challenge_key.is_empty() {
+        if realm.is_empty() || !valid(realm) || realm.contains('|') || challenge_key.is_empty() {
             return Err("MPP requires a realm and key".into());
         }
         let v = Self {
@@ -265,7 +288,7 @@ impl Mpp {
         self.lease
     }
     fn retention(&self) -> Option<Duration> {
-        Some(self.ttl + Duration::from_secs(60))
+        Some((self.ttl + Duration::from_secs(60)).max(self.lease + Duration::from_secs(60)))
     }
     pub fn method(&self, name: &str) -> StoreResult<&Arc<dyn MppMethod>> {
         self.methods
@@ -345,52 +368,7 @@ impl Mpp {
         }
         let expiry =
             chrono::DateTime::parse_from_rfc3339(field(&c, "expires")).map_err(|_| invalid())?;
-        if expiry.timestamp_millis() < (self.now)() {
-            return Err(rejected("expired"));
-        }
-        let processor = self.method(field(&c, "method"))?;
-        let proof = digest(&jcs(&cred["payload"]));
-        let used = format!("mpp:used:{id}");
-        if !self
-            .store
-            .add(&used, json!(proof), self.retention())
-            .await?
-        {
-            if self
-                .store
-                .get(&used)
-                .await?
-                .as_ref()
-                .and_then(Value::as_str)
-                .is_some_and(|s| !same(s, &proof))
-            {
-                return Err(rejected("verification_failed"));
-            }
-            return self.recover(&c, &proof).await;
-        }
-        if self.outcome(id).await?.is_some()
-            || self
-                .store
-                .get(&format!("mpp:accepted:{id}"))
-                .await?
-                .is_some()
-        {
-            return self.recover(&c, &proof).await;
-        }
-        self.store
-            .set(&format!("mpp:payload:{id}"), json!(proof), self.retention())
-            .await?;
-        let Ok(reference) = processor.verify(&c, &cred["payload"]).await else {
-            self.store.delete(&used).await?;
-            return Err(rejected("verification_failed"));
-        };
-        let r = json!({"status":"success","method":c["method"],"timestamp":stamp((self.now)())?,"reference":reference});
-        self.store
-            .set(&format!("mpp:accepted:{id}"), r.clone(), self.retention())
-            .await?;
-        if let Some(v) = self.begin(&c, &r).await? {
-            return Ok(v);
-        }
-        self.recover(&c, &proof).await
+        self.accept(&c, &cred["payload"], expiry.timestamp_millis())
+            .await
     }
 }

@@ -11,8 +11,29 @@ use axum::{
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 
+/// A safe client-facing validation problem. All other resolver errors are
+/// treated as internal failures and never included verbatim in a response.
+#[derive(Debug)]
+pub struct PriceError(pub &'static str);
+impl std::fmt::Display for PriceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for PriceError {}
+fn pricing_problem(e: Box<dyn std::error::Error + Send + Sync>) -> Response {
+    if let Some(problem) = e.downcast_ref::<PriceError>() {
+        invalid(problem.0)
+    } else {
+        eprintln!("agentgate payment pricing failed in merchant resolver");
+        problem(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+    }
+}
+
 #[async_trait]
 pub trait PriceResolver: Send + Sync {
+    /// Return the exact total for this quantity in minor units. This simple
+    /// surface requires total == price(item, 1) * quantity, without discounts.
     async fn price(&self, item: &str, quantity: u64) -> StoreResult<Money>;
     async fn revision(&self) -> StoreResult<String>;
 }
@@ -24,10 +45,7 @@ pub struct CatalogPrice {
 #[async_trait]
 impl PriceResolver for CatalogPrice {
     async fn price(&self, item: &str, quantity: u64) -> StoreResult<Money> {
-        let unit = self
-            .entries
-            .get(item)
-            .ok_or_else(|| format!("Unknown item '{item}'"))?;
+        let unit = self.entries.get(item).ok_or(PriceError("Unknown item"))?;
         Money::new(
             unit.minor.checked_mul(quantity).ok_or("amount overflow")?,
             unit.format.clone(),
@@ -80,9 +98,7 @@ fn present(outcome: Value) -> StoreResult<Value> {
             };
             let m = assert_money(&r["total"], false, None)?;
             let message = format!(
-                "{verb}: {} {} to {}. Receipt {}.",
-                m.minor,
-                m.format.code,
+                "{verb}: {m} to {}. Receipt {}.",
                 field(&r, "payee"),
                 field(&r, "supportReference")
             );
@@ -123,17 +139,17 @@ impl PaymentsSurface {
     }
     pub async fn quote(&self, item: &str, n: u64) -> StoreResult<Value> {
         if !(1..=1000).contains(&n) {
-            return Err("quantity must be an integer 1-1000".into());
+            return Err(PriceError("quantity must be an integer 1-1000").into());
         }
         let unit = self.price.price(item, 1).await?;
         let total = self.price.price(item, n).await?;
         unit.validate(true, None)?;
         total.validate(true, None)?;
-        if unit.format != total.format || unit.minor * n != total.minor {
-            return Err(
-                "price resolver returned a total that is not unit x quantity (no rounding allowed)"
-                    .into(),
-            );
+        if unit.format != total.format || unit.minor.checked_mul(n) != Some(total.minor) {
+            return Err(PriceError(
+                "price resolver returned a total that is not unit x quantity (no rounding allowed)",
+            )
+            .into());
         }
         Ok(json!({"unit":unit,"total":total,"revision":self.price.revision().await?}))
     }
@@ -141,14 +157,19 @@ impl PaymentsSurface {
         let item = field(b, "item");
         let key = field(b, "idempotencyKey");
         if item.trim().is_empty() || key.trim().is_empty() {
-            return Err("item and idempotencyKey are required".into());
+            return Err(PriceError("item and idempotencyKey are required").into());
+        }
+        if key.chars().count() > 255 {
+            return Err(PriceError("idempotencyKey cannot exceed 255 characters").into());
         }
         let method = if !mcp && b.get("method").is_some() {
             let name = field(b, "method");
             if name.trim().is_empty() {
-                return Err("Invalid payment method".into());
+                return Err(PriceError("Invalid payment method").into());
             }
-            self.engine.method(Some(name))?;
+            self.engine
+                .method(Some(name))
+                .map_err(|_| PriceError("Unsupported payment method"))?;
             Some(name)
         } else {
             None
@@ -159,7 +180,7 @@ impl PaymentsSurface {
             b["quantity"]
                 .as_f64()
                 .filter(|v| (1.0..=1000.0).contains(v) && v.fract() == 0.0)
-                .ok_or("quantity must be an integer 1-1000")? as u64
+                .ok_or(PriceError("quantity must be an integer 1-1000"))? as u64
         };
         let q = self.quote(item, n).await?;
         assert_money(&q["total"], false, None)?;
@@ -217,13 +238,13 @@ impl PaymentsSurface {
                         q["action"] = "preview".into();
                         Ok(respond(S::OK, q))
                     }
-                    Err(e) => Ok(invalid(&e.to_string())),
+                    Err(e) => Ok(pricing_problem(e)),
                 }
             }
             "pay" => {
                 let input = match self.resolve(&b, false).await {
                     Ok(v) => v,
-                    Err(e) => return Ok(invalid(&e.to_string())),
+                    Err(e) => return Ok(pricing_problem(e)),
                 };
                 let out = self.engine.pay(who, &input).await?;
                 let status = match field(&out, "result") {
@@ -319,7 +340,7 @@ impl PaymentsSurface {
         if let Some(name) = &surface.mcp_tool {
             let s = surface.clone();
             g.tool(json!({"name":name,"description":"Pay for one item through the gateway payment engine (same policy, approval, budget and journal as the HTTP endpoint).","scopes":["payments:pay"],
- "inputSchema":{"type":"object","properties":{"item":{"type":"string"},"quantity":{"type":"number"},"idempotencyKey":{"type":"string"}},"required":["item","idempotencyKey"]}}),move|v,call|{
+ "inputSchema":{"type":"object","properties":{"item":{"type":"string"},"quantity":{"type":"number"},"idempotencyKey":{"type":"string","maxLength":255}},"required":["item","idempotencyKey"]}}),move|v,call|{
  let s=s.clone();
  async move{
  if let Err(e)=require_payment_scope(&call.principal.scopes,"pay"){return Ok(tool_error(e.to_string()))}

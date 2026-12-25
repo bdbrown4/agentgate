@@ -33,7 +33,11 @@ async fn open(args: &Args) -> StoreResult<SharedStore> {
         #[cfg(feature = "state-sqlite")]
         {
             let file = args.file.as_deref().ok_or("missing --file")?;
-            let db = rusqlite::Connection::open(file)?;
+            let db = rusqlite::Connection::open_with_flags(
+                file,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
             return Ok(std::sync::Arc::new(
                 agentgate_connect::state::SqliteStore::sqlite(db, "agentgate_state").await?,
             ));
@@ -56,11 +60,9 @@ async fn open(args: &Args) -> StoreResult<SharedStore> {
     match (args.store.as_str(), parsed.scheme()) {
         #[cfg(feature = "state-redis")]
         ("redis", "redis" | "rediss") => {
-            let db = redis::Client::open(url)?
-                .get_multiplexed_async_connection()
-                .await?;
+            let client = redis::Client::open(url)?;
             Ok(std::sync::Arc::new(
-                agentgate_connect::state::RedisStore::new(db, "agentgate:"),
+                agentgate_connect::state::RedisStore::connect(client, "agentgate:").await?,
             ))
         }
         #[cfg(feature = "state-postgres")]
@@ -84,11 +86,18 @@ async fn open(args: &Args) -> StoreResult<SharedStore> {
                     .collect::<Vec<_>>();
                 address.query_pairs_mut().clear().extend_pairs(params);
             }
-            let (db, connection) = tokio_postgres::connect(address.as_str(), tls).await?;
-            tokio::spawn(connection);
             Ok(std::sync::Arc::new(
-                agentgate_connect::state::PostgresStore::postgres(
-                    std::sync::Arc::new(db),
+                agentgate_connect::state::PostgresStore::postgres_with(
+                    move || {
+                        let address = address.clone();
+                        let tls = tls.clone();
+                        async move {
+                            let (db, connection) =
+                                tokio_postgres::connect(address.as_str(), tls).await?;
+                            tokio::spawn(connection);
+                            Ok(std::sync::Arc::new(db))
+                        }
+                    },
                     "agentgate_state",
                 )
                 .await?,
@@ -102,6 +111,14 @@ async fn run(options: Args) -> StoreResult<u8> {
     let mut journal = OperationJournal::new(open(&options).await?);
     journal.prefix = options.prefix;
     let report = journal.migrate(&options.to, options.apply).await?;
+    if let Some(invalid) = report["invalid"].as_array() {
+        for key in invalid.iter().filter_map(|v| v.as_str()) {
+            eprintln!(
+                "operations-migrate: skipped malformed journal record {:?}",
+                key.chars().take(256).collect::<String>()
+            );
+        }
+    }
     let blocked = report["blocked"].as_array().ok_or("invalid report")?;
     if !blocked.is_empty() {
         let count = |state: &str| blocked.iter().filter(|r| r["state"] == state).count();
@@ -160,6 +177,10 @@ pub(super) async fn main() -> ExitCode {
             "operations-migrate: compile with --features state-{} to enable this store.",
             options.store
         );
+        return ExitCode::FAILURE;
+    }
+    if options.store == "sqlite" && !options.file.as_ref().is_some_and(|file| file.is_file()) {
+        eprintln!("operations-migrate: --file must identify an existing SQLite database.");
         return ExitCode::FAILURE;
     }
     match run(options).await {

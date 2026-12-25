@@ -12,8 +12,12 @@ pub mod standalone;
 pub mod state;
 pub mod storefront;
 pub use gateway::AgentGateway;
+mod http_body;
 mod public_https;
 pub use doctor::Doctor;
+
+/// Crate and Doctor version. Hosts can set their own MCP server version in [`gateway::Options`].
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 use axum::{
     Router,
@@ -242,6 +246,7 @@ mod tests {
             assert!(Policy::scoped(scopes).declaration().is_err());
         }
         let mut svc = Connect::new("bakery", "AGENTGATE_TEST").unwrap();
+        assert_eq!(svc.get_info().server_info.version, VERSION);
         assert!(svc.source(8001).is_err());
         svc.add(
             (ping_tool_attr(), ping),

@@ -17,16 +17,16 @@ public sealed partial class ConnectPlan
                 && Regex.IsMatch(url.AbsolutePath,@"\A[a-zA-Z0-9._~/-]+\z") && method==message.Method.Method);
             using var request=new HttpRequestMessage(message.Method,url);
             request.Headers.Accept.ParseAdd("application/json");
-            if(message.Content!=null)
+            if (message.Content != null && await message.Content.ReadAsByteArrayAsync(token) is { Length: > 0 } bytes)
             {
                 Require(accepts);
-                var bytes=await message.Content.ReadAsByteArrayAsync(token);
                 Parse(bytes);
-                request.Content=new ByteArrayContent(bytes);
-                request.Content.Headers.ContentType=new("application/json");
+                request.Content = new ByteArrayContent(bytes);
+                request.Content.Headers.ContentType = new("application/json");
             }
+            OutboundHttp.Prepare(request);
             using var response=await source.Send(request,token);
-            var media=response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant()??"";
+            var media = OutboundHttp.MediaType(response);
             Require(response.IsSuccessStatusCode && (media=="application/json" || media.EndsWith("+json",StringComparison.Ordinal))
                 && response.Content.Headers.ContentLength is null or <=Limit);
             using var stream=await response.Content.ReadAsStreamAsync(token);

@@ -98,7 +98,7 @@ public sealed partial class UcpGateway
         var axes=Axes(all,selected);
         if(axes.Count>0)result["options"]=axes;
         if(selected!=null)result["selected"]=Labels(selected);
-        static int Bytes(JsonNode node)=>Encoding.UTF8.GetByteCount(Arguments.StableStringify(node));
+        static int Bytes(JsonNode node)=>Encoding.UTF8.GetByteCount(TextJson(node));
         var size=Bytes(result);Check(size<=CatalogLimit);
         foreach(var v in variants){
             var row=new JsonObject{["id"]=Str(v["id"]),["title"]=Str(v["title"]),["description"]=Desc(v),["price"]=Money(Amount(v["amount"])),
@@ -152,7 +152,9 @@ public sealed partial class UcpGateway
         ValidateSnapshot(rows);
         var categories=(filters?["categories"] as JsonArray)?.Select(Str).ToHashSet();
         var ids=(data["ids"] as JsonArray)?.Select(x=>Str(x)!).ToHashSet();
-        var currency=Str(data["context"]?["currency"]);
+        var currency=price==null?null:Str(data["context"]?["currency"]);
+        if(currency!=null&&rows.Count>0&&!rows.Any(p=>Str(p!["variants"]![0]!["currency"])==currency))
+            throw Invalid("Price filters require the catalog currency.");
         var cursor=Str(data["pagination"]?["cursor"]);
         long offset=cursor==null?0:long.Parse(cursor[1..],CultureInfo.InvariantCulture);
         long limit=data["pagination"]?["limit"] is {} n?Math.Min(50,Amount(n)):10;
@@ -162,7 +164,7 @@ public sealed partial class UcpGateway
             token.ThrowIfCancellationRequested();
             if(categories!=null&&(p["categories"] is not JsonArray cats||!cats.Any(c=>categories.Contains(Str(c)))))continue;
             var vs=p["variants"]!.AsArray();
-            if(price!=null&&currency!=null&&currency!=Str(vs[0]!["currency"]))throw Invalid("Price filters require the catalog currency.");
+            if(currency!=null&&currency!=Str(vs[0]!["currency"]))continue;
             var items=vs.OfType<JsonObject>().Where(v=>Amount(v["amount"])>=min&&Amount(v["amount"])<=max).ToList();
             if(items.Count==0)continue;
             if(op.Name=="get_product"){

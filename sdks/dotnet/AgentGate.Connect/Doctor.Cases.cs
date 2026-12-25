@@ -11,6 +11,7 @@ public sealed partial class Doctor
     {
         JsonArray a => a.All(Safe),
         JsonObject o => o.All(p => p.Key is not ("__proto__" or "prototype" or "constructor") && Safe(p.Value)),
+        JsonValue s when s.GetValueKind() == System.Text.Json.JsonValueKind.String => Text(s) != null,
         JsonValue n when n.GetValueKind() == System.Text.Json.JsonValueKind.Number =>
             Number(n) is double d && Math.Abs(d) <= 9007199254740991d,
         _ => true
@@ -30,6 +31,8 @@ public sealed partial class Doctor
             var buffer = new byte[65537];
             int length = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
             Require(length is > 0 and <= 65536);
+            // JsonNode can postpone string decoding until after the child starts.
+            _ = Utf8.GetCharCount(buffer, 0, length);
             var root = Parse(buffer.AsSpan(0, length)) as JsonObject;
             Require(root is { Count: 1 } && root["cases"] is JsonArray { Count: > 0 and <= 20 } && Safe(root));
             var plan = new List<Case>();
@@ -96,7 +99,7 @@ public sealed partial class Doctor
                     if (Number(value) is not double n || n < 0 || n != Math.Truncate(n)) return false;
                     break;
                 case "enum":
-                    if (value is not JsonArray { Count: > 0 }) return false;
+                    if (value is not JsonArray) return false;
                     break;
             }
         }

@@ -17,6 +17,7 @@ from starlette.datastructures import QueryParams, URL
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from ._public import public_client, public_address
+from ._http_pool import chunks
 from .gateway import ConfigurationError, Principal, invoke
 from .operations import stable_stringify
 from .rate_limit import credential
@@ -56,6 +57,8 @@ def _error(code, description=None):
 def _redirects(doc):
     if not isinstance(doc, dict) or not isinstance(doc.get("redirect_uris"), list):
         return None
+    if "client_name" in doc and (not isinstance(doc["client_name"], str) or len(doc["client_name"]) > 200):
+        return None
     uris = [s for s in doc["redirect_uris"] if isinstance(s, str)]
     if not 1 <= len(uris) <= 5:
         return None
@@ -79,9 +82,7 @@ async def _remote_metadata(url):
             try:
                 res.raise_for_status()
                 raw = bytearray()
-                async for chunk in res.aiter_bytes():
-                    if len(raw) + len(chunk) > 65_536:
-                        raise ValueError("Client metadata exceeds allowed size")
+                async for chunk in chunks(res, 65_536):
                     raw.extend(chunk)
                 return json.loads(raw)
             finally:
@@ -131,7 +132,7 @@ class OAuthServer:
         if self._g:
             raise ConfigurationError("Use a separate OAuthServer per gateway")
         self._g = gateway
-        self.issuer = self.issuer or gateway.url + gateway.base_path
+        self.issuer = self.issuer or gateway._configured_origin + gateway.base_path
         self.audience = tuple(v.rstrip("/") for v in gateway.audience) or (self.issuer,)
         self._prefix = "oauth:" + _hash(self.issuer) + ":"
         gateway.route("GET", AUTHORIZATION)(lambda _: JSONResponse(self.authorization_server_metadata()))
@@ -186,8 +187,17 @@ class OAuthServer:
 
     async def register(self, req):
         try:
-            doc = await req.json()
-        except ValueError:
+            body = bytearray()
+            async for part in req.stream():
+                if len(body) + len(part) > 65536:
+                    return _error("invalid_client_metadata", "Provide up to 64 KiB of JSON")
+                body.extend(part)
+            doc = json.loads(body.decode("utf-8"))
+            if isinstance(doc, dict) and "client_name" in doc and (
+                    not isinstance(doc["client_name"], str) or len(doc["client_name"]) > 200):
+                return _error("invalid_client_metadata", "client_name must be a string of at most 200 characters")
+            json.dumps(doc, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (ValueError, RecursionError):
             return _error("invalid_client_metadata", "Body must be JSON")
         uris = _redirects(doc)
         if not uris:
@@ -199,7 +209,7 @@ class OAuthServer:
                                 429, {**_NOCACHE, "retry-after": "60"})
         return JSONResponse(client, 201, _NOCACHE)
 
-    async def _lookup(self, client_id):
+    async def _lookup(self, client_id, *, refreshing=False):
         matched = re.match(r"agc_([0-9]{1,3})_", client_id)
         if matched:
             key = self._prefix + "client:" + str(int(matched[1]))
@@ -220,6 +230,8 @@ class OAuthServer:
             if not isinstance(doc, dict) or doc.get("client_id") != client_id or len(json.dumps(doc).encode()) > 65_536:
                 return _error("invalid_client")
         except Exception:
+            if refreshing:
+                return JSONResponse({"error": "temporarily_unavailable"}, 503, {**_NOCACHE, "retry-after":"5"})
             return _error("invalid_client")
         uris = _redirects(doc)
         if not uris:
@@ -306,8 +318,9 @@ class OAuthServer:
             await self.store.set(key + ":used", used, left/1000)
         return redirect(code=code)
 
-    async def _authorized(self, consent, rotating):
-        lookup = await self._lookup(consent["clientId"])
+    async def _authorized(self, consent, rotating, lookup=None):
+        if lookup is None:
+            lookup = await self._lookup(consent["clientId"])
         if isinstance(lookup, Response) or consent["redirectUri"] not in lookup[1]["redirect_uris"]:
             return False
         scopes, who = consent["scopes"], consent["approver"]
@@ -358,14 +371,18 @@ class OAuthServer:
             grant = await self.store.get(family_key)
             if not grant or grant["expiresAt"] <= _now():
                 return _error("invalid_grant")
-            redeemed = await self.store.take(self._key("redeem", token))
-            if (not redeemed or not self._can_refresh(grant["approver"]) or row["expiresAt"] <= _now()
-                    or client != grant["clientId"] or not await self._authorized(grant, True)):
-                await self.store.delete(family_key)
-                return _error("invalid_grant")
+            # Validate the audience before redeeming the single-use ticket.
             audience = self._binding(fields, row["audience"])
             if not audience:
                 return _error("invalid_target")
+            lookup = await self._lookup(grant["clientId"], refreshing=True)
+            if isinstance(lookup, Response) and lookup.status_code == 503:
+                return lookup
+            redeemed = await self.store.take(self._key("redeem", token))
+            if (not redeemed or not self._can_refresh(grant["approver"]) or row["expiresAt"] <= _now()
+                    or client != grant["clientId"] or not await self._authorized(grant, True, lookup)):
+                await self.store.delete(family_key)
+                return _error("invalid_grant")
         else:
             return _error("unsupported_grant_type")
         return await self._issue(family, grant, audience)

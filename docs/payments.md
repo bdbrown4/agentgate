@@ -5,15 +5,20 @@ This page uses TypeScript. For Python, .NET, Go and Rust start with the
 or [paid HTTP and MCP resources](native-mpp.md). Each example uses the
 language's own gateway or payment engine and runs against a simulated method.
 
-**Upgrading an existing integration.** Use a store with atomic create and
-compare-and-set for checkout mutations and MPP delivery. Drain older workers
-before switching the checkout replay layout. Require the exact approved item
+## Upgrade an existing integration
+
+[Stop all older writers](migration.md#upgrading-shared-journals) before switching a shared journal or payment store. Use a store with atomic create and compare-and-set for checkout mutations and MPP delivery. Require the exact approved item
 IDs and quantities in the signed checkout. For paid resources, let outstanding
-challenges expire before rolling out changes to account, request body or
-payment header binding. Reconcile accepted payments first. A receipt or
+challenges expire before rolling out changes to account, request body, query,
+payment header or asset network binding. This includes challenges priced in a
+network-specific asset. Reconcile accepted payments first. A receipt or
 delivery still in doubt belongs in manual recovery until you have evidence.
 
-ACP, AP2 and MPP track the specific revisions below. Test each provider
+With `mountMpp`, setting `auth: true` requires an authenticated principal for HTTP and MCP, even on an otherwise public gateway. The default requires sign-in when an identity source is present. Use `auth: false` only for intentionally anonymous access. A payment credential alone proves no account identity.
+
+## Evaluate a protocol
+
+The table below lists the revisions and subsets AgentGate implements. Test each provider
 against your checkout requirements and keep a human approval path. See the
 [protocol adoption policy](protocol-adoption.md#commerce-and-payments) for
 the Experimental classification and the [support policy](support.md) for
@@ -36,10 +41,10 @@ import { mountPayments, catalogPrice } from '@bdbrown4/agentgate/payments';
 
 | Protocol | Version | AgentGate role | Transport | Methods | Evidence | Limitations |
 |---|---|---|---|---|---|---|
-| Shared engine | 2.0.0 | orchestration, policy, approval, journal, budget, receipts | HTTP + MCP | host adapters | `test/payments*.test.ts` | no custody, no settlement |
-| AP2 | v0.2 | merchant role: verify checkout + payment mandates, issue receipts | library (host calls) | ES256 / EdDSA / RS256 via `node:crypto` | `test/payments-ap2.test.ts` | merchant role only; credential-provider role is a host adapter |
-| ACP | 2026-04-17 | merchant checkout session lifecycle | HTTP | host payment handler | `test/payments-acp.test.ts` | dated snapshot; extensions beyond the pinned OpenAPI are unsupported |
-| MPP | draft-httpauth-payment-01 / draft-payment-transport-mcp-00 | paid HTTP resource + paid MCP tool | HTTP + MCP | host `MppMethod` adapters | `test/payments-mpp.test.ts` | one-time `charge` only; no subscriptions, sessions, streaming or wallets |
+| Shared engine | 2.0.0 | orchestration, policy, approval, journal, budget, receipts | HTTP + MCP | host adapters | `sdks/typescript/test/payments*.test.ts` | no custody, no settlement |
+| AP2 | AgentGate flat profile based on v0.2 | Verify checkout and payment presentations and issue receipts | library (host calls) | ES256 / EdDSA / RS256 via `node:crypto` | `sdks/typescript/test/payments-ap2.test.ts` | [Flat delegation lists](native-checkout.md#require-ap2-consent) only. No nested `delegate_payload` or concatenated chains. |
+| ACP | 2026-04-17 | merchant checkout session lifecycle | HTTP | host payment handler | `sdks/typescript/test/payments-acp.test.ts` | dated snapshot; extensions beyond the pinned OpenAPI are unsupported |
+| MPP | draft-httpauth-payment-01 / draft-payment-transport-mcp-00 | paid HTTP resource + paid MCP tool | HTTP + MCP | host `MppMethod` adapters | `sdks/typescript/test/payments-mpp.test.ts` | one-time `charge` only; no subscriptions, sessions, streaming or wallets |
 
 All sandbox providers are **simulated** and label themselves so. A local
 receipt is never settlement.
@@ -100,7 +105,9 @@ node --experimental-strip-types demo/payments.ts checkout   # one flow
 |---|---|---|
 | `needs-approval` (202) | a human decision is pending | open the approval URL; the engine re-reads the decision |
 | `needs-reconcile` (409) | outcome unknown after dispatch | `POST /payments/reconcile` with the operation id; never retry blindly |
-| `already-paid` | same key and terms replayed | nothing; use the existing receipt |
+| `already-paid` | same key and terms replayed | use the existing receipt |
+| `failed` (502, `definitive: true`) | this attempt is terminal | correct the method and obtain fresh authorization for a new operation and key |
+| Lost reply or unclassified gateway error | the provider may have processed the request | keep the original key, check the journal and reconcile before retrying |
 | conflict on the same key | terms changed | new operation, fresh approval |
 | MPP `in_progress` (402, Retry-After) | a concurrent use is delivering | check the outcome before paying again |
 | MPP `verification_failed` | bad, changed or reused evidence | obtain a fresh challenge |
@@ -208,8 +215,11 @@ precisely:
 
 ## Token validation and redemption (ACP)
 
-A merchant host may implement two separate calls for a tokenized payment
-credential:
+Complete with `payment_data.handler_id` and `payment_data.instrument.credential.token`. The older `payment_data.token` field remains an alias. Preserve item IDs, quantities and duplicate lines when pricing. The merchant’s `totals(lines, selections)` receives the validated fulfillment selections. See [a completion body and the pricing contract](native-checkout.md#let-the-buyer-finish-or-walk-away).
+
+An AP2 merchant configures `trustedMerchantKeys` for the signed checkout, `trustedCheckoutKeys` for the checkout mandate issuer and `trustedPaymentKeys` for the payment mandate issuer. Refuse a payment unless the signature, exact basket, amount and current revision all match. The [flat AP2 profile](native-checkout.md#require-ap2-consent) documents delegation limits.
+
+A merchant host can split credential handling into two calls.
 
 - `validateToken({ handlerId, token, principalId, amount, session })` is
   **side-effect free**. It runs before consent, budget and policy checks, so a

@@ -2,11 +2,15 @@ package payments
 
 import (
 	"context"
-	"fmt"
+	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const AP2HashAlg = "sha-256"
@@ -37,7 +41,12 @@ type MandateVerifier interface {
 	Supports(mode string) bool
 	VerifyPaymentMandate(context.Context, map[string]any, string, map[string]any, Money) (string, error)
 }
+
+// AP2Options configures AgentGate's experimental flat mandate profile.
+// TrustedMerchantKeys verify the merchant's checkout JWT. The distinct
+// TrustedCheckoutKeys authorize the wallet that signs checkout mandates.
 type AP2Options struct {
+	TrustedMerchantKeys                     []map[string]any
 	Merchant                                map[string]any
 	TrustedCheckoutKeys, TrustedPaymentKeys []map[string]any
 	ReceiptKey                              map[string]any
@@ -77,17 +86,8 @@ func sameParty(x, y object) bool {
 	if id, ok := x["id"]; ok {
 		return asString(id) != "" && asString(id) == asString(y["id"])
 	}
-	return asString(x["name"]) != "" && asString(x["name"]) == asString(y["name"])
-}
-func ap2Format(currency string) MoneyFormat {
-	f := MoneyFormat{Code: strings.ToUpper(currency), Decimals: 2}
-	switch f.Code {
-	case "JPY", "KRW", "VND", "CLP", "ISK":
-		f.Decimals = 0
-	case "BHD", "KWD", "JOD", "OMR", "TND":
-		f.Decimals = 3
-	}
-	return f
+	return asString(x["name"]) != "" && asString(x["name"]) == asString(y["name"]) &&
+		asString(x["website"]) != "" && asString(x["website"]) == asString(y["website"])
 }
 func ap2Int(n any) (int64, bool) {
 	if n == nil {
@@ -107,13 +107,21 @@ func ReadCheckoutTotal(value map[string]any) (Money, error) {
 		if !ok || n == 0 || code != "" && code != c {
 			return Money{}, wrongTerms
 		}
-		return NewMoney(n, ap2Format(c))
+		f, err := commerceFormat(c)
+		if err != nil {
+			return Money{}, err
+		}
+		return NewMoney(n, f)
 	}
 	var major float64
 	if code == "" || decode(value["total_price"], &major) != nil || major <= 0 {
 		return Money{}, wrongTerms
 	}
-	return ParseMoney(strconv.FormatFloat(major, 'f', -1, 64), ap2Format(code))
+	f, err := commerceFormat(code)
+	if err != nil {
+		return Money{}, err
+	}
+	return ParseMoney(strconv.FormatFloat(major, 'f', -1, 64), f)
 }
 
 type AP2CheckoutItem struct {
@@ -135,8 +143,8 @@ func CheckoutPayload(in AP2CheckoutInput) (map[string]any, error) {
 		return nil, wrongTerms
 	}
 	code := first(in.Currency, in.Items[0].Unit.Format.Code)
-	f := ap2Format(code)
-	if code != f.Code {
+	f, err := commerceFormat(code)
+	if err != nil || code != f.Code {
 		return nil, wrongTerms
 	}
 	var n int64
@@ -153,7 +161,7 @@ func CheckoutPayload(in AP2CheckoutInput) (map[string]any, error) {
 		return nil, wrongTerms
 	}
 	now := time.Now().Unix()
-	v := object{"merchant": in.Merchant, "currency": code, "iat": now, "exp": now + 600, "line_items": lines, "totals": object{"total": n, "currency": code}}
+	v := object{"jti": uuid.NewString(), "merchant": in.Merchant, "currency": code, "iat": now, "exp": now + 600, "line_items": lines, "totals": object{"total": n, "currency": code}}
 	if in.OrderID != "" {
 		v["order_id"] = in.OrderID
 	}
@@ -180,14 +188,20 @@ func ap2Basket(raw any) (string, error) {
 	sort.Strings(keys)
 	return digest(keys)
 }
+
+var ap2DateSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,3})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]))?$`)
+
 func ap2Date(v any) (time.Time, error) {
 	s := asString(v)
+	if !ap2DateSyntax.MatchString(s) || strings.HasPrefix(s, "0000") {
+		return time.Time{}, unresolved
+	}
 	if len(s) == 10 {
 		return time.Parse("2006-01-02", s)
 	}
 	return time.Parse(time.RFC3339Nano, s)
 }
-func (a *AP2Verifier) constraints(kind string, limits []any, claims object, hash string) error {
+func (a *AP2Verifier) constraints(kind string, limits []any, claims object, openCheckouts []string) error {
 	for _, raw := range limits {
 		c := asObject(raw)
 		switch c["type"] {
@@ -235,14 +249,15 @@ func (a *AP2Verifier) constraints(kind string, limits []any, claims object, hash
 				return unresolved
 			}
 		case "payment.reference":
-			if c["conditional_transaction_id"] != hash {
+			if kind != "payment" || asString(c["conditional_transaction_id"]) == "" || !slices.Contains(openCheckouts, asString(c["conditional_transaction_id"])) {
 				return unresolved
 			}
 		case "payment.execution_date":
 			if c["not_before"] == nil && c["not_after"] == nil {
 				return unresolved
 			}
-			when := instant(a.Now)
+			now := instant(a.Now)
+			when := now
 			if v, has := claims["execution_date"]; has {
 				d, e := ap2Date(v)
 				if e != nil {
@@ -252,61 +267,19 @@ func (a *AP2Verifier) constraints(kind string, limits []any, claims object, hash
 			}
 			if v, has := c["not_before"]; has {
 				d, e := ap2Date(v)
-				if e != nil || when.Before(d) {
+				if e != nil || when.Before(d) || now.Before(d) {
 					return unresolved
 				}
 			}
 			if v, has := c["not_after"]; has {
 				d, e := ap2Date(v)
-				if e != nil || when.After(d) {
+				if e != nil || when.After(d) || now.After(d) {
 					return unresolved
 				}
 			}
 		case "checkout.line_items":
-			items, _ := claims["line_items"].([]any)
-			needs, _ := c["items"].([]any)
-			if len(needs) == 0 {
+			if kind != "checkout" || !matchesBasket(claims["line_items"], c["items"]) {
 				return unresolved
-			}
-			pool := map[string]int64{}
-			qty := func(l object) int64 {
-				if n, has := l["quantity"]; has {
-					v, _ := ap2Int(n)
-					return v
-				}
-				return 1
-			}
-			for _, v := range items {
-				l := asObject(v)
-				id := asString(l["id"])
-				n := qty(l)
-				if id == "" || n <= 0 || pool[id] > MaxMinor-n {
-					return unresolved
-				}
-				pool[id] += n
-			}
-			for _, v := range needs {
-				l := asObject(v)
-				n := qty(l)
-				if n <= 0 {
-					return unresolved
-				}
-				candidates, _ := l["acceptable_items"].([]any)
-				for _, item := range candidates {
-					key := asString(asObject(item)["id"])
-					if key == "" {
-						return unresolved
-					}
-					take := min(n, pool[key])
-					pool[key] -= take
-					n -= take
-					if n == 0 {
-						break
-					}
-				}
-				if n > 0 {
-					return unresolved
-				}
 			}
 		default:
 			return unresolved
@@ -316,11 +289,26 @@ func (a *AP2Verifier) constraints(kind string, limits []any, claims object, hash
 }
 
 type ap2Evidence struct {
-	claims     object
-	limits     []any
-	mode, hash string
+	claims                  object
+	limits                  []any
+	mode, hash              string
+	openHashes, claimHashes []string
 }
 
+func linkedMandate(claims object, audience, parent string) bool {
+	if aud, has := claims["aud"]; has && aud != audience {
+		return false
+	}
+	binding, has := claims["sd_hash"]
+	if parent == "" {
+		return !has
+	}
+	return has && binding == parent
+}
+
+// evidence verifies AgentGate's flat, separately presented SD-JWT profile.
+// Every delegation is signed by the previous grant's holder, binds the
+// exact previous presentation, and narrows the final authority.
 func (a *AP2Verifier) evidence(kind, text string, options object) (*ap2Evidence, error) {
 	keys := a.TrustedCheckoutKeys
 	vct, openVCT := AP2CheckoutClosed, AP2CheckoutOpen
@@ -330,65 +318,88 @@ func (a *AP2Verifier) evidence(kind, text string, options object) (*ap2Evidence,
 		vct, openVCT = AP2PaymentClosed, AP2PaymentOpen
 		aud = "credential-provider"
 	}
-	mode := "direct"
-	var chain []object
-	var limits []any
 	var opens []string
-	if raw, has := options["openMandates"]; has && decode(raw, &opens) != nil {
+	if raw, has := options["openMandates"]; has && (decode(raw, &opens) != nil || opens == nil) {
 		return nil, invalidProof
 	}
+	ev := &ap2Evidence{mode: "direct", openHashes: []string{}, claimHashes: []string{}}
+	var fixed []object
+	var holder object
+	var parent string
 	for _, open := range opens {
-		mode = "delegated"
-		v, e := a.presentation(open, keys)
-		if e != nil {
-			return nil, e
+		v, err := a.presentation(open, keys)
+		if err != nil {
+			return nil, err
 		}
-		if v.claims["vct"] != openVCT || v.missing {
+		if v.claims["vct"] != openVCT || v.unsafeMissing || v.binding != "" || !linkedMandate(v.claims, aud, parent) {
 			return nil, unresolved
 		}
-		holder := asObject(asObject(v.claims["cnf"])["jwk"])
+		holder = asObject(asObject(v.claims["cnf"])["jwk"])
 		if ap2Alg(holder, "verify") == "" {
 			return nil, invalidProof
 		}
-		chain = append(chain, holder)
+		keys = []object{holder}
+		parent = v.hash
+		ev.mode = "delegated"
+		ev.openHashes = append(ev.openHashes, v.hash)
+		ev.claimHashes = append(ev.claimHashes, v.issuerDigest)
 		if raw, has := v.claims["constraints"]; has {
 			c, ok := raw.([]any)
 			if !ok {
 				return nil, unresolved
 			}
-			limits = append(limits, c...)
+			ev.limits = append(ev.limits, c...)
+		}
+		if kind == "payment" {
+			fixed = append(fixed, v.claims)
 		}
 	}
-	trusted := append(append([]object{}, keys...), chain...)
-	data, e := a.presentation(text, trusted)
-	if e != nil {
-		return nil, e
+	data, err := a.presentation(text, keys)
+	if err != nil {
+		return nil, err
 	}
 	if data.claims["vct"] != vct {
 		return nil, &AP2Error{"invalid_mandate", "wrong mandate type"}
 	}
+	if !linkedMandate(data.claims, aud, parent) {
+		return nil, invalidProof
+	}
+	for _, open := range fixed {
+		for _, name := range []string{"payment_amount", "payee", "payment_instrument", "pisp", "execution_date"} {
+			if value, has := open[name]; has {
+				actual, present := data.claims[name]
+				if !present || !reflect.DeepEqual(value, actual) {
+					return nil, unresolved
+				}
+			}
+		}
+	}
 	nonce, requested := options["nonce"]
+	if requested && asString(nonce) == "" {
+		return nil, invalidProof
+	}
+	_, cnf := data.claims["cnf"]
+	_, audience := data.claims["aud"]
 	if data.binding == "" {
-		_, cnf := data.claims["cnf"]
-		_, audience := data.claims["aud"]
-		if len(chain) > 0 || cnf || requested || audience {
+		if holder != nil || cnf || requested || audience || data.missing {
 			return nil, invalidProof
 		}
 	} else {
-		holder := asObject(asObject(data.claims["cnf"])["jwk"])
-		if len(chain) > 0 {
-			holder = chain[len(chain)-1]
+		if holder == nil {
+			holder = asObject(asObject(data.claims["cnf"])["jwk"])
 		}
-		claims, e := a.checkedJWS(data.binding, []object{holder}, true, true)
-		if e != nil {
-			return nil, e
+		claims, err := a.checkedJWS(data.binding, []object{holder}, true, true)
+		if err != nil {
+			return nil, err
 		}
 		if claims["sd_hash"] != data.hash || claims["aud"] != aud || claims["iat"] == nil || asString(claims["nonce"]) == "" || requested && claims["nonce"] != asString(nonce) {
 			return nil, invalidProof
 		}
 	}
-	return &ap2Evidence{data.claims, limits, mode, data.hash}, nil
+	ev.claims, ev.hash = data.claims, data.hash
+	return ev, nil
 }
+
 func (a *AP2Verifier) VerifyCheckoutMandate(presentation string, options map[string]any) (map[string]any, error) {
 	ev, e := a.evidence("checkout", presentation, options)
 	if e != nil {
@@ -399,7 +410,7 @@ func (a *AP2Verifier) VerifyCheckoutMandate(presentation string, options map[str
 	if jwt == "" || ev.claims["checkout_jwt"] != jwt || ev.claims["checkout_hash"] != hash {
 		return nil, wrongTerms
 	}
-	doc, e := a.checkedJWS(jwt, a.TrustedCheckoutKeys, true, false)
+	doc, e := a.checkedJWS(jwt, a.TrustedMerchantKeys, true, false)
 	if e != nil {
 		return nil, e
 	}
@@ -415,8 +426,14 @@ func (a *AP2Verifier) VerifyCheckoutMandate(presentation string, options map[str
 	if e != nil || total != want {
 		return nil, wrongTerms
 	}
-	if r, has := view["revision"]; has && (doc["revision"] == nil || r != fmt.Sprint(doc["revision"])) {
-		return nil, wrongTerms
+	if r, has := view["revision"]; has {
+		revision := asString(doc["revision"])
+		if number, ok := ap2Int(doc["revision"]); ok {
+			revision = strconv.FormatInt(number, 10)
+		}
+		if revision == "" || r != revision {
+			return nil, wrongTerms
+		}
 	}
 	if v, has := view["lineItems"]; has {
 		left, e := ap2Basket(v)
@@ -428,7 +445,7 @@ func (a *AP2Verifier) VerifyCheckoutMandate(presentation string, options map[str
 			return nil, wrongTerms
 		}
 	}
-	if e = a.constraints("checkout", ev.limits, doc, hash); e != nil {
+	if e = a.constraints("checkout", ev.limits, doc, nil); e != nil {
 		return nil, e
 	}
 	receipt := object{"status": "Success", "reference": ev.hash}
@@ -439,13 +456,14 @@ func (a *AP2Verifier) VerifyCheckoutMandate(presentation string, options map[str
 	if e != nil {
 		return nil, e
 	}
-	return object{"checkoutJwt": jwt, "checkoutHash": hash, "checkout": doc, "mode": ev.mode, "receipt": jwtReceipt}, nil
+	return object{"checkoutJwt": jwt, "checkoutHash": hash, "checkout": doc, "mode": ev.mode, "receipt": jwtReceipt, "openCheckoutHashes": ev.openHashes, "openClaimHashes": ev.claimHashes}, nil
 }
 func (a *AP2Verifier) VerifyPaymentMandate(ctx context.Context, presentation string, options map[string]any) (map[string]any, error) {
 	hash := asString(options["checkoutHash"])
 	payee := asObject(options["payee"])
 	total, e := AssertMoney(options["amount"], false, nil)
-	if e != nil || ap2Format(total.Format.Code) != total.Format || !sameParty(payee, a.Merchant) || hash == "" {
+	f, formatErr := commerceFormat(total.Format.Code)
+	if e != nil || formatErr != nil || f != total.Format || !sameParty(payee, a.Merchant) || hash == "" {
 		return nil, wrongTerms
 	}
 	ev, e := a.evidence("payment", presentation, options)
@@ -460,7 +478,17 @@ func (a *AP2Verifier) VerifyPaymentMandate(ctx context.Context, presentation str
 	if !ok || total.Minor != n || stated["currency"] != total.Format.Code {
 		return nil, wrongTerms
 	}
-	if e = a.constraints("payment", ev.limits, ev.claims, hash); e != nil {
+	if raw, has := ev.claims["execution_date"]; has {
+		when, err := ap2Date(raw)
+		if err != nil || when.After(instant(a.Now)) {
+			return nil, unresolved
+		}
+	}
+	var checkoutHashes []string
+	if raw, has := options["openCheckoutHashes"]; has && (decode(raw, &checkoutHashes) != nil || checkoutHashes == nil) {
+		return nil, invalidProof
+	}
+	if e = a.constraints("payment", ev.limits, ev.claims, checkoutHashes); e != nil {
 		return nil, e
 	}
 	authority, ref := "local-crypto", ev.hash
@@ -478,7 +506,7 @@ func (a *AP2Verifier) VerifyPaymentMandate(ctx context.Context, presentation str
 	if e != nil {
 		return nil, e
 	}
-	return object{"checkoutHash": hash, "payee": payee, "amount": total, "mode": ev.mode, "verifiedBy": authority, "reference": ref, "receipt": receipt}, nil
+	return object{"checkoutHash": hash, "payee": payee, "amount": total, "mode": ev.mode, "verifiedBy": authority, "reference": ref, "receipt": receipt, "openClaimHashes": ev.claimHashes}, nil
 }
 func (a *AP2Verifier) VerifyPair(ctx context.Context, mandates object, total Money, items []Item) (map[string]any, error) {
 	co := object{"checkoutJwt": mandates["checkoutJwt"], "expected": object{"merchantId": a.MerchantID(), "total": total, "lineItems": items}}
@@ -489,7 +517,7 @@ func (a *AP2Verifier) VerifyPair(ctx context.Context, mandates object, total Mon
 	if e != nil {
 		return nil, e
 	}
-	po := object{"checkoutHash": checkout["checkoutHash"], "payee": a.Merchant, "amount": total}
+	po := object{"checkoutHash": checkout["checkoutHash"], "payee": a.Merchant, "amount": total, "openCheckoutHashes": checkout["openCheckoutHashes"]}
 	if v := mandates["openPayment"]; v != nil {
 		po["openMandates"] = v
 	}
@@ -497,7 +525,8 @@ func (a *AP2Verifier) VerifyPair(ctx context.Context, mandates object, total Mon
 	if e != nil {
 		return nil, e
 	}
-	return object{"checkoutReceipt": checkout["receipt"], "paymentReceipt": payment["receipt"], "checkoutHash": checkout["checkoutHash"]}, nil
+	claims := append(checkout["openClaimHashes"].([]string), payment["openClaimHashes"].([]string)...)
+	return object{"checkoutReceipt": checkout["receipt"], "paymentReceipt": payment["receipt"], "checkoutHash": checkout["checkoutHash"], "openClaimHashes": claims}, nil
 }
 
 func validReceipt(kind string, c object) bool {

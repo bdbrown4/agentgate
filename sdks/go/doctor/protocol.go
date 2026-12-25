@@ -20,6 +20,18 @@ type rpc struct {
 	id      int
 }
 
+func legacyOffered(value any) bool {
+	compatible := false
+	for _, v := range arr(value) {
+		version := str(v)
+		if !nonblank(v) || version >= modern {
+			return false
+		}
+		compatible = compatible || slices.Contains(revisions, version)
+	}
+	return compatible
+}
+
 func unpack(v any, id int) (object, error) {
 	m := obj(v)
 	if m["jsonrpc"] != "2.0" {
@@ -33,21 +45,13 @@ func unpack(v any, id int) (object, error) {
 			return nil, errProtocol
 		}
 		rpcError := obj(m["error"])
-		if rpcError["code"] == float64(-32601) || rpcError["code"] == float64(-32600) {
-			return nil, errLegacy
+		if !integer(rpcError["code"]) || !hasString(rpcError, "message") {
+			return nil, errProtocol
 		}
-		if rpcError["code"] == float64(-32022) {
-			compatible := false
-			for _, v := range arr(obj(rpcError["data"])["supported"]) {
-				s, ok := v.(string)
-				if !ok || !nonblank(s) || s >= modern {
-					return nil, errProtocol
-				}
-				compatible = compatible || slices.Contains(revisions, s)
-			}
-			if compatible {
-				return nil, errLegacy
-			}
+		// Only handshake interprets this signal as a retry. Explicit
+		// version rejections must list a compatible older revision.
+		if rpcError["code"] != float64(-32022) || legacyOffered(obj(rpcError["data"])["supported"]) {
+			return nil, errLegacy
 		}
 		return nil, errProtocol
 	}
@@ -75,7 +79,7 @@ func (p *rpc) handshake(legacy bool) (object, error) {
 			return nil, err
 		}
 	}
-	if info == nil {
+	if info == nil || legacyOffered(info["supportedVersions"]) {
 		info, err = p.request("initialize", object{"protocolVersion": revisions[0], "capabilities": object{}, "clientInfo": object{"name": "agentgate-doctor-go", "version": Version}})
 		if err != nil {
 			return nil, err
@@ -150,7 +154,9 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 	for _, x := range raw {
 		t := obj(x)
 		name := str(t["name"])
-		valid := name != "" && strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r <= 31 || r == 127 }) < 0
+		valid := name != "" && strings.IndexFunc(name, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+		}) < 0
 		if r.Transport == "stdio" {
 			valid = toolName.MatchString(name)
 		}

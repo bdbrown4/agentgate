@@ -25,6 +25,7 @@ type pipe struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	child        *exec.Cmd
+	endTree      func()
 	input        io.WriteCloser
 	output       io.ReadCloser
 	messages     chan message
@@ -56,15 +57,26 @@ func launch(ctx context.Context, command, extra []string, timeout time.Duration)
 	if runtime.GOOS == "windows" {
 		keep = []string{"APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT",
 			"PROGRAMFILES", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"}
-		ext := strings.ToLower(filepath.Ext(command[0]))
 		if strings.EqualFold(command[0], "npx") || strings.EqualFold(command[0], "npx.cmd") {
 			resolved, err := npx(command[1:])
 			if err != nil {
 				return nil, err
 			}
 			command = resolved
-		} else if ext == ".cmd" || ext == ".bat" {
-			return nil, errUsage
+		} else {
+			// Bare names may resolve via PATHEXT to a shell script. Check
+			// the actual executable and pin it before starting the process.
+			if batchShim(command[0]) {
+				return nil, errUsage
+			}
+			program, err := exec.LookPath(command[0])
+			if err != nil {
+				return nil, errTransport
+			}
+			if batchShim(program) {
+				return nil, errUsage
+			}
+			command = append([]string{program}, command[1:]...)
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -96,15 +108,21 @@ func launch(ctx context.Context, command, extra []string, timeout time.Duration)
 		input.Close()
 		return nil, errTransport
 	}
-	if cmd.Start() != nil {
+	endTree, err := startServer(cmd)
+	if err != nil {
 		cancel()
 		input.Close()
 		output.Close()
 		return nil, errTransport
 	}
-	p := &pipe{ctx: ctx, cancel: cancel, child: cmd, input: input, output: output, messages: make(chan message), timeout: timeout}
+	p := &pipe{ctx: ctx, cancel: cancel, child: cmd, endTree: endTree, input: input, output: output, messages: make(chan message), timeout: timeout}
 	go p.read()
 	return p, nil
+}
+
+func batchShim(program string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimRight(program, " .")))
+	return ext == ".cmd" || ext == ".bat"
 }
 
 func (p *pipe) read() {
@@ -207,15 +225,6 @@ func (p *pipe) send(data object, version string) (object, error) {
 			if msg["id"] != float64(id) {
 				return nil, errProtocol
 			}
-			if has(msg, "error") {
-				rpcError := obj(msg["error"])
-				if has(msg, "result") || !integer(rpcError["code"]) || !hasString(rpcError, "message") {
-					return nil, errProtocol
-				}
-				if data["method"] == "server/discover" && rpcError["code"] != float64(-32022) {
-					return nil, errLegacy
-				}
-			}
 			return unpack(m.data, id)
 		case <-timer.C:
 			if data["method"] == "server/discover" {
@@ -229,6 +238,7 @@ func (p *pipe) send(data object, version string) (object, error) {
 }
 
 func (p *pipe) close() {
+	defer p.endTree()
 	p.input.Close()
 	p.output.Close()
 	done := make(chan struct{})

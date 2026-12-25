@@ -348,7 +348,7 @@ impl PublicDocumentHandler {
                     path
                 ));
             for field in fields {
-                let v = header(headers, field);
+                let v = links::values(headers, field);
                 if !v.is_empty() {
                     clean = clean.header(*field, v)
                 }
@@ -359,6 +359,19 @@ impl PublicDocumentHandler {
             let mut r = if let Some(render) = &self.render {
                 render(clean).await
             } else {
+                // Keep the caller's credentials and raw forwarding chain out
+                // of the stripped request. Only the trusted final hop survives.
+                if self
+                    .gateway
+                    .opts
+                    .quota
+                    .as_ref()
+                    .and_then(|q| q.governance_settings())
+                    .is_some_and(|(_, _, trust, _)| trust)
+                    && let Some(peer) = RateLimiter::forwarded_host(headers)
+                {
+                    set(clean.headers_mut(), "x-forwarded-for", &peer);
+                }
                 if let Some(remote) = remote {
                     clean.extensions_mut().insert(remote);
                 }
@@ -385,7 +398,7 @@ impl PublicDocumentHandler {
                 discovery::vary(h, "Accept, A2A-Version")
             }
             if *method == Method::HEAD {
-                *r.body_mut() = Body::empty();
+                head_only(&mut r);
             }
             r
         };

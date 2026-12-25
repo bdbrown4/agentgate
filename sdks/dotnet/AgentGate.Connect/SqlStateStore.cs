@@ -8,7 +8,7 @@ namespace AgentGate.Connect;
 
 /// <summary>Atomic state over SQLite 3.35+ or PostgreSQL. The application
 /// supplies a factory for a new connection from its provider's pool.</summary>
-public sealed class SqlStateStore : IStateStore
+public sealed class SqlStateStore : IBatchStateStore
 {
     private readonly Func<DbConnection> connect;
     private readonly string table;
@@ -16,6 +16,7 @@ public sealed class SqlStateStore : IStateStore
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly SemaphoreSlim sqliteGate = new(1, 1);
     private volatile bool ready;
+    private int writes;
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     private SqlStateStore(Func<DbConnection> connect, string table, bool sqlite)
@@ -38,14 +39,63 @@ public sealed class SqlStateStore : IStateStore
     /// <inheritdoc/>
     public bool TakeIsAtomic => true;
 
+    private string PruneSql => $"""
+        DELETE FROM {table} WHERE expires_at<=@p0 AND key IN
+            (SELECT key FROM {table} WHERE expires_at<=@p0 LIMIT @p1)
+        RETURNING key
+        """;
+
+    /// <summary>Remove up to the requested number of expired rows. Writes also
+    /// perform bounded housekeeping. Reads never need the writer lock.</summary>
+    public async ValueTask<int> PruneAsync(int limit = 128, CancellationToken token = default)
+    {
+        if (limit is < 1 or > 5000) throw new ArgumentOutOfRangeException(nameof(limit));
+        return (await Run(PruneSql, token, Now, (long)limit)).Count;
+    }
+
     private async Task<List<string>> Run(string sql, CancellationToken token, params object?[] values)
     {
-        if (!sqlite) return await Execute(sql, token, values);
+        if (sql.StartsWith("SELECT", StringComparison.Ordinal) || sql.StartsWith("WITH", StringComparison.Ordinal))
+            return await Execute(sql, token, values);
         // SQLite has one writer at a time. Avoid holding pool connections while
         // waiting locally, and leave cross-process locking to the database.
-        await sqliteGate.WaitAsync(token);
-        try { return await Execute(sql, token, values); }
-        finally { sqliteGate.Release(); }
+        if (sqlite) await sqliteGate.WaitAsync(token);
+        try
+        {
+            if (sql != PruneSql && (Interlocked.Increment(ref writes) & 63) == 1)
+            {
+                try { await Execute(PruneSql, token, [Now, 128L]); }
+                catch (DbException error) when (!token.IsCancellationRequested)
+                {
+                    System.Diagnostics.Trace.TraceWarning("AgentGate expiry sweep failed: {0}", error.GetType().Name);
+                }
+            }
+            return await Execute(sql, token, values);
+        }
+        finally { if (sqlite) sqliteGate.Release(); }
+    }
+
+    private async Task EnsureTable(DbConnection db, CancellationToken token)
+    {
+        // Never ask a read/write-only runtime role for CREATE on an existing table.
+        // Table names were checked against a conservative ASCII identifier grammar.
+        async Task<bool> Exists()
+        {
+            await using var exists = db.CreateCommand();
+            exists.CommandText = sqlite
+                ? $"SELECT name FROM sqlite_schema WHERE type='table' AND name='{table}' COLLATE NOCASE"
+                : $"SELECT to_regclass('{table}')::text";
+            return await exists.ExecuteScalarAsync(token) is string;
+        }
+        if (await Exists()) return;
+        await using var init = db.CreateCommand();
+        init.CommandText = $"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)";
+        try { await init.ExecuteNonQueryAsync(token); }
+        catch (DbException error) when (!sqlite && error.SqlState is "23505" or "42P07")
+        {
+            // A different worker may have committed the table after our lookup.
+            if (!await Exists()) throw;
+        }
     }
 
     private async Task<List<string>> Execute(string sql, CancellationToken token, object?[] values)
@@ -59,9 +109,7 @@ public sealed class SqlStateStore : IStateStore
             {
                 if (!ready)
                 {
-                    await using var init = db.CreateCommand();
-                    init.CommandText = $"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)";
-                    await init.ExecuteNonQueryAsync(token);
+                    await EnsureTable(db, token);
                     ready = true;
                 }
             }
@@ -70,6 +118,7 @@ public sealed class SqlStateStore : IStateStore
         // With SQLite, implicit commit at the end of a RETURNING reader can
         // report SQLITE_BUSY outside the provider's command retry window.
         await using var transaction = sqlite && !sql.StartsWith("SELECT", StringComparison.Ordinal)
+            && !sql.StartsWith("WITH", StringComparison.Ordinal)
             ? await db.BeginTransactionAsync(IsolationLevel.Serializable, token) : null;
         await using var command = db.CreateCommand();
         command.Transaction = transaction;
@@ -96,10 +145,28 @@ public sealed class SqlStateStore : IStateStore
         var now = Now;
         var rows = await Run($"SELECT value FROM {table} WHERE key=@p0 AND (expires_at IS NULL OR expires_at>@p1)",
             token, key, now);
-        if (rows.Count > 0) return rows[0];
-        // A refreshed value or a new permanent row no longer satisfies this condition.
-        await Run($"DELETE FROM {table} WHERE key=@p0 AND expires_at IS NOT NULL AND expires_at<=@p1", token, key, now);
-        return null;
+        return rows.FirstOrDefault();
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<JsonNode?[]> GetManyAsync(IReadOnlyList<string> keys, CancellationToken token = default)
+    {
+        var result = new JsonNode?[keys.Count];
+        var now = Now;
+        int offset = 0;
+        foreach (var chunk in keys.Chunk(256))
+        {
+            var values = string.Join(",", chunk.Select((_, index) => $"({index},@p{index + 1})"));
+            var rows = await Run($"""
+                WITH requested(ord,name) AS (VALUES {values})
+                SELECT COALESCE(t.value,'null') FROM requested r
+                LEFT JOIN {table} t ON t.key=r.name AND (t.expires_at IS NULL OR t.expires_at>@p0)
+                ORDER BY r.ord
+                """, token, [now, .. chunk]);
+            if (rows.Count != chunk.Length) throw new InvalidDataException("Incomplete state response.");
+            foreach (var row in rows) result[offset++] = StoreValues.Decode(row);
+        }
+        return result;
     }
 
     /// <inheritdoc/>

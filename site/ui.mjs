@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import { documentationBuild } from './release.mjs';
+
 export const root = fileURLToPath(new URL('../',import.meta.url));
-export const pkg = JSON.parse(readFileSync(root+'package.json','utf8'));
+export const pkg = JSON.parse(readFileSync(root+'sdks/typescript/package.json','utf8'));
 export const version = pkg.version;
+export const build = documentationBuild(root, version);
 export const base = new URL(pkg.homepage).pathname;
 export const url = path => new URL(path.replace(/^\/+/,''),pkg.homepage).href;
 export const git = 'https://github.com/bdbrown4/agentgate';
@@ -57,5 +60,5 @@ export function footer(counts){
   ${columns.map(([title,...links])=>`<div><strong>${title}</strong>${links.map(([text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${text}</a>`).join('')}</div>`).join('')}</div>
   ${counts?`<details class="wrap foot-privacy"><summary>Usage counts and privacy</summary>
   <p>We count visits to the homepage and current docs, plus successful runs you start in the playground. Each request body contains only an event name. We send no cookies, visitor IDs, page URLs or playground inputs. We keep daily totals for up to 90 days and honor Do Not Track and Global Privacy Control. Hosting providers may keep separate request logs.</p></details>`:''}
-  <div class="wrap foot-end"><span>AgentGate · v${version}</span><a href="${git}/blob/main/LICENSE">MIT License</a><a href="${base}credits.txt">Credits</a></div></footer>`;
+  <div class="wrap foot-end"><span>AgentGate · TypeScript ${build.released ? 'v'+version : 'preview '+version}</span><a href="${git}/blob/main/LICENSE">MIT License</a><a href="${base}credits.txt">Credits</a></div></footer>`;
 }

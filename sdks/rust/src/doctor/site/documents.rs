@@ -93,7 +93,11 @@ pub(super) async fn entries(
         .enumerate()
     {
         if i >= 64 {
-            r.add("catalog.limit", "fail", "Expected at most 64 entries");
+            r.add(
+                "catalog.limit",
+                "warn",
+                "Checked the first 64 catalog entries",
+            );
             break;
         }
         let Some(link) = v["url"].as_str().filter(|u| !u.is_empty()) else {
@@ -148,7 +152,10 @@ pub(super) async fn entries(
             &format!("HTTP {}", p.status),
         );
         let label = if media == MCP {
-            cards.insert(link.to_owned(), p.document());
+            cards.insert(
+                link.to_owned(),
+                super::connection_card(p.document(), p.url.as_ref()),
+            );
             "mcp.connection-card"
         } else if media == A2A && !root_agent(&address, &h.base) {
             "a2a.agent-card"

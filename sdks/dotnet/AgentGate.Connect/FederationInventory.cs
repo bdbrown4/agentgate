@@ -104,7 +104,7 @@ public sealed class FederationInventory
                 };
                 rows.Add(row);s.Inventory=this;s.Record=row;
             }
-            report=new JsonObject{["kind"]="agentgate-federation-inventory",["schemaVersion"]=1,["agentgate"]="0.1.0",
+            report=new JsonObject{["kind"]="agentgate-federation-inventory",["schemaVersion"]=1,["agentgate"]=AgentGateway.SdkVersion,
                 ["deployment"]=deployment,["capturedAt"]=Stamp(),["status"]="initializing",["sources"]=rows};
             plan=report.DeepClone().AsObject();plan["status"]="planned";
         }

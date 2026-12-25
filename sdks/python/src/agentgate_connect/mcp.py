@@ -13,8 +13,9 @@ import uuid
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .discovery import media, merge_vary
-from .gateway import CallContext, InputIssue, MCP_VERSIONS, anonymous, invoke
+from .gateway import CallContext, InputIssue, MCP_VERSIONS, anonymous, no_progress
 from .schema import dumps, validate_json_schema
+from ._protocol import strict_json
 
 log = logging.getLogger("agentgate")
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -59,7 +60,9 @@ def _decode(value):
 class Session:
     owner: str
     version: str
-    created: float = field(default_factory=time.monotonic)
+    anonymous: bool
+    last_used: float = field(default_factory=time.monotonic)
+    in_use: int = 0
     streams: set[asyncio.Queue] = field(default_factory=set)
 
 
@@ -67,6 +70,7 @@ class McpServer:
     def __init__(self, gateway):
         self.g = gateway
         self.sessions: OrderedDict[str, Session] = OrderedDict()
+        self.draining = False
         self.inflight: dict[tuple, dict[asyncio.Task, CallContext]] = {}
 
     def ids(self):
@@ -98,15 +102,39 @@ class McpServer:
             return True
         return False
 
+    def close_all(self):
+        """End all streams and stop issuing sessions before the server waits for connections."""
+        self.draining = True
+        for key in self.ids():
+            self.close(key)
+
+    def _touch(self, sid, session):
+        if session and self.sessions.get(sid) is session:
+            session.last_used = time.monotonic()
+            self.sessions.move_to_end(sid)
+
     def _session(self, caller, requested):
+        if self.draining:
+            return None
         version = requested if requested in self.g.versions else self.g.versions[0]
         sid = str(uuid.uuid4())
+        used, idle = 0, None
+        cutoff = time.monotonic() - 3600
         for key, old in list(self.sessions.items()):
-            if not old.streams and (time.monotonic() - old.created > 3600 or len(self.sessions) >= 1000):
+            busy = old.streams or old.in_use
+            if not busy and old.last_used < cutoff:
                 self.close(key)
-        if len(self.sessions) >= 1000:
-            return None
-        self.sessions[sid] = Session(anonymous(sid).id if caller.anonymous else caller.id, version)
+                continue
+            if old.anonymous != caller.anonymous or not caller.anonymous and old.owner != caller.id:
+                continue
+            used += 1
+            if not busy and idle is None:
+                idle = key
+        if len(self.sessions) >= self.g.max_sessions or used >= self.g.max_sessions_per_principal:
+            if idle is None:
+                return None
+            self.close(idle)
+        self.sessions[sid] = Session(anonymous(sid).id if caller.anonymous else caller.id, version, caller.anonymous)
         return sid, version
 
     def _channel(self, req, caller, sid, session):
@@ -115,7 +143,7 @@ class McpServer:
         if req.method == "DELETE" and caller.anonymous:
             return Response(status_code=405, headers={"allow": "GET, POST"})
         if req.method == "GET":
-            quality, explicit = media(req.headers.get("accept"), "text/event-stream")
+            quality, explicit = media(",".join(req.headers.getlist("accept")), "text/event-stream")
             if not sid or not quality or not explicit:
                 return error(None, -32600, "Session id and text/event-stream required", 400)
         if not session:
@@ -127,6 +155,7 @@ class McpServer:
             return error(None, -32600, "Too many open streams for this session", 400)
         queue = asyncio.Queue(64)
         session.streams.add(queue)
+        self._touch(sid, session)
 
         async def stream():
             try:
@@ -141,7 +170,14 @@ class McpServer:
                     yield line
             finally:
                 session.streams.discard(queue)
+                self._touch(sid, session)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
+
+    @staticmethod
+    async def envelope(request):
+        if not hasattr(request, "_mcp_message"):
+            request._mcp_message = strict_json(await request.body())
+        return request._mcp_message
 
     async def handle(self, request, principal):
         h = request.headers
@@ -152,8 +188,7 @@ class McpServer:
         if request.method != "POST":
             return self._channel(request, principal, sid, session)
         try:
-            body = await request.json()
-            dumps(body)
+            body = await self.envelope(request)
         except (ValueError, RecursionError):
             return error(None, -32700, "Parse error", 400)
         rid = _id(body)
@@ -179,7 +214,7 @@ class McpServer:
             key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(h["mcp-method"])
             if key and key in params and (not h.get("mcp-name") or _decode(h["mcp-name"]) != params[key]):
                 return error(rid, -32020, "Mcp-Name header mismatch", 400)
-        accept = h.get("accept", "application/json")
+        accept = ",".join(h.getlist("accept")) if "accept" in h else "application/json"
         sse, explicit = media(accept, "text/event-stream")
         rpc, _ = media(accept, "application/json")
         if not sse and not rpc:
@@ -222,7 +257,12 @@ class McpServer:
                 fields["total"] = total
             if message:
                 fields["message"] = message
-            loop.call_soon_threadsafe(enqueue, {"jsonrpc": "2.0", "method": "notifications/progress", "params": fields})
+            try:
+                payload = json.loads(dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": fields}).encode())
+            except (ValueError, TypeError, RecursionError, OverflowError):
+                log.warning("Skipping non-JSON tool progress")
+                return
+            loop.call_soon_threadsafe(enqueue, payload)
 
         async def produce():
             try:
@@ -231,7 +271,12 @@ class McpServer:
                     await queue.put(json.loads(response.body))
             except Exception:
                 await queue.put(json.loads(error(_id(body), -32603, "Internal error").body))
-            await queue.put(None)
+            finally:
+                # The consumer may already be gone. Make room for the marker
+                # without waiting for another read or dropping the final reply.
+                if queue.full():
+                    queue.get_nowait()
+                queue.put_nowait(None)
 
         async def events():
             task = asyncio.create_task(produce())
@@ -245,7 +290,26 @@ class McpServer:
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"cache-control": "no-cache", "vary": "Accept"})
 
-    async def _dispatch(self, body, principal, request, sid, modern, progress=lambda *a: None):
+    async def _dispatch(self, body, principal, request, sid, modern, progress=no_progress):
+        session = self.sessions.get(sid) if not modern else None
+        if session:
+            session.in_use += 1
+            self._touch(sid, session)
+        try:
+            return await self._message(body, principal, request, sid, modern, progress)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            return error(_id(body), -32603, "Internal error")
+        except Exception:
+            log.exception("MCP response failed")
+            return error(_id(body), -32603, "Internal error")
+        finally:
+            if session:
+                session.in_use -= 1
+                self._touch(sid, session)
+
+    async def _message(self, body, principal, request, sid, modern, progress):
         g, rid = self.g, _id(body)
         body = body if isinstance(body, dict) else {}
         method = body.get("method")
@@ -303,8 +367,16 @@ class McpServer:
             return error(rid, -32602, f"Unknown {kind}: {name}")
         if kind != "tool":
             try:
-                args = () if kind == "resource" else (params.get("arguments", {}),)
-                return reply(await invoke(entry.handler, *args))
+                args = ()
+                if kind == "prompt":
+                    supplied = {} if params.get("arguments") is None else params["arguments"]
+                    if not isinstance(supplied, dict):
+                        return error(rid, -32602, "Expected prompt arguments object")
+                    for arg in entry.info.get("arguments") or ():
+                        if arg.get("required") and supplied.get(arg["name"]) is None:
+                            return error(rid, -32602, f"Missing required argument for {name}: {arg['name']}")
+                    args = (supplied,)
+                return reply(await g._call(entry.handler, *args))
             except Exception as exc:
                 log.exception("Resource or prompt handler failed")
                 return error(rid, -32603, str(exc) if g.expose_errors else "Internal error")
@@ -343,19 +415,26 @@ class McpServer:
         stop = asyncio.create_task(ctx.canceled.wait())
         group = self.inflight.setdefault(key, {})
         group[task] = ctx
+        cancelled = False
         try:
             await asyncio.wait((task, stop), return_when=asyncio.FIRST_COMPLETED)
             if timed_out:
                 value = failed(f"Tool timed out after {timeout}ms")
             elif ctx.canceled.is_set():
+                cancelled = True
                 return Response(status_code=202)
             else:
                 value = task.result()
                 if isinstance(value, Response):
                     return value
         except asyncio.CancelledError:
-            ctx.canceled.set()
-            raise
+            if asyncio.current_task().cancelling():
+                cancelled = True
+                ctx.canceled.set()
+                raise
+            # A handler may itself await a cancelled dependency. This is a
+            # tool failure, not cancellation of the client's entire request.
+            value = failed("Tool failed")
         except Exception as exc:
             log.exception("Tool %s failed", name)
             value = failed(str(exc) if g.expose_errors else "Tool failed")
@@ -363,11 +442,16 @@ class McpServer:
             if timer:
                 timer.cancel()
             stop.cancel()
-            if ctx.canceled.is_set():
-                task.cancel()
+            if ctx.canceled.is_set() and not task.done():
+                # Stop waiting immediately. Give cooperative handlers a short
+                # opportunity to release resources before force cancellation.
+                cancel = loop.call_later(0.25, task.cancel)
+                task.add_done_callback(lambda _: cancel.cancel())
                 # A host callback may suppress cancellation. Its late output
                 # cannot answer this request or trigger a later pipeline stage.
                 task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+            if cancelled:
+                g._retain(g.emit("tool_call", tool=name, agent=principal.name, ok=False, cancelled=True))
             group.pop(task, None)
             if not group:
                 self.inflight.pop(key, None)
@@ -393,7 +477,7 @@ class McpServer:
         try:
             issue = None
             if entry.parse_input:
-                args = await invoke(entry.parse_input, args)
+                args = await g._call(entry.parse_input, args)
                 if not isinstance(args, dict):
                     raise TypeError("parse_input must return an object")
             else:
@@ -416,18 +500,18 @@ class McpServer:
         start_timer()
         hook = {"tool": info["name"], "args": args, "principal": ctx.principal}
         try:
-            early = await invoke(g.before, hook) if g.before else None
+            early = await g._call(g.before, hook) if g.before else None
         except Exception as exc:
             log.exception("Before-tool hook failed")
             return failed(str(exc) if g.expose_errors else "Hook failed")
         if rejection := refused():
             return rejection
-        value = early if early is not None else await invoke(entry.handler, args, ctx)
+        value = early if early is not None else await g._call(entry.handler, args, ctx)
         if ctx.canceled.is_set():
             return Response(status_code=202)
         if g.after:
             try:
-                changed = await invoke(g.after, hook, value)
+                changed = await g._call(g.after, hook, value)
             except Exception as exc:
                 log.exception("After-tool hook failed")
                 return failed(str(exc) if g.expose_errors else "Hook failed")
@@ -435,7 +519,7 @@ class McpServer:
                 value = changed
         if ctx.canceled.is_set():
             return Response(status_code=202)
-        wire = json.loads(dumps(value))
+        wire = json.loads(dumps(value).encode())
         if not isinstance(wire, dict):
             raise TypeError("Tool result must be an object")
         if not wire.keys() & {"content", "error", "isError", "structuredContent"}:

@@ -11,7 +11,7 @@ async def run(store, c):
             await mem.set(dict(id=key))
         return [await mem.get(k) is not None for k in "abc"]
     tasks = StateTaskStore(store, c["ttlMs"]/1000 if c.get("ttlMs") else None)
-    g = AgentGateway(name="A2A test", url=SITE, state=store, required=True,
-                     keys=[{"key": "alice"}, {"key": "bob"}],
-                     a2a=dict(store=tasks, on_message=lambda msg, ctx: c["event"]))
+    g = AgentGateway(name="A2A test", url=SITE, state=store, required=not c.get("allowAnonymous", False),
+                     keys=[{"key": "alice", "scopes": ["talk"]}, {"key": "bob"}],
+                     a2a=dict(store=tasks, scopes=c.get("scopes", []), on_message=lambda msg, ctx: c["event"]))
     return await exchange(g, c)

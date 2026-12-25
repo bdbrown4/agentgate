@@ -4,8 +4,8 @@
  */
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAgentGateway } from '../../src/index.ts';
-import { MemoryStore } from '../../src/index.ts';
+import { createAgentGateway } from '../../sdks/typescript/src/index.ts';
+import { MemoryStore } from '../../sdks/typescript/src/index.ts';
 import { createFileStore } from './file-store.ts';
 import { orderNotesPlugin } from './order-notes-plugin.ts';
 

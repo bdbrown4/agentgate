@@ -17,7 +17,23 @@ func (m *MPP) begin(ctx context.Context, c, r object) (object, error) {
 	token := rand.Text()
 	claim := object{"at": m.now(), "token": token}
 	row := object{"status": "pending", "delivered": object{}, "receipt": r, "claim": claim}
-	ok, e := m.opts.Store.Add(ctx, "mpp:outcome:"+id, row, m.retention)
+	var ok bool
+	e := retryMPP(ctx, func() error {
+		var err error
+		ok, err = m.opts.Store.Add(ctx, "mpp:outcome:"+id, row, m.retention)
+		if ok && err == nil {
+			return nil
+		}
+		prior, check := m.Outcome(ctx, id)
+		if check == nil && asObject(prior["claim"])["token"] == token {
+			ok = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return check
+	})
 	if !ok || e != nil {
 		return nil, e
 	}
@@ -128,7 +144,32 @@ func (m *MPP) Renew(ctx context.Context, v map[string]any) (bool, error) {
 	if e != nil || held != nil && asObject(held)["token"] != v["claim"] {
 		return false, e
 	}
-	return m.mark(ctx, index, held, object{"token": v["claim"], "at": m.now()})
+	ok, e := m.mark(ctx, index, held, object{"token": v["claim"], "at": m.now()})
+	if !ok || e != nil {
+		return false, e
+	}
+	// Keep all evidence alive together. In particular, renewing only the
+	// transient marker lets an active delivery outlive its durable record.
+	if ok, e = m.opts.Store.CompareAndSet(ctx, "mpp:outcome:"+id, row, row, m.retention); !ok || e != nil {
+		return false, e
+	}
+	return m.extendProof(ctx, id, row["receipt"])
+}
+func (m *MPP) extendProof(ctx context.Context, id string, receipt any) (bool, error) {
+	s := m.opts.Store
+	proof, e := s.Get(ctx, "mpp:payload:"+id)
+	if e != nil || proof == nil {
+		return false, e
+	}
+	for _, item := range []struct {
+		part  string
+		value any
+	}{{"used", proof}, {"payload", proof}, {"accepted", receipt}} {
+		if ok, e := s.CompareAndSet(ctx, "mpp:"+item.part+":"+id, item.value, item.value, m.retention); e != nil || !ok {
+			return false, e
+		}
+	}
+	return true, nil
 }
 func (m *MPP) finish(ctx context.Context, v object, status string, data object) (bool, error) {
 	id := asString(asObject(v["challenge"])["id"])
@@ -147,6 +188,7 @@ func (m *MPP) finish(ctx context.Context, v object, status string, data object) 
 			var ok bool
 			ok, e = m.opts.Store.CompareAndSet(ctx, "mpp:outcome:"+id, row, next, m.retention)
 			if ok && e == nil {
+				_, _ = m.extendProof(ctx, id, row["receipt"])
 				return true, nil
 			}
 		}

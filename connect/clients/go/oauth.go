@@ -11,6 +11,9 @@ func (c *consumer) oauth(ctx context.Context, r obj) (any, error) {
 	const subject = "user & <A> 🥞"
 	o := gateway.OAuthOptions{Store: c.store, AllowWildcardScope: r["wildcard"] == true, AllowClientMetadataDocuments: r["cimd"] == true,
 		ClientMetadataHosts: []string{"app.example"}, FetchMetadata: func(_ context.Context, u string) (obj, error) {
+			if r["metadataOffline"] == true {
+				return nil, context.DeadlineExceeded
+			}
 			return obj{"client_id": u, "redirect_uris": []any{"https://app.example/return"}}, nil
 		}}
 	ms := func(k string) time.Duration { return time.Duration(integer(r[k])) * time.Millisecond }

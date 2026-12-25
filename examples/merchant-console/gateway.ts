@@ -9,7 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { createAgentGateway, MemoryStore } from '../../src/index.ts';
+import { createAgentGateway, MemoryStore } from '../../sdks/typescript/src/index.ts';
 import { catalog, draftQuote, searchCatalog, slotsFor } from './data.ts';
 
 export type Connection = {

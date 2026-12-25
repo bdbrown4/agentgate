@@ -4,7 +4,7 @@ This is the **TypeScript** configuration for `createAgentGateway(options)`.
 Only `site` is required. [Compare each gateway setting](native-configuration.md) or [look up a public SDK symbol](language-reference.md).
 A [portable project](native-cli.md) and a [standalone Connect configuration](connect.md#configuration-reference)
 are separate JSON formats.
-See the [TypeScript declarations](../src/types.ts) for options. `resolveOptions` and the individual protocol handlers provide the defaults.
+See the [TypeScript declarations](../sdks/typescript/src/types.ts) for options. `resolveOptions` and the individual protocol handlers provide the defaults.
 
 ```ts
 import { createAgentGateway, defineConfig } from '@bdbrown4/agentgate';
@@ -37,7 +37,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `hooks` | `GatewayHooks` | none | `beforeToolCall` / `afterToolCall` around every tool call |
 | `validator` | `(schema, value) => string \| null` | built-in subset | [Validate JSON Schema arguments and declared structured outputs](validation.md) |
 | `state` | `StateStore` | `new MemoryStore()` | Gateway state including approvals. Configure OAuth, quota counters and A2A task stores separately. MCP sessions remain local. |
-| `approvals` | `ApprovalOptions` | none | Human approval gates (see approver-integration.md) |
+| `approvals` | `ApprovalOptions` | none | [Human approval gates](approver-integration.md). Set `approvals.pendingLimit` to a positive integer. The default is 10 pending requests per principal. |
 | `access` | `{ requireExplicitPolicy?: boolean }` | `{ requireExplicitPolicy: true }` | Enforce tool access policies at registration |
 | `mcp` | `McpHandlers` | none | Tools, resources, prompts (below) |
 | `guides` | `{ agents?, agentsMarkdown?, llmsTxt?, facts? }` | off | Generated public guides at `/agents`, `/agents.md`, rich `/llms.txt` (see [guides.md](guides.md)) |
@@ -112,7 +112,16 @@ custom verification with ingress limits and bounded timeouts.
 
 Shared stores keep completed counts across instances. The in-flight limit
 is per process. Simultaneous verifications on separate workers can start
-before a shared increment lands. The final increment is atomic.
+before a shared increment lands. An accepted legacy MCP batch costs one
+unit per entry, with a maximum of 256 entries. Quota is checked before
+dispatch. With atomic `add` and `compareAndSet` the shared store reserves
+the batch together. An older counter-only store increments one unit at a
+time and may consume some of the window on a refused batch.
+
+`GET /health` bypasses the quota store. For other requests the TypeScript
+limiter uses a local cap on store failure or after 500 ms. During an outage
+each worker has its own allowance, so the sum can exceed a shared limit.
+Set an independent ingress limit for strict multi-worker budgets.
 
 ## cors
 
@@ -125,9 +134,12 @@ See [MCP requests from browsers and proxies](permissions.md#mcp-requests-from-br
 
 ## mcp
 
-`mcp: { serverInfo?, instructions?, allowedHosts?, serverCardUrl?, protocolVersions?, tools?, resources?, prompts?, jsonSchema? }`
+`mcp: { serverInfo?, instructions?, allowedHosts?, serverCardUrl?, protocolVersions?, maxSessions?, maxSessionsPerPrincipal?, tools?, resources?, prompts?, jsonSchema? }`
 
 - `serverInfo` - `{ name, version }` advertised in the handshake and cards.
+- `maxSessions` limits older, session-based connections to 1,000 per worker
+  by default. `maxSessionsPerPrincipal` defaults to 100. Anonymous callers
+  share a group. Both limits require positive integers. See [gateway limits](native-configuration.md).
 - `instructions` - public guidance for `initialize` and `server/discover`. Blank
   values fall back to a short message using `site.name`.
 - `allowedHosts` - extra destination hosts, with a port if needed, such as
@@ -207,11 +219,22 @@ With `result: 'raw'` the caller receives the MCP result. Choose
 | `onMessage` | handler | none | `message/send` and `message/stream` |
 | `onGetTask` | handler | built-in store | `tasks/get` |
 | `onCancelTask` | handler | built-in store | `tasks/cancel` |
-| `store` | `A2ATaskStore` | state-backed | Where tasks live |
-| `scopes` | `string[]` | none | Required for `message/send` and `message/stream` |
+| `store` | `A2ATaskStore` | Process memory, up to 1,000 tasks | Supply `createStateTaskStore(state, { ttlSeconds: 86400 })` for shared tasks with a one-day expiry. The store needs atomic `add` and `compareAndSet`. |
+| `scopes` | `string[]` | none | Required for message submission, streaming, task reads and cancellation |
 | `taskOwner` | `(task) => string \| undefined` | principal id | Who may read or cancel a task |
 
-In `onMessage(message, ctx)`, the optional `ctx.acceptedOutputModes` lists
+Setting the top-level `state` alone leaves A2A tasks in memory. A shared
+task store retains terminal tasks until expiry or explicit cleanup. If
+you omit `ttlSeconds`, arrange your own [retention policy](multi-instance.md).
+
+In `onMessage(message, ctx)`, `ctx.streaming` is true for `message/stream`
+and `SendStreamingMessage`. Return an async iterable of events for those
+methods. For `message/send` or `SendMessage` return one message or task
+snapshot. Let the gateway persist the first task so it can bind the owner.
+For a background worker, update the stored record atomically, preserve
+its metadata, and stop when the task is canceled or otherwise terminal.
+
+The optional `ctx.acceptedOutputModes` lists
 the media types requested by the client in `params.configuration`. This
 works with both A2A wire versions and with streaming. Your handler picks
 the matching parts. For example, it can return `{ kind: 'data', data: quote }`

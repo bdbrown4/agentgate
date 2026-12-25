@@ -10,6 +10,77 @@ public static partial class Federation
     {
         private delegate Task<JsonObject> Request(string method,JsonObject args);
 
+        private sealed record ParameterHeader(string Name, string Kind, string[] Path);
+        private readonly Dictionary<string, ParameterHeader[]> bindings = new(StringComparer.Ordinal);
+
+        private static ParameterHeader[] ParameterHeaders(JsonObject schema)
+        {
+            var headers = new List<ParameterHeader>();
+            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
+            void Walk(JsonNode? item, string[]? path, int depth)
+            {
+                Check(depth <= 64);
+                if (item is not JsonObject field) return;
+                if (field.ContainsKey("x-mcp-header"))
+                {
+                    var name = Str(field["x-mcp-header"]);
+                    var type = Str(field["type"]);
+                    Check(path is { Length: > 0 } && name != null && OutboundHttp.HeaderName(name) &&
+                        OutboundHttp.HeaderName("Mcp-Param-" + name) && names.Add(name) &&
+                        type is "string" or "integer" or "boolean");
+                    headers.Add(new("Mcp-Param-" + name, type, path));
+                }
+                if (field["properties"] is JsonObject props)
+                    foreach (var (key, value) in props)
+                        Walk(value, path == null ? null : [..path, key], depth + 1);
+                // Only a direct path through properties can identify a value.
+                foreach (var key in new[] { "items", "additionalProperties", "not", "if", "then", "else", "contains" })
+                    Walk(field[key], null, depth + 1);
+                foreach (var key in new[] { "allOf", "anyOf", "oneOf", "prefixItems" })
+                    if (field[key] is JsonArray group)
+                        foreach (var choice in group) Walk(choice, null, depth + 1);
+                foreach (var key in new[] { "patternProperties", "$defs", "definitions", "dependentSchemas" })
+                    if (field[key] is JsonObject group)
+                        foreach (var choice in group) Walk(choice.Value, null, depth + 1);
+            }
+            Walk(schema, [], 0);
+            return [..headers];
+        }
+
+        private static string WireValue(string text)
+        {
+            if (!text.StartsWith(' ') && !text.EndsWith(' ') && text.All(c => c >= 32 && c <= 126) &&
+                !(text.StartsWith("=?base64?", StringComparison.Ordinal) && text.EndsWith("?=", StringComparison.Ordinal)))
+                return text;
+            return "=?base64?" + Convert.ToBase64String(Utf8.GetBytes(text)) + "?=";
+        }
+
+        private void ToolHeaders(Dictionary<string, string> headers, JsonObject parameters)
+        {
+            var name = Str(parameters["name"]) ?? throw Invalid();
+            headers["mcp-name"] = WireValue(name);
+            foreach (var field in bindings[name])
+            {
+                JsonNode? value = parameters["arguments"];
+                bool present = true;
+                foreach (var key in field.Path)
+                    if (value is not JsonObject obj || !obj.TryGetPropertyValue(key, out value))
+                    {
+                        present = false;
+                        break;
+                    }
+                if (!present) continue;
+                headers[field.Name] = field.Kind switch
+                {
+                    "string" => WireValue(Str(value) ?? throw Invalid()),
+                    "integer" when JsonNumber.SafeInteger(value, out var n) =>
+                        n.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "boolean" when value is JsonValue b && b.TryGetValue<bool>(out var flag) => flag ? "true" : "false",
+                    _ => throw Invalid()
+                };
+            }
+        }
+
         private async Task CloseAsync(Dictionary<string,string> headers)
         {
             try{await ExchangeAsync("close",null,headers,CancellationToken.None);}
@@ -22,7 +93,7 @@ public static partial class Federation
             {
                 await execute(async(method,args)=>{
                     Dictionary<string,string> h=new(){["mcp-protocol-version"]=Current,["mcp-method"]=method};
-                    if(method=="tools/call")h["mcp-name"]=Str(args["name"])!;
+                    if (method == "tools/call") ToolHeaders(h, args);
                     args["_meta"]=new JsonObject{
                         ["io.modelcontextprotocol/protocolVersion"]=Current,
                         ["io.modelcontextprotocol/clientCapabilities"]=new JsonObject()
@@ -33,7 +104,7 @@ public static partial class Federation
             }
             var init=await ExchangeAsync("initialize",new JsonObject{
                 ["protocolVersion"]="2025-11-25",["capabilities"]=new JsonObject(),
-                ["clientInfo"]=new JsonObject{["name"]="agentgate",["version"]="0.1.0"}
+                ["clientInfo"]=new JsonObject{["name"]="agentgate",["version"]=AgentGateway.SdkVersion}
             },null,token,expired);
             Dictionary<string,string> headers=[];
             if(!string.IsNullOrEmpty(init.Session))headers["mcp-session-id"]=init.Session;
@@ -112,6 +183,7 @@ public static partial class Federation
             {
                 var spec=selected[name];
                 spec["name"]=Prefix+name;
+                if (Version == Current) bindings[name] = ParameterHeaders(spec["inputSchema"]!.AsObject());
                 Tools.Add(new(Prefix+name,Str(spec["description"])??"",spec["inputSchema"]!.AsObject(),
                     (args,call)=>InvokeToolAsync(name,args,call),policy.Public,policy.Scopes,Str(spec["title"]),
                     spec["outputSchema"] as JsonObject,policy.Annotations,Spec.TimeoutMs,policy.RequiresApproval));

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
+import json
 from typing import Any, Callable
 import time
 from uuid import uuid4
@@ -22,6 +24,18 @@ def stable_stringify(value: Any) -> str:
 
 
 def hash_arguments(args: Any) -> str:
+    # The baseline formatter intentionally follows ECMAScript. Never round
+    # identifiers or amounts into the same approval/operation fingerprint.
+    def check(value):
+        if type(value) is int and abs(value) > 9007199254740991 and Decimal(stable_stringify(value)) != value:
+            raise ValueError("Argument would lose precision in the interoperable number format")
+        if isinstance(value, dict):
+            for item in value.values():
+                check(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                check(item)
+    check(args)
     return hashlib.sha256(stable_stringify(args).encode()).hexdigest()
 
 
@@ -43,22 +57,45 @@ def _block(row):
         return "in-flight"
     if state == "reconciled":
         state = row.get("reconciledAs", "unknown")
-    return {"succeeded": "settled", "unknown": "unresolved"}.get(state, "failed")
+    return {"succeeded": "settled", "unknown": "unresolved"}.get(state, "failed") if isinstance(state, str) else "unresolved"
 
 
-async def migrate_operations(store: StateStore, to: str, *, apply: bool = False, prefix: str = "operations:") -> dict:
+async def migrate_operations(store: StateStore, to: str, *, apply: bool = False, prefix: str = "operations:",
+                             on_skip: Callable[[str], None] | None = None) -> dict:
     """Offline migration. Dry run by default. Stop every writer before applying."""
     if to not in ("op", "legacy"):
         raise ValueError("Expected op or legacy")
     source, target = (prefix, prefix + "op:") if to == "op" else (prefix + "op:", prefix)
     result = dict(to=to, applied=False, copied=0, skipped=0, blocked=[])
     rows = []
+    read = getattr(store, "_migration_read", store.get)
+    damaged = object()
+
+    async def read_record(key):
+        try:
+            value = await read(key)
+            if value is not None:
+                if not isinstance(value, dict) or not isinstance(value.get("updatedAt", ""), str):
+                    return damaged
+                # Preflight the same serialization used by the state adapters.
+                json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            return value
+        except (ValueError, RecursionError, OverflowError):
+            return damaged
+
+    def skip(key):
+        result["skipped"] += 1
+        if on_skip:
+            on_skip(key)
+
     for key in await store.list(source):
         if to == "op" and key.startswith((prefix + "op:", prefix + "lock:")):
             continue
-        ident, row = key[len(source):], await store.get(key)
+        ident, row = key[len(source):], await read_record(key)
         if not isinstance(row, dict) or row.get("id") != ident or not isinstance(row.get("status"), str):
-            result["skipped"] += 1
+            if to == "legacy" and ident.startswith("pay2:"):
+                result["blocked"].append(dict(key=key, id=ident, status="unknown", state="unresolved"))
+            skip(key)
             continue
         if to == "legacy" and ident.startswith("pay2:"):
             result["blocked"].append(dict(key=key, id=ident, status=row["status"], state=_block(row)))
@@ -66,8 +103,11 @@ async def migrate_operations(store: StateStore, to: str, *, apply: bool = False,
     if result["blocked"]:
         return {**result, "skipped": 0}
     for ident, row in rows:
-        existing = await store.get(target + ident)
-        if existing is not None and (not isinstance(existing, dict) or existing.get("tool") == FENCE or
+        existing = await read_record(target + ident)
+        if existing is damaged:
+            skip(target + ident)
+            continue
+        if existing is not None and (existing.get("tool") == FENCE or
                                      row.get("updatedAt", "") <= existing.get("updatedAt", "")):
             result["skipped"] += 1
             continue
@@ -147,14 +187,28 @@ class OperationJournal:
                 raise KeyError(ident)
             if not self._may(row, caller):
                 raise OperationOwnershipError(ident)
-            if row["status"] not in allowed:
+            interrupted = target == "unknown" and row["status"] == "cancelled" and row.get("cancelledFrom") == "running"
+            if row["status"] not in allowed and not interrupted:
                 raise OperationTransitionError(f"Operation {ident} cannot go from {row['status']} to {target}")
             next_row = {**row, **patch, "status": target, "updatedAt": self._stamp()}
+            next_row.pop("claimToken", None)
+            next_row.pop("cancelledFrom", None)
+            if target == "running":
+                next_row["claimToken"] = str(uuid4())
+            if target == "cancelled" and row["status"] == "running":
+                next_row["cancelledFrom"] = "running"
             if target == "succeeded" and row["status"] == "cancelled":
                 next_row["lateOutcome"] = True
             if increment:
                 next_row["attempt"] += 1
-            if await self.store.compare_and_set(self._key(ident), row, next_row):
+            try:
+                if await self.store.compare_and_set(self._key(ident), row, next_row):
+                    return next_row
+            except Exception:
+                if target == "running" and (await self._read(ident) or {}).get("claimToken") == next_row["claimToken"]:
+                    return next_row
+                raise
+            if target == "running" and (await self._read(ident) or {}).get("claimToken") == next_row["claimToken"]:
                 return next_row
         raise OperationTransitionError("Operation kept changing")
 
@@ -166,6 +220,7 @@ class OperationJournal:
         if claim["status"] != "running":
             return False
         row = dict(claim, status="unknown" if dispatched else "pending", updatedAt=self._stamp())
+        row.pop("claimToken", None)
         if dispatched:
             row["error"] = "Interrupted while recording the provider outcome"
         return await self.store.compare_and_set(self._key(claim["id"]), claim, row)

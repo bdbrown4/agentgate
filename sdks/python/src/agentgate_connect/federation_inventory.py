@@ -9,6 +9,7 @@ import re
 from threading import RLock
 
 from .baseline import _canonical, _order
+from ._version import __version__
 from .gateway import ConfigurationError
 
 
@@ -113,7 +114,7 @@ class FederationInventory:
                 rows.append(info)
                 s.observation=info
                 s.inventory=self
-            self._report=dict(kind="agentgate-federation-inventory",schemaVersion=1,agentgate="0.1.0",
+            self._report=dict(kind="agentgate-federation-inventory",schemaVersion=1,agentgate=__version__,
                 deployment=self._deployment,capturedAt=_now(),status="initializing",sources=rows)
             self._plan=deepcopy({**self._report,"status":"planned"})
 

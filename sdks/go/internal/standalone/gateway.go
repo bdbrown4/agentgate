@@ -12,12 +12,20 @@ import (
 	ag "github.com/bdbrown4/agentgate/sdks/go/gateway"
 )
 
-// Allow exactly the explicitly bound loopback endpoint when the public site lives elsewhere.
+// Allow the explicitly bound loopback endpoint and localhost on the same port.
 func localListener(o *ag.Options, host string, port int) {
 	if host == "127.0.0.1" || host == "::1" {
-		address := net.JoinHostPort(host, strconv.Itoa(port))
-		o.AllowedHosts = []string{address}
-		o.Origins = []string{"http://" + strings.TrimSuffix(address, ":80")}
+		o.AllowedHosts = slices.Clone(o.AllowedHosts)
+		o.Origins = slices.Clone(o.Origins)
+		for _, name := range []string{host, "localhost"} {
+			address := net.JoinHostPort(name, strconv.Itoa(port))
+			o.AllowedHosts = append(o.AllowedHosts, address)
+			canonical := strings.TrimSuffix(address, ":80")
+			if canonical != address {
+				o.AllowedHosts = append(o.AllowedHosts, canonical)
+			}
+			o.Origins = append(o.Origins, "http://"+canonical)
+		}
 	}
 }
 
@@ -44,7 +52,10 @@ func (p *Plan) Gateway(ctx context.Context, host string, port int) (*ag.Gateway,
 // Home renders the public guide under content negotiation.
 func Home(g *ag.Gateway, mcp, a2a bool) error {
 	page := ag.Page{Absolute: true, MarkdownURL: "/agents.md"}
-	head := g.HeadTags(page)
+	head, err := g.HeadTags(page)
+	if err != nil {
+		return err
+	}
 	foot := `<a href="/agents">Agent guide</a> · `
 	if mcp {
 		head += "\n" + `<script defer src="/webmcp.js"></script>`
@@ -58,7 +69,7 @@ func Home(g *ag.Gateway, mcp, a2a bool) error {
 			http.Error(w, "Internal error", 500)
 			return
 		}
-		if ag.PrefersMarkdown(r.Header.Get("Accept")) {
+		if ag.PrefersMarkdown(strings.Join(r.Header.Values("Accept"), ",")) {
 			ag.MarkdownPage(w, g.AgentsMarkdown(false), true)
 			return
 		}

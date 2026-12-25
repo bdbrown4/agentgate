@@ -1,9 +1,25 @@
 # Contributing to AgentGate
 
-AgentGate includes the TypeScript gateway, AgentGate Connect SDKs for Python,
-.NET, Go and Rust, and a Doctor in each language. Start with the
+The [five SDKs](sdks/README.md) each contain an application gateway and
+Doctor in their own language. Start with the
 [language guide](https://bdbrown4.github.io/agentgate/docs/languages/) and
 run the checks for the part you change.
+
+## Repository layout
+
+Each SDK owns its sources, tests and package metadata in `sdks/<language>`.
+Shared behavioral tests and installed-package clients live in `connect/`.
+Examples, demonstrations, site generation and release checks live at the
+repository root. A change to a shared contract needs a fixture that runs
+against each affected implementation.
+
+The repository root is a private npm workspace. It forwards `npm test` and
+`npm run build` to the TypeScript package. `npm run typecheck` also checks
+the shared examples and scripts. Run `npm run pack:typescript` at the root
+to build a local tarball. The npm package name, import paths and `agentgate`
+command remain unchanged. Use `npm run pack:examples` to refresh both
+consumer projects and `npm run pack:examples:check` to compare their
+installed files with a fresh pack.
 
 ## Setup
 
@@ -29,7 +45,7 @@ npm test
 
 The [Connect guide](docs/connect.md) walks through the same quote in all five
 languages. Each native package has its own setup and tests in
-[Python](sdks/python/README.md), [.NET](sdks/dotnet/README.md),
+[TypeScript](sdks/typescript/README.md), [Python](sdks/python/README.md), [.NET](sdks/dotnet/README.md),
 [Go](sdks/go/README.md) and [Rust](sdks/rust/README.md).
 
 For a change to the shared contract, add a case to

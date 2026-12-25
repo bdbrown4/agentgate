@@ -31,12 +31,15 @@ fn matches(value: &str, pattern: &str) -> bool {
         .is_match(value)
 }
 fn object<'a>(v: &'a Value, keys: &str) -> GatewayResult<&'a Object> {
-    let o = v.as_object().ok_or_else(invalid)?;
+    let o = v
+        .as_object()
+        .ok_or_else(|| GatewayError::input("Expected a configuration object."))?;
     check(
         keys.is_empty()
             || o.keys()
                 .all(|key| keys.split_whitespace().any(|s| key == s)),
-    )?;
+    )
+    .map_err(|_| GatewayError::input("Unknown field in configuration."))?;
     Ok(o)
 }
 fn array<'a>(v: &'a Value, key: &str) -> GatewayResult<&'a [Value]> {
@@ -87,16 +90,18 @@ fn list(o: &Value, key: &str) -> GatewayResult<Vec<String>> {
     Ok(result)
 }
 fn read(path: &Path) -> GatewayResult {
-    let info = fs::symlink_metadata(path).map_err(|_| invalid())?;
-    check(info.is_file() && info.len() <= LIMIT as u64)?;
+    let unreadable =
+        || GatewayError::input("Expected a readable, regular configuration file of up to 1 MiB.");
+    let info = fs::symlink_metadata(path).map_err(|_| unreadable())?;
+    check(info.is_file() && info.len() <= LIMIT as u64).map_err(|_| unreadable())?;
     let mut data = Vec::new();
     fs::File::open(path)
-        .map_err(|_| invalid())?
+        .map_err(|_| unreadable())?
         .take(LIMIT as u64 + 1)
         .read_to_end(&mut data)
-        .map_err(|_| invalid())?;
-    check(data.len() <= LIMIT)?;
-    decode_object(&data).ok_or_else(invalid)
+        .map_err(|_| unreadable())?;
+    check(data.len() <= LIMIT).map_err(|_| unreadable())?;
+    decode_object(&data).ok_or_else(|| GatewayError::input("Expected a valid UTF-8 JSON object."))
 }
 fn address(value: &Value, site: bool) -> GatewayResult<Url> {
     let s = text(value, 2048, "")?;
@@ -183,6 +188,9 @@ impl Source {
                 .build()
                 .map_err(|_| invalid())?
         };
+        request.headers_mut().entry("user-agent").or_insert(
+            reqwest::header::HeaderValue::from_static(crate::http_body::USER_AGENT),
+        );
         if let Some(token) = &self.token {
             let mut h = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| invalid())?;
@@ -214,15 +222,17 @@ struct Validation {
 impl Validation {
     fn secret(&mut self, v: &Value) -> GatewayResult<String> {
         let name = text(v, 128, "^AGENTGATE_[A-Z][A-Z0-9_]{0,95}$")?;
+        let missing = || GatewayError::input(format!("Missing or invalid credential in {name}."));
         let token = if self.offline {
             format!("offline-configuration-validation-{name}")
         } else {
-            env::var(name).map_err(|_| invalid())?
+            env::var(name).map_err(|_| missing())?
         };
         check(
             matches(&token, "^[A-Za-z0-9._~+/-]{32,2048}={0,2}$")
                 && self.secrets.insert(token.clone()),
-        )?;
+        )
+        .map_err(|_| missing())?;
         Ok(token)
     }
     fn source(&mut self, o: &Value, fields: &str) -> GatewayResult<Source> {
@@ -231,12 +241,18 @@ impl Validation {
             &format!("namespace url tokenEnv timeoutMs allowLoopback {fields}"),
         )?;
         let name = text(&o["namespace"], 48, r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")?;
-        check(!name.contains("__") && self.namespaces.insert(name.into()))?;
-        let url = address(&o["url"], false)?;
+        check(!name.contains("__") && self.namespaces.insert(name.into())).map_err(|_| {
+            GatewayError::input("Expected a unique namespace without double underscores.")
+        })?;
+        let url = address(&o["url"], false)
+            .map_err(|_| GatewayError::input("Expected a permitted upstream URL."))?;
         check(
             o.get("allowLoopback").map_or(Some(false), Value::as_bool)
                 == Some(url.scheme() == "http"),
-        )?;
+        )
+        .map_err(|_| {
+            GatewayError::input("Use allowLoopback only for an explicit HTTP loopback URL.")
+        })?;
         Ok(Source {
             name: name.into(),
             url,
@@ -265,10 +281,12 @@ impl ConnectPlan {
             &cfg,
             "version site clients rateLimit instructions mcp a2a openapi",
         )?;
-        number(&cfg, "version", 1, 0)?;
+        number(&cfg, "version", 1, 0)
+            .map_err(|_| GatewayError::input("Expected Connect version 1."))?;
         let site = &cfg["site"];
         object(site, "name url description")?;
-        let url = address(&site["url"], true)?;
+        let url = address(&site["url"], true)
+            .map_err(|_| GatewayError::input("Expected site.url to contain a valid origin."))?;
         let mut options = Options::site(
             text(&site["name"], 128, "")?,
             url.origin().ascii_serialization(),
@@ -285,12 +303,16 @@ impl ConnectPlan {
         options.web_mcp = json!({"credentials":"omit"});
         let limits = &cfg["rateLimit"];
         if cfg.get("rateLimit").is_some() {
-            object(limits, "max windowMs")?;
+            object(limits, "max windowMs trustProxy")?;
+            check(limits.get("trustProxy").is_none_or(Value::is_boolean))?;
         }
-        options.quota = Some(Arc::new(RateLimiter::new(
-            number(limits, "max", 1_000_000, 120)? as i64,
-            Duration::from_millis(number(limits, "windowMs", 86_400_000, 60000)?),
-        )?));
+        options.quota = Some(Arc::new(
+            RateLimiter::new(
+                number(limits, "max", 1_000_000, 120)? as i64,
+                Duration::from_millis(number(limits, "windowMs", 86_400_000, 60000)?),
+            )?
+            .trust_proxy(limits["trustProxy"] == true),
+        ));
         let mut validation = Validation {
             offline,
             secrets: HashSet::new(),
@@ -335,7 +357,8 @@ impl ConnectPlan {
             let selected = policies(&o["operations"], &options.keys)?;
             api.extend(openapi::import(&adjacent(&o["document"])?, src, selected)?);
         }
-        check(!validation.namespaces.is_empty())?;
+        check(!validation.namespaces.is_empty())
+            .map_err(|_| GatewayError::input("Specify at least one MCP, A2A or OpenAPI source."))?;
         if federation.mcp.is_empty() && api.is_empty() {
             options.disabled.push("mcp".into());
         }
@@ -371,10 +394,18 @@ impl ConnectPlan {
 }
 
 fn local_listener(o: &mut Options, endpoint: std::net::SocketAddr) {
-    if matches!(endpoint.ip().to_string().as_str(), "127.0.0.1" | "::1") {
-        o.allowed_hosts.push(endpoint.to_string());
-        o.origins
-            .push(format!("http://{endpoint}").trim_end_matches(":80").into());
+    if endpoint.ip().is_loopback() {
+        for host in [
+            endpoint.to_string(),
+            format!("localhost:{}", endpoint.port()),
+        ] {
+            if endpoint.port() == 80 {
+                o.allowed_hosts.push(host.trim_end_matches(":80").into());
+            }
+            o.origins
+                .push(format!("http://{host}").trim_end_matches(":80").into());
+            o.allowed_hosts.push(host);
+        }
     }
 }
 
@@ -384,7 +415,7 @@ pub(crate) fn add_home(gateway: &mut AgentGateway, mcp: bool, a2a: bool) -> Gate
         let mut response=if prefers_markdown(r.headers.get("accept").and_then(|s|s.to_str().ok()).unwrap_or("")){
             markdown_page(g.agents_markdown(false),true)
         }else{
-            let mut head=g.head_tags(&page);
+            let Ok(mut head)=g.head_tags(&page) else{return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()};
             let mut links=r#"<a href="/agents">Agent guide</a> · "#.to_string();
             if mcp{
                 head.push_str(r#"<script defer src="/webmcp.js"></script>"#);

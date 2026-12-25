@@ -2,7 +2,6 @@ package standalone
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -138,7 +137,7 @@ func (d *decoder) apiTool(doc object, src ag.FederationSource, id string, rule a
 	}
 	transport := src.Transport
 	if transport == nil {
-		transport = &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: 65536, IdleConnTimeout: 30 * time.Second}
+		transport = &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: 65536, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 100}
 	}
 	imported, err := ag.ImportOpenAPITools(doc, ag.OpenAPIOptions{
 		BaseURL: base, Filter: func(op ag.OpenAPIOperation) bool { return op.OperationID == id },
@@ -158,8 +157,13 @@ func (d *decoder) apiTool(doc object, src ag.FederationSource, id string, rule a
 		}
 		for key := range slots {
 			switch x := args[key].(type) {
-			case string, float64, int, int64:
-				if !pathValue.MatchString(fmt.Sprint(x)) {
+			case string:
+				if !pathValue.MatchString(x) {
+					return fail()
+				}
+			case float64, int, int64:
+				value, err := ag.StableStringify(x)
+				if err != nil || !pathValue.MatchString(value) {
 					return fail()
 				}
 			default:

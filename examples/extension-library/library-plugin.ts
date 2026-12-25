@@ -6,7 +6,7 @@
  * `renew` is served as `loans__renew` and can never collide with another
  * plugin's `renew`.
  */
-import type { GatewayPlugin, PluginApi } from '../../src/gateway.ts';
+import type { GatewayPlugin, PluginApi } from '../../sdks/typescript/src/gateway.ts';
 
 export interface Loan {
   title: string;

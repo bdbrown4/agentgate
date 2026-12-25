@@ -5,7 +5,7 @@
 // The gateway exposes /llms.txt, the AI Catalog, /mcp (ask_corpus,
 // corpus_stats), /a2a and /webmcp.js exactly like any other agentgate app.
 import { createServer } from 'node:http';
-import { catalogLinkTag, nodeHandler } from '../../src/index.ts';
+import { catalogLinkTag, nodeHandler } from '../../sdks/typescript/src/index.ts';
 import { corpusSummary, loadCorpus, type CorpusRoot } from './corpus.ts';
 import { createContextmaxGateway } from './gateway.ts';
 import { createSavant } from './savant.ts';

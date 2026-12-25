@@ -15,6 +15,8 @@ from uuid import uuid4
 import httpx
 
 from ._public import public_address, public_client
+from ._http_pool import chunks, tls_context, USER_AGENT
+from ._protocol import strict_json
 from .gateway import ConfigurationError, invoke
 from .federation_inventory import _require, _now
 
@@ -83,15 +85,11 @@ def _envelope(data,ident):
     return data["result"]
 
 
-def _invalid(_):
-    raise ValueError()
+def _parse(data, *, repair_text=True):
+    return strict_json(data.decode("utf-8-sig"), repair_text=repair_text)
 
 
-def _parse(data):
-    return json.loads(data.decode("utf-8-sig"),parse_constant=_invalid)
-
-
-async def _read(res,ident):
+async def _read(res,ident,*,repair_text=True):
     mime=res.headers.get("content-type","").split(";",1)[0].strip().lower()
     sse=mime=="text/event-stream" and ident is not None
     if (not sse and mime!="application/json" and not mime.endswith("+json")
@@ -101,7 +99,7 @@ async def _read(res,ident):
     buffer=bytearray()
     fields=[]
     pending_cr=False
-    async for chunk in res.aiter_bytes():
+    async for chunk in chunks(res, _LIMIT):
         size+=len(chunk)
         if size>_LIMIT:
             raise ValueError()
@@ -123,15 +121,15 @@ async def _read(res,ident):
                 fields.clear()
                 if not payload:
                     continue
-                msg=_parse(payload)
+                msg=_parse(payload,repair_text=repair_text)
                 if isinstance(msg,dict) and msg.get("id")==ident:
                     return _envelope(msg,ident)
         buffer.extend(lines[-1])
     if sse:
         if buffer.startswith(b"data:"):
             fields.append(bytes(buffer[5:]).removeprefix(b" "))
-        return _envelope(_parse(b"\n".join(fields)),ident)
-    doc=_parse(bytes(buffer))
+        return _envelope(_parse(b"\n".join(fields),repair_text=repair_text),ident)
+    doc=_parse(bytes(buffer),repair_text=repair_text)
     return doc if ident is None else _envelope(doc,ident)
 
 
@@ -144,7 +142,8 @@ async def _response(s,req,limit):
         finally:
             await res.aclose()
         return
-    cm=public_client(req,limit) if s.origins is not None or s.pin_public else httpx.AsyncClient(timeout=limit,trust_env=False)
+    cm = (public_client(req, limit) if s.origins is not None or s.pin_public else
+          httpx.AsyncClient(timeout=limit, trust_env=False, verify=await tls_context()))
     async with cm as client:
         res=await client.send(req,stream=True,follow_redirects=False)
         try:
@@ -214,7 +213,8 @@ class Source:
                 if self.headers:
                     await self.authorize()
                     service=httpx.Headers(await invoke(self.headers))
-                    h={k:v for k,v in service.items() if k.lower() not in _RESERVED}
+                    h={k:v for k,v in service.items() if k.lower() not in _RESERVED
+                       and not k.lower().startswith('mcp-param-')}
                 verb={"card":"GET","close":"DELETE"}.get(method,"POST")
                 ident=body=None
                 if verb=="POST":
@@ -227,11 +227,13 @@ class Source:
                     h["accept"]="application/json"
                 h.update(headers or {})
                 req=httpx.Request(verb,self.card if method=="card" else self.url,headers=h,content=body)
+                req.headers.setdefault("user-agent", USER_AGENT)
+                req.headers["accept-encoding"] = "identity"
                 await self.authorize()
                 async with _response(self,req,limit) as res:
-                    if not res.is_success:
+                    if not res.is_success and not (verb=="DELETE" and res.status_code in (404,405)):
                         raise ValueError()
-                    result=None if notification or verb=="DELETE" else await _read(res,ident)
+                    result=None if notification or verb=="DELETE" else await _read(res,ident,repair_text=method!="tools/list")
                     return result,res.headers
         except asyncio.CancelledError:
             deadline=exchange_deadline.get()

@@ -3,6 +3,7 @@ use super::{
     Money, MoneyFormat, PaymentsEngine,
     budget::{now_ms, stamp},
     engine::{component, field},
+    lease::Lease,
 };
 use crate::{
     gateway::{AgentGateway, GatewayError, GatewayResult, HttpRequest, Principal},
@@ -14,9 +15,13 @@ use axum::{
     http::{HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use futures_util::FutureExt;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use uuid::Uuid;
+
+const MAX_RECORD: usize = 1024 * 1024;
+const LEASE: Duration = Duration::from_secs(30);
 
 pub const ACP_SNAPSHOT: &str = "2026-04-17";
 pub const ACP_SUPPORTED_VERSIONS: [&str; 2] = [ACP_SNAPSHOT, "2026-01-16"];
@@ -55,6 +60,18 @@ pub trait AcpMerchantHost: Send + Sync {
     fn currency(&self) -> &str;
     async fn line_items(&self, items: &[AcpItem]) -> StoreResult<Vec<AcpPricedItem>>;
     async fn totals(&self, items: &[AcpPricedItem]) -> StoreResult<AcpTotals>;
+    /// Reprice the validated selection. Implement this for multiple
+    /// fulfillment choices. A single default may keep using `totals`.
+    async fn totals_for_selection(
+        &self,
+        items: &[AcpPricedItem],
+        selected: &[Value],
+    ) -> StoreResult<AcpTotals> {
+        if !selected.is_empty() && self.fulfillment_options().len() != 1 {
+            return Err("merchant must price fulfillment options".into());
+        }
+        self.totals(items).await
+    }
     fn handlers(&self) -> Vec<Value>;
     fn fulfillment_options(&self) -> Vec<Value> {
         vec![]
@@ -187,6 +204,59 @@ fn replay(old: &Value, hash: &str) -> StoreResult<Reply> {
 pub(super) fn line(kind: &str, text: &str, amount: i64) -> Value {
     json!({"type":kind,"display_text":text,"amount":amount})
 }
+fn validate_selection(selected: &[Value], offered: &[Value], items: &[AcpItem]) -> StoreResult<()> {
+    let mut ids = HashSet::new();
+    let mut assigned = HashSet::new();
+    for choice in selected {
+        let (id, kind, part) = if let Some(id) = choice.as_str() {
+            (id, None, None)
+        } else {
+            let kind = choice["type"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing fulfillment type")?;
+            let part = &choice[kind];
+            if !part.is_object() {
+                return Err("invalid fulfillment selection".into());
+            }
+            (field(part, "option_id"), Some(kind), Some(part))
+        };
+        if id.is_empty() || !ids.insert(id) {
+            return Err("invalid or duplicate fulfillment option".into());
+        }
+        let mut options = offered.iter().filter(|o| o["id"] == id);
+        let option = options.next().ok_or("unknown fulfillment option")?;
+        if options.next().is_some() || kind.is_some_and(|s| option["type"] != s) {
+            return Err("ambiguous fulfillment option".into());
+        }
+        if let Some(list) = part.and_then(|v| v.get("item_ids")) {
+            let ids = list
+                .as_array()
+                .filter(|list| !list.is_empty())
+                .ok_or("missing item ids")?;
+            for id in ids {
+                let value = id.as_str().ok_or("invalid item id")?;
+                if !items.iter().any(|item| item.id == value) || !assigned.insert(value) {
+                    return Err("invalid or duplicate fulfillment item".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn log_merchant(rec: &Value, operation: &str, stage: &str, error: &str, token: &str) {
+    // Operator logs carry context. Responses stay generic and logs never
+    // need a payment credential or a shopper's full request.
+    let detail = error.replace(token, "[credential]");
+    eprintln!(
+        "agentgate ACP {stage} session={} operation={} failed: {:?}",
+        field(&rec["session"], "id"),
+        operation,
+        detail.chars().take(512).collect::<String>()
+    );
+}
+
 fn total(session: &Value) -> StoreResult<u64> {
     session["totals"]
         .as_array()
@@ -194,6 +264,17 @@ fn total(session: &Value) -> StoreResult<u64> {
         .and_then(|l| l["amount"].as_u64())
         .ok_or_else(|| "missing checkout total".into())
 }
+fn advance_attempt(rec: &mut Value) -> StoreResult<()> {
+    rec["paymentAttempt"] = json!(
+        rec["paymentAttempt"]
+            .as_u64()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("too many payment attempts")?
+    );
+    Ok(())
+}
+
 fn renewal(rec: &mut Value, status: &str, ts: String) {
     rec["session"]["status"] = json!(status);
     rec["session"]["updated_at"] = json!(ts)
@@ -220,7 +301,7 @@ impl AcpSurface {
         }
     }
     fn format(&self) -> StoreResult<MoneyFormat> {
-        MoneyFormat::new(self.merchant.currency(), 2, None)
+        super::money::fiat_format(self.merchant.currency())
     }
     pub async fn load(&self, id: &str) -> StoreResult<Option<Value>> {
         self.store.get(&format!("acp:session:{id}")).await
@@ -232,11 +313,19 @@ impl AcpSurface {
             .filter(|r| r["principalId"] == who.id && r["session"]["id"] == id))
     }
     pub async fn save(&self, rec: &Value) -> StoreResult<()> {
+        if serde_json::to_vec(rec)?.len() > MAX_RECORD {
+            return Err("checkout exceeds one MiB".into());
+        }
+        let ttl = if rec["session"]["status"] == "complete_in_progress" {
+            self.session_ttl.max(Duration::from_secs(86400))
+        } else {
+            self.session_ttl
+        };
         self.store
             .set(
                 &format!("acp:session:{}", field(&rec["session"], "id")),
                 rec.clone(),
-                Some(self.session_ttl),
+                Some(ttl),
             )
             .await
     }
@@ -247,7 +336,11 @@ impl AcpSurface {
             &body["line_items"]
         };
         let mut items = Vec::new();
-        for row in raw.as_array().ok_or("invalid items")? {
+        for row in raw
+            .as_array()
+            .filter(|v| v.len() <= 500)
+            .ok_or("invalid cart size")?
+        {
             let id = field(row, "id");
             let n = row["quantity"].as_f64().ok_or("quantity required")?;
             if id.is_empty() || !(1.0..=1000.0).contains(&n) || n.fract() != 0.0 {
@@ -261,6 +354,14 @@ impl AcpSurface {
         if items.is_empty() {
             return Err("no items".into());
         }
+        let selected = body
+            .get("selected_fulfillment_options")
+            .or_else(|| rec["session"].get("selected_fulfillment_options"))
+            .map(|v| v.as_array().cloned().ok_or("invalid fulfillment options"))
+            .transpose()?
+            .unwrap_or_default();
+        let offered = self.merchant.fulfillment_options();
+        validate_selection(&selected, &offered, &items)?;
         let lines = self.merchant.line_items(&items).await?;
         let mut actual: Vec<_> = lines.iter().map(|l| l.item.clone()).collect();
         actual.sort();
@@ -286,7 +387,10 @@ impl AcpSurface {
             priced.push(p);
             terms.push(json!({"id":id,"quantity":n,"unit_amount":unit,"subtotal":amount}));
         }
-        let t = self.merchant.totals(&lines).await?;
+        let t = self
+            .merchant
+            .totals_for_selection(&lines, &selected)
+            .await?;
         for n in [t.total, t.shipping, t.tax, t.discount] {
             Money::new(n, self.format()?)?;
         }
@@ -315,7 +419,14 @@ impl AcpSurface {
         totals.push(line("total", "Total", t.total as i64));
         let priced = Value::Array(priced);
         if !create {
-            if total(&rec["session"])? != t.total || rec["session"]["line_items"] != priced {
+            if total(&rec["session"])? != t.total
+                || rec["session"]["line_items"] != priced
+                || rec["session"]["selected_fulfillment_options"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    != selected.as_slice()
+            {
                 rec["revision"] = json!(
                     rec["revision"]
                         .as_u64()
@@ -323,15 +434,18 @@ impl AcpSurface {
                         .ok_or("invalid revision")?
                 );
                 rec.as_object_mut().ok_or("invalid record")?.remove("order");
+                rec.as_object_mut()
+                    .ok_or("invalid record")?
+                    .remove("paymentAttempt");
                 rec["session"]["links"] = json!([]);
                 rec["session"]["messages"] = json!([{"type":"warning","code":"price_change","content_type":"plain",
            "content":"The total changed: a previous approval or payment attempt no longer applies to these terms."}]);
             }
-            if body["selected_fulfillment_options"].is_array() {
-                rec["session"]["selected_fulfillment_options"] =
-                    body["selected_fulfillment_options"].clone()
-            }
             rec["session"]["updated_at"] = json!(stamp((self.now)())?);
+        }
+        rec["session"]["fulfillment_options"] = Value::Array(offered);
+        if body.get("selected_fulfillment_options").is_some() {
+            rec["session"]["selected_fulfillment_options"] = Value::Array(selected);
         }
         for k in ["buyer", "fulfillment_details"] {
             if let Some(data) = body.get(k)
@@ -355,7 +469,9 @@ impl AcpSurface {
         Ok(())
     }
     async fn quote(&self, rec: &mut Value, body: &Value, create: bool) -> StoreResult<Reply> {
-        if self.price(rec, body, create).await.is_err() {
+        if self.price(rec, body, create).await.is_err()
+            || serde_json::to_vec(rec)?.len() > MAX_RECORD
+        {
             return Ok(error(
                 400,
                 "invalid_checkout",
@@ -430,7 +546,21 @@ impl AcpSurface {
         }
         let pd = &body["payment_data"];
         let handler_id = field(pd, "handler_id");
-        let token = field(pd, "token");
+        let instrument = pd.pointer("/instrument/credential/token");
+        let alias = pd.get("token");
+        if instrument.is_some() && alias.is_some() && instrument != alias {
+            return Ok(error(
+                400,
+                "invalid_payment_token",
+                "Conflicting payment credentials",
+            )
+            .param("$.payment_data"));
+        }
+        let token = instrument
+            .or(alias)
+            .and_then(Value::as_str)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("");
         if handler_id.is_empty() || token.is_empty() {
             return Ok(error(
                 400,
@@ -447,6 +577,32 @@ impl AcpSurface {
         else {
             return Ok(error(400, "unsupported_handler", "Unknown payment handler"));
         };
+        let method = match self.method.as_ref() {
+            Some(map) => map(&handler),
+            None => Some(handler_id.to_owned()),
+        };
+        let Some(method) =
+            method.filter(|s| !s.trim().is_empty() && self.engine.method(Some(s)).is_ok())
+        else {
+            return Ok(error(
+                400,
+                "unsupported_handler",
+                "No payment method is configured for this handler",
+            ));
+        };
+        let recovery = s["status"] == "complete_in_progress";
+        let previous = field(s, "status").to_owned();
+        if let Some(buyer) = body.get("buyer") {
+            if !buyer.is_object() || (recovery && buyer != &s["buyer"]) {
+                return Ok(error(
+                    400,
+                    "invalid_buyer",
+                    "Buyer information is invalid for this checkout",
+                ));
+            }
+            rec["session"]["buyer"] = buyer.clone();
+        }
+        let s = &rec["session"];
         let m = &body["mandates"];
         let mut mandates = None;
         if m["checkout"].is_string() && m["payment"].is_string() {
@@ -504,7 +660,7 @@ impl AcpSurface {
                 "The payment token is invalid for this checkout",
             ));
         }
-        let recovery = s["status"] == "complete_in_progress";
+
         let id = field(s, "id");
         let revision = &rec["revision"];
         let mut items = vec![];
@@ -515,32 +671,68 @@ impl AcpSurface {
             )?;
             items.push(json!({"id":line["id"],"quantity":line["quantity"],"unit":unit}))
         }
-        let mut input = json!({"action":"checkout:complete","merchant":self.merchant.name(),"items":items,"total":amount,
-     "idempotencyKey":format!("acp:{id}:r{revision}"),"tool":"acp__checkout_complete","description":format!("ACP checkout {id} revision {revision}")});
-        let method = match &self.method {
-            Some(map) => map(&handler),
-            None => Some(handler_id.to_owned()),
+        let attempt = rec["paymentAttempt"].as_u64().unwrap_or(0);
+        let raw = if attempt == 0 {
+            format!("acp:{id}:r{revision}")
+        } else {
+            format!("acp:{id}:r{revision}:a{attempt}")
         };
-        if let Some(name) = method {
-            input["method"] = json!(name)
-        }
+        let mut input = json!({"action":"checkout:complete","merchant":self.merchant.name(),"items":items,"total":amount,
+           "idempotencyKey":raw,"method":method,"tool":"acp__checkout_complete","description":format!("ACP checkout {id} revision {revision}")});
         if let Some(m) = mandates {
             input["mandates"] = m
         }
         renewal(rec, "complete_in_progress", stamp((self.now)())?);
-        self.save(rec).await?;
-        let Ok(out) = self.engine.pay(p, &input).await else {
+        if serde_json::to_vec(rec)?.len() > MAX_RECORD {
             return Ok(error(
-                502,
-                "payment_engine_error",
-                "The payment could not be processed",
+                400,
+                "invalid_checkout",
+                "Checkout record is too large",
             ));
+        }
+        self.save(rec).await?;
+        let out = match AssertUnwindSafe(self.engine.pay(p, &input))
+            .catch_unwind()
+            .await
+        {
+            Ok(Ok(out)) => out,
+            result => {
+                let message = match result {
+                    Ok(Err(e)) => e.to_string(),
+                    _ => "payment callback panicked".to_owned(),
+                };
+                log_merchant(rec, &raw, "payment", &message, token);
+                let attempt = self.engine.attempt(p, &raw).await?;
+                if attempt.as_ref().is_none_or(|r| {
+                    matches!(field(r, "status"), "pending" | "failed" | "cancelled")
+                        || r["status"] == "reconciled" && r["reconciledAs"] == "failed"
+                }) {
+                    if attempt.as_ref().is_some_and(|r| r["status"] != "pending") {
+                        advance_attempt(rec)?;
+                    }
+                    renewal(
+                        rec,
+                        if recovery {
+                            "ready_for_payment"
+                        } else {
+                            &previous
+                        },
+                        stamp((self.now)())?,
+                    );
+                    self.save(rec).await?;
+                }
+                return Ok(error(
+                    502,
+                    "payment_engine_error",
+                    "The payment could not be processed",
+                ));
+            }
         };
         let note = field(&out, "note");
         match field(&out, "result") {
             "needs-approval" => {
                 let url = field(&out, "approvalUrl");
-                rec["session"]["links"] = json!([{"type":"approval","url":url}]);
+                rec["session"]["links"] = json!([]);
                 self.mark(rec,if recovery{"complete_in_progress"}else{"pending_approval"},"approval_required",
           &format!("A human must approve this payment at {url} - then retry complete with the same Idempotency-Key.")).await?;
                 return Ok(Reply::new(202, view(rec)).header("Location", url));
@@ -548,14 +740,19 @@ impl AcpSurface {
             "needs-reconcile" => {
                 let op = field(&out, "operationId");
                 self.mark(rec,"complete_in_progress","intervention_required",&format!("The payment outcome is unknown (operation {op}). It will be reconciled before any new payment; do not pay again.")).await?;
-                let mut content = view(rec);
-                content["operation_id"] = json!(op);
-                return Ok(Reply::new(409, content));
+                return Ok(Reply::new(409, view(rec)));
             }
             "declined" => {
+                let definitive = self.engine.attempt(p, &raw).await?.is_some_and(|r| {
+                    matches!(field(&r, "status"), "failed" | "cancelled")
+                        || r["status"] == "reconciled" && r["reconciledAs"] == "failed"
+                });
+                if definitive {
+                    advance_attempt(rec)?;
+                }
                 self.mark(
                     rec,
-                    if recovery {
+                    if recovery && !definitive {
                         "complete_in_progress"
                     } else {
                         "ready_for_payment"
@@ -571,11 +768,28 @@ impl AcpSurface {
                 });
             }
             "failed" => {
+                if out["definitive"] == true {
+                    advance_attempt(rec)?;
+                }
                 self.mark(rec, "ready_for_payment", "invalid", note).await?;
                 return Ok(error(502, "payment_failed", note));
             }
             "paid" | "already-paid" => {}
             _ => return Err("unknown payment state".into()),
+        }
+        if out["receipt"]["status"] == "refunded" {
+            self.mark(
+                rec,
+                "canceled",
+                "payment_declined",
+                "The payment was refunded. No order will be created.",
+            )
+            .await?;
+            return Ok(error(
+                409,
+                "payment_refunded",
+                "The payment was refunded. No order was created.",
+            ));
         }
         let op = out["receipt"]["operationId"]
             .as_str()
@@ -591,6 +805,9 @@ impl AcpSurface {
                     session: &rec["session"],
                 })
                 .await;
+            if let Err(e) = &reference {
+                log_merchant(rec, op, "token redemption", &e.to_string(), token)
+            }
             let Some(value) = reference.ok().filter(|s| !s.is_empty()) else {
                 self.mark(rec,"complete_in_progress","intervention_required",&format!("Payment succeeded ({op}) but the payment token could not be redeemed. Retry complete to recover.")).await?;
                 return Ok(error(
@@ -607,6 +824,9 @@ impl AcpSurface {
                 .merchant
                 .create_order(&rec["session"], field(&rec["redemption"], "reference"), op)
                 .await;
+            if let Err(e) = &order {
+                log_merchant(rec, op, "order creation", &e.to_string(), token)
+            }
             let Some(v) = order.ok().filter(|o| !field(o, "id").is_empty()) else {
                 self.mark(rec,"complete_in_progress","intervention_required",&format!("Payment succeeded ({op}) but the order could not be created. Recover with the same Idempotency-Key.")).await?;
                 return Ok(error(500, "order_failed", "The order could not be created"));
@@ -634,7 +854,7 @@ impl AcpSurface {
         let status = field(s, "status");
         let closed = matches!(status, "completed" | "canceled");
         let ts = (self.now)();
-        if !closed && ts > epoch(s)? {
+        if !closed && status != "complete_in_progress" && ts > epoch(s)? {
             let msg = format!("Checkout session '{}' expired", field(s, "id"));
             rec["session"]["status"] = json!("expired");
             self.save(rec).await?;
@@ -779,26 +999,24 @@ impl AcpSurface {
         }
         let scope = hash_arguments(&json!([p.id, action, id]));
         let key = format!("acp:v2:idem:{scope}:{}", component(idem));
-        let claim = format!("{key}:claim");
         let hash = hash_arguments(&body);
-        if let Some(old) = self.store.get(&key).await? {
+        if let Some(old) = self.store.get(&key).await?
+            && old["status"] != "released"
+        {
             return replay(&old, &hash);
         }
-        let owned = self.store.incr(&claim, Some(self.idempotency_ttl)).await? == 1;
-        if let Some(old) = self.store.get(&key).await? {
-            return replay(&old, &hash);
-        }
-        if !owned {
+        let marker = json!({"processing":true,"at":(self.now)(),"requestHash":hash});
+        let Some(request) = Lease::claim(self.store.clone(), key.clone(), marker, LEASE).await?
+        else {
+            if let Some(old) = self.store.get(&key).await?
+                && old["status"] != "released"
+            {
+                return replay(&old, &hash);
+            }
             return Ok(busy());
-        }
-        let marker = json!({"processing":true,"at":(self.now)(),"owner":Uuid::new_v4().to_string(),"requestHash":hash});
-        self.store
-            .set(&key, marker.clone(), Some(self.idempotency_ttl))
-            .await?;
-        let lock = format!("acp:mutation:{id}");
-        let lease = json!({"active":true,"owner":Uuid::new_v4().to_string()});
-        let mut held = false;
-        let res: StoreResult<Reply> = async {
+        };
+        let mut held = None;
+        let work = request.guard(async {
             let mut saved = json!({"requestHash":hash});
             let r = if action == "create" {
                 self.create(p, &body, idem, header("request-id")).await?
@@ -806,57 +1024,54 @@ impl AcpSurface {
                 if self.owned(p, id).await?.is_none() {
                     return Ok(missing());
                 }
-                held = match self.store.get(&lock).await? {
-                    None => {
-                        self.store
-                            .add(&lock, lease.clone(), Some(self.session_ttl))
-                            .await?
-                    }
-                    Some(old) if old["active"] == false => {
-                        self.store
-                            .compare_and_set(&lock, &old, lease.clone(), Some(self.session_ttl))
-                            .await?
-                    }
-                    _ => false,
-                };
-                if !held {
+                held = Lease::claim(
+                    self.store.clone(),
+                    format!("acp:mutation:{id}"),
+                    json!({"active":true}),
+                    LEASE,
+                )
+                .await?;
+                let Some(lease) = held.as_ref() else {
                     return Ok(error(
                         409,
                         "payment_in_progress",
                         "Another operation on this checkout is in progress",
                     ));
-                }
-                let Some(mut rec) = self.owned(p, id).await? else {
-                    return Ok(missing());
                 };
-                let ans = self.change(g, p, &mut rec, action, &body).await?;
-                saved["revision"] = rec["revision"].clone();
-                ans
+                lease
+                    .guard(async {
+                        let Some(mut rec) = self.owned(p, id).await? else {
+                            return Ok(missing());
+                        };
+                        let answer = self.change(g, p, &mut rec, action, &body).await?;
+                        saved["revision"] = rec["revision"].clone();
+                        Ok(answer)
+                    })
+                    .await?
             };
             if r.cache {
                 saved["body"] = r.body.clone();
                 saved["headers"] = r.headers.clone();
                 saved["createdAt"] = json!((self.now)());
                 saved["status"] = json!(r.status);
-                self.store
-                    .set(&key, saved, Some(self.idempotency_ttl))
-                    .await?;
+                request.commit(saved, self.idempotency_ttl).await?;
             }
             Ok(r)
+        });
+        let result = AssertUnwindSafe(work)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("agentgate ACP callback panicked for session {id:?}");
+                Err("checkout callback panicked".into())
+            });
+        if let Some(lock) = held {
+            lock.release().await
         }
-        .await;
-        if held {
-            let mut released = lease.clone();
-            released["active"] = json!(false);
-            self.store
-                .compare_and_set(&lock, &lease, released, Some(Duration::from_secs(1)))
-                .await?;
+        if !result.as_ref().is_ok_and(|r| r.cache) {
+            request.release().await
         }
-        if self.store.get(&key).await?.as_ref() == Some(&marker) {
-            self.store.delete(&key).await?;
-            self.store.delete(&claim).await?;
-        }
-        res
+        result
     }
     pub fn mount(self, g: &mut AgentGateway) -> GatewayResult<Arc<Self>> {
         if self.require_ap2 && self.engine.ap2.is_none() {
@@ -879,8 +1094,16 @@ impl AcpSurface {
                 move |gateway, req, who| {
                     let s = s.clone();
                     async move {
-                        s.dispatch(&gateway, &req, &who)
-                            .await
+                        let result = if req.method == Method::POST {
+                            // A dropped waiter must not interrupt a processor call,
+                            // its outcome write or the release of the session lease.
+                            tokio::spawn(async move { s.dispatch(&gateway, &req, &who).await })
+                                .await
+                                .unwrap_or_else(|_| Err("checkout task failed".into()))
+                        } else {
+                            s.dispatch(&gateway, &req, &who).await
+                        };
+                        result
                             .unwrap_or_else(|_| {
                                 error(500, "processing_error", "Unable to persist checkout")
                             })

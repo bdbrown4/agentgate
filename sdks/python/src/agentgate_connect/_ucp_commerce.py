@@ -78,7 +78,7 @@ def prepare(config):
     return available,handoff
 
 
-def _fields(value,depth=0,card=False):
+def _fields(value,depth=0,card=False,local=""):
     check(depth<=48)
     if isinstance(value,list):
         for item in value:
@@ -88,7 +88,7 @@ def _fields(value,depth=0,card=False):
             key=re.sub(r"[\s_.-]","",name.lower())
             check(key not in _PRIVATE and not (key=="number" and (card or value.get("type")=="card")))
             if re.search(r"(?i:(?:^|[_-])url)$",name) or name.endswith(("Url","URL")):
-                check(_secure(item))
+                check(_secure(item,local=local if depth==0 and name=="continue_url" else ""))
             _fields(item,depth+1,key in ("card","creditcard"))
 
 
@@ -96,11 +96,11 @@ def _check(result,schema,ctx,allowed):
     value=json.loads(dumps(result))
     check(not validate_json_schema(schema,value))
     check(ctx.id is None or value["id"]==ctx.id)
-    _fields(value)
+    _fields(value,local=ctx.url)
     for inst in value.get("payment",{}).get("instruments",[]):
         check(inst["handler_id"] in allowed)
     if link:=value.get("continue_url"):
-        check(_origin("https://"+urlsplit(link).netloc)==_origin(urlsplit(ctx.url).scheme+"://"+urlsplit(ctx.url).netloc))
+        check(_origin(urlsplit(link).scheme+"://"+urlsplit(link).netloc)==_origin(urlsplit(ctx.url).scheme+"://"+urlsplit(ctx.url).netloc))
     lines=value["line_items"]
     check(len(lines)==len({line["id"] for line in lines}))
     for line in lines:
@@ -129,7 +129,7 @@ def _unchanged(a,b):
     return _equal(vars(a),vars(b))
 
 
-async def run_commerce(cfg,handlers,handoff,op,request,allowed):
+async def run_commerce(cfg,handlers,handoff,op,request,allowed,gateway):
     name,kind=op["name"],op["capability"]
     action=name.split("_")[0]
     body=request.body.copy()
@@ -181,11 +181,17 @@ async def run_commerce(cfg,handlers,handoff,op,request,allowed):
         if pending is None:
             pending=asyncio.create_task(write())
         return deepcopy(await pending)
-    try:
-        result=await invoke(cfg.execute_once,MappingProxyType(key),run)
-        return _check(result,schema,ctx,allowed)
-    finally:
-        active=False
-        if pending is not None and not pending.done():
-            pending.cancel()
-            await asyncio.gather(pending,return_exceptions=True)
+    async def journal():
+        nonlocal active
+        try:
+            result=await invoke(cfg.execute_once,MappingProxyType(key),run)
+            return _check(result,schema,ctx,allowed)
+        finally:
+            active=False
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending,return_exceptions=True)
+
+    # Keeping the journal and its write together also preserves a caller's
+    # idempotency record if an MCP deadline fires after a merchant capture.
+    return await gateway._finish_write(journal())

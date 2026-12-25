@@ -125,7 +125,7 @@ With the Node demo running, check the initial HTML, the linked catalog
 and the MCP connection in one pass from a second terminal.
 
 ```sh
-node --experimental-strip-types src/cli.ts doctor http://localhost:8789/ --storefront --front-door
+node --experimental-strip-types sdks/typescript/src/cli.ts doctor http://localhost:8789/ --storefront --front-door
 ```
 
 ## Local HTTP routes

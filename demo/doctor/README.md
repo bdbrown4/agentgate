@@ -11,7 +11,7 @@ without that service. Neither deployment requires an npm release.
 From the repository root, use Node 22 with the development dependencies installed.
 
 ```sh
-node --experimental-strip-types --test test/doctor-published.test.ts test/hosted-doctor.test.ts
+node --experimental-strip-types --test sdks/typescript/test/doctor-published.test.ts sdks/typescript/test/hosted-doctor.test.ts
 npm run doctor:build
 node demo/doctor/check-build.mjs
 ```

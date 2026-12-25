@@ -7,13 +7,15 @@ from __future__ import annotations
 from base64 import urlsafe_b64decode,urlsafe_b64encode
 from collections import Counter
 from copy import deepcopy
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
+from uuid import uuid4
 import hashlib
 import re
 from typing import Protocol
 import jwt
 
-from .._protocol import strict_json
+from .._protocol import strict_json, _count, same
+from ._iso4217 import minor_digits
 from .money import Money,assert_money,money,money_format,now_ms,parse_money
 
 AP2_VERSIONS=dict(checkoutClosed="mandate.checkout.1",checkoutOpen="mandate.checkout.open.1",
@@ -111,39 +113,39 @@ def _expand(payload,disclosures):
         triple=strict_json(_decode(encoded))
         _expect(isinstance(triple,list) and len(triple) in (2,3) and isinstance(triple[0],str))
         used[digest]=triple
-    undisclosed=False
+    undisclosed=[]
 
-    def take(slot,n):
-        nonlocal undisclosed
+    def take(slot,n,path):
         _expect(isinstance(slot,str) and re.fullmatch(r"[A-Za-z0-9_-]{43}",slot) and slot not in seen)
         seen.add(slot)
         item=used.pop(slot,None)
-        if item is None: undisclosed=True
+        if item is None: undisclosed.append(path)
         else: _expect(len(item)==n)
         return item
 
-    def expand(obj,depth):
+    def expand(obj,path):
+        depth=len(path)
         _expect(depth<=48)
         if isinstance(obj,list):
             out=[]
-            for x in obj:
+            for i,x in enumerate(obj):
                 if isinstance(x,dict) and "..." in x:
                     _expect(len(x)==1)
-                    if d:=take(x["..."],2): out.append(expand(d[1],depth+1))
-                else: out.append(expand(x,depth+1))
+                    if d:=take(x["..."],2,path+(i,)): out.append(expand(d[1],path+(i,)))
+                else: out.append(expand(x,path+(i,)))
             return out
         if not isinstance(obj,dict): return obj
         _expect("..." not in obj and (depth==0 or "_sd_alg" not in obj))
-        output={k:expand(v,depth+1) for k,v in obj.items() if k not in ("_sd","_sd_alg")}
+        output={k:expand(v,path+(k,)) for k,v in obj.items() if k not in ("_sd","_sd_alg")}
         _expect(isinstance(obj.get("_sd",[]),list))
         for slot in obj.get("_sd",[]):
-            if d:=take(slot,3):
+            if d:=take(slot,3,path+(None,)):
                 key=d[1]
                 _expect(isinstance(key,str) and key not in output and key not in ("_sd","_sd_alg","...","__proto__"))
-                output[key]=expand(d[2],depth+1)
+                output[key]=expand(d[2],path+(key,))
         return output
 
-    claims=expand(payload,0)
+    claims=expand(payload,())
     _expect(not used,"Unexpected disclosure")
     return claims,undisclosed
 
@@ -157,13 +159,12 @@ def _presentation(text,keys,clock,skew):
     _expect(not signature or signature.count(".")==2)
     payload=_checked_jws(token,keys,clock,skew)
     claims,missing=_expand(payload,parts[1:-1])
+    _valid_time(claims, clock, skew, True)
     return claims,missing,signature,_hash("~".join(parts[:-1])+"~")
 
 
 def _format(code):
-    upper=code.upper()
-    return money_format(upper,0 if upper in ("JPY","KRW","VND","CLP","ISK") else
-                        3 if upper in ("BHD","KWD","JOD","OMR","TND") else 2)
+    return money_format(code.upper(), minor_digits(code))
 
 
 def read_checkout_total(checkout):
@@ -183,7 +184,7 @@ def _basket(lines):
     counts=Counter()
     for i in lines:
         _amount(isinstance(i,dict) and isinstance(i.get("id"),str) and i["id"] and
-                type(i.get("quantity")) is int and 0<i["quantity"]<=9007199254740991,"Invalid line items")
+                _count(i.get("quantity")) and i["quantity"]>0,"Invalid line items")
         counts[(i["id"],i["quantity"])]+=1
     return counts
 
@@ -203,24 +204,108 @@ def checkout_payload(merchant,items,*,order_id=None,currency=None,now=now_ms):
         lines.append(dict(id=i["id"],quantity=i["quantity"],product=dict(id=i["id"],title=i.get("title",i["id"]))))
     assert_money(money(total,fmt))
     ts=now()//1000
-    out=dict(merchant=merchant,line_items=lines,totals=dict(currency=code,total=total),currency=code,iat=ts,exp=ts+600)
+    out=dict(jti=str(uuid4()),merchant=merchant,line_items=lines,totals=dict(currency=code,total=total),currency=code,iat=ts,exp=ts+600)
     if order_id is not None: out["order_id"]=order_id
     return out
 
 
 def _same(a,b):
-    return isinstance(a,dict) and isinstance(b,dict) and (a["id"]==b.get("id") if "id" in a else
-        isinstance(a.get("name"),str) and a["name"]==b.get("name"))
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    if "id" in a:
+        return isinstance(a["id"], str) and bool(a["id"]) and a["id"] == b.get("id")
+    return all(isinstance(a.get(k), str) and a[k].strip() and a[k] == b.get(k) for k in ("name", "website"))
 
 
 def _time(v):
-    if not isinstance(v,str) or not re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d))?",v):
-        raise Ap2Error("unresolved_constraint","Invalid execution date")
-    d=datetime.fromisoformat(v)
-    return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()*1000)
+    if not isinstance(v, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\d(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?", v, re.ASCII):
+        raise Ap2Error("unresolved_constraint", "Invalid execution date")
+    try:
+        d = datetime.fromisoformat(v)
+        delta = (d if d.tzinfo else d.replace(tzinfo=timezone.utc)) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        return delta // timedelta(milliseconds=1)
+    except ValueError as exc:
+        raise Ap2Error("unresolved_constraint", "Invalid execution date") from exc
 
 
-def _check_constraints(kind,entries,claims,checkout_hash,now):
+def _covers(lines, requirements):
+    """Use quantities as edge capacities. An earlier flexible request can be
+    reassigned through a residual edge instead of starving a specific one."""
+    if not isinstance(lines, list) or not isinstance(requirements, list) or not requirements:
+        return False
+    available = Counter()
+    for line in lines:
+        units = line.get("quantity", 1)
+        if not _count(units) or not units or not isinstance(line.get("id"), str) or not line["id"]:
+            return False
+        available[line["id"]] += int(units)
+    total = sum(available.values())
+    if not _count(total):
+        return False
+    size = len(requirements)
+    sink = size + len(available) + 1
+    graph = [{} for _ in range(sink + 1)]
+    slots = {}
+
+    def edge(i, j, cap):
+        graph[i][j], graph[j][i] = cap, 0
+
+    for i, (identifier, units) in enumerate(available.items(), size + 1):
+        slots[identifier] = i
+        edge(i, sink, units)
+    required = 0
+    for i, req in enumerate(requirements, 1):
+        units = req.get("quantity", 1)
+        if not _count(units) or not units or not isinstance(req.get("acceptable_items"), list):
+            return False
+        required += int(units)
+        edge(0, i, int(units))
+        for candidate in req["acceptable_items"]:
+            identifier = candidate.get("id")
+            if not isinstance(identifier, str) or not identifier:
+                return False
+            if identifier in slots:
+                edge(i, slots[identifier], int(units))
+    if required != total:
+        return False
+    while required:
+        parent = {0: 0}
+        queue = [0]
+        for i in queue:
+            for j, cap in graph[i].items():
+                if cap > 0 and j not in parent:
+                    parent[j] = i
+                    queue.append(j)
+            if sink in parent:
+                break
+        if sink not in parent:
+            return False
+        flow, node = required, sink
+        while node:
+            flow = min(flow, graph[parent[node]][node])
+            node = parent[node]
+        node = sink
+        while node:
+            graph[parent[node]][node] -= flow
+            graph[node][parent[node]] += flow
+            node = parent[node]
+        required -= flow
+    return True
+
+
+def _alternative(path):
+    if len(path) < 4 or path[0] != "constraints" or type(path[1]) is not int:
+        return False
+    return (len(path) == 4 and path[2] == "allowed" and type(path[3]) is int or
+            len(path) == 6 and path[2] == "items" and type(path[3]) is int and
+            path[4] == "acceptable_items" and type(path[5]) is int)
+
+
+_UNSET = object()
+
+
+def _check_constraints(kind,entries,claims,open_hashes,now):
     def check(ok):
         _expect(ok,"Unresolved mandate constraint","unresolved_constraint")
     for item in entries:
@@ -233,35 +318,22 @@ def _check_constraints(kind,entries,claims,checkout_hash,now):
                 else:
                     amount,code=claims["payment_amount"]["amount"],claims["payment_amount"]["currency"]
                 check(item.get("currency")==code and ("min" in item or "max" in item))
-                check(all(type(item[k]) is int and 0<=item[k]<=9007199254740991 for k in ("min","max") if k in item))
+                check(all(_count(item[k]) for k in ("min","max") if k in item))
                 check(item.get("min",0)<=amount<=item.get("max",9007199254740991))
             case "payment.allowed_payees"|"checkout.allowed_merchants":
                 target="payee" if item["type"].startswith("payment.") else "merchant"
                 check(isinstance(item.get("allowed"),list) and any(_same(c,claims.get(target)) for c in item["allowed"]))
-            case "payment.reference": check(item.get("conditional_transaction_id")==checkout_hash)
+            case "payment.reference":
+                reference = item.get("conditional_transaction_id")
+                check(kind == "payment" and isinstance(reference, str) and
+                      isinstance(open_hashes, (list, tuple)) and reference in open_hashes)
             case "payment.execution_date":
                 event=_time(claims["execution_date"]) if "execution_date" in claims else now
                 check("not_before" in item or "not_after" in item)
-                if "not_before" in item: check(event>=_time(item["not_before"]))
-                if "not_after" in item: check(event<=_time(item["not_after"]))
+                if "not_before" in item: check(min(event,now)>=_time(item["not_before"]))
+                if "not_after" in item: check(max(event,now)<=_time(item["not_after"]))
             case "checkout.line_items":
-                pool=Counter()
-                check(isinstance(item.get("items"),list) and item["items"])
-                for line in claims["line_items"]:
-                    n=line.get("quantity",1)
-                    check(line.get("id") and type(n) is int and n>0)
-                    pool[line["id"]]+=n
-                for req in item["items"]:
-                    need=req.get("quantity",1)
-                    check(type(need) is int and need>0 and isinstance(req.get("acceptable_items"),list))
-                    for candidate in req["acceptable_items"]:
-                        key=candidate["id"]
-                        check(isinstance(key,str) and key)
-                        n=min(pool[key],need)
-                        pool[key]-=n
-                        need-=n
-                        if not need: break
-                    check(need==0)
+                check(_covers(claims.get("line_items"), item.get("items")))
             case _: check(False)
 
 
@@ -271,74 +343,95 @@ class Ap2Verifier:
     Configure local issuer keys and a private receipt key explicitly. Supplying a
     provider adds a separate policy decision after the signature and terms checks.
     """
-    def __init__(self,merchant,trusted_checkout_keys,*,trusted_payment_keys=None,receipt_key=None,
+    def __init__(self,merchant,trusted_checkout_keys,*,trusted_merchant_keys=None,trusted_payment_keys=None,receipt_key=None,
                  receipt_issuer=None,credential_provider=None,now=now_ms,clock_skew_seconds=60):
         _expect(isinstance(merchant.get("id"),str) and merchant["id"] and clock_skew_seconds>=0)
         self.merchant=deepcopy(merchant)
         self._keys=deepcopy({"checkout":trusted_checkout_keys,"payment":trusted_checkout_keys if trusted_payment_keys is None else trusted_payment_keys})
+        self._merchant_keys = deepcopy(trusted_merchant_keys or [])
         self._receipt=deepcopy(receipt_key)
         self._issuer=receipt_issuer or merchant["id"]
         self.provider=credential_provider
         self.now,self.skew=now,clock_skew_seconds
 
     def _evidence(self,kind,text,open_mandates,nonce):
-        current=self.now()//1000
-        args=(current,self.skew)
-        keys=self._keys[kind]
-        chain,limits=[],[]
-        if open_mandates is not None: _expect(isinstance(open_mandates,(list,tuple)))
-        for signed in open_mandates or ():
-            data,missing,_,_digest=_presentation(signed,keys,*args)
-            _expect(data.get("vct")==AP2_VERSIONS[kind+"Open"],"Wrong mandate type","invalid_mandate")
-            _expect(not missing and isinstance(data.get("constraints",[]),list),"Missing constraints","unresolved_constraint")
-            pub=data.get("cnf",{}).get("jwk")
-            _expect(_alg(pub,"verify"))
-            chain.append(pub)
-            limits.extend(data.get("constraints",[]))
-        claims,_,binding,digest=_presentation(text,[*keys,*chain],*args)
-        _expect(claims.get("vct")==AP2_VERSIONS[kind+"Closed"],"Wrong mandate type","invalid_mandate")
-        if not binding:
-            _expect(not chain and "cnf" not in claims and nonce is None,"Key binding required")
-            _expect("aud" not in claims,"Open mandate required","unsupported_mode")
-        else:
-            holder=chain[-1] if chain else claims.get("cnf",{}).get("jwk")
-            proof=_checked_jws(binding,[holder],*args,binding=True)
-            _expect(proof.get("sd_hash")==digest and "iat" in proof)
-            _expect(proof.get("aud")==("credential-provider" if kind=="payment" else self.merchant["id"]))
-            _expect(isinstance(proof.get("nonce"),str) and proof["nonce"] and (nonce is None or proof["nonce"]==nonce))
-        return claims,limits,"delegated" if chain else "direct",digest
+        args = (self.now() // 1000, self.skew)
+        keys, holder = self._keys[kind], None
+        audience = "credential-provider" if kind == "payment" else self.merchant["id"]
+        hashes, redemptions, limits, fixed = [], [], [], []
 
-    async def verify_checkout_mandate(self,presentation,*,checkout_jwt,expected,open_mandates=None,nonce=None):
+        def verified(presentation):
+            claims, missing, binding, digest = _presentation(presentation, keys, *args)
+            _expect(claims.get("aud", audience) == audience, "Wrong audience", "invalid_mandate")
+            _expect((claims.get("sd_hash") == hashes[-1]) if hashes else ("sd_hash" not in claims),
+                    "Missing or incorrect parent digest", "invalid_mandate")
+            _expect("delegate_payload" not in claims, "Nested delegates are unsupported", "unsupported_mode")
+            return claims, missing, binding, digest
+
+        if open_mandates is not None:
+            _expect(isinstance(open_mandates, (list, tuple)))
+        for signed in open_mandates or ():
+            data, missing, binding, digest = verified(signed)
+            _expect(not binding and data.get("vct") == AP2_VERSIONS[kind+"Open"], "Wrong mandate type", "invalid_mandate")
+            _expect(all(_alternative(path) for path in missing) and isinstance(data.get("constraints", []), list),
+                    "Missing constraints", "unresolved_constraint")
+            holder = data.get("cnf", {}).get("jwk")
+            _expect(_alg(holder, "verify"))
+            keys = [holder]
+            hashes.append(digest)
+            redemptions.append(_hash(signed.split("~", 1)[0]))
+            limits.extend(data.get("constraints", []))
+            if kind == "payment":
+                fixed.append(data)
+        claims, missing, binding, digest = verified(text)
+        _expect(claims.get("vct") == AP2_VERSIONS[kind+"Closed"], "Wrong mandate type", "invalid_mandate")
+        if not binding:
+            _expect(not missing and not hashes and "cnf" not in claims and nonce is _UNSET, "Key binding required")
+            _expect("aud" not in claims, "Open mandate required", "unsupported_mode")
+        else:
+            key = holder or claims.get("cnf", {}).get("jwk")
+            proof = _checked_jws(binding, [key], *args, binding=True)
+            _expect(proof.get("sd_hash") == digest and "iat" in proof and proof.get("aud") == audience)
+            _expect(isinstance(proof.get("nonce"), str) and proof["nonce"] and (nonce is _UNSET or proof["nonce"] == nonce))
+        for parent in fixed:
+            for field in ("payment_amount", "payee", "payment_instrument", "pisp", "execution_date"):
+                if field in parent:
+                    _expect(field in claims and same(parent[field], claims[field]), "Fixed payment terms differ", "unresolved_constraint")
+        return claims, limits, "delegated" if hashes else "direct", digest, hashes, redemptions
+
+    async def verify_checkout_mandate(self,presentation,*,checkout_jwt,expected,open_mandates=None,nonce=_UNSET):
         """Bind a presentation to the exact signed checkout and the merchant's current view."""
         try:
-            claims,limits,mode,digest=self._evidence("checkout",presentation,open_mandates,nonce)
+            claims,limits,mode,digest,hashes,redemptions=self._evidence("checkout",presentation,open_mandates,nonce)
             identifier=_hash(checkout_jwt)
             _amount(claims.get("checkout_jwt")==checkout_jwt and claims.get("checkout_hash")==identifier)
-            doc=_checked_jws(checkout_jwt,self._keys["checkout"],self.now()//1000,self.skew)
+            doc=_checked_jws(checkout_jwt,self._merchant_keys,self.now()//1000,self.skew)
             _amount(_same(doc.get("merchant"),self.merchant) and expected["merchantId"]==self.merchant["id"])
             _amount(read_checkout_total(doc)==assert_money(expected["total"]))
             if "revision" in expected:
                 _amount(doc.get("revision") is not None and str(doc["revision"])==expected["revision"])
             if "lineItems" in expected: _amount(_basket(doc.get("line_items"))==_basket(expected["lineItems"]))
-            _check_constraints("checkout",limits,doc,identifier,self.now())
+            _check_constraints("checkout",limits,doc,(),self.now())
             receipt=dict(status="Success",reference=digest)
             if isinstance(doc.get("order_id"),str): receipt["order_id"]=doc["order_id"]
             return dict(checkoutJwt=checkout_jwt,checkoutHash=identifier,checkout=doc,mode=mode,
-                        receipt=self.issue_receipt("checkout",receipt))
+                        openCheckoutHashes=hashes,openClaimHashes=redemptions,receipt=self.issue_receipt("checkout",receipt))
         except Ap2Error: raise
         except Exception as exc: raise Ap2Error("invalid_credential","Invalid checkout mandate") from exc
 
-    async def verify_payment_mandate(self,presentation,*,checkout_hash,payee,amount,open_mandates=None,nonce=None):
+    async def verify_payment_mandate(self,presentation,*,checkout_hash,payee,amount,open_mandates=None,nonce=_UNSET,open_checkout_hashes=()):
         """Check payment consent against the authenticated checkout hash and exact amount."""
         try:
             total=assert_money(amount)
             code=total["format"]["code"]
             _amount(_same(payee,self.merchant) and total["format"]==_format(code) and checkout_hash)
-            claims,limits,mode,digest=self._evidence("payment",presentation,open_mandates,nonce)
+            claims,limits,mode,digest,_,redemptions=self._evidence("payment",presentation,open_mandates,nonce)
             _amount(claims.get("transaction_id")==checkout_hash and _same(claims.get("payee"),payee))
             stated=claims["payment_amount"]
             _amount(_number(stated.get("amount")) and stated["amount"]==total["minor"] and stated["currency"]==code)
-            _check_constraints("payment",limits,claims,checkout_hash,self.now())
+            if "execution_date" in claims:
+                _expect(_time(claims["execution_date"]) <= self.now(), "Future payment", "unresolved_constraint")
+            _check_constraints("payment", limits, claims, open_checkout_hashes, self.now())
             authority,reference="local-crypto",digest
             if self.provider:
                 _expect(mode in self.provider.modes,"Mode unavailable","unsupported_mode")
@@ -348,7 +441,7 @@ class Ap2Verifier:
                         "Provider refused payment mandate","invalid_mandate")
                 authority,reference=self.provider.name,result["reference"]
             receipt=self.issue_receipt("payment",dict(status="Success",reference=digest,payment_id=reference))
-            return dict(checkoutHash=checkout_hash,payee=payee,amount=total,mode=mode,verifiedBy=authority,reference=reference,receipt=receipt)
+            return dict(checkoutHash=checkout_hash,payee=payee,amount=total,mode=mode,openClaimHashes=redemptions,verifiedBy=authority,reference=reference,receipt=receipt)
         except Ap2Error: raise
         except Exception as exc: raise Ap2Error("invalid_credential","Invalid payment mandate") from exc
 
@@ -357,8 +450,10 @@ class Ap2Verifier:
         checkout=await self.verify_checkout_mandate(mandates.get("checkout"),checkout_jwt=mandates.get("checkoutJwt"),
             expected=view,open_mandates=mandates.get("openCheckout"))
         payment=await self.verify_payment_mandate(mandates.get("payment"),checkout_hash=checkout["checkoutHash"],
+            open_checkout_hashes=checkout["openCheckoutHashes"],
             payee=self.merchant,amount=total,open_mandates=mandates.get("openPayment"))
-        return dict(checkoutReceipt=checkout["receipt"],paymentReceipt=payment["receipt"],checkoutHash=checkout["checkoutHash"])
+        return dict(checkoutReceipt=checkout["receipt"], paymentReceipt=payment["receipt"], checkoutHash=checkout["checkoutHash"],
+                    openClaimHashes=checkout["openClaimHashes"] + payment["openClaimHashes"])
 
     def _check_fields(self,kind,claims,mandate_hash=None):
         _expect(kind in ("payment","checkout") and claims.get("status") in ("Success","Error") and

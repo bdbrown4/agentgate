@@ -3,8 +3,9 @@ use super::schema_pattern::Pattern;
 use super::{GatewayError, GatewayResult};
 use base64::prelude::*;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::{Number, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::{cmp::Ordering, fmt, sync::LazyLock};
 use url::Url;
 const OMIT: &str = "x-agentgate-compact";
 const UNSUPPORTED: &str = "not if then else dependentRequired dependentSchemas dependencies minProperties maxProperties propertyNames patternProperties unevaluatedProperties additionalItems prefixItems contains minContains maxContains unevaluatedItems multipleOf $dynamicRef $recursiveRef";
@@ -28,15 +29,15 @@ fn valid_escapes(text: &str, byte: u8) -> bool {
 }
 
 fn format_ok(key: &str, s: &str) -> bool {
-    let matches = |pattern: &str| Regex::new(pattern).is_ok_and(|r| r.is_match(s));
+    static DATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").unwrap());
+    static TIME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:[zZ]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$").unwrap()
+    });
+    static WEB: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)^https?://").unwrap());
     match key {
-        "date" => {
-            matches(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-                && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
-        }
-        "time" => matches(
-            r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:[zZ]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
-        ),
+        "date" => DATE.is_match(s) && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok(),
+        "time" => TIME.is_match(s),
         "date-time" => {
             s.is_ascii()
                 && s.len() > 10
@@ -79,7 +80,7 @@ fn format_ok(key: &str, s: &str) -> bool {
             }
             if !valid_escapes(s, b'%')
                 || s.contains('\u{feff}')
-                || (key == "url" && !matches("(?i)^https?://"))
+                || (key == "url" && !WEB.is_match(s))
             {
                 return false;
             }
@@ -91,6 +92,49 @@ fn format_ok(key: &str, s: &str) -> bool {
             u.is_ok_and(|address| key != "url" || matches!(address.scheme(), "http" | "https"))
         }
         _ => true,
+    }
+}
+
+// Carry borrowed path segments through successful validation. In particular,
+// never recopy a caller-supplied property name once per element in an array.
+enum Path<'a> {
+    Root,
+    Key(&'a Path<'a>, &'a str),
+    Item(&'a Path<'a>, usize),
+}
+impl fmt::Display for Path<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root => f.write_str("$"),
+            Self::Key(parent, key) if key.len() > 256 => write!(f, "{parent}.…"),
+            Self::Key(parent, key) => write!(f, "{parent}.{key}"),
+            Self::Item(parent, index) => write!(f, "{parent}[{index}]"),
+        }
+    }
+}
+
+// Casting an integer to f64 first would round adjacent 64-bit ids to the
+// same value. Compare integers in i128 and only inspect fractional residue
+// for a mixed integer/float pair. serde_json rejects non-finite floats.
+fn compare(a: &Number, b: &Number) -> Ordering {
+    fn integer(n: &Number) -> Option<i128> {
+        n.as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+    }
+    fn mixed(i: i128, x: f64) -> Ordering {
+        i.cmp(&(x as i128))
+            .then_with(|| 0.0f64.partial_cmp(&x.fract()).unwrap())
+    }
+    match (integer(a), integer(b)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(x), None) => mixed(x, b.as_f64().unwrap()),
+        (None, Some(y)) => mixed(y, a.as_f64().unwrap()).reverse(),
+        (None, None) => a
+            .as_f64()
+            .unwrap()
+            .partial_cmp(&b.as_f64().unwrap())
+            .unwrap(),
     }
 }
 
@@ -137,7 +181,7 @@ impl Work<'_> {
     fn equal(&mut self, a: &Value, b: &Value, depth: usize) -> Result<bool, Failure> {
         self.charge(depth)?;
         Ok(match (a, b) {
-            (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+            (Value::Number(x), Value::Number(y)) => compare(x, y).is_eq(),
             (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
                 for (x, y) in left.iter().zip(right) {
                     if !self.equal(x, y, depth + 1)? {
@@ -161,7 +205,13 @@ impl Work<'_> {
         })
     }
 
-    fn visit(&mut self, s: &Value, v: &Value, depth: usize, path: &str) -> Result<(), Failure> {
+    fn visit(
+        &mut self,
+        s: &Value,
+        v: &Value,
+        depth: usize,
+        path: &Path<'_>,
+    ) -> Result<(), Failure> {
         let mismatch = |msg: &str| Failure::Mismatch(format!("{path}: {msg}"));
         let invalid = || Failure::Schema("invalid or unsupported schema");
         self.charge(depth)?;
@@ -199,19 +249,35 @@ impl Work<'_> {
         if has(s, UNSUPPORTED) {
             return Err(invalid());
         }
-        for key in ["exclusiveMinimum", "exclusiveMaximum"] {
+        for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
             if let Some(raw) = s.get(key) {
-                let limit = raw.as_f64().ok_or_else(invalid)?;
-                if v.as_f64().is_some_and(|n| {
-                    if key == "exclusiveMinimum" {
-                        n <= limit
-                    } else {
-                        n >= limit
+                let limit = raw.as_number().ok_or_else(invalid)?;
+                if let Some(n) = v.as_number() {
+                    let order = compare(n, limit);
+                    if match key {
+                        "minimum" => order.is_lt(),
+                        "maximum" => order.is_gt(),
+                        "exclusiveMinimum" => order.is_le(),
+                        _ => order.is_ge(),
+                    } {
+                        return Err(mismatch(key));
                     }
-                }) {
-                    return Err(mismatch(key));
                 }
             }
+        }
+        for k in ["minLength", "maxLength", "minItems", "maxItems"] {
+            if let Some(bound) = s.get(k)
+                && !bound.as_f64().is_some_and(|n| n >= 0.0 && n.fract() == 0.0)
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(required) = s.get("required")
+            && !required
+                .as_array()
+                .is_some_and(|list| list.iter().all(Value::is_string))
+        {
+            return Err(invalid());
         }
         if let Some(reference) = s.get("$ref") {
             let raw = reference
@@ -269,33 +335,19 @@ impl Work<'_> {
                 return Err(mismatch("outside enum"));
             }
         }
-        if let Some(n) = v.as_f64() {
-            for k in ["minimum", "maximum"] {
-                if let Some(limit) = s.get(k) {
-                    let number = limit.as_f64().ok_or_else(invalid)?;
-                    if match k {
-                        "minimum" => n < number,
-                        _ => n > number,
-                    } {
-                        return Err(mismatch(k));
-                    }
-                }
-            }
-        }
-        let outside = |n: usize, key: &str| {
-            s[format!("min{key}")]
-                .as_f64()
-                .is_some_and(|min| (n as f64) < min)
-                || s[format!("max{key}")]
-                    .as_f64()
-                    .is_some_and(|max| n as f64 > max)
+        let outside = |n: usize, min: &str, max: &str| {
+            s[min].as_f64().is_some_and(|m| (n as f64) < m)
+                || s[max].as_f64().is_some_and(|m| n as f64 > m)
         };
         if let Some(map) = v.as_object() {
             if let Some(list) = s["required"].as_array() {
                 for k in list {
                     let name = k.as_str().ok_or_else(invalid)?;
                     if !map.contains_key(name) {
-                        return Err(Failure::Mismatch(format!("{path}.{name}: required")));
+                        return Err(Failure::Mismatch(format!(
+                            "{}: required",
+                            Path::Key(path, name)
+                        )));
                     }
                 }
             }
@@ -310,12 +362,12 @@ impl Work<'_> {
                     }
                 };
                 if let Some(rule) = rule {
-                    self.visit(rule, item, depth + 1, &format!("{path}.{key}"))?
+                    self.visit(rule, item, depth + 1, &Path::Key(path, key))?
                 }
             }
         }
         if let Some(items) = v.as_array() {
-            if outside(items.len(), "Items") {
+            if outside(items.len(), "minItems", "maxItems") {
                 return Err(mismatch("array size outside bounds"));
             }
             if let Some(unique) = s.get("uniqueItems") {
@@ -326,7 +378,7 @@ impl Work<'_> {
                     let mut seen = HashSet::new();
                     for item in items {
                         self.charge_tree(item, depth + 1)?;
-                        if !seen.insert(crate::operations::stable_stringify(item)) {
+                        if !seen.insert(crate::doctor::baseline::argument_json(item)) {
                             return Err(mismatch("duplicate items"));
                         }
                     }
@@ -334,13 +386,13 @@ impl Work<'_> {
             }
             if let Some(rule) = s.get("items") {
                 for (i, item) in items.iter().enumerate() {
-                    self.visit(rule, item, depth + 1, &format!("{path}[{i}]"))?;
+                    self.visit(rule, item, depth + 1, &Path::Item(path, i))?;
                 }
             }
         }
         if let Some(text) = v.as_str() {
             let size = text.chars().count();
-            if outside(size, "Length") {
+            if outside(size, "minLength", "maxLength") {
                 return Err(mismatch("string length outside bounds"));
             }
             if let Some(pattern) = s.get("pattern") {
@@ -419,10 +471,11 @@ pub fn validate_with_options(
         source_budget: 32_768,
         patterns: HashMap::new(),
     };
-    work.visit(schema, data, 0, "$").map_err(|e| match e {
-        Failure::Schema(message) => message.to_owned(),
-        Failure::Mismatch(msg) => msg,
-    })
+    work.visit(schema, data, 0, &Path::Root)
+        .map_err(|e| match e {
+            Failure::Schema(message) => message.to_owned(),
+            Failure::Mismatch(msg) => msg,
+        })
 }
 
 pub(super) enum Projection {

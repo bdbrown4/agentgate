@@ -8,6 +8,7 @@ class FaultStore:
     def __init__(self, store, options):
         self.store = store
         self.fault = options.get("fault")
+        self.persist = options.get("persistFault")
         self.after = options.get("afterWrite")
 
     def __getattr__(self, member):
@@ -20,7 +21,8 @@ class FaultStore:
         if key.startswith("payments:engine:terms:"):
             point = "reference" if value.get("providerReference") else "terms"
         if point and self.fault == point:
-            self.fault = None
+            if not self.persist:
+                self.fault = None
             if self.after:
                 await self.store.set(key, value, ttl)
             raise OSError("injected record failure")
@@ -62,6 +64,8 @@ async def run(store,c):
             case "decide":
                 result=(await gate.decide(approval,s["decision"],user("reviewer")))["status"]
             case "reconcile":
+                if isinstance(state, FaultStore):
+                    state.fault = None
                 result=await engine.reconcile(s.get("id",ident))
             case "http":
                 got=await exchange(g,s)

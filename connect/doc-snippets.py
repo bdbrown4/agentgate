@@ -31,11 +31,17 @@ def receipt(folder):
     return row
 
 
-def check(folder, *args):
-    subprocess.run(args, cwd=folder, check=True, timeout=360)
+def run(lang, code, folder, packed, request=None, *, sandbox=False):
+    # The examples opt in just for their child process. Keep every other
+    # snippet on the normal defaults, even on a developer's test machine.
+    env = os.environ.copy()
+    env.pop("AGENTGATE_ALLOW_SANDBOX", None)
+    if sandbox:
+        env["AGENTGATE_ALLOW_SANDBOX"] = "1"
 
+    def check(folder, *args):
+        subprocess.run(args, cwd=folder, check=True, timeout=360, env=env)
 
-def run(lang, code, folder, packed, request=None):
     def launch(*args):
         if request:
             verify_server(folder, list(args), request, "dotnet" if lang == "csharp" else lang)
@@ -58,9 +64,9 @@ def run(lang, code, folder, packed, request=None):
         module = ROOT / "sdks/go"
         if packed:
             # Use the bytes shipped to reviewers, even when a local checkout is available.
-            prefix = "github.com/bdbrown4/agentgate/sdks/go@v0.1.0/"
+            prefix = "github.com/bdbrown4/agentgate/sdks/go@v1.0.0/"
             module = folder / "package"
-            with ZipFile(ARTIFACTS / "agentgate-connect-go-v0.1.0.zip") as package:
+            with ZipFile(ARTIFACTS / "agentgate-connect-go-v1.0.0.zip") as package:
                 for item in package.infolist():
                     if not item.filename.startswith(prefix):
                         raise ValueError("Unexpected module path in Go candidate")
@@ -91,7 +97,7 @@ def run(lang, code, folder, packed, request=None):
         manifest = template("rust", "Cargo.toml")
         if packed:
             target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "sdks/rust/target")).resolve()
-            crate = target / "package/agentgate-connect-0.1.0"
+            crate = target / "package/agentgate-connect-1.0.0"
             assert (crate / "Cargo.toml").is_file()
             manifest = manifest.replace((ROOT / "sdks/rust").as_posix(), crate.as_posix())
         write("Cargo.toml", manifest)
@@ -122,6 +128,9 @@ if __name__ == "__main__":
     ARTIFACTS.mkdir(exist_ok=True)
     for name in ([args.guide] if args.guide else (*GUIDES, *SERVERS)):
         source = (ROOT / "docs" / (name + ".md")).read_text(encoding="utf-8")
+        sandbox = name in {"native-payments", "native-checkout", "native-mpp"}
+        if sandbox:
+            assert "AGENTGATE_ALLOW_SANDBOX=1" in source, (name, "missing sandbox instructions")
         if name == "native-plugins" and not args.languages:
             [script] = re.findall(r"^```js\n(.*?)^```$", source, re.S | re.M)
             installed = Path(os.environ.get("AGENTGATE_TEST_INSTALL", ARTIFACTS / "installed"))
@@ -144,7 +153,7 @@ if __name__ == "__main__":
             for example in snippets:
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
                     path = Path(folder)
-                    run(lang, example, path, args.packed, request)
+                    run(lang, example, path, args.packed, request, sandbox=sandbox)
                     if name == "native-operations":
                         original = receipt(path)
                         run(lang, example, path, args.packed, request)

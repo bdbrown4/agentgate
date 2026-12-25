@@ -1,4 +1,5 @@
 using AgentGate.Connect;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using System.Collections.Concurrent;
 using System.Text.Json;
@@ -34,6 +35,17 @@ sealed partial class Consumer
                         ["kind"]="message",["role"]="agent",["messageId"]="here",["parts"]=new JsonArray(new JsonObject{["kind"]="text",["text"]="local"})}):null),
                 Disabled:c["surfaces"]?.AsObject().Where(kv=>(bool?)kv.Value==false).Select(kv=>kv.Key).ToArray(),
                 Approvals:c["approval"]==null?null:new ApprovalGate(store,new(Require:c["approval"]?.Deserialize<string[]>())));
+            if (config.Keys != null && c["tenant"] is JsonValue scope && scope.TryGetValue<string>(out var tenant))
+            {
+                // Hold the default key identity constant across tenant changes.
+                var id = Convert.ToHexStringLower(SHA256.HashData("alice"u8))[..8];
+                var user = new Principal("key:" + id, "key-" + id, ["read", "talk"], Tenant: tenant);
+                config = config with
+                {
+                    Keys = [new("bob", Scopes: ["talk"])],
+                    Verify = (key, _) => ValueTask.FromResult(key == "alice" ? user : null)
+                };
+            }
             var review=c["review"]!.Deserialize<FederationReview>(options)!;
             var mcp=c["mcp"]?.Deserialize<FederatedMcp[]>(options)??[];
             var a2a=c["a2a"]?.Deserialize<FederatedA2A[]>(options)??[];

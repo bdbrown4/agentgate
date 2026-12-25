@@ -204,7 +204,7 @@ pub(super) fn schema(v: &Value, nested: bool) -> bool {
         "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => {
             count(x).is_some()
         }
-        "enum" => x.as_array().is_some_and(|a| !a.is_empty()),
+        "enum" => x.is_array(),
         _ => true,
     })
 }

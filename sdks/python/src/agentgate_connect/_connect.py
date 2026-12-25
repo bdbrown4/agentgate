@@ -15,6 +15,8 @@ from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ._version import __version__
+
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 
@@ -22,7 +24,7 @@ class _ToolServer(MCPServer):
     """Apply an opt-in argument policy to both MCP listing and execution."""
 
     def __init__(self, namespace: str) -> None:
-        super().__init__(namespace, log_level="WARNING")
+        super().__init__(namespace, version=__version__, log_level="WARNING")
         self.closed: set[str] = set()
         self._allowed: dict[str, frozenset[str]] | None = None
 

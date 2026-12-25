@@ -1,5 +1,9 @@
 """Only the local operator may configure upstreams. Real JSON-RPC peers on ephemeral loopback ports."""
 import argparse
+from base64 import b64encode
+from contextlib import ExitStack
+import select
+import socket
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -44,6 +48,14 @@ def plan_tests(p):
         assert report["agentgate"] and report["capturedAt"]
         assert not any(k in json.dumps(report) for k in ("https://","no-log","Search","operator")), (p.name,report)
         observed.append({k:v for k,v in report.items() if k not in ("agentgate","capturedAt")})
+    # Keep the configured source and allowed origin identical. An unrelated
+    # origin would exercise only the host allowlist, bypassing address checks.
+    def at_origin(address):
+        origin = "https://" + address
+        return plan(mcp=[dict(MCP, url=origin+"/mcp")], a2a=[], origins=[origin])
+    assert at_origin("8.8.8.8").get("status") == "planned"  # Plan only, never contact it.
+    for address in ("192.168.1.1", "127.0.0.1", "[::1]"):
+        assert at_origin(address) == dict(invalid=True, checks=0, credentials=0), (p.name, address)
     for args in [dict(mcp=[MCP,MCP]),dict(noIdentity=True),dict(surfaces={"a2a":False}),
                  dict(surfaces={"mcp":False}),dict(origins=[]),dict(origins=["https://*.example"]),
                  dict(origins=["https://supplies.example/path"]),dict(origins=["http://supplies.example"]),
@@ -85,9 +97,7 @@ class Upstream(BaseHTTPRequestHandler):
         for k,v in (headers or {}).items():
             self.send_header(k,v)
         self.send_header("content-type",mime)
-        # This HTTP/1.0 peer closes the socket after each exchange. Tell pooled
-        # clients explicitly, especially while DELETE races a new initialize.
-        self.send_header("Connection", "close")
+        # HTTP/1.0 closes implicitly. Clients must observe the protocol version.
         if status != 204:
             self.send_header("content-length",str(len(data)))
         self.end_headers()
@@ -116,7 +126,7 @@ class Upstream(BaseHTTPRequestHandler):
                 version="v2.3.4-beta",skills=[skill,skill] if mode=="duplicate" else [skill]),
                 mime="application/a2a-agent-card+json")
         if method=="DELETE":
-            return self.send(b"",status=204)
+            return self.send(b"",status=405 if mode=="event" else 204)
         if method=="notifications/initialized":
             return self.send(b"",status=202)
         extra={}
@@ -130,10 +140,12 @@ class Upstream(BaseHTTPRequestHandler):
             raw=dict(name=name,title="  Bread\n& tea  ",description="Fresh\n\t\u202eloaves 🍞",
                      annotations=dict(destructiveHint=True,readOnlyHint=False), public=True,requiresApproval=True,
                      scopes=["admin"],timeoutMs=1,inputSchema={"type":"object","additionalProperties":False,
-                       "properties":{"q":{"type":"string","minLength":1}},"required":["q"]},
+                       "properties":{"q":{"type":"string","minLength":1,"x-mcp-header":"Region"}},"required":["q"]},
                      outputSchema={"type":"object","properties":{"price":{"type":"integer"},
                         "photo":{"type":"string","x-agentgate-compact":"omit"}},"required":["price"]})
-            if mode=="missing":
+            if mode=="badbinding":
+                raw["inputSchema"]["properties"]["r"]={"type":"integer","x-mcp-header":"REGION"}
+            elif mode=="missing":
                 raw["name"]="unselected"
             elif mode=="badtype":
                 raw["inputSchema"]["type"]="string"
@@ -209,7 +221,32 @@ def public(server):
     return f"http://127.0.0.1:{server.server_port}"
 
 
+def private_dns_check(p):
+    # A raw listener can detect even a TLS connection that fails before HTTP.
+    # No public DNS, real service, certificate or credentials are needed.
+    with ExitStack() as sockets:
+        listener = sockets.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        listeners = [listener]
+        if socket.has_ipv6:
+            try:
+                other = sockets.enter_context(socket.socket(socket.AF_INET6))
+                other.bind(("::1", port))
+                other.listen()
+                listeners.append(other)
+            except OSError:
+                pass  # IPv6 disabled on this runner
+        origin = f"https://localhost:{port}"
+        result = p("federation",action="http",review=REVIEW,origins=[origin],
+                   mcp=[dict(MCP,url=origin+"/mcp",timeoutMs=1500)])
+        assert result.get("invalid"), (p.name,result)
+        assert not select.select(listeners, [], [], 0.05)[0], (p.name, "unexpected connection")
+
+
 def probe(p,server):
+    private_dns_check(p)
     def run(cfg,**args):
         return p("federation",action="http",review=REVIEW,**cfg,**args)
     base = public(server)
@@ -219,7 +256,7 @@ def probe(p,server):
     for revision in [LEGACY,MODERN]:
         server.events.clear()
         requests=[dict(method="GET",path="/.well-known/mcp-server-card.json",headers={}), tool("stock",user="bob"),
-                  tool(q=""),tool(),tool("stock"),tool(q="reject")]
+                  tool(q=""),tool(q="Zürich"),tool("stock",q=" west "),tool(q="reject")]
         reply=run(dict(mcp=[source(revision)]),service=True,switch="yes",requests=requests,settleMs=100)
         assert reply.get("summary")==dict(status="ready",configured=1,imported=1,failed=0,disabled=0), (p.name,reply)
         card,denied,bad,read,stock,rejected=map(payload,reply["replies"])
@@ -241,8 +278,17 @@ def probe(p,server):
         else:
             assert methods.count("server/discover")==1 and "initialize" not in methods,(p.name,methods)
         assert reply["credentials"]==len(methods) and reply["checks"]==1+2*len(methods), (p.name,methods,reply["checks"],reply["credentials"])
+        # Legacy DELETE may validly report that the server has no close method.
+        if revision==LEGACY:
+            assert [e["outcome"] for e in reply["events"] if e["operation"]=="close"]==["ok"]*4,(p.name,reply["events"])
         for path,verb,headers,params in server.events:
             assert headers["authorization"]=="Bearer operator" and headers["x-service"]=="gateway"
+            if revision==MODERN and verb=="tools/call":
+                q=params["arguments"]["q"]
+                expected=q if q=="reject" else "=?base64?" + b64encode(q.encode()).decode() + "?="
+                assert headers.get("mcp-param-region")==expected, (p.name,q,headers)
+            else:
+                assert "mcp-param-region" not in headers,(p.name,verb)
             assert all(k not in headers for k in ("cookie","proxy-authorization","a2a-version"))
             assert headers["host"].startswith("127.0.0.1:") and headers.get("mcp-session-id")!="bogus"
             if revision==MODERN:
@@ -271,7 +317,7 @@ def probe(p,server):
             assert diff["incomplete"]==("status" in changes or changes.get("contractFingerprint",1) is None), (p.name,diff)
             reports.append(diff)
         assert reply["plan"]["sources"][0]["status"]=="configured"
-    for mode in ("revision","duplicate","repeat","missing","badtype","standard","badhint","malformed","wrongid","redirect","html","large","slow"):
+    for mode in ("revision","duplicate","repeat","missing","badtype","standard","badhint","badbinding","malformed","wrongid","redirect","html","large","slow"):
         server.events.clear()
         cfg=source(mode=mode)
         if mode=="slow":
@@ -348,8 +394,17 @@ def agent_flow(peers,i,server,revision):
                         assert msg["contextId"]=="remote-conversation"
                 else:
                     assert params=={"id":"remote-work"}
+        # A delegated continuation must verify the remote task is still live.
+        # Invalid selectors may be rejected before lookup. They must never send.
+        continuing = task and method in ("message/send","SendMessage")
+        lookup = "GetTask" if revision=="1.0" else "tasks/get"
         if error and error!=-32603:
-            assert not verbs,(peer.name,verbs)
+            if continuing and error==-32602 and task.startswith("agf-task-"):
+                assert verbs in ([],[lookup]),(peer.name,verbs)
+            else:
+                assert not verbs,(peer.name,verbs)
+        elif continuing:
+            assert verbs==[lookup,"SendMessage" if revision=="1.0" else "message/send"],(peer.name,verbs)
         elif select is not None or task or context:
             assert len(verbs)==1,(peer.name,verbs)
         return value.get("result")
@@ -369,7 +424,7 @@ def agent_flow(peers,i,server,revision):
     assert 'agentgate.skill' in skill["description"] and "Arrange a visit" in skill["description"]
     send(a, user=None,error=-32600)
     send(a, select="help__other",error=-32602)
-    send(a, task="remote-work",error=-32602)
+    send(a, task="remote-work",error=-32001)
     send(a, context="remote-conversation",error=-32602)
     send(a, select=None,error=-32004)
     send(a, text="bad",error=-32603)
@@ -385,6 +440,7 @@ def agent_flow(peers,i,server,revision):
     send(b,"tasks/cancel",task=tid,user="bob",error=-32001)
     send(b,"tasks/get",task=tid,cfg=dict(source,url=base+"/other"),error=-32001)
     send(b,"tasks/get",task=tid,scopes=["other"],error=-32001)
+    send(b,"tasks/get",task=tid,tenant="other",error=-32001)
     send(b,task=tid,select="help__other",error=-32602)
     send(b,task=tid,context="agf-context-none",error=-32602)
     got=send(b,"tasks/get",task=tid,modern=True)
@@ -394,6 +450,16 @@ def agent_flow(peers,i,server,revision):
     follow=send(d,text="more",task=tid,context=cid)
     assert follow["taskId"]==tid and follow["contextId"]==cid
     assert send(e,"tasks/cancel",task=tid)["status"]["state"]=="canceled"
+    # A terminal cached task still requires access to the same delegated service.
+    for verb in ("tasks/get", "tasks/cancel"):
+        send(b,verb,task=tid,cfg=dict(source,url=base+"/other"),error=-32001)
+        send(b,verb,task=tid,cfg=dict(source,scopes=["other"]),error=-32001)
+        send(b,verb,task=tid,tenant="other",error=-32001)
+    # The two credentials here have the same verified user ID and permissions.
+    owned=send(a,tenant="north")
+    assert send(b,"tasks/get",task=owned["id"],tenant="north")["id"]==owned["id"]
+    send(c,"tasks/get",task=owned["id"],tenant="south",error=-32001)
+    send(d,"tasks/cancel",task=owned["id"],tenant="south",error=-32001)
     return record["contractFingerprint"]
 
 
@@ -406,31 +472,33 @@ def variants(argv=None):
     with ThreadingHTTPServer(("127.0.0.1",0),Upstream) as server,sessions(langs) as peers:
         server.events=[]
         Thread(target=server.serve_forever,daemon=True).start()
-        expected=None
-        for i,p in enumerate(peers):
-            p("open",store="memory",namespace="fed")
-            plans=plan_tests(p)
-            results=(plans,probe(p,server),[agent_flow([p],0,server,v) for v in ("0.3","1.0")])
-            if expected is None:
-                expected=results
-            for part,ref in zip(results,expected,strict=True):
-                if part!=ref:
-                    for j,item in enumerate(part):
-                        if item!=ref[j]:
-                            if isinstance(item,list):
-                                for k,unit in enumerate(item):
-                                    if unit!=ref[j][k]:
-                                        raise AssertionError((p.name,j,k,unit,ref[j][k]))
-                            raise AssertionError((p.name,j,item,ref[j]))
-            print("PASS",p.name,p.calls,"federation commands including 2 MCP and 2 A2A revisions",flush=True)
-        for backend in (["sqlite","redis","postgres"] if args.external else ["sqlite"]):
-            ns="fed_"+secrets.token_hex(4)
-            for p in peers:
-                p("open",store=backend,namespace=ns)
-            for i in range(len(peers)):
-                agent_flow(peers,i,server,"1.0" if i%2==0 else "0.3")
-            print("PASS",backend,"cross-gateway task and context handoff",flush=True)
-        server.shutdown()
+        try:
+            expected=None
+            for i,p in enumerate(peers):
+                p("open",store="memory",namespace="fed")
+                plans=plan_tests(p)
+                results=(plans,probe(p,server),[agent_flow([p],0,server,v) for v in ("0.3","1.0")])
+                if expected is None:
+                    expected=results
+                for part,ref in zip(results,expected,strict=True):
+                    if part!=ref:
+                        for j,item in enumerate(part):
+                            if item!=ref[j]:
+                                if isinstance(item,list):
+                                    for k,unit in enumerate(item):
+                                        if unit!=ref[j][k]:
+                                            raise AssertionError((p.name,j,k,unit,ref[j][k]))
+                                raise AssertionError((p.name,j,item,ref[j]))
+                print("PASS",p.name,p.calls,"federation commands including 2 MCP and 2 A2A revisions",flush=True)
+            for backend in (["sqlite","redis","postgres"] if args.external else ["sqlite"]):
+                ns="fed_"+secrets.token_hex(4)
+                for p in peers:
+                    p("open",store=backend,namespace=ns)
+                for i in range(len(peers)):
+                    agent_flow(peers,i,server,"1.0" if i%2==0 else "0.3")
+                print("PASS",backend,"cross-gateway task and context handoff",flush=True)
+        finally:
+            server.shutdown()
 
 
 if __name__=="__main__":

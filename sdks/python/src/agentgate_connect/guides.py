@@ -6,7 +6,7 @@ from .links import escape_html
 def clean_metadata(text: str, limit: int = 2048) -> str:
     """Bound imported copy in UTF-16 units to match the wire contract without splitting characters."""
     clipped = text[:limit].encode("utf-16-le", "replace")[:limit*2].decode("utf-16-le", "ignore")
-    return re.sub(r"[\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+", " ", clipped).strip()
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]+", " ", clipped).strip()
 
 
 def _md(text, limit=2048):
@@ -137,7 +137,7 @@ def render_agents_page(description):
     facts = "\n".join(f'<dt>{e(f["title"])}</dt>\n<dd>{e(f["body"])}</dd>' for f in d["facts"])
     links = " · ".join(f'<a href="{e(url)}">{title}</a>' for title,url in _footer(d)[1:] if url)
     name,canonical = e(d["name"]),e(d["canonicalUrl"])
-    description = e(d.get("description","Agent guide for "+d["name"]+"."))
+    description = e(d.get("description") or "Agent guide for "+d["name"]+".")
     return "\n".join([
         """<!doctype html>
 <html lang="en">

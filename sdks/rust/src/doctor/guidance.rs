@@ -4,6 +4,7 @@ pub(super) fn lookup(id: &str) -> Option<(&'static str, &'static str, &'static s
     match id {
         "catalog.entries" => Some(("AI Catalog entries", "A nonempty array of catalog entries", "Publish an entries array with a media type and a URL or inline data for each document.")),
         "catalog.entry" => Some(("Advertised catalog document", "HTTP 200 with the declared media type", "Serve the linked document with its declared Content-Type, or correct the catalog entry.")),
+        "catalog.limit" => Some(("Catalog inspection limit", "Doctor inspects up to 64 entries from one AI Catalog", "Put essential discovery documents in the first 64 entries. Verify any remaining links separately.")),
         "discovery" => Some(("Discovery pointer", "A visible anchor in the initial HTML", "Add a plain link to this destination in the server-rendered homepage. Readers may discard metadata and HTTP headers.")),
         "doctor.never-calls-tools" => Some(("Read-only inspection", "No business tools called", "Use website inspection without an execution plan.")),
         "doctor.transport" => Some(("Inspection completed", "A bounded response from the selected peer", "Check reachability and the configured timeout. For local commands, check the executable and explicitly passed environment.")),

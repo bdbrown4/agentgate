@@ -4,17 +4,17 @@ Run AgentGate as an ASGI application on Uvicorn. Use the same Python package to 
 
 The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, stores no orders and contacts no external service. Run one example at a time. The only active business tool is `quote_cart`. Its price is fixed in the handler, so a caller cannot supply a different price.
 
-## Set up the preview
+## Install the SDK
 
-Use Python 3.11 or newer in a fresh virtual environment. Use a checkout of the [AgentGate repository](https://github.com/bdbrown4/agentgate). The commands below use the reviewed source tree while registry publication is pending. Start in the repository root.
+Use Python 3.11 or newer in a fresh virtual environment. Install the [Python distribution](https://pypi.org/project/agentgate-connect/) inside that environment.
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install ./sdks/python
+python -m pip install agentgate-connect==1.0.0
 ```
 
-For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"./sdks/python[storage]"` if you need the optional Redis or PostgreSQL drivers.
+For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.0.0"` if you need the optional Redis or PostgreSQL drivers.
 
 ## Register the tool
 
@@ -74,10 +74,26 @@ async def quote(args, ctx):
 
 
 if __name__ == "__main__":
-    uvicorn.run(gateway, host="127.0.0.1", port=port)
+    uvicorn.run(gateway, host="127.0.0.1", port=port, proxy_headers=False)
 ```
 
 The decorator registers the function at import time. The function receives a validated dictionary and a `CallContext`. It returns both a text part for a conversational client and structured data for a client that handles currency. The main guard lets you import `gateway` into another ASGI process without starting a second server.
+
+### Validate the configuration
+
+This example preserves the socket peer in Uvicorn. Configure [trusted proxy handling](native-identity.md#pick-the-correct-quota) once at the boundary where you control the forwarding headers.
+
+Python checks the names of policy settings when you construct the gateway or declare a tool. This catches a misspelled limit or access rule before you serve requests.
+
+| Location | Names to use |
+| --- | --- |
+| Each entry in `keys` | `key`, optional `name` and `scopes`. An omitted `scopes` grants all scopes to that key. |
+| `gateway.tool` | `public=True` or a nonempty `scopes` list, `requires_approval`, `timeout_ms`, `input_schema`, `output_schema`, `parse_input`. Use `_meta` for application metadata. |
+| `gateway.resource` and `gateway.prompt` | `scopes` for access, `mime_type` on a resource and `arguments` on a prompt. Omitting scopes allows any caller with access to the endpoint. |
+| `a2a` | `on_message`, `on_get_task`, `on_cancel_task`, `task_owner`, `scopes`, `store`, `skills`, `provider`, `documentation_url`, `version` and `public`. |
+| `SpendBudget` limit dictionaries | `currency`, `decimals`, `windowSeconds`, `perOperation` and `perWindow`. These dictionary keys keep their wire spelling. |
+
+For example, `{"currency": "USD", "decimals": 2, "perWindow": 5000, "windowSeconds": 3600}` caps reservations at $50 in the configured hour. The amounts are integer minor units. `per_window` is rejected.
 
 ## Start the server
 

@@ -209,7 +209,7 @@ func (g *Gateway) BuildGovernanceReport(labels GovernanceOptions) (Object, error
 		policy[area] = g.policyEntries(area, str(approvals["require"]))
 	}
 	return ReadGovernanceReport(Object{
-		"schemaVersion": 1, "kind": "agentgate-governance", "source": "gateway", "agentgate": "0.1.0",
+		"schemaVersion": 1, "kind": "agentgate-governance", "source": "gateway", "agentgate": sdkVersion,
 		"deployment": labels.Deployment, "release": labels.Release, "capturedAt": evidenceTime(),
 		"policy": policy, "declarations": append([]Object{}, labels.Declarations...), "activity": labels.Activity,
 		"limitations": Object{"dynamicRules": "unevaluated", "events": "best-effort", "businessEffects": "unverified"},

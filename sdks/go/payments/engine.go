@@ -78,6 +78,10 @@ type PaymentsEngine struct {
 	Budget    *SpendBudget
 	AP2       ConsentVerifier
 	Now       func() time.Time
+	// StaleRunningAfter bounds a worker's in-flight period before Reconcile
+	// may ask the original provider. Zero defaults to 15 minutes. Set it
+	// above the longest legitimate dispatch in this deployment.
+	StaleRunningAfter time.Duration
 }
 
 func NewPaymentsEngine(store state.Store, methods ...PaymentMethod) *PaymentsEngine {
@@ -275,12 +279,38 @@ func (p *PaymentsEngine) close(ctx context.Context, row object, status string) e
 
 // Pay is a trusted-host operation. Authorize the action and resolve prices before calling it.
 func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, error) {
-	if strings.TrimSpace(in.IdempotencyKey) == "" {
+	if !validPaymentKey(in.IdempotencyKey) || strings.TrimSpace(in.IdempotencyKey) == "" {
 		return nil, errors.New("A payment needs a stable idempotency key")
 	}
 	fp, err := in.Fingerprint()
 	if err != nil {
 		return nil, err
+	}
+	id, key, ambiguous, err := p.resolve(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if ambiguous {
+		return uncertain(id, "Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again"), nil
+	}
+	args := object{"action": in.Action, "merchant": in.Merchant, "total": MoneyToJSON(in.Total), "fingerprint": fp}
+	// A replay reads an existing outcome. Consumed policy, expired mandates
+	// or a retired processor must not turn that into a second payment.
+	prior, err := p.Journal.Get(ctx, id, &in.Principal)
+	if err != nil {
+		return nil, err
+	}
+	if prior != nil {
+		hash, e := ag.HashArguments(args)
+		if e != nil {
+			return nil, e
+		}
+		if prior["principalId"] != in.Principal.ID || prior["argsHash"] != hash || prior["tool"] != in.Tool {
+			return declined("Idempotency key was already used with different terms"), nil
+		}
+		if prior["status"] != "pending" {
+			return p.replay(ctx, prior, in)
+		}
 	}
 	var decision ag.PolicyDecision
 	if p.Policy != nil {
@@ -305,36 +335,17 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 			return declined("AP2: missing consent hash"), nil
 		}
 	}
-	id, key, ambiguous, err := p.resolve(ctx, in)
-	if err != nil {
-		return nil, err
+	method, e := p.Method(in.Method)
+	if e != nil {
+		return nil, e
 	}
-	if ambiguous {
-		return uncertain(id, "Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again"), nil
-	}
-	if proof != nil {
-		k := "payments:ap2:consent:" + asString(proof["checkoutHash"])
-		won, err := p.Store.Add(ctx, k, object{"operationId": id, "at": instant(p.Now).UnixMilli()}, 0)
-		if err != nil {
-			return nil, err
-		}
-		if !won {
-			owner, e := p.load(ctx, k)
-			if e != nil {
-				return nil, e
-			}
-			if owner["operationId"] != id {
-				return declined("AP2: this signed consent was already redeemed by another payment operation; present fresh mandates"), nil
-			}
-		}
-	}
+	name := method.Capabilities().Name
 	if id != "pay:"+in.IdempotencyKey {
 		if e := p.Journal.FenceLegacyID(ctx, "pay:"+in.IdempotencyKey); e != nil {
 			return nil, e
 		}
 	}
-	args := object{"action": in.Action, "merchant": in.Merchant, "total": MoneyToJSON(in.Total), "fingerprint": fp}
-	begin, e := p.Journal.Begin(ctx, ag.BeginOperationInput{ID: id, Principal: in.Principal, Tool: in.Tool, Args: args, UpstreamIdempotent: true})
+	begin, e := p.Journal.Begin(ctx, ag.BeginOperationInput{ID: id, Principal: in.Principal, Tool: in.Tool, Args: args, UpstreamIdempotent: method.Idempotent()})
 	if errors.Is(e, ag.ErrOperationConflict) {
 		return declined("Idempotency key '" + in.IdempotencyKey + "' was already used with different terms"), nil
 	}
@@ -354,15 +365,10 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 			return object{"result": "needs-approval", "approvalId": a.ID, "approvalUrl": a.URL, "fingerprint": fp}, nil
 		}
 		if a.Kind != "approved" {
-			_, e = p.Journal.Fail(ctx, id, "approval denied")
+			e = p.finish(ctx, row, "failed", "", "approval denied")
 			return declined("The payment was denied"), e
 		}
 	}
-	method, e := p.Method(in.Method)
-	if e != nil {
-		return nil, e
-	}
-	name := method.Capabilities().Name
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -380,50 +386,65 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 		stored["ap2"] = proof
 	}
 	e = p.Store.Set(ctx, termsKey(id), stored, 0)
+	if e == nil && proof != nil {
+		var claimed bool
+		claimed, e = p.claimConsents(ctx, claim, proof)
+		if e == nil && !claimed {
+			finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer stop()
+			e = errors.Join(p.finish(finish, claim, "failed", "", "consent already redeemed by another payment"), p.releaseConsents(finish, claim, proof))
+			return declined("AP2: this signed consent was already redeemed by another payment operation; present fresh mandates"), e
+		}
+	}
 	if e == nil && p.Budget != nil {
 		_, e = p.Budget.Reserve(ctx, Hold{ID: reservationID(claim), PrincipalID: in.Principal.ID, OperationID: id, Amount: in.Total})
 		var limit *BudgetExceededError
 		if errors.As(e, &limit) {
 			finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer stop()
-			_, e = p.Journal.Fail(finish, id, "budget: "+limit.Error())
+			e = errors.Join(p.finish(finish, claim, "failed", "", "budget: "+limit.Error()), p.releaseConsents(finish, claim, proof))
 			return declined("Spend limit reached: " + limit.Error()), e
 		}
 	}
 	if e == nil {
 		e = ctx.Err()
 	}
+	if e == nil {
+		var current object
+		current, e = p.Journal.Get(ctx, id, nil)
+		if e == nil && (current["status"] != "running" || current["claimToken"] != claim["claimToken"]) {
+			finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer stop()
+			return uncertain(id, "Payment operation changed before dispatch; check its status"), errors.Join(p.close(finish, claim, "released"), p.releaseConsents(finish, claim, proof))
+		}
+	}
 	if e != nil {
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer stop()
-		_, recoverErr := p.Journal.InterruptClaim(finish, claim, false)
+		recoverErr := p.interrupt(finish, claim, proof)
 		return nil, errors.Join(e, recoverErr)
 	}
 	if p.Policy != nil && !p.Policy.Consume(in.Tool, in.Principal, decision.Rule) {
-		if e = p.close(ctx, row, "released"); e != nil {
-			return nil, e
-		}
-		_, e = p.Journal.Fail(ctx, id, "policy: the permitted use was exhausted by a concurrent call")
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer stop()
+		e = errors.Join(p.finish(finish, claim, "failed", "", "policy: the permitted use was exhausted by a concurrent call"), p.close(finish, claim, "released"), p.releaseConsents(finish, claim, proof))
 		return declined("Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched"), e
 	}
-	result, dispatchErr := method.Dispatch(ctx, DispatchInput{OperationID: id, IdempotencyKey: key, Amount: in.Total, Payee: in.Merchant, HandlerID: method.HandlerID(), Description: in.Description})
+	result, dispatchErr := dispatch(ctx, method, DispatchInput{OperationID: id, IdempotencyKey: key, Amount: in.Total, Payee: in.Merchant, HandlerID: method.HandlerID(), Description: in.Description})
 	// A dropped client must not stop us recording a provider outcome.
 	finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if dispatchErr != nil {
-		_, e = p.Journal.MarkUnknown(finalize, id, "dispatch threw")
+		e = p.finish(finalize, claim, "unknown", "", "dispatch threw")
 		return uncertain(id, "The payment result is unknown; it will be reconciled, not retried blindly"), e
 	}
 	if !result.OK && result.Definitive {
-		_, e = p.Journal.Fail(finalize, id, result.Reason)
-		if e == nil {
-			e = p.close(finalize, row, "released")
-		}
+		e = errors.Join(p.finish(finalize, claim, "failed", "", result.Reason), p.close(finalize, claim, "released"), p.releaseConsents(finalize, claim, proof))
 		return failed(result.Reason), e
 	}
 	if !result.OK || result.Status != "captured" && result.Status != "authorized" || result.ProviderReference == "" {
 		reason := first(result.Reason, "Unverified dispatch")
-		_, e = p.Journal.MarkUnknown(finalize, id, reason)
+		e = p.finish(finalize, claim, "unknown", "", reason)
 		return uncertain(id, "Unverified result: "+reason), e
 	}
 	stored["providerReference"] = result.ProviderReference
@@ -432,21 +453,23 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 		next = "The payment is authorized; capture completes it."
 	}
 	receipt := object{"operationId": id, "principalId": in.Principal.ID, "status": result.Status, "payee": in.Merchant, "total": in.Total, "at": stamp(instant(p.Now)), "nextAction": next, "supportReference": id, "providerReference": result.ProviderReference}
-	e = p.Store.Set(finalize, termsKey(id), stored, 24*time.Hour)
+	e = retryRecord(finalize, func() error {
+		return p.Store.Set(finalize, termsKey(id), stored, 24*time.Hour)
+	})
 	if e == nil {
-		e = p.save(finalize, receipt, key, name)
+		e = retryRecord(finalize, func() error { return p.save(finalize, receipt, key, name) })
 	}
 	if e == nil {
-		_, e = p.Journal.Succeed(finalize, id, result.ProviderReference)
+		e = p.confirm(finalize, claim, in.Total)
+	}
+	if e == nil {
+		e = p.finish(finalize, claim, "succeeded", result.ProviderReference, "")
 	}
 	if e != nil {
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer stop()
-		_, recoverErr := p.Journal.InterruptClaim(finish, claim, true)
+		recoverErr := p.finish(finish, claim, "unknown", "", "Interrupted while recording the provider outcome")
 		return uncertain(id, "Payment evidence could not be saved. Check the provider before paying again."), recoverErr
-	}
-	if e = p.close(finalize, row, "settled"); e != nil {
-		return nil, e
 	}
 	if p.Receipts != nil {
 		if e = p.Receipts.Save(finalize, maps.Clone(receipt)); e != nil {
@@ -468,6 +491,21 @@ func (p *PaymentsEngine) Reconcile(ctx context.Context, id string) (map[string]a
 	terms, e := p.load(ctx, termsKey(id))
 	if e != nil {
 		return nil, e
+	}
+	if (row["status"] == "running" || row["status"] == "cancelled" && row["cancelledFrom"] == "running") && p.stale(row) {
+		var err error
+		if row["status"] == "running" {
+			_, err = p.Journal.InterruptClaim(ctx, row, true)
+		} else {
+			err = p.finish(ctx, row, "unknown", "", "A cancelled payment did not report an outcome")
+		}
+		if err != nil && !errors.Is(err, ag.ErrOperationTransition) {
+			return nil, err
+		}
+		row, e = p.Journal.Get(ctx, id, nil)
+		if e != nil {
+			return nil, e
+		}
 	}
 	var r object
 	switch {
@@ -508,10 +546,10 @@ func (p *PaymentsEngine) Reconcile(ctx context.Context, id string) (map[string]a
 		}
 		switch proof.State {
 		case "failed":
-			if _, e = p.Journal.Reconcile(ctx, id, "failed", "", proof.Detail); e != nil {
+			if e = p.finish(ctx, row, "failed", "", proof.Detail); e != nil {
 				return nil, e
 			}
-			return object{"result": "failed", "note": first(proof.Detail, "The provider reports failure")}, p.close(ctx, row, "released")
+			return object{"result": "failed", "note": first(proof.Detail, "The provider reports failure")}, errors.Join(p.close(ctx, row, "released"), p.releaseConsents(ctx, row, asObject(terms["ap2"])))
 		case "captured", "authorized", "refunded":
 			r, e = p.fromEvidence(row, proof, asString(terms["merchant"]), terms["total"], ref)
 			if e != nil {
@@ -520,10 +558,10 @@ func (p *PaymentsEngine) Reconcile(ctx context.Context, id string) (map[string]a
 			if e = p.save(ctx, r, key, name); e != nil {
 				return nil, e
 			}
-			if _, e = p.Journal.Reconcile(ctx, id, "succeeded", ref, ""); e != nil {
+			if e = p.confirm(ctx, row, terms["total"]); e != nil {
 				return nil, e
 			}
-			if e = p.close(ctx, row, "settled"); e != nil {
+			if e = p.finish(ctx, row, "succeeded", ref, ""); e != nil {
 				return nil, e
 			}
 		default:

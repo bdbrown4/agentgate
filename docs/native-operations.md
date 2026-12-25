@@ -2,7 +2,7 @@
 
 A label printer accepts a request, then the connection closes before it sends back the tracking number. Printing again could buy a second label. Here is how to save the uncertainty, stop a blind retry and attach a verified receipt once a human or a reconciliation job has found it.
 
-Each preview has its own state adapters and operation journal. You can run this exercise in one language, with no network, MCP client, Node process or printer. The [TypeScript operations guide](operations.md) covers the equivalent lifecycle and the on-disk upgrade.
+Each SDK has its own state adapters and operation journal. You can run this exercise in one language, with no network, MCP client, Node process or printer. The [TypeScript operations guide](operations.md) covers the equivalent lifecycle and the on-disk upgrade.
 
 ## Pick a store
 
@@ -133,7 +133,7 @@ func main() {
 
 ### Rust
 
-Enable the `state-sqlite` crate feature in the [Rust project](native-rust.md). Add `rusqlite` with the same version as the preview (`0.44`, bundled), `serde_json` and `tokio` with `macros` and `rt-multi-thread`. The journal owns a shared reference to its store.
+Enable the `state-sqlite` crate feature in the [Rust project](native-rust.md). Add `rusqlite` with the same version as the SDK (`0.44`, bundled), `serde_json` and `tokio` with `macros` and `rt-multi-thread`. The journal owns a shared reference to its store.
 
 ```rust
 use std::sync::Arc;

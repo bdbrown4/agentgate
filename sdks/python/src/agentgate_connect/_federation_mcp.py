@@ -9,7 +9,9 @@ from .guides import clean_metadata
 from .federation_inventory import _contract, _version, _require
 from ._federation_http import background, exchange_deadline
 from .openapi import ImportedTool
-from .schema import compact_descriptor
+from .schema import compact_descriptor, dumps
+from ._federation_params import compile_param_headers, field_value
+from ._version import __version__
 
 _MODERN="2026-07-28"
 _HINTS=("destructiveHint","readOnlyHint","openWorldHint","idempotentHint")
@@ -18,16 +20,17 @@ _HINTS=("destructiveHint","readOnlyHint","openWorldHint","idempotentHint")
 @asynccontextmanager
 async def _connection(s,startup=False):
     if s.version==_MODERN:
-        async def modern(method,params):
+        async def modern(method,params,fields=None):
             headers={"mcp-protocol-version":_MODERN,"mcp-method":method}
             if method=="tools/call":
-                headers["mcp-name"]=params["name"]
+                headers["mcp-name"]=field_value(params["name"])
+                headers.update(fields or {})
             meta={"io.modelcontextprotocol/protocolVersion":_MODERN,"io.modelcontextprotocol/clientCapabilities":{}}
             return (await s.exchange(method,dict(params,_meta=meta),headers))[0]
         yield modern
         return
     result,h=await s.exchange("initialize",dict(protocolVersion="2025-11-25",capabilities={},
-                                             clientInfo=dict(name="agentgate",version="0.1.0")))
+                                             clientInfo=dict(name="agentgate",version=__version__)))
     session=h.get("mcp-session-id")
     headers={"mcp-session-id":session} if session else {}
     try:
@@ -38,7 +41,7 @@ async def _connection(s,startup=False):
         headers["mcp-protocol-version"]=v
         await s.exchange("notifications/initialized",{},headers,notification=True)
 
-        async def request(method,params):
+        async def request(method,params,fields=None):
             return (await s.exchange(method,params,headers))[0]
         yield request
     finally:
@@ -66,12 +69,12 @@ def _descriptor(raw):
     return item
 
 
-def _handler(s,name):
+def _handler(s,name,bindings):
     async def handle(args,ctx):
         token=exchange_deadline.set(ctx.deadline)
         try:
             async with _connection(s) as request:
-                result=await request("tools/call",{"name":name,"arguments":args})
+                result=await request("tools/call",{"name":name,"arguments":args},bindings(args) if bindings else None)
             _require(isinstance(result,dict) and "error" not in result and result.get("isError",False) is False
                      and result.get("resultType","complete")=="complete" and isinstance(result.get("content"),list)
                      and all(isinstance(part,dict) and isinstance(part.get("type"),str) for part in result["content"])
@@ -122,7 +125,10 @@ async def discover(s):
                     desc[k]=policy[k]
             if s.timeout_ms:
                 desc["timeoutMs"]=s.timeout_ms
-            tools.append(ImportedTool(desc,_handler(s,name)))
+            # Import only contracts that can be published by this gateway.
+            dumps(desc).encode("utf-8")
+            bindings=compile_param_headers(desc["inputSchema"]) if s.version==_MODERN else None
+            tools.append(ImportedTool(desc,_handler(s,name,bindings)))
         s.update(contractFingerprint=_contract([t.descriptor for t in tools]))
         return tools
     except Exception:

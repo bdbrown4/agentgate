@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
+import logging
 from copy import deepcopy
 from datetime import datetime
 import os
@@ -16,6 +19,8 @@ from ..gateway import AgentGateway, invoke
 from ..operations import hash_arguments
 from ..state import StateStore
 from .engine import PaymentsEngine
+from ._acp_lease import CheckoutLease, LeaseLost
+from ._iso4217 import minor_digits
 from .money import assert_money, money, money_format, now_ms, stamp
 
 ACP_SNAPSHOT="2026-04-17"
@@ -27,11 +32,14 @@ class AcpMerchantHost(Protocol):
 
     validate_token, fulfillment_options, sign_checkout and get_order are optional.
     Redemption and order creation must safely replay the same session on recovery.
+    Return one line per request, preserving duplicate IDs and quantities.
+    Implement totals(lines, selections) when offering a choice of fulfillment.
+    Each selection has type, optionId and itemIds. Empty itemIds means the cart.
     """
     name:str
     currency:str
     def line_items(self, items:list[dict]): ...
-    def totals(self, line_items:list[dict]): ...
+    def totals(self, line_items: list[dict], selections: list[dict]): ...
     def handlers(self): ...
     def redeem_token(self, payment:dict): ...
     def create_order(self, order:dict): ...
@@ -44,21 +52,23 @@ def _line(kind, text, amount):
 class SandboxAcpMerchant:
     """Isolated demo merchant. Tokens and orders are process-local, never live credentials."""
     def __init__(self,catalog,*,name="AgentGate Sandbox Merchant",currency="USD",shipping=None,sign_checkout=None,token_secret=None):
+        if os.getenv("AGENTGATE_ALLOW_SANDBOX")!="1":
+            raise ValueError("Simulated payments require AGENTGATE_ALLOW_SANDBOX=1")
         if os.getenv("NODE_ENV")=="production" and not token_secret:
             raise ValueError("The sandbox needs an explicit secret in production")
         self.name,self.currency,self.sign_checkout=name,currency,sign_checkout
         self.catalog,self.shipping=deepcopy(catalog),deepcopy(shipping)
         self._tokens,self._orders={},{}
         self._lock=asyncio.Lock()
-        fmt=money_format(currency,2)
+        fmt=money_format(currency,minor_digits(currency))
         for price in [v["price"] for v in self.catalog.values()]+([shipping] if shipping is not None else []):
             if assert_money(price,allow_zero=True)["format"]!=fmt:
-                raise ValueError("Use one currency with two decimal places")
+                raise ValueError("Use one currency at its ISO 4217 precision")
 
     def line_items(self, items):
         return [dict(i,name=self.catalog[i["id"]]["name"],unit_amount=self.catalog[i["id"]]["price"]["minor"]) for i in items]
 
-    def totals(self,lines):
+    def totals(self, lines, selections=None):
         subtotal=sum(i["unit_amount"]*i["quantity"] for i in lines)
         shipping=(self.shipping or {}).get("minor",0)
         return dict(currency=self.currency,subtotal=subtotal,shipping=shipping,total=subtotal+shipping)
@@ -127,12 +137,54 @@ def _total(lines):
     return next(v["amount"] for v in lines if v["type"]=="total")
 
 
+class InvalidCheckout(ValueError):
+    pass
+
+
+def _report(stage, error, ident=None, operation=None, secret=None):
+    message = str(error)
+    if secret:
+        message = message.replace(secret, "[credential]")
+    logging.getLogger(__name__).error("ACP %s session=%r operation=%r failed: %r",
+                                      stage, ident, operation, message[:512])
+
+
+def _selections(choices, offered, known):
+    if not isinstance(choices, list) or len(choices) > len(offered):
+        raise InvalidCheckout("Invalid fulfillment options")
+    selected, seen, allocated = [], set(), set()
+    for choice in choices:
+        if isinstance(choice, str):
+            kind, details, key = None, {}, choice
+        else:
+            kind = choice.get("type") if isinstance(choice, dict) else None
+            details = choice.get(kind) if isinstance(kind, str) and kind else None
+            if not isinstance(details, dict):
+                raise InvalidCheckout("Invalid fulfillment selection")
+            key = details.get("option_id")
+        if not isinstance(key, str) or not key or key in seen:
+            raise InvalidCheckout("Invalid fulfillment selection")
+        options = [o for o in offered if o.get("id") == key]
+        if len(options) != 1 or kind is not None and options[0]["type"] != kind:
+            raise InvalidCheckout("Unknown fulfillment option")
+        seen.add(key)
+        ids = details.get("item_ids", [])
+        if not isinstance(ids, list) or "item_ids" in details and not ids:
+            raise InvalidCheckout("Expected item IDs for fulfillment")
+        for item in ids:
+            if not isinstance(item, str) or item not in known or item in allocated:
+                raise InvalidCheckout("An item must exist and may only be assigned once")
+            allocated.add(item)
+        selected.append(dict(type=options[0]["type"], optionId=key, itemIds=ids.copy()))
+    return selected
+
+
 def _quantity(item):
     if not isinstance(item,dict) or not isinstance(item.get("id"),str) or not item["id"]:
-        raise ValueError("Missing line ID")
+        raise InvalidCheckout("Missing line ID")
     n=item.get("quantity")
     if type(n) not in (int,float) or not 1<=n<=1000 or n!=int(n):
-        raise ValueError("Expected integer quantity from 1 to 1000")
+        raise InvalidCheckout("Expected integer quantity from 1 to 1000")
     return item["id"],int(n)
 
 
@@ -145,21 +197,47 @@ class AcpSurface:
         self.engine,self.merchant,self.store=engine,merchant,store
         self.method,self.now=method,now
         self.ttl,self.retention=session_ttl_seconds,idempotency_ttl_seconds
-        self.fmt=money_format(merchant.currency,2)
+        if not all(callable(getattr(store, k, None)) for k in ("add", "compare_and_set")):
+            raise ValueError("ACP requires atomic add and compare_and_set")
+        self.fmt=money_format(merchant.currency,minor_digits(merchant.currency))
 
     async def load(self,ident):
         return await self.store.get("acp:session:"+ident)
 
-    async def save(self,record):
-        await self.store.set("acp:session:"+record["session"]["id"],record,self.ttl)
+    async def save(self, record, lease=None):
+        if len(json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()) > 1_048_576:
+            raise InvalidCheckout("Checkout exceeds the session size limit")
+        key = "acp:session:" + record["session"]["id"]
+        ttl = max(self.ttl, 86400) if record["session"]["status"] == "complete_in_progress" else self.ttl
+        if lease is None:
+            return await self.store.set(key, record, ttl)
+        await lease.check()
+        snapshot = deepcopy(record)
+        if lease.expected is None:
+            won = await self.store.add(key, snapshot, ttl)
+        else:
+            won = await self.store.compare_and_set(key, lease.expected, snapshot, ttl)
+        if not won:
+            raise LeaseLost()
+        lease.expected = snapshot
 
-    async def _price(self, items):
-        if not isinstance(items,list) or not items: raise ValueError("Missing items")
+    async def _price(self, items, offered, choices):
+        if not isinstance(items, list) or not 1 <= len(items) <= 500:
+            raise InvalidCheckout("Expected between one and 500 items")
         wanted=[_quantity(i) for i in items]
+        selected = _selections(choices, offered, {i for i,_ in wanted})
         lines=await invoke(self.merchant.line_items,[dict(id=i,quantity=q) for i,q in wanted])
         if sorted(map(_quantity,lines))!=sorted(wanted): raise ValueError("Different basket")
         for line in lines: money(line["unit_amount"],self.fmt)
-        totals=await invoke(self.merchant.totals,deepcopy(lines))
+        calculator = self.merchant.totals
+        try:
+            inspect.signature(calculator).bind(lines, selected)
+        except (ValueError, TypeError):
+            if selected and len(offered) != 1:
+                raise InvalidCheckout("The merchant cannot price that fulfillment choice")
+            totals = await invoke(calculator, deepcopy(lines))
+        else:
+            totals = await invoke(calculator, deepcopy(lines), selected)
         subtotal=sum(l["unit_amount"]*l["quantity"] for l in lines)
         tax,ship,discount=[money(totals.get(k,0),self.fmt)["minor"] for k in ("tax","shipping","discount")]
         amount=assert_money(money(totals["total"],self.fmt))["minor"]
@@ -181,20 +259,22 @@ class AcpSurface:
         amounts.append(_line("total","Total",amount))
         return priced,amounts
 
-    async def _quote(self,rec,body,create):
+    async def _quote(self,rec,body,create,lease):
         session=rec["session"]
         try:
-            items=body.get("line_items")
-            if items is None and not create: items=session["line_items"]
-            lines,totals=await self._price(items)
-            if not create and (session["line_items"]!=lines or _total(session["totals"])!=_total(totals)):
+            items = body.get("line_items", session.get("line_items"))
+            choices = body.get("selected_fulfillment_options", session.get("selected_fulfillment_options", []))
+            lines, totals = await self._price(items, session["fulfillment_options"], choices)
+            if not create and (session["line_items"] != lines or session["totals"] != totals or
+                               session.get("selected_fulfillment_options", []) != choices):
                 rec["revision"]+=1
+                rec.pop("paymentAttempt", None)
                 rec.pop("order",None)
                 session.update(links=[],messages=[dict(type="warning",code="price_change",content_type="plain",
                     content="The total changed: a previous approval or payment attempt no longer applies to these terms.")])
             for k in ("buyer","fulfillment_details"):
                 if k in body and (not create or body[k] is not None): session[k]=body[k]
-            if not create and isinstance(body.get("selected_fulfillment_options"),list):
+            if "selected_fulfillment_options" in body:
                 session["selected_fulfillment_options"]=body["selected_fulfillment_options"]
             session.update(line_items=lines,totals=totals,updated_at=stamp(rec["createdAt"] if create else self.now()),
                            status="ready_for_payment" if self.merchant.handlers() else "not_ready_for_payment")
@@ -205,12 +285,15 @@ class AcpSurface:
                            total=_total(totals),line_items=[dict(id=l["id"],quantity=l["quantity"],unit_amount=l["unit_amount"],
                            subtotal=l["quantity"]*l["unit_amount"]) for l in lines])
                 rec["checkoutJwt"]=await invoke(signer,terms)
-        except Exception:
+        except InvalidCheckout as error:
+            return _err(400, "invalid_checkout", str(error))
+        except Exception as error:
+            _report("prepare", error, session["id"])
             return _err(400,"invalid_checkout","The merchant could not price or sign the requested checkout")
-        await self.save(rec)
+        await self.save(rec,lease)
         return None
 
-    async def _create(self,owner,body):
+    async def _create(self,owner,body,lease):
         if not isinstance(body.get("line_items"),list):
             return _err(400,"missing_line_items","line_items is required","$.line_items")
         ts=self.now()
@@ -219,18 +302,33 @@ class AcpSurface:
             capabilities={"payment":dict(handlers=self.merchant.handlers())},created_at=stamp(ts),expires_at=stamp(ts+self.ttl*1000))
         if body.get("metadata") is not None: session["metadata"]=body["metadata"]
         rec=dict(session=session,principalId=owner,revision=1,createdAt=ts)
-        err=await self._quote(rec,body,True)
+        err=await self._quote(rec,body,True,lease)
         return err or rec
 
-    async def _complete(self,gateway,principal,rec,body):
+    async def _complete(self,gateway,principal,rec,body,lease):
         s=rec["session"]
         if s["status"]=="completed": return rec
         if s["status"]=="canceled": return _err(409,"session_canceled","The checkout was canceled")
         data=body.get("payment_data")
-        if not isinstance(data,dict) or any(not isinstance(data.get(k),str) or not data[k] for k in ("handler_id","token")):
-            return _err(400,"missing_payment_data","payment_data with handler_id and token is required","$.payment_data")
+        if isinstance(data, dict) and "instrument" in data:
+            instrument = data["instrument"]
+            credential = instrument.get("credential") if isinstance(instrument, dict) else None
+            token = credential.get("token") if isinstance(credential, dict) else None
+        else:
+            token = data.get("token") if isinstance(data, dict) else None
+        if (not isinstance(token, str) or not token.strip() or data.get("token", token) != token or
+                not isinstance(data.get("handler_id"), str) or not data["handler_id"]):
+            return _err(400, "missing_payment_data", "Expected handler_id and payment token", "$.payment_data")
         handler=next((h for h in self.merchant.handlers() if h["id"]==data["handler_id"]),None)
         if handler is None: return _err(400,"unsupported_handler","Unknown payment handler")
+        method = await invoke(self.method, handler) if self.method else handler["id"]
+        if not isinstance(method, str) or not method.strip():
+            return _err(400, "unsupported_handler", "The payment handler is not mapped")
+        recovering = s["status"] == "complete_in_progress"
+        if "buyer" in body:
+            if recovering and body["buyer"] != s.get("buyer"):
+                return _err(400, "invalid_buyer", "The buyer cannot change during recovery")
+            s["buyer"] = body["buyer"]
         raw=body.get("mandates")
         mandates=None
         if isinstance(raw,dict) and all(isinstance(raw.get(k),str) for k in ("checkout","payment")):
@@ -244,73 +342,104 @@ class AcpSurface:
             return _err(400,"ap2_mandate_required","This merchant requires AP2 Checkout and Payment Mandates","$.mandates")
         total=money(_total(s["totals"]),self.fmt)
         def token_input():
-            return dict(handlerId=handler["id"],token=data["token"],principalId=principal.id,
+            return dict(handlerId=handler["id"],token=token,principalId=principal.id,
                         amount=deepcopy(total),session=deepcopy(s))
         if not rec.get("redemption") and getattr(self.merchant,"validate_token",None):
             try: await invoke(self.merchant.validate_token,token_input())
             except Exception: return _err(400,"invalid_payment_token","The payment token is invalid for this checkout")
-        recovering=s["status"]=="complete_in_progress"
+        before = s["status"]
+        attempt = rec.get("paymentAttempt", 0)
+        key = f'acp:{s["id"]}:r{rec["revision"]}' + (f":a{attempt}" if attempt else "")
+
+        async def retry_status(normal="ready_for_payment"):
+            try:
+                state = await self.engine.attempt_state(principal, key, "acp__checkout_complete")
+            except Exception:
+                return "complete_in_progress"
+            if state == "in-progress":
+                return "complete_in_progress"
+            if state == "failed":
+                rec["paymentAttempt"] = attempt + 1
+            return normal
+
+        if (recovering and self.now() >= round(datetime.fromisoformat(s["expires_at"]).timestamp()*1000)
+                and await retry_status() != "complete_in_progress"):
+            s["status"] = "expired"
+            await self.save(rec,lease)
+            return _err(409, "session_expired", "The checkout expired before payment")
         s.update(status="complete_in_progress",updated_at=stamp(self.now()))
-        await self.save(rec)
+        await self.save(rec,lease)
 
         async def mark(code,content,status="complete_in_progress",**details):
             s.update(status=status,updated_at=stamp(self.now()),messages=[dict(type="error",code=code,content_type="plain",content=content,**details)])
-            await self.save(rec)
+            await self.save(rec,lease)
 
+        await lease.check()
         try:
             out=await self.engine.pay(principal,action="checkout:complete",merchant=self.merchant.name,
                 items=[dict(id=l["id"],quantity=l["quantity"],unit=money(l["unit_amount"],self.fmt)) for l in s["line_items"]],
-                total=total,idempotency_key=f'acp:{s["id"]}:r{rec["revision"]}',tool="acp__checkout_complete",
-                method=self.method(handler) if self.method else handler["id"],mandates=mandates,
+                total=total,idempotency_key=key,tool="acp__checkout_complete",
+                method=method,mandates=mandates,
                 description=f'ACP checkout {s["id"]} revision {rec["revision"]}')
-        except Exception:
+        except Exception as error:
+            _report("payment", error, s["id"], key, token)
+            s["status"] = await retry_status("ready_for_payment" if recovering else before)
+            if s["status"] != "complete_in_progress":
+                await self.save(rec,lease)
             return _err(502,"payment_engine_error","The payment could not be processed")
+        await lease.check()
+        s["links"] = []
         if out["result"]=="needs-approval":
             url=out["approvalUrl"]
-            s["links"]=[dict(type="approval",url=url)]
             await mark("approval_required",f"A human must approve this payment at {url} - then retry complete with the same Idempotency-Key.",
-                       "complete_in_progress" if recovering else "pending_approval",resolution="requires_buyer_review")
+                       "pending_approval",resolution="requires_buyer_review")
             return JSONResponse(_body(rec),202,headers={"Location":url})
         if out["result"]=="needs-reconcile":
             await mark("intervention_required",f'The payment outcome is unknown (operation {out["operationId"]}). It will be reconciled before any new payment; do not pay again.')
-            return JSONResponse(dict(_body(rec),operation_id=out["operationId"]),409)
+            return JSONResponse(_body(rec),409)
         if out["result"]=="declined":
-            await mark("payment_declined",out["note"],"complete_in_progress" if recovering else "ready_for_payment")
+            await mark("payment_declined",out["note"],await retry_status())
             is_ap2=out["note"].startswith("AP2:")
             return _err(400 if is_ap2 else 402,"ap2_mandate_rejected" if is_ap2 else "payment_declined",out["note"])
         if out["result"]=="failed":
-            await mark("invalid",out["note"],"ready_for_payment")
+            await mark("invalid",out["note"],await retry_status())
             return _err(502,"payment_failed",out["note"])
         op=out["receipt"]["operationId"]
+        if out["receipt"]["status"] == "refunded":
+            await mark("payment_declined", "The payment was refunded. No order was created.", "canceled")
+            return _err(409, "payment_refunded", "The payment was refunded. No order was created.")
         if not rec.get("redemption"):
             try:
                 redemption=await invoke(self.merchant.redeem_token,token_input())
                 if not isinstance(redemption.get("reference"),str) or not redemption["reference"]: raise ValueError()
                 rec["redemption"]=dict(reference=redemption["reference"])
-            except Exception:
+            except Exception as error:
+                _report("redemption", error, s["id"], op, token)
                 await mark("intervention_required",f"Payment succeeded ({op}) but the payment token could not be redeemed. Retry complete to recover.")
                 return _err(500,"redemption_failed","The payment token could not be redeemed")
-            await self.save(rec)
+            await self.save(rec,lease)
         if not rec.get("order"):
+            await lease.check()
             try:
                 order=await invoke(self.merchant.create_order,dict(session=deepcopy(s),payment=dict(reference=rec["redemption"]["reference"],operationId=op)))
                 if not order.get("id"): raise ValueError()
                 rec["order"]=order
-            except Exception:
+            except Exception as error:
+                _report("order", error, s["id"], op, token)
                 await mark("intervention_required",f"Payment succeeded ({op}) but the order could not be created. Recover with the same Idempotency-Key.")
                 return _err(500,"order_failed","The order could not be created")
         s.update(status="completed",messages=[],links=[],updated_at=stamp(self.now()))
-        await self.save(rec)
+        await self.save(rec,lease)
         await gateway.emit("tool_call",tool="acp__checkout_complete",agent=principal.name,ok=True)
         return rec
 
-    async def _change(self,gateway,principal,action,rec,body):
+    async def _change(self,gateway,principal,action,rec,body,lease):
         s=rec["session"]
-        if s["status"] not in ("completed","canceled") and self.now()>round(datetime.fromisoformat(s["expires_at"]).timestamp()*1000):
+        if s["status"] not in ("completed","canceled","complete_in_progress") and self.now()>=round(datetime.fromisoformat(s["expires_at"]).timestamp()*1000):
             s["status"]="expired"
-            await self.save(rec)
+            await self.save(rec,lease)
             return _err(409,"session_expired",f"Checkout session '{s['id']}' expired")
-        if action=="complete": return await self._complete(gateway,principal,rec,body)
+        if action=="complete": return await self._complete(gateway,principal,rec,body,lease)
         if s["status"]=="complete_in_progress":
             return _err(409,"payment_in_progress","A payment is in progress or awaiting reconciliation")
         if action=="cancel":
@@ -318,11 +447,11 @@ class AcpSurface:
                 return _err(409,"session_completed","The checkout already completed; a refund is a separate operation")
             if s["status"]!="canceled":
                 s.update(status="canceled",updated_at=stamp(self.now()))
-                await self.save(rec)
+                await self.save(rec,lease)
             return rec
         if s["status"] in ("completed","canceled"):
             return _err(409,"session_closed","The checkout is closed")
-        err=await self._quote(rec,body,False)
+        err=await self._quote(rec,body,False,lease)
         return err or rec
 
     async def _owned(self,uid,ident):
@@ -333,7 +462,7 @@ class AcpSurface:
         version=req.headers.get("api-version")
         if not version: return _err(400,"api_version_required","API-Version header is required")
         if version not in ACP_SUPPORTED_VERSIONS: return _err(400,"unsupported_api_version","Unsupported API-Version")
-        raw=req.scope.get("raw_path",b"")
+        raw=req.scope.get("raw_path") or b""
         from urllib.parse import unquote
         try: unquote(raw.decode("ascii"),errors="strict")
         except UnicodeError: return _err(400,"invalid_session_id","Malformed session id")
@@ -350,9 +479,15 @@ class AcpSurface:
             if not idem: return _err(400,"idempotency_key_required","Idempotency-Key header is required")
             if len(idem)>255: return _err(400,"idempotency_key_invalid","Idempotency-Key is longer than 255 characters")
             try:
-                body=strict_json(await req.body())
-                if not isinstance(body,dict): raise ValueError()
-            except (ValueError,RecursionError):
+                data = await req.body()
+                if len(data) > 1_048_576:
+                    return _err(400, "invalid_checkout", "Checkout exceeds the size limit")
+                body = strict_json(data)
+                if not isinstance(body, dict): raise ValueError()
+                if "buyer" in body and not isinstance(body["buyer"], dict):
+                    return _err(400, "invalid_buyer", "Expected a buyer object")
+                digest = hash_arguments(body)
+            except (ValueError, RecursionError, TypeError, OverflowError):
                 return _err(400,"invalid_json","Expected a JSON body")
         if "payments:pay" not in principal.scopes and (action=="complete" or "payments:read" not in principal.scopes):
             return _err(403,"insufficient_scope","This payment scope is required")
@@ -361,56 +496,57 @@ class AcpSurface:
         if action=="get":
             rec=await self._owned(uid,ident)
             return JSONResponse(_body(rec)) if rec else missing
-        key="acp:v2:idem:"+hash_arguments([uid,action,ident])+":"+quote(idem,safe="~()*!.'-_")
-        digest=hash_arguments(body)
-        def replay(saved):
-            if not saved or saved.get("processing"): return _busy()
-            if saved.get("requestHash")!=digest:
-                return _err(422,"idempotency_conflict","Idempotency-Key has already been used with a different request body")
-            return JSONResponse(saved["body"],saved["status"],headers={**saved["headers"],"Idempotent-Replayed":"true"})
-        prior=await self.store.get(key)
-        if prior: return replay(prior)
-        if await self.store.incr(key+":claim",self.retention)!=1: return replay(await self.store.get(key))
-        prior=await self.store.get(key)
-        if prior: return replay(prior)
-        marker=dict(processing=True,requestHash=digest,at=self.now(),owner=str(uuid4()))
-        await self.store.set(key,marker,self.retention)
-        lock="acp:mutation:"+ident
-        lease=dict(active=True,owner=str(uuid4()))
-        claimed=False
-        try:
-            if action=="create": result=await self._create(uid,body)
-            else:
-                if not await self._owned(uid,ident): return missing
-                old=await self.store.get(lock)
-                if old is None: claimed=await self.store.add(lock,lease,self.ttl)
-                elif old.get("active") is False: claimed=await self.store.compare_and_set(lock,old,lease,self.ttl)
-                if not claimed: return _err(409,"payment_in_progress","Another operation on this checkout is in progress")
-                rec=await self._owned(uid,ident)
-                if not rec: return missing
-                result=await self._change(gateway,principal,action,rec,body)
-            headers={}
-            if isinstance(result,JSONResponse):
-                import json
-                if result.status_code!=409: return result
-                content=json.loads(result.body)
-                if content.get("code")!="session_expired": return result
-                status=409
-            else:
-                status=201 if action=="create" else 200
-                content=_body(result)
-                if status==201:
-                    headers={"Idempotency-Key":idem}
-                    if req.headers.get("request-id"): headers["Request-Id"]=req.headers["request-id"]
-            row=dict(requestHash=digest,status=status,body=content,headers=headers,createdAt=self.now())
-            if action!="create": row["revision"]=rec["revision"]
-            await self.store.set(key,row,self.retention)
-            return JSONResponse(content,status,headers=headers)
-        finally:
-            if claimed: await self.store.compare_and_set(lock,lease,dict(lease,active=False),1)
-            if await self.store.get(key)==marker:
-                await self.store.delete(key)
-                await self.store.delete(key+":claim")
+        async def mutation():
+            key="acp:v2:idem:"+hash_arguments([uid,action,ident])+":"+quote(idem,safe="~()*!.'-_")
+            def replay(saved):
+                if not saved or saved.get("processing") or saved.get("status") == "released": return _busy()
+                if saved.get("requestHash")!=digest:
+                    return _err(422,"idempotency_conflict","Idempotency-Key has already been used with a different request body")
+                return JSONResponse(saved["body"],saved["status"],headers={**saved["headers"],"Idempotent-Replayed":"true"})
+            prior=await self.store.get(key)
+            if prior and prior.get("status") != "released":
+                return replay(prior)
+            request = await CheckoutLease.acquire(self.store, key, processing=True, requestHash=digest, at=self.now())
+            if not request:
+                return replay(await self.store.get(key))
+            lease = None
+            try:
+                if action=="create": result=await self._create(uid,body,request)
+                else:
+                    if not await self._owned(uid,ident): return missing
+                    lease = await CheckoutLease.acquire(self.store, "acp:mutation:"+ident, active=True)
+                    if not lease:
+                        return _err(409,"payment_in_progress","Another operation on this checkout is in progress")
+                    rec=await self._owned(uid,ident)
+                    if not rec: return missing
+                    lease.expected = deepcopy(rec)
+                    result=await self._change(gateway,principal,action,rec,body,lease)
+                headers={}
+                if isinstance(result,JSONResponse):
+                    if result.status_code!=409: return result
+                    content=json.loads(result.body)
+                    if content.get("code")!="session_expired": return result
+                    status=409
+                else:
+                    status=201 if action=="create" else 200
+                    content=_body(result)
+                    if status==201:
+                        headers={"Idempotency-Key":idem}
+                        if req.headers.get("request-id"): headers["Request-Id"]=req.headers["request-id"]
+                row=dict(requestHash=digest,status=status,body=content,headers=headers,createdAt=self.now())
+                if action!="create": row["revision"]=rec["revision"]
+                await request.finish(row,self.retention)
+                return JSONResponse(content,status,headers=headers)
+            except LeaseLost:
+                return _busy()
+            except InvalidCheckout as error:
+                return _err(400, "invalid_checkout", str(error))
+            finally:
+                if lease:
+                    await lease.release()
+                await request.release()
+
+        return await gateway._finish_write(mutation())
 
 
 def mount_acp(gateway:AgentGateway,*,engine:PaymentsEngine,merchant:AcpMerchantHost,store:StateStore,prefix="/checkout_sessions",**options):

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"strconv"
 	"sync"
 )
@@ -46,13 +45,13 @@ func (m *SandboxACPMerchant) validate(t ACPTokenInput) error {
 }
 
 func NewSandboxACPMerchant(o SandboxACPOptions) (*SandboxACPMerchant, error) {
-	if os.Getenv("NODE_ENV") == "production" && o.TokenSecret == "" {
-		return nil, errors.New("sandbox requires an explicit secret in production")
+	if !sandboxEnabled() {
+		return nil, errors.New("sandbox ACP requires an isolated test environment with AGENTGATE_ALLOW_SANDBOX=1")
 	}
 	currency := first(o.Currency, "USD")
-	format, e := NewMoneyFormat(currency, 2, "")
-	if e != nil {
-		return nil, e
+	format, e := commerceFormat(currency)
+	if e != nil || format.Code != currency {
+		return nil, errors.New("unsupported sandbox currency")
 	}
 	valid := func(m Money) bool { _, err := AssertMoney(m, true, nil); return err == nil && m.Format == format }
 	catalog := maps.Clone(o.Catalog)

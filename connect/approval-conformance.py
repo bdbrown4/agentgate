@@ -70,7 +70,7 @@ def web(c, next_client):
     assert pending(tool(c, user="bob")) != path
     assert not c("get", key="effects")
     call(c, path, status=401)
-    call(c, path, reviewer="outside", status=403)
+    call(c, path, reviewer="outside", status=404)
     call(c, path, reviewer="alice", status=403)
     call(c, path, reviewer="admin")
     call(c, path.replace(PATH, PATH + "extra/"), reviewer="manager", status=404)

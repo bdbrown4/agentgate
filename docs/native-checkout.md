@@ -1,12 +1,17 @@
 # From a basket to an authorized order
 
-**Experimental · ACP 2026-04-17 and AP2 v0.2 merchant role**
+**Experimental · ACP 2026-04-17 and AgentGate’s flat AP2 merchant profile**
 
 An agent selects two loaves. The store calculates a $20 total. The buyer can still change the order. A checkout session tracks this negotiation. Charging requires a separate completion step. A merchant that requires signed consent can verify both mandates at that step.
 
 The examples create a session against a sandbox catalog. They stop before payment and assert that the SDK accepted the request. The request runs in the same process as the gateway. There is no server to expose or credential to provision. The literal `fixture-key` exists only to exercise the authenticated route in this test. Replace it with your [identity integration](https://bdbrown4.github.io/agentgate/docs/native-identity/) before starting a listener.
 
 ## Make the first request
+
+Use `AGENTGATE_ALLOW_SANDBOX=1` only in the local process that runs the
+[sandbox example](native-payments.md#run-the-same-operation-twice).
+The test merchant simulates checkout. Never carry its configuration or
+fixture key into a deployed application.
 
 The session has two separate version concepts. Send `API-Version: 2026-04-17` on every request. The gateway also accepts `2026-01-16` for compatibility and identifies the implemented snapshot in its responses. Send a new `Idempotency-Key` for each distinct POST, including create, edit and cancel. Preserve the same key and body for a retry.
 
@@ -202,7 +207,25 @@ async fn main() -> StoreResult<()> {
 
 Pay attention to the name of the read grant. In this ACP adapter it allows editing and canceling unpaid sessions. For a genuinely read-only browsing experience expose the [catalog](https://bdbrown4.github.io/agentgate/docs/native-ucp/) alone.
 
-A client that receives a ready session should present all lines, fulfillment, fees and the total to the buyer. The merchant's token integration must bind the chosen handler, customer, session and amount. Submit `payment_data.handler_id` and `payment_data.token` to complete. Use a processor-issued delegated token. Keep the credential outside agent messages, receipts and diagnostics. The sandbox token helper exists to test this boundary with synthetic data only.
+A client with a ready session should show all lines, fulfillment, fees and the total to the buyer. The merchant must bind the chosen handler, customer, session and amount to the token. Keep the credential outside agent messages, receipts and diagnostics.
+
+For the [2026-04-17 checkout schema](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol/blob/main/spec/2026-04-17/openapi/openapi.agentic_checkout.yaml), send `payment_data.handler_id` and `payment_data.instrument.credential.token`. The following body illustrates the sandbox shape. Actual handler IDs, instrument details and credentials come from the merchant and its configured processor.
+
+```json
+{
+  "payment_data": {
+    "handler_id": "sandbox_token",
+    "instrument": {
+      "type": "card",
+      "credential": { "type": "sandbox", "token": "TEST_TOKEN" }
+    }
+  }
+}
+```
+
+Older integrations can still supply `payment_data.token` alone. A malformed nested credential or conflicting values fail validation. A supplied buyer is retained on the session. During recovery, keep the same buyer.
+
+The price callback receives only the requested item IDs and quantities. Preserve every line, including repeated IDs. The totals callback receives the priced lines and the validated fulfillment selections. For example, a shipping choice can be `{"type":"shipping","shipping":{"option_id":"ground","item_ids":["sliced"]}}` inside `selected_fulfillment_options`. The option must have been offered, and each assigned item must exist and appear in at most one selection. Compute shipping and taxes in merchant code. Confirm the total equals the sum of the line subtotals, taxes and shipping less the discount, using the currency’s ISO 4217 minor unit scale.
 
 ### Recover safely
 
@@ -214,9 +237,11 @@ A client that receives a ready session should present all lines, fulfillment, fe
 
 ## Require AP2 consent
 
-ACP transports a checkout. AP2 supplies verifiable evidence about a specific purchase. They can be configured together or separately. Use the merchant role when you have a supported wallet and a credential provider. The example above enables neither mandate processing nor payment authorization.
+AgentGate implements an experimental **flat** merchant profile based on [AP2 v0.2](https://github.com/google-agentic-commerce/AP2/blob/v0.2.0/docs/ap2/specification.md). Check the wire format with your wallet before relying on it. The introductory session above enables neither mandate processing nor payment authorization.
 
-1. Configure the merchant identity and independent trust lists for the checkout and payment signers. Pin key IDs and algorithms from the trusted issuers. The profiles cover ES256, EdDSA with Ed25519 and RS256. Never take the trusted key set from the presented transaction.
+In an ACP completion, `mandates.checkout` and `mandates.payment` each carry one closed presentation. A delegation also supplies the ordered arrays `mandates.open_checkout` and `mandates.open_payment` as applicable. Each child binds the previous presentation with `sd_hash`. A nested `delegate_payload` and a concatenated `open~~closed` chain are outside this profile. Reformatting signed credentials breaks verification. Require compatible issuance from the wallet before enabling the route.
+
+1. Pin the keys for the merchant’s signed checkout separately from the keys that establish trust in checkout and payment mandate issuers. Configure the merchant identity and all three key sets. Pin key IDs and algorithms from the trusted issuers. The profiles cover ES256, EdDSA with Ed25519 and RS256. Never take the trusted key set from the presented transaction.
 2. Produce a signed checkout for the current revision in the merchant host's checkout signing callback. Keep the exact returned representation. Reissue it after a change to the terms. A client supplies the corresponding checkout and payment presentations in `mandates` along with any required key binding and delegations.
 3. Attach the verifier to the engine before mounting ACP. Configure ACP to require AP2 if the merchant contract calls for it. Enabling that requirement without a verifier is a configuration error. Standalone verifier calls are also available for merchant-owned orchestration.
 4. Verify the seller, approved item IDs and quantities, total, currency, presentation age, audience, nonce and applicable limits against trusted state. Check the payment's transaction ID against the checkout hash. A matching dollar total alone cannot authorize a different basket. Enforce the wallet's replay policy and persist consumed nonces at the host boundary.
@@ -224,11 +249,11 @@ ACP transports a checkout. AP2 supplies verifiable evidence about a specific pur
 
 | SDK | Construct the verifier | Attach to the engine |
 | --- | --- | --- |
-| TypeScript | `new Ap2Verifier(options)` | Pass `ap2` in the engine options |
-| Python | `Ap2Verifier(merchant, checkout_keys, trusted_payment_keys=payment_keys)` | `PaymentsEngine(store, methods, ap2=verifier)` |
-| .NET | `new Ap2Verifier(merchant, checkoutKeys, paymentKeys)` | Set the `Ap2` property during initialization |
-| Go | `payments.NewAP2Verifier(options)` | Set `engine.AP2` before mounting |
-| Rust | `Ap2Verifier::new(merchant, checkout_keys, payment_keys)` | Set `engine.ap2 = Some(Arc::new(verifier))` before sharing the engine |
+| TypeScript | `new Ap2Verifier({ ...options, trustedMerchantKeys })` | Pass `ap2` in the engine options |
+| Python | `Ap2Verifier(merchant, checkout_keys, trusted_payment_keys=payment_keys, trusted_merchant_keys=merchant_keys)` | `PaymentsEngine(store, methods, ap2=verifier)` |
+| .NET | `new Ap2Verifier(merchant, checkoutKeys, paymentKeys, trustedMerchantKeys: merchantKeys)` | Set the `Ap2` property during initialization |
+| Go | `payments.NewAP2Verifier(options)` with `options.TrustedMerchantKeys` | Set `engine.AP2` before mounting |
+| Rust | `Ap2Verifier::new(merchant, checkout_keys, Some(payment_keys))?.with_merchant_keys(merchant_keys)` | Set `engine.ap2 = Some(Arc::new(verifier))` before sharing the engine |
 
 Verification uses public JWKs. If the merchant issues signed receipts, load the private signing material from a dedicated secret store. Rust's `Ap2ReceiptKey` takes DER bytes with PKCS#8 for ES256 and Ed25519 or PKCS#1 for RSA. The other examples in the test suite use private JWKs. Keep the transaction signer and the authentication provider independent.
 

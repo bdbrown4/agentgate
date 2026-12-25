@@ -1,4 +1,4 @@
-import type { McpTool } from '../../src/index.ts';
+import type { McpTool } from '../../sdks/typescript/src/index.ts';
 
 export interface Product {
   id: string;

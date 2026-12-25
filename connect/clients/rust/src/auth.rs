@@ -20,8 +20,9 @@ pub async fn run(_store: &SharedStore, c: &Value) -> StoreResult<Value> {
     let auth: Authenticator = if let Some(url) = c["endpoint"].as_str() {
         IntrospectionAuthenticator::new(IntrospectionOptions {
             endpoint: url.into(),
-            client_id: "app".into(),
-            client_secret: "secret".into(),
+            client_id: c["clientId"].as_str().unwrap_or("app").into(),
+            client_secret: c["clientSecret"].as_str().unwrap_or("secret").into(),
+            namespace: c["namespace"].as_str().map(str::to_owned),
             claims,
             ..Default::default()
         })?
@@ -34,6 +35,7 @@ pub async fn run(_store: &SharedStore, c: &Value) -> StoreResult<Value> {
             jwks_uri: c["jwksUri"].as_str().map(str::to_owned),
             timeout: Duration::from_millis(c["jwksTimeoutMs"].as_u64().unwrap_or(5000)),
             max_bytes: c["jwksMaxBytes"].as_u64().unwrap_or(1 << 20) as usize,
+            cache: Duration::from_millis(c["jwksCacheMs"].as_u64().unwrap_or(600000)),
             clock_tolerance: Duration::from_secs(c["clockToleranceSeconds"].as_u64().unwrap_or(0)),
             ..Default::default()
         };
@@ -54,10 +56,13 @@ pub async fn run(_store: &SharedStore, c: &Value) -> StoreResult<Value> {
     for t in values("tokens") {
         let f = auth(t, req.clone());
         let check = async move {
-            f.await
-                .ok()
-                .flatten()
-                .map(|p| json!({"id":p.id,"name":p.name,"scopes":p.scopes,"anonymous":p.anonymous}))
+            match f.await {
+                Ok(Some(p)) => {
+                    Some(json!({"id":p.id,"name":p.name,"scopes":p.scopes,"anonymous":p.anonymous}))
+                }
+                Ok(None) => None,
+                Err(_) => Some(json!({"error":"temporarily_unavailable","status":503})),
+            }
         };
         if c["parallel"] == true {
             tasks.spawn(check);

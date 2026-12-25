@@ -153,7 +153,7 @@ public sealed partial class AgentGateway
         {
             var h = c.Response.Headers;
             h.CacheControl = "no-store";
-            h.Vary = "Origin";
+            h.Vary = MergeVary(h.Vary.ToString(), "Origin");
             h.Remove("Access-Control-Allow-Origin");
             h.Remove("Access-Control-Allow-Credentials");
             h.Remove("Access-Control-Allow-Private-Network");
@@ -164,12 +164,12 @@ public sealed partial class AgentGateway
         return async c =>
         {
             var r = c.Request;
-            var path = r.Path.Value ?? "";
+            var path = RequestPath(r);
             if (r.Method is not ("GET" or "HEAD" or "OPTIONS") || !paths.TryGetValue(path, out var key)) return false;
             var from = r.Headers.Origin.ToString();
             if (r.Headers.Origin.Count > 1 || from.Length > 0 && !any && !allowedOrigins.Contains(from)) return Deny(c);
             string[] fields = key == "a2a-card" ? ["accept","a2a-version"] : ["accept"];
-            var clean = new DefaultHttpContext { RequestAborted = c.RequestAborted };
+            var clean = new DefaultHttpContext { RequestAborted = c.RequestAborted, RequestServices = c.RequestServices };
             using var body = new MemoryStream();
             clean.Response.Body = body;
             var h = clean.Response.Headers;
@@ -194,10 +194,12 @@ public sealed partial class AgentGateway
                     if (r.Headers[k].ToString().Length > 0) clean.Request.Headers[k] = r.Headers[k];
                 if (config.Render is null)
                 {
-                    clean.Connection.RemoteIpAddress = c.Connection.RemoteIpAddress;
+                    clean.Connection.RemoteIpAddress = options.RateLimit is RateLimiter limiter
+                        ? limiter.ClientAddress(c) : c.Connection.RemoteIpAddress;
                     await HandleAsync(clean);
                 }
                 else await config.Render(clean);
+                await clean.Response.CompleteAsync();
                 if (h.ContainsKey("Set-Cookie") || h.ContainsKey("WWW-Authenticate") || h.ContainsKey("Access-Control-Allow-Credentials")
                     || h.Vary.ToString().Split(',').Any(v=>v.Trim().ToLowerInvariant() is "authorization" or "cookie" or "x-api-key"))
                     return Deny(c);
@@ -212,7 +214,12 @@ public sealed partial class AgentGateway
             if (!any) h.Vary = MergeVary(h.Vary.ToString(),"Origin");
             h.AccessControlExposeHeaders = MergeVary(h.AccessControlExposeHeaders.ToString(),"Content-Signal","Link","X-Markdown-Tokens");
             c.Response.StatusCode = clean.Response.StatusCode;
-            foreach (var pair in h) c.Response.Headers[pair.Key] = pair.Value;
+            foreach (var pair in h)
+            {
+                if (pair.Key.Equals("Vary", StringComparison.OrdinalIgnoreCase))
+                    c.Response.Headers.Vary = MergeVary(c.Response.Headers.Vary.ToString(), pair.Value.ToString());
+                else c.Response.Headers[pair.Key] = pair.Value;
+            }
             if (r.Method == "GET") await c.Response.Body.WriteAsync(body.GetBuffer().AsMemory(0,(int)body.Length),c.RequestAborted);
             return true;
         };

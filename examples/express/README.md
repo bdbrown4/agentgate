@@ -2,8 +2,14 @@
 
 A one-file Express app that is also a complete agent gateway.
 
+From the repository root, build the local npm package and install both
+consumer examples. The tarball in `examples/artifacts/` is generated locally.
+
 ```bash
-npm install
+npm ci
+npm run pack:examples
+npm run pack:examples:check
+cd examples/express
 npm start          # http://localhost:8788
 ```
 

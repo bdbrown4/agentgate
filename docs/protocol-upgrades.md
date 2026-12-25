@@ -15,7 +15,7 @@ sessions, keep [sticky routing](multi-instance.md) across workers.
 ## MCP 2026-07-28
 
 The same endpoint accepts both request formats. The
-[v2 client tests](../test/mcp-v2-client.test.ts) cover modern discovery,
+[v2 client tests](../sdks/typescript/test/mcp-v2-client.test.ts) cover modern discovery,
 tool calls and approvals.
 
 | Area | 2025 revisions | 2026-07-28 |
@@ -41,7 +41,7 @@ stops the call.
 
 Send `A2A-Version: 1.0` when fetching the agent card and calling the
 endpoint. Without the header, AgentGate uses 0.3. The
-[official client tests](../test/independent-clients.test.ts) exercise
+[official client tests](../sdks/typescript/test/independent-clients.test.ts) exercise
 both formats.
 
 | Operation | A2A 0.3 | A2A 1.0 |
@@ -52,6 +52,6 @@ both formats.
 | Cancel a task | `tasks/cancel` | `CancelTask` |
 
 For 1.0, read `supportedInterfaces` on the card and use the 1.0 task
-states, roles and message parts. AgentGate [converts the message format](../src/surfaces/a2a-v1.ts)
+states, roles and message parts. AgentGate [converts the message format](../sdks/typescript/src/surfaces/a2a-v1.ts)
 before dispatching to the same handlers. Use streaming or task polling
 for progress. AgentGate does not send push notifications.

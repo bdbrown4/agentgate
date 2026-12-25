@@ -138,9 +138,7 @@ impl AgentGateway {
     pub fn mcp_server_card_url(&self) -> String {
         self.opts
             .server_card_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .and_then(|s| self.public_url(s))
+            .clone()
             .unwrap_or_else(|| self.absolute(SERVER))
     }
     pub fn catalog(&self) -> Value {

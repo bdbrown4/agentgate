@@ -161,6 +161,10 @@ func (j *OperationJournal) Begin(ctx context.Context, in BeginOperationInput) (B
 }
 
 func (j *OperationJournal) change(ctx context.Context, id string, caller *Principal, to string, patch Object, from ...string) (Object, error) {
+	return j.changeAttempt(ctx, id, caller, nil, to, patch, from...)
+}
+
+func (j *OperationJournal) changeAttempt(ctx context.Context, id string, caller *Principal, expected Object, to string, patch Object, from ...string) (Object, error) {
 	for range 5 {
 		row, err := j.read(ctx, id)
 		if err != nil {
@@ -173,7 +177,23 @@ func (j *OperationJournal) change(ctx context.Context, id string, caller *Princi
 			return nil, ErrOperationOwnership
 		}
 		status, _ := row["status"].(string)
-		if !slices.Contains(from, status) {
+		if expected != nil {
+			// A late worker may finish its cancelled attempt, but cannot
+			// finish a new attempt started by an explicit operator retry.
+			if row["id"] != expected["id"] || row["principalId"] != expected["principalId"] ||
+				row["argsHash"] != expected["argsHash"] || row["tool"] != expected["tool"] ||
+				fmt.Sprint(row["attempt"]) != fmt.Sprint(expected["attempt"]) {
+				return nil, ErrOperationTransition
+			}
+			if status == to && row["reconciledAs"] == patch["reconciledAs"] && row["resultRef"] == patch["resultRef"] {
+				return row, nil // concurrent reconciliation or a lost acknowledgement
+			}
+			cancelled := status == "cancelled" && expected["status"] == "running" && row["cancelledFrom"] == "running"
+			if !cancelled && (status != expected["status"] || row["claimToken"] != expected["claimToken"]) {
+				return nil, ErrOperationTransition
+			}
+		}
+		if !slices.Contains(from, status) || to == "unknown" && status == "cancelled" && row["cancelledFrom"] != "running" {
 			return nil, fmt.Errorf("%w: %s to %s", ErrOperationTransition, status, to)
 		}
 		next := Object{}
@@ -185,6 +205,13 @@ func (j *OperationJournal) change(ctx context.Context, id string, caller *Princi
 		}
 		next["status"] = to
 		next["updatedAt"] = j.stamp()
+		if to != "running" {
+			delete(next, "claimToken")
+		}
+		delete(next, "cancelledFrom")
+		if to == "cancelled" && status == "running" {
+			next["cancelledFrom"] = "running"
+		}
 		if to == "succeeded" && status == "cancelled" {
 			next["lateOutcome"] = true
 		}
@@ -209,7 +236,18 @@ func (j *OperationJournal) change(ctx context.Context, id string, caller *Princi
 	return nil, ErrOperationTransition
 }
 func (j *OperationJournal) Start(ctx context.Context, id string) (Object, error) {
-	return j.change(ctx, id, nil, "running", nil, "pending")
+	claim := randomID()
+	row, err := j.change(ctx, id, nil, "running", Object{"claimToken": claim}, "pending")
+	if err != nil {
+		// A lost Redis CAS reply may look like a conflict after a client retry.
+		// Only a token from this exact attempt can confirm ownership.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if current, e := j.read(check, id); e == nil && current["status"] == "running" && current["claimToken"] == claim {
+			return current, nil
+		}
+	}
+	return row, err
 }
 
 // InterruptClaim lets the worker that won Start recover its exact snapshot.
@@ -225,12 +263,49 @@ func (j *OperationJournal) InterruptClaim(ctx context.Context, claim Object, dis
 		next[key] = value
 	}
 	next["status"], next["updatedAt"] = "pending", j.stamp()
+	delete(next, "claimToken")
 	if dispatched {
 		next["status"] = "unknown"
 		next["error"] = "Interrupted while recording the provider outcome"
 	}
 	return j.Store.CompareAndSet(ctx, j.key(id), claim, next, 0)
 }
+
+// FinishClaim records a trusted worker's result for one specific attempt.
+// Pass the Start snapshot to finish a dispatch, or the unknown snapshot
+// to reconcile it. Repeating the same outcome is safe after a lost reply.
+func (j *OperationJournal) FinishClaim(ctx context.Context, row Object, outcome, ref, detail string) (Object, error) {
+	id, ok := row["id"].(string)
+	if !ok || id == "" || (outcome != "succeeded" && outcome != "failed" && outcome != "unknown") {
+		return nil, ErrOperationTransition
+	}
+	patch := Object{}
+	if ref != "" {
+		patch["resultRef"] = ref
+	}
+	if detail != "" {
+		patch["error"] = detail
+	}
+	switch row["status"] {
+	case "running":
+		return j.changeAttempt(ctx, id, nil, row, outcome, patch, "running", "cancelled")
+	case "pending":
+		if outcome == "failed" {
+			return j.changeAttempt(ctx, id, nil, row, outcome, patch, "pending")
+		}
+	case "cancelled":
+		if outcome == "unknown" && row["cancelledFrom"] == "running" {
+			return j.changeAttempt(ctx, id, nil, row, "unknown", patch, "cancelled")
+		}
+	case "unknown":
+		if outcome != "unknown" {
+			patch["reconciledAs"] = outcome
+			return j.changeAttempt(ctx, id, nil, row, "reconciled", patch, "unknown")
+		}
+	}
+	return nil, ErrOperationTransition
+}
+
 func (j *OperationJournal) Succeed(ctx context.Context, id, ref string) (Object, error) {
 	patch := Object{}
 	if ref != "" {
@@ -246,7 +321,7 @@ func (j *OperationJournal) MarkUnknown(ctx context.Context, id, detail string) (
 	if detail != "" {
 		patch["error"] = detail
 	}
-	return j.change(ctx, id, nil, "unknown", patch, "pending", "running")
+	return j.change(ctx, id, nil, "unknown", patch, "pending", "running", "cancelled")
 }
 func (j *OperationJournal) Cancel(ctx context.Context, id string, p *Principal) (Object, error) {
 	return j.change(ctx, id, p, "cancelled", nil, "pending", "running")

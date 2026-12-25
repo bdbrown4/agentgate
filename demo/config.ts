@@ -1,4 +1,4 @@
-import { createAgentGateway } from '../src/index.ts';
+import { createAgentGateway } from '../sdks/typescript/src/index.ts';
 
 // A tiny in-memory store so the demo needs no database.
 const products = [

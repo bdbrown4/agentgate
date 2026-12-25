@@ -12,13 +12,17 @@ use reqwest::{
 use std::{collections::BTreeMap, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 use url::Url;
 
 pub(super) struct Local {
-    child: Child,
+    #[cfg(windows)]
+    child: Box<dyn process_wrap::tokio::ChildWrapper>,
+    #[cfg(not(windows))]
+    child: tokio::process::Child,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     per: Duration,
     bytes: usize,
@@ -81,10 +85,33 @@ impl Local {
                 cmd.env(key, v);
             }
         }
-        let mut child = cmd.spawn().map_err(|_| Fault::Transport)?;
-        let output = BufReader::new(child.stdout.take().ok_or(Fault::Transport)?);
+        #[cfg(windows)]
+        let (child, input, output) = {
+            use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+            // JobObject starts the trusted command suspended, assigns it to our
+            // private job, and resumes only after assignment. This also covers
+            // grandchildren started by npx or another wrapper. The job handle
+            // owns its tree even if the direct child exits or the future drops.
+            let mut child = CommandWrap::from(cmd)
+                .wrap(KillOnDrop)
+                .wrap(JobObject)
+                .spawn()
+                .map_err(|_| Fault::Transport)?;
+            let input = child.stdin().take();
+            let output = child.stdout().take();
+            (child, input, output)
+        };
+        #[cfg(not(windows))]
+        let (child, input, output) = {
+            let mut child = cmd.spawn().map_err(|_| Fault::Transport)?;
+            let input = child.stdin.take();
+            let output = child.stdout.take();
+            (child, input, output)
+        };
+        let output = BufReader::new(output.ok_or(Fault::Transport)?);
         Ok(Self {
             child,
+            input,
             output,
             per,
             bytes: 0,
@@ -93,7 +120,7 @@ impl Local {
         })
     }
     pub async fn close(&mut self) {
-        self.child.stdin.take();
+        self.input.take();
         if timeout(Duration::from_millis(400), self.child.wait())
             .await
             .is_err()
@@ -105,7 +132,7 @@ impl Local {
     async fn send(&mut self, message: &Value) -> Probe<()> {
         let mut data = serde_json::to_vec(message).map_err(|_| Fault::Protocol)?;
         data.push(b'\n');
-        let input = self.child.stdin.as_mut().ok_or(Fault::Transport)?;
+        let input = self.input.as_mut().ok_or(Fault::Transport)?;
         input.write_all(&data).await.map_err(|_| Fault::Transport)?;
         input.flush().await.map_err(|_| Fault::Transport)
     }
@@ -210,11 +237,13 @@ pub(super) fn resolve(base: Option<&Url>, s: &str) -> Option<Url> {
     if s.is_empty()
         || s.len() > 4096
         || s.chars()
-            .any(|c| matches!(c, '?' | '#' | '\\') || c.is_control() || c.is_whitespace())
+            .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
+        || base.is_none() && s.contains(['?', '#'])
     {
         return None;
     }
-    let url = Url::options().base_url(base).parse(s).ok()?;
+    let mut url = Url::options().base_url(base).parse(s).ok()?;
+    url.set_fragment(None);
     if !matches!(url.scheme(), "https" | "http")
         || !url.has_host()
         || !url.username().is_empty()
@@ -227,6 +256,8 @@ pub(super) fn resolve(base: Option<&Url>, s: &str) -> Option<Url> {
 
 #[derive(Default)]
 pub(super) struct Page {
+    /// Effective address of the representation after following redirects.
+    pub url: Option<Url>,
     pub status: u16,
     pub media: String,
     pub headers: HeaderMap,
@@ -238,6 +269,23 @@ impl Page {
             .get(name)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
+    }
+    // An anonymous probe may follow redirects, but subsequent MCP requests
+    // start at the selected endpoint. Never carry a foreign issuer's ID there.
+    fn session_header(&self, endpoint: &Url) -> Probe<Option<&str>> {
+        if !self.headers.contains_key("mcp-session-id") {
+            return Ok(None);
+        }
+        let session = self.header("mcp-session-id");
+        require(
+            self.url
+                .as_ref()
+                .is_some_and(|url| url.origin() == endpoint.origin())
+                && self.headers.get_all("mcp-session-id").iter().count() == 1
+                && (1..=2048).contains(&session.len())
+                && session.bytes().all(|b| b.is_ascii_graphic()),
+        )?;
+        Ok(Some(session))
     }
     pub fn document(&self) -> Value {
         if self.status != 200
@@ -255,6 +303,7 @@ impl Page {
 #[derive(Default)]
 struct Events {
     cr: bool,
+    skip: bool,
     line: Vec<u8>,
     data: Vec<u8>,
 }
@@ -270,8 +319,10 @@ impl Events {
                 self.line.push(b);
                 continue;
             }
-            if self.line.is_empty() && !self.data.is_empty() {
-                if !self.data.trim_ascii().is_empty() && unpack(&decode(&self.data)?, id)?.is_some()
+            if self.line.is_empty() {
+                if !self.skip
+                    && !self.data.trim_ascii().is_empty()
+                    && unpack(&decode(&self.data)?, id)?.is_some()
                 {
                     return Ok(Some(
                         String::from_utf8(std::mem::take(&mut self.data))
@@ -279,6 +330,12 @@ impl Events {
                     ));
                 }
                 self.data.clear();
+                self.skip = false;
+            }
+            if let Some(kind) = self.line.strip_prefix(b"event:") {
+                self.skip = !matches!(kind.trim_ascii(), b"" | b"message");
+            } else if self.line == b"event" {
+                self.skip = false;
             }
             if let Some(d) = self.line.strip_prefix(b"data:") {
                 self.data
@@ -379,6 +436,7 @@ impl Http {
         };
         let req = client
             .request(method, target.clone())
+            .header("User-Agent", crate::http_body::USER_AGENT)
             .header("Accept-Encoding", "identity");
         Ok(if anonymous || remote {
             req
@@ -395,6 +453,7 @@ impl Http {
             }
         })?;
         let mut page = Page {
+            url: Some(response.url().clone()),
             status: response.status().as_u16(),
             headers: response.headers().clone(),
             ..Default::default()
@@ -413,10 +472,11 @@ impl Http {
         let sse = id.filter(|_| page.media == "text/event-stream");
         let mut events = Events::default();
         let mut raw = vec![];
-        let mut size = 0;
-        while let Some(chunk) = response.chunk().await.map_err(|_| Fault::Transport)? {
-            size += chunk.len();
-            require(size <= self.max_bytes)?;
+        let mut reader =
+            crate::http_body::Reader::new(&page.headers, self.max_bytes).ok_or(Fault::Protocol)?;
+        loop {
+            let data = response.chunk().await.map_err(|_| Fault::Transport)?;
+            let chunk = reader.feed(data.as_deref()).ok_or(Fault::Protocol)?;
             if let Some(id) = sse {
                 if let Some(frame) = events.accept(&chunk, id)? {
                     page.body = frame;
@@ -425,9 +485,13 @@ impl Http {
             } else {
                 raw.extend_from_slice(&chunk)
             }
+            if data.is_none() {
+                break;
+            }
         }
         require(sse.is_none())?;
-        page.body = String::from_utf8(raw).map_err(|_| Fault::Protocol)?;
+        page.body =
+            crate::http_body::text(&page.headers, raw, self.max_bytes).ok_or(Fault::Protocol)?;
         Ok(page)
     }
     pub fn resolve(&self, s: &str) -> Option<Url> {
@@ -521,7 +585,8 @@ impl Channel for Http {
             c.blocked = Some("MCP endpoint changed");
             return Err(Fault::Protocol);
         }
-        let mut target = self.endpoint.clone().ok_or(Fault::Protocol)?;
+        let endpoint = self.endpoint.as_ref().ok_or(Fault::Protocol)?;
+        let mut target = endpoint.clone();
         let mut anonymous = false;
         let mut hops = 0;
         let response = loop {
@@ -563,11 +628,10 @@ impl Channel for Http {
             self.denied = response.status;
             return Err(Fault::Protocol);
         }
-        if method == "server/discover"
-            && matches!(response.status, 400 | 404 | 405 | 406 | 415 | 422)
-        {
+        if method == "server/discover" && response.status >= 400 {
             return Err(Fault::Legacy);
         }
+        let session = response.session_header(endpoint)?;
         let Some(id) = id else {
             require((200..300).contains(&response.status))?;
             return Ok(Value::Null);
@@ -585,15 +649,135 @@ impl Channel for Http {
         {
             c.info = result.clone();
         }
-        if method == "initialize" && response.headers.contains_key("mcp-session-id") {
-            let session = response.header("mcp-session-id");
-            require(
-                response.headers.get_all("mcp-session-id").iter().count() == 1
-                    && (1..=2048).contains(&session.len())
-                    && session.bytes().all(|b| b.is_ascii_graphic()),
-            )?;
-            self.session = Some(session.into());
+        if method == "initialize" {
+            self.session = session.map(str::to_owned);
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sessions_must_come_from_the_selected_mcp_origin() {
+        let endpoint = Url::parse("https://mcp.example/mcp").unwrap();
+        let mut reply = Page {
+            url: Some(Url::parse("https://mcp.example:443/rpc").unwrap()),
+            ..Default::default()
+        };
+        reply
+            .headers
+            .insert("mcp-session-id", HeaderValue::from_static("fixture"));
+        assert_eq!(reply.session_header(&endpoint).unwrap(), Some("fixture"));
+        for other in [
+            "https://catalog.example/rpc",
+            "https://mcp.example:8443/rpc",
+            "http://mcp.example/rpc",
+        ] {
+            reply.url = Some(Url::parse(other).unwrap());
+            assert!(reply.session_header(&endpoint).is_err());
+        }
+        reply.url = None;
+        assert!(reply.session_header(&endpoint).is_err());
+        reply.url = Some(endpoint.clone());
+        reply
+            .headers
+            .append("mcp-session-id", HeaderValue::from_static("second"));
+        assert!(reply.session_header(&endpoint).is_err());
+        reply.headers.clear();
+        reply.url = Some(Url::parse("https://catalog.example/rpc").unwrap());
+        assert!(reply.session_header(&endpoint).unwrap().is_none());
+    }
+
+    #[test]
+    fn sse_ignores_non_message_events_even_if_the_payload_is_not_json() {
+        let mut stream = Events::default();
+        let data=b"event: status\r\ndata: waiting\r\n\r\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n";
+        let mut found = None;
+        for byte in data {
+            found = found.or(stream.accept(&[*byte], 1).unwrap());
+        }
+        assert_eq!(
+            found.unwrap().trim(),
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
+        );
+        assert!(super::super::cases::schema(
+            &serde_json::json!({"properties":{"filter":{"enum":[]}}}),
+            false
+        ));
+        assert!(!super::super::cases::schema(
+            &serde_json::json!({"enum":false}),
+            false
+        ));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod process_tests {
+    use super::*;
+    use std::io::Read;
+    use tokio::{io::AsyncReadExt, net::TcpListener};
+
+    // Re-launch only this test executable with a local sentinel. The wrapper
+    // exits on stdin EOF, leaving a process that still owns inherited pipes.
+    // If teardown regresses the descendant self-terminates after five seconds.
+    #[tokio::test]
+    async fn wrapper_and_owned_descendants_exit_together() {
+        let me = std::env::current_exe()
+            .unwrap()
+            .into_os_string()
+            .into_string()
+            .unwrap();
+        let args = |role: &str, port: u16| {
+            vec![
+                me.clone(),
+                "doctor::transport::process_tests::wrapper_and_owned_descendants_exit_together"
+                    .into(),
+                "--exact".into(),
+                "--skip".into(),
+                format!("fixture-{role}-{port}"),
+            ]
+        };
+        let arg = std::env::args().find_map(|arg| arg.strip_prefix("fixture-").map(str::to_owned));
+        if let Some(marker) = arg {
+            let (role, port) = marker.split_once('-').unwrap();
+            let port = port.parse::<u16>().unwrap();
+            if role == "child" {
+                let _signal = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                std::thread::sleep(Duration::from_secs(5));
+                return;
+            }
+            assert_eq!(role, "wrapper");
+            let mut child = std::process::Command::new(&me)
+                .args(&args("child", port)[1..])
+                .spawn()
+                .unwrap();
+            std::io::stdin().read_exact(&mut [0u8; 1]).unwrap_err();
+            assert!(child.try_wait().unwrap().is_none());
+            return;
+        }
+        for explicit_close in [true, false] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let mut process = Local::launch(
+                &args("wrapper", listener.local_addr().unwrap().port()),
+                &[],
+                Duration::from_secs(3),
+            )
+            .unwrap();
+            let (mut signal, _) = timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            if explicit_close {
+                process.close().await;
+            }
+            drop(process);
+            let closed = timeout(Duration::from_secs(2), signal.read(&mut [0u8; 1]))
+                .await
+                .expect("descendant survived the Doctor job");
+            assert!(closed.is_err() || closed.unwrap() == 0);
+        }
     }
 }

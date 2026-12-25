@@ -6,7 +6,11 @@ from starlette.responses import JSONResponse
 
 from ..gateway import AgentGateway, invoke
 from .engine import PaymentsEngine
-from .money import assert_money, money, require_payment_scope
+from .money import assert_money, format_money, money, require_payment_scope
+
+
+class InvalidQuote(ValueError):
+    """An input or pricing message safe for the caller."""
 
 
 class PriceResolver(Protocol):
@@ -21,7 +25,7 @@ class CatalogPrice:
 
     def price(self,item_id,quantity):
         if item_id not in self.entries:
-            raise ValueError(f"Unknown item '{item_id}'")
+            raise InvalidQuote(f"Unknown item '{item_id}'")
         unit=self.entries[item_id]
         return money(unit["minor"]*quantity,unit["format"])
 
@@ -41,7 +45,7 @@ def _public(outcome):
 
 
 def _bad(message,status=400):
-    return JSONResponse({"error":str(message)},status)
+    return JSONResponse({"error":str(message).encode("utf-8", "replace").decode("utf-8")}, status)
 
 
 def _text(message):
@@ -53,7 +57,7 @@ def _present(result):
     if kind in ("paid","already-paid"):
         r=_public(result)["receipt"]
         verb="Paid" if kind=="paid" else "Already paid"
-        line=f"{verb}: {r['total']['minor']} {r['total']['format']['code']} to {r['payee']}. Receipt {r['supportReference']}."
+        line=f"{verb}: {format_money(r['total'])} to {r['payee']}. Receipt {r['supportReference']}."
         return {"content":[{"type":"text","text":line}],"_meta":{"org.paymentauth/receipt":r}}
     if kind=="needs-approval":
         return _text(f"Approval required: {result['approvalUrl']} (then retry with the same idempotencyKey). Fingerprint {result['fingerprint'][:16]}.")
@@ -70,24 +74,29 @@ class PaymentsSurface:
         if type(quantity) is float and quantity.is_integer() and 1 <= quantity <= 1000:
             quantity = int(quantity)
         if type(quantity) is not int or not 1 <= quantity <= 1000:
-            raise ValueError("quantity must be an integer 1-1000")
+            raise InvalidQuote("quantity must be an integer 1-1000")
         unit=assert_money(await invoke(self.price.price,item_id,1),allow_zero=True)
         total=assert_money(await invoke(self.price.price,item_id,quantity),allow_zero=True)
         if unit["minor"]*quantity!=total["minor"] or unit["format"]!=total["format"]:
-            raise ValueError("price resolver returned a total that is not unit x quantity (no rounding allowed)")
+            raise InvalidQuote("price resolver returned a total that is not unit x quantity (no rounding allowed)")
         return dict(unit=unit,total=total,revision=str(await invoke(self.price.revision)))
 
     async def _buy(self,body,principal,tool,is_mcp):
         item,key=body.get("item"),body.get("idempotencyKey")
-        if not isinstance(item,str) or not item.strip() or not isinstance(key,str) or not key.strip():
-            raise ValueError("item and idempotencyKey are required")
+        if not isinstance(item,str) or not item.strip() or not isinstance(key,str) or not key.strip() or len(key) > 255:
+            raise InvalidQuote("item and idempotencyKey are required")
         method=None if is_mcp else body.get("method")
         if not is_mcp and "method" in body:
             if not isinstance(method,str) or not method.strip():
-                raise ValueError("Invalid payment method")
-            self.engine.method(method)
+                raise InvalidQuote("Invalid payment method")
+            try:
+                self.engine.method(method)
+            except ValueError as error:
+                raise InvalidQuote("Invalid payment method") from error
         n=1 if body.get("quantity") is None else body["quantity"]
         q=await self.quote(item,n)
+        if not q["total"]["minor"]:
+            raise InvalidQuote("Payment requires a positive total")
         n=int(n)
         return await self.engine.pay(principal,action="checkout:pay",merchant=self.merchant,
                               items=[dict(id=item,quantity=n,unit=q["unit"])],total=q["total"],
@@ -111,11 +120,16 @@ def mount_payments(gateway: AgentGateway, *, engine: PaymentsEngine, merchant: s
                 if verb=="POST":
                     try:
                         data=await req.json()
+                        # Reject unpaired surrogates and non-finite floats before
+                        # any store or provider sees an invalid JSON value.
+                        import json
+                        json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
                         if isinstance(data,dict):
                             body=data
-                    except (ValueError,UnicodeError):
+                    except (ValueError, UnicodeError, RecursionError):
                         return _bad("Expected a JSON body")
-                return await fn(req,principal,body)
+                work = fn(req,principal,body)
+                return await gateway._finish_write(work) if verb == "POST" else await work
             return handler
         return add
 
@@ -130,14 +144,14 @@ def mount_payments(gateway: AgentGateway, *, engine: PaymentsEngine, merchant: s
             return _bad("quantity must be an integer 1-1000")
         try:
             return JSONResponse(dict(item=item,quantity=n,action="preview",**(await surface.quote(item,n))))
-        except ValueError as exc:
+        except InvalidQuote as exc:
             return _bad(exc)
 
     @route("POST","pay","pay")
     async def post(_,principal,body):
         try:
             out=await surface._buy(body,principal,"payments__pay",False)
-        except ValueError as exc:
+        except InvalidQuote as exc:
             return _bad(exc)
         status={"paid":200,"already-paid":200,"needs-approval":202,"needs-reconcile":409,"declined":403}.get(out["result"],502)
         await gateway.emit("tool_call",tool="payments__pay",agent=principal.name,ok=status==200)
@@ -172,11 +186,11 @@ def mount_payments(gateway: AgentGateway, *, engine: PaymentsEngine, merchant: s
 
         @gateway.tool(name,description="Pay for one item through the gateway payment engine (same policy, approval, budget and journal as the HTTP endpoint).",
                       scopes=("payments:pay",),input_schema=dict(type="object",required=["item","idempotencyKey"],
-                      properties=dict(item=dict(type="string"),quantity=dict(type="number"),idempotencyKey=dict(type="string"))))
+                      properties=dict(item=dict(type="string"),quantity=dict(type="number"),idempotencyKey=dict(type="string", maxLength=255))))
         async def mcp(args,ctx):
             try:
                 require_payment_scope(ctx.principal.scopes,"pay")
             except PermissionError as exc:
                 return _text(str(exc))
-            return _present(await surface._buy(args,ctx.principal,name,True))
+            return _present(await gateway._finish_write(surface._buy(args,ctx.principal,name,True)))
     return surface

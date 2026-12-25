@@ -11,7 +11,7 @@ test('built Doctor checks the hosted shop from its subpath with no business call
   t.after(() => new Promise(resolve => server.close(resolve)));
   const requests = [];
   server.on('request', req => requests.push([req.method, req.url]));
-  const cli = fileURLToPath(new URL('../bin/agentgate.js', import.meta.url));
+  const cli = fileURLToPath(new URL('../sdks/typescript/bin/agentgate.js', import.meta.url));
   const { stdout } = await promisify(execFile)(process.execPath, [
     cli, 'doctor', url + 'demo/', '--storefront', '--disable', 'mcp,a2a,guides', '--json',
   ]);

@@ -22,12 +22,15 @@ impl Mpp {
         let token = Uuid::new_v4().to_string();
         let marker = json!({"token":token,"at":(self.now)()});
         let row = json!({"status":"pending","delivered":{},"receipt":receipt,"claim":marker});
-        if !self
-            .store
-            .add(&format!("mpp:outcome:{id}"), row, self.retention())
-            .await?
-        {
-            return Ok(None);
+        let key = format!("mpp:outcome:{id}");
+        match self.store.add(&key, row.clone(), self.retention()).await {
+            Ok(true) => (),
+            Ok(false) => return Ok(None),
+            Err(e) => {
+                if self.store.get(&key).await?.as_ref() != Some(&row) {
+                    return Err(e);
+                }
+            }
         }
         // If the marker is delayed, the outcome carries the initial lease.
         let _ = self
@@ -111,8 +114,15 @@ impl Mpp {
         let next = json!({"status":"pending","delivered":{},"receipt":row["receipt"],"claim":mine});
         if self
             .store
-            .compare_and_set(&format!("mpp:outcome:{id}"), row, next, self.retention())
-            .await?
+            .compare_and_set(
+                &format!("mpp:outcome:{id}"),
+                row,
+                next.clone(),
+                self.retention(),
+            )
+            .await
+            .unwrap_or(false)
+            || self.outcome(id).await?.as_ref() == Some(&next)
         {
             return Ok(Some(token));
         }
@@ -128,9 +138,9 @@ impl Mpp {
     /// Renew an active delivery. Return false when another worker owns it.
     pub async fn renew(&self, v: &Value) -> StoreResult<bool> {
         let id = field(&v["challenge"], "id");
-        if !self.outcome(id).await?.is_some_and(|row| owns(v, &row)) {
+        let Some(row) = self.outcome(id).await?.filter(|row| owns(v, row)) else {
             return Ok(false);
-        }
+        };
         let key = format!("mpp:claim:{id}");
         let held = self.store.get(&key).await?;
         if held
@@ -139,12 +149,41 @@ impl Mpp {
         {
             return Ok(false);
         }
-        self.mark(
-            &key,
-            held.as_ref(),
-            json!({"token":v["claim"],"at":(self.now)()}),
-        )
-        .await
+        if !self
+            .mark(
+                &key,
+                held.as_ref(),
+                json!({"token":v["claim"],"at":(self.now)()}),
+            )
+            .await?
+        {
+            return Ok(false);
+        }
+        // A long delivery must keep its proof, receipt and outcome until it
+        // can commit. CAS the same values to prolong TTL without rolling back
+        // a concurrent delivery or ownership transition.
+        if !self
+            .store
+            .compare_and_set(
+                &format!("mpp:outcome:{id}"),
+                &row,
+                row.clone(),
+                self.retention(),
+            )
+            .await?
+        {
+            return Ok(false);
+        }
+        for kind in ["used", "payload", "accepted"] {
+            let key = format!("mpp:{kind}:{id}");
+            if let Some(prior) = self.store.get(&key).await? {
+                let _ = self
+                    .store
+                    .compare_and_set(&key, &prior, prior.clone(), self.retention())
+                    .await?;
+            }
+        }
+        Ok(true)
     }
     async fn finish(&self, v: &Value, status: &str, data: &Value) -> StoreResult<bool> {
         let id = field(&v["challenge"], "id");

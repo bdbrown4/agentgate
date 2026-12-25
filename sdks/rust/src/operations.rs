@@ -17,7 +17,7 @@ pub fn stable_stringify(value: &Value) -> String {
     crate::doctor::baseline::canonical(value, "data")
 }
 pub fn hash_arguments(args: &Value) -> String {
-    crate::gateway::digest(&stable_stringify(args))
+    crate::gateway::digest(&crate::doctor::baseline::argument_json(args))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,7 +178,9 @@ impl OperationJournal {
             let s = current["status"]
                 .as_str()
                 .ok_or(OperationError::Transition)?;
-            if !from.contains(&s) {
+            if !from.contains(&s)
+                || to == "unknown" && s == "cancelled" && current["cancelledFrom"] != "running"
+            {
                 return Err(OperationError::Transition.into());
             }
             let mut next = current.clone();
@@ -186,6 +188,19 @@ impl OperationJournal {
             next["status"] = to.into();
             if to == "succeeded" && s == "cancelled" {
                 next["lateOutcome"] = true.into()
+            }
+            if to == "running" {
+                next["claimToken"] = uuid::Uuid::new_v4().to_string().into();
+            }
+            if to == "cancelled" && s == "running" {
+                next["cancelledFrom"] = "running".into();
+            } else if let Some(map) = next.as_object_mut() {
+                map.remove("cancelledFrom");
+            }
+            if to != "running" {
+                next.as_object_mut()
+                    .ok_or(OperationError::Transition)?
+                    .remove("claimToken");
             }
             if to == "pending" {
                 next["attempt"] = current["attempt"]
@@ -201,19 +216,77 @@ impl OperationJournal {
                     }
                 }
             }
-            if self
+            let changed = self
                 .store
                 .compare_and_set(&self.key(id), &current, next.clone(), None)
-                .await?
+                .await;
+            if matches!(changed, Ok(true)) {
+                return Ok(next);
+            }
+            // A transport can lose a successful CAS reply. Only return a
+            // claim owned by this exact attempt, never the other winner's.
+            if to == "running"
+                && self.read(id).await?.is_some_and(|row| {
+                    row["status"] == "running" && row["claimToken"] == next["claimToken"]
+                })
             {
                 return Ok(next);
             }
+            changed?;
         }
         Err(OperationError::Transition.into())
     }
     pub async fn start(&self, id: &str) -> StoreResult<Value> {
         self.change(id, None, &["pending"], "running", Value::Null)
             .await
+    }
+    /// Complete only the specific payment attempt that was dispatched. A
+    /// concurrent cancellation cannot erase its late provider outcome.
+    pub(crate) async fn finish_payment(
+        &self,
+        claim: &Value,
+        status: &str,
+        detail: Option<&str>,
+    ) -> StoreResult<()> {
+        let id = claim["id"].as_str().ok_or(OperationError::Transition)?;
+        let current = self.read(id).await?.ok_or(OperationError::Unknown)?;
+        if current["attempt"] != claim["attempt"]
+            || current["principalId"] != claim["principalId"]
+            || current["argsHash"] != claim["argsHash"]
+        {
+            return Err(OperationError::Transition.into());
+        }
+        if current["status"] == status {
+            return Ok(());
+        }
+        let cancelled = current["status"] == "cancelled" && current["cancelledFrom"] == "running";
+        if &current != claim && !cancelled {
+            return Err(OperationError::Transition.into());
+        }
+        let mut next = current.clone();
+        next["updatedAt"] = self.stamp()?.into();
+        next["status"] = status.into();
+        let map = next.as_object_mut().ok_or(OperationError::Transition)?;
+        map.remove("claimToken");
+        map.remove("cancelledFrom");
+        if cancelled {
+            next["lateOutcome"] = true.into();
+        }
+        if let Some(value) = detail.filter(|s| !s.is_empty()) {
+            next[if status == "succeeded" {
+                "resultRef"
+            } else {
+                "error"
+            }] = value.into();
+        }
+        if !self
+            .store
+            .compare_and_set(&self.key(id), &current, next, None)
+            .await?
+        {
+            return Err(OperationError::Transition.into());
+        }
+        Ok(())
     }
     pub(crate) async fn interrupt_payment(
         &self,
@@ -224,6 +297,9 @@ impl OperationJournal {
             return Ok(false);
         }
         let mut next = claim.clone();
+        next.as_object_mut()
+            .ok_or(OperationError::Transition)?
+            .remove("claimToken");
         next["status"] = if dispatched { "unknown" } else { "pending" }.into();
         next["updatedAt"] = self.stamp()?.into();
         if dispatched {
@@ -262,7 +338,7 @@ impl OperationJournal {
         self.change(
             id,
             None,
-            &["pending", "running"],
+            &["pending", "running", "cancelled"],
             "unknown",
             json!({"error":detail.filter(|s|!s.is_empty())}),
         )
@@ -350,6 +426,7 @@ impl OperationJournal {
         };
         let mut rows = vec![];
         let mut blocked = vec![];
+        let mut invalid = vec![];
         let (mut copied, mut skipped) = (0, 0);
         for key in self.store.list(&source).await? {
             if to == "op" && (key.starts_with(&dest) || key.starts_with(&format!("{source}lock:")))
@@ -360,8 +437,17 @@ impl OperationJournal {
                 .strip_prefix(&source)
                 .ok_or("bad key prefix")?
                 .to_owned();
-            let row = self.store.get(&key).await?.unwrap_or_default();
+            let row = match self.store.get(&key).await {
+                Ok(Some(v)) => v,
+                Ok(None) => continue,
+                Err(e) if e.is::<serde_json::Error>() => Value::Null,
+                Err(e) => return Err(e),
+            };
             if row["id"] != id || !row["status"].is_string() {
+                if to == "legacy" && id.starts_with("pay2:") {
+                    blocked.push(json!({"id":id,"key":key,"status":null,"state":"unresolved"}));
+                }
+                invalid.push(key);
                 skipped += 1;
                 continue;
             }
@@ -381,11 +467,22 @@ impl OperationJournal {
             rows.push((id, row));
         }
         if !blocked.is_empty() {
-            return Ok(json!({"to":to,"applied":false,"copied":0,"skipped":0,"blocked":blocked}));
+            return Ok(
+                json!({"to":to,"applied":false,"copied":0,"skipped":skipped,"blocked":blocked,"invalid":invalid}),
+            );
         }
         for (id, mut row) in rows {
             let key = format!("{dest}{id}");
-            if let Some(old) = self.store.get(&key).await?
+            let old = match self.store.get(&key).await {
+                Ok(v) => v,
+                Err(e) if e.is::<serde_json::Error>() => {
+                    invalid.push(key);
+                    skipped += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if let Some(old) = old
                 && (old["tool"] == DOWNGRADE_FENCE
                     || row["updatedAt"].as_str() <= old["updatedAt"].as_str())
             {
@@ -407,6 +504,8 @@ impl OperationJournal {
             }
             copied += 1;
         }
-        Ok(json!({"to":to,"applied":apply,"copied":copied,"skipped":skipped,"blocked":[]}))
+        Ok(
+            json!({"to":to,"applied":apply,"copied":copied,"skipped":skipped,"blocked":[],"invalid":invalid}),
+        )
     }
 }

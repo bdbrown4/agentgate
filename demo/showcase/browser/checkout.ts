@@ -1,13 +1,13 @@
 // Only the static checkout uses this transport. The page owns its entire
 // sandbox, including the provider ledger. No API calls leave the browser.
-import { OperationJournal } from '../../../src/operations.ts';
-import { SpendBudget } from '../../../src/payments/budget.ts';
-import type { PaymentReceipt } from '../../../src/payments/contracts.ts';
-import { PaymentsEngine } from '../../../src/payments/engine.ts';
-import { money, moneyFormat } from '../../../src/payments/money.ts';
-import { SandboxMethod } from '../../../src/payments/sandbox.ts';
-import { ToolPolicy } from '../../../src/policy.ts';
-import { MemoryStore } from '../../../src/state.ts';
+import { OperationJournal } from '../../../sdks/typescript/src/operations.ts';
+import { SpendBudget } from '../../../sdks/typescript/src/payments/budget.ts';
+import type { PaymentReceipt } from '../../../sdks/typescript/src/payments/contracts.ts';
+import { PaymentsEngine } from '../../../sdks/typescript/src/payments/engine.ts';
+import { money, moneyFormat } from '../../../sdks/typescript/src/payments/money.ts';
+import { SandboxMethod } from '../../../sdks/typescript/src/payments/sandbox.ts';
+import { ToolPolicy } from '../../../sdks/typescript/src/policy.ts';
+import { MemoryStore } from '../../../sdks/typescript/src/state.ts';
 
 const products = new Map([['kettle', 'Copper kettle'], ['mitt', 'Oven mitt']]);
 const usd = moneyFormat('USD', 2);

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked } from 'marked';
 
-const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+import { build } from './ui.mjs';
+const pkg = JSON.parse(readFileSync(new URL('../sdks/typescript/package.json', import.meta.url), 'utf8'));
 const out = fileURLToPath(new URL('./out/', import.meta.url));
 const home = new URL(pkg.homepage);
 const absolute = file => new URL(file, home).href;
@@ -39,9 +40,14 @@ test('language choices agree across the homepage, Markdown and discovery metadat
   assert.match(read('reference/index.md'), /TypeScript/);
 });
 
-test('Each native preview links to a first public gateway and an independent check', () => {
+test('Each native SDK links to a first public gateway and an independent check', () => {
   const choose = read('docs/languages/index.md');
   const lookup = read('docs/language-reference/index.md');
+  for (const install of ['@bdbrown4/agentgate@4.0.0', 'agentgate-connect==1.0.0',
+    'AgentGate.Connect --version 1.0.0', 'AgentGate.Connect.Doctor --version 1.0.0',
+    'sdks/go/gateway@v1.0.0', 'agentgate-doctor-go@v1.0.0', 'agentgate-connect@=1.0.0']) {
+    assert.ok(choose.includes(install), 'release install guide includes ' + install);
+  }
   for (const name of ['python', 'dotnet', 'go', 'rust']) {
     const path = 'docs/native-' + name + '/';
     const quickstart = read(path + 'index.md');
@@ -53,6 +59,8 @@ test('Each native preview links to a first public gateway and an independent che
     assert.match(quickstart, /"quantity": 2, "sliced": true/);
     assert.match(quickstart, /assessments\.connection\.outcome/);
     assert.match(quickstart, /totalCents/);
+    assert.match(quickstart, /1\.0\.0/);
+    assert.doesNotMatch(quickstart, /publication is pending|set up the preview/i);
   }
   assert.ok(choose.includes('docs/language-reference/'));
   for (const name of ['createAgentGateway', 'probeSite', 'selectResponse', 'webMcpScript']) {
@@ -199,10 +207,14 @@ test('every article has a canonical URL, Markdown alternate, discovery metadata 
       assert.ok(picker, 'Missing version selector on ' + slug);
       const options = [...picker.matchAll(/<option value="([^"]+)"\s*(selected)?>([^<]*)/g)];
       assert.deepEqual(options.filter(m => m[2]).map(m => m[1]), [home.pathname + slug], slug);
-      assert.deepEqual(options.map(m => m[3].split(' ')[0]).sort(), [pkg.version, ...versions].map(v => 'v' + v).sort(), slug);
+      assert.deepEqual(options.map(m => m[3]).sort(), [build.label, ...versions.map(v => 'v' + v)].sort(), slug);
+      if (!build.released && !archived) {
+        assert.match(markup, /unreleased changes/i, slug);
+        if (build.previous) assert.ok(versions.includes(build.previous), 'missing latest tagged archive');
+      }
       for (const [, value, , label] of options) {
         const release = label.split(' ')[0].slice(1);
-        if (release === pkg.version) assert.ok(!value.startsWith(home.pathname + 'v/'), slug);
+        if (label === build.label) assert.ok(!value.startsWith(home.pathname + 'v/'), slug);
         else assert.ok(value.startsWith(home.pathname + 'v/' + release + '/'), slug + ' → ' + value);
       }
     }
@@ -247,7 +259,7 @@ test('machine-readable API matches package subpaths, exact signatures, source li
     assert.equal(item.title, entry.symbol);
     assert.equal(item.kind, entry.kind);
     assert.ok(entry.signature && entry.signature.includes(entry.symbol), path);
-    assert.ok(entry.source.startsWith('https://github.com/bdbrown4/agentgate/blob/v' + pkg.version + '/src/'), path);
+    assert.ok(entry.source.startsWith('https://github.com/bdbrown4/agentgate/blob/' + build.ref + '/sdks/typescript/src/'), path);
     const body = read(path + 'index.md');
     assert.ok(body.includes(entry.signature) && body.includes(entry.source), 'Missing signature or source in ' + path);
   }

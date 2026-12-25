@@ -12,6 +12,7 @@ from typing import Any
 
 from ._guidance import GUIDANCE
 from ._compact import compact_guidance
+from ._version import __version__
 from .schema import validate_json_schema
 
 MODERN = "2026-07-28"
@@ -21,8 +22,17 @@ HINTS = ("readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint")
 META = {"io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {}}
 
 
-def strict_json(data: bytes | str) -> Any:
+def legacy_offered(versions: Any) -> bool:
+    """Require an explicit, well-formed offer of a supported older revision."""
+    return (isinstance(versions, list)
+            and all(isinstance(v, str) and v.strip() and v < MODERN for v in versions)
+            and any(v in LEGACY for v in versions))
+
+
+def strict_json(data: bytes | str, *, repair_text: bool = False) -> Any:
     def obj(pairs):
+        for name, _ in pairs:
+            name.encode("utf-8")
         result = dict(pairs)
         if len(result) != len(pairs):
             raise ValueError("Duplicate key")
@@ -34,16 +44,33 @@ def strict_json(data: bytes | str) -> Any:
             raise ValueError("Invalid number")
         return number
 
-    result = json.loads(data.decode("utf-8") if isinstance(data, bytes) else data,
-                        object_pairs_hook=obj, parse_constant=finite, parse_float=finite)
-    pending = [(result, 0)]
-    while pending:
-        v, depth = pending.pop()
+    try:
+        result = json.loads(data.decode("utf-8") if isinstance(data, bytes) else data,
+                            object_pairs_hook=obj, parse_constant=finite, parse_float=finite)
+    except RecursionError as exc:
+        raise ValueError("Too deep") from exc
+    def check(v, depth):
         if depth > 48:
             raise ValueError("Too deep")
-        if isinstance(v, (list, dict)):
-            pending.extend((x, depth + 1) for x in (v.values() if isinstance(v, dict) else v))
-    return result
+        if isinstance(v, str):
+            try:
+                v.encode("utf-8")
+            except UnicodeEncodeError:
+                if not repair_text:
+                    raise
+                # Only federated output text may be repaired. Keys remain strict.
+                return v.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        if type(v) is int and not math.isfinite(float(str(v))):
+            raise ValueError("Invalid number")
+        if isinstance(v, list):
+            for i, element in enumerate(v):
+                v[i] = check(element, depth + 1)
+        if isinstance(v, dict):
+            for k in v:
+                v[k] = check(v[k], depth + 1)
+        return v
+
+    return check(result, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +169,7 @@ class DoctorReport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schemaVersion": 1, "tool": "agentgate-doctor", "agentgate": "0.1.0", "engine": "python",
+            "schemaVersion": 1, "tool": "agentgate-doctor", "agentgate": __version__, "engine": "python",
             "transport": self.transport, "ok": self.ok, "incomplete": self.incomplete,
             **({"url": self.url, "origin": self.origin} if self.url else {}),
             "checks": [dict(asdict(c), title=c.title, expected=c.expected,
@@ -251,7 +278,7 @@ def valid_schema(schema: Any, depth: int = 0) -> bool:
             return False
         if k in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties") and not _count(v):
             return False
-        if k == "enum" and (not isinstance(v, list) or not v):
+        if k == "enum" and not isinstance(v, list):
             return False
     return not (schema.get("additionalProperties") is False and "patternProperties" not in schema
                 and set(required) - schema.get("properties", {}).keys())
@@ -297,7 +324,8 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
     for t in tools:
         name = t.get("name") if isinstance(t, dict) else None
         if (not isinstance(name, str) or not name or name in named or
-                (not TOOL.fullmatch(name) if stdio else re.search(r"[\s\x00-\x1f\x7f]", name))):
+                (not TOOL.fullmatch(name) if stdio else
+                 re.search(r"[\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", name))):
             bad_name = True
             continue
         named[name] = t
@@ -350,7 +378,9 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
                 info = await channel.request("server/discover", {"_meta": META})
             except (TimeoutError, NotImplementedError):
                 pass
-        modern = info is not None
+        # Some stateful peers answer discover successfully with only older
+        # revisions. Negotiate the actual session before listing any tools.
+        modern = info is not None and not legacy_offered(info.get("supportedVersions"))
         if modern:
             if (not isinstance(info.get("supportedVersions"), list) or MODERN not in info["supportedVersions"]
                     or not all(isinstance(v, str) and v.strip() for v in info["supportedVersions"])
@@ -359,7 +389,7 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
             channel.version = MODERN
         else:
             info = await channel.request("initialize", {"protocolVersion": LEGACY[0], "capabilities": {},
-                "clientInfo": {"name": "agentgate-doctor-py", "version": "0.1.0"}})
+                "clientInfo": {"name": "agentgate-doctor-py", "version": __version__}})
             if info.get("protocolVersion") not in LEGACY:
                 raise ValueError()
             channel.version = info["protocolVersion"]

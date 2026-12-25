@@ -3,13 +3,14 @@
  * card numbers instead of API keys) and a custom approval channel (a slip at
  * the desk) - three public extension points in one small project.
  */
-import { createAgentGateway } from '../../src/index.ts';
+import { createAgentGateway } from '../../sdks/typescript/src/index.ts';
 import { libraryPlugin } from './library-plugin.ts';
 
 /** Stand-in for the library's card database. */
 const cards: Record<string, { name: string; scopes: string[] }> = {
   'LIB-1001': { name: 'Patron Rivera', scopes: ['loans:write'] },
   'LIB-2002': { name: 'Librarian Okafor', scopes: ['loans:write', 'fines:waive'] },
+  'LIB-3003': { name: 'Desk supervisor Lee', scopes: ['fines:review'] },
 };
 
 export interface DeskSlip {
@@ -27,14 +28,20 @@ export function createLibraryGateway() {
     auth: {
       // The token is the library card number: the host owns identity.
       verify: (token) => {
-        const card = cards[token];
+        const card = Object.hasOwn(cards, token) ? cards[token] : undefined;
         return card ? { id: `card:${token}`, name: card.name, scopes: card.scopes, anonymous: false } : undefined;
       },
     },
     approvals: {
       require: ['loans__waive_fine'],
-      // A real deployment pages a librarian; here the slip is the record.
-      onRequest: () => {},
+      // Replace these test cards with your signed-in staff session.
+      // A slip identifies the request. Only a separate reviewer can decide it.
+      separateRequester: true,
+      authenticateApprover: (req) => {
+        const token = req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
+        const card = token && Object.hasOwn(cards, token) ? cards[token] : undefined;
+        return card?.scopes.includes('fines:review') ? { id: `card:${token}`, name: card.name } : undefined;
+      },
       channels: [{
         name: 'desk-slip',
         deliver: async (request) => {

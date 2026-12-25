@@ -4,18 +4,25 @@ import (
 	"bytes"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
 
 var checkoutHint = regexp.MustCompile(`\b(?:before (?:you )?check ?out|check ?out (?:requires?|requirements|prerequisites)|to check out|before (?:you )?(?:place|placing) (?:an |your )?order)\b.{0,240}\b(?:cart|account|sign in|log in|stock|e-?mail|address|payment|pickup|delivery|shipping|confirm|review|minimum)\b`)
 
-type link struct{ rel, href, source, media string }
+type link struct {
+	rel, href, source, media string
+	path                     string
+	foreign, hidden          bool
+}
 type document struct {
+	address                    string
 	links                      []link
 	products                   []object
 	text                       string
@@ -77,7 +84,7 @@ func headerLinks(h http.Header) []link {
 				}
 			}
 			for _, rel := range strings.Fields(strings.ToLower(values["rel"])) {
-				links = append(links, link{rel, target, "http-header", linkMedia(values["type"])})
+				links = append(links, link{rel: rel, href: target, source: "http-header", media: linkMedia(values["type"])})
 			}
 		}
 	}
@@ -101,12 +108,12 @@ func (d *document) productsFrom(v any) {
 }
 
 func parse(p page) *document {
-	d := &document{links: headerLinks(p.headers)}
+	d := &document{address: p.address, links: headerLinks(p.headers)}
 	z := html.NewTokenizer(bytes.NewReader(p.body))
 	var text strings.Builder
 	names := map[string]bool{}
 	field := false
-	skip := 0
+	skip, templates := 0, 0
 	ld, form, valid, submit := false, false, false, false
 	var hiddenTag string
 	for {
@@ -114,6 +121,21 @@ func parse(p page) *document {
 		switch kind {
 		case html.ErrorToken:
 			d.text = text.String()
+			// Resolve once against the actual document URL. The original
+			// origin still governs credentials and cross-origin permissions.
+			home := origin(p.address)
+			for i := range d.links {
+				l := &d.links[i]
+				target := resolve(p.address, l.href)
+				u, err := url.Parse(target)
+				if target == "" || err != nil {
+					l.foreign = true
+					continue
+				}
+				l.path = strings.TrimRight(u.EscapedPath(), "/")
+				l.href = target
+				l.foreign = origin(target) != home
+			}
 			return d
 		case html.StartTagToken, html.SelfClosingTagToken:
 			t := z.Token()
@@ -121,23 +143,18 @@ func parse(p page) *document {
 			for _, attr := range t.Attr {
 				a[attr.Key] = attr.Val
 			}
-			if skip > 0 {
-				if t.Data == hiddenTag && kind != html.SelfClosingTagToken {
-					skip++
-				}
-				continue
+			// Discovery inspects the initial markup even in collapsed menus
+			// and noscript content. Templates and script/style text are inert.
+			if t.Data == "noscript" {
+				z.NextIsNotRawText()
+			}
+			if t.Data == "template" && kind != html.SelfClosingTagToken {
+				templates++
 			}
 			_, hidden := a["hidden"]
 			_, inert := a["inert"]
-			if slices.Contains([]string{"script", "style", "template", "title", "noscript"}, t.Data) ||
-				hidden || inert || strings.EqualFold(a["aria-hidden"], "true") || hiddenStyle.MatchString(a["style"]) {
-				if kind != html.SelfClosingTagToken && !slices.Contains([]string{"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}, t.Data) {
-					hiddenTag, skip = t.Data, 1
-					ld = t.Data == "script" && strings.EqualFold(a["type"], "application/ld+json")
-				}
-				continue
-			}
-			if (t.Data == "link" || t.Data == "a") && a["href"] != "" {
+			concealed := hidden || inert || strings.EqualFold(a["aria-hidden"], "true") || hiddenStyle.MatchString(a["style"])
+			if templates == 0 && (t.Data == "link" || t.Data == "a") && a["href"] != "" {
 				source := "head-metadata"
 				if t.Data == "a" {
 					source = "body-link"
@@ -147,8 +164,21 @@ func parse(p page) *document {
 					rel = []string{""}
 				}
 				for _, r := range rel {
-					d.links = append(d.links, link{r, a["href"], source, linkMedia(a["type"])})
+					d.links = append(d.links, link{rel: r, href: a["href"], source: source, media: linkMedia(a["type"]), hidden: skip > 0 || concealed})
 				}
+			}
+			if skip > 0 {
+				if t.Data == hiddenTag && kind != html.SelfClosingTagToken {
+					skip++
+				}
+				continue
+			}
+			if slices.Contains([]string{"script", "style", "template", "title", "noscript"}, t.Data) || concealed {
+				if kind != html.SelfClosingTagToken && !slices.Contains([]string{"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}, t.Data) {
+					hiddenTag, skip = t.Data, 1
+					ld = t.Data == "script" && linkMedia(a["type"]) == "application/ld+json"
+				}
+				continue
 			}
 			if t.Data == "form" {
 				_, form = a["toolname"]
@@ -173,6 +203,9 @@ func parse(p page) *document {
 			}
 		case html.EndTagToken:
 			tag := z.Token().Data
+			if tag == "template" && templates > 0 {
+				templates--
+			}
 			if skip > 0 {
 				if hiddenTag == tag {
 					skip--
@@ -203,21 +236,39 @@ func parse(p page) *document {
 }
 
 func (d *document) find(rel, ending, media string) link {
-	for _, source := range []string{"body-link", "head-metadata", "http-header"} {
-		for _, l := range d.links {
-			if l.source != source || (media != "" && l.media != media) {
-				continue
-			}
-			path, _, _ := strings.Cut(l.href, "?")
-			path, _, _ = strings.Cut(path, "#")
-			path = strings.TrimRight(path, "/")
-			if rel != "" && l.rel == rel || ending != "" && strings.HasSuffix(path, ending) ||
-				ending == "/.well-known/agent-card.json" && strings.HasSuffix(path, "/.well-known/agent.json") {
-				return l
+	var best link
+	bestRank := 100
+	local, _ := url.Parse(resolve(d.address, "mcp"))
+	for _, l := range d.links {
+		typed := rel != "" && l.rel == rel
+		pathMatch := ending != "" && strings.HasSuffix(l.path, ending) ||
+			ending == "/.well-known/agent-card.json" && strings.HasSuffix(l.path, "/.well-known/agent.json")
+		if media != "" && l.media != media || !typed && !pathMatch {
+			continue
+		}
+		// Origin outranks source. For MCP, an explicit relation comes
+		// first, then the conventional endpoint, then e.g. /api/mcp.
+		rank := 0
+		if l.foreign {
+			rank += 16
+		}
+		if rel == "mcp" && !typed {
+			rank += 4
+			if l.path != "/mcp" && l.path != local.EscapedPath() {
+				rank += 4
 			}
 		}
+		switch l.source {
+		case "head-metadata":
+			rank++
+		case "http-header":
+			rank += 2
+		}
+		if rank < bestRank {
+			best, bestRank = l, rank
+		}
 	}
-	return link{}
+	return best
 }
 
 var priceNumber = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
@@ -253,9 +304,37 @@ func priced(product object) bool {
 	}
 	return len(offers) > 0
 }
+
+// Match complete Unicode words, retaining literal punctuation and treating
+// line breaks and whitespace as separators.
+func productWords(s string) string {
+	var b strings.Builder
+	b.WriteByte(' ')
+	word := false
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) {
+			b.WriteRune(unicode.ToLower(r))
+			word = true
+			continue
+		}
+		if word {
+			b.WriteByte(' ')
+			word = false
+		}
+		if !unicode.IsSpace(r) {
+			b.WriteRune(r)
+			b.WriteByte(' ')
+		}
+	}
+	if word {
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
 func (d *document) storefront(r *Report, md string, broken bool) {
 	body := strings.ToLower(d.text)
-	md = strings.ToLower(md)
+	htmlWords, mdWords := productWords(body), productWords(md)
 	cat := result(len(d.products) > 0, "warn")
 	offers, inText, inMD := "skip", "skip", "skip"
 	if len(d.products) > 0 {
@@ -273,15 +352,15 @@ func (d *document) storefront(r *Report, md string, broken bool) {
 		if len(sampled) >= 25 {
 			continue
 		}
-		name := strings.ToLower(str(p["name"]))
+		name := productWords(str(p["name"]))
 		if len(sampled) == 0 {
 			inText, inMD = "pass", "pass"
 		}
 		sampled[name] = true
-		if !strings.Contains(body, name) {
+		if !strings.Contains(htmlWords, name) {
 			inText = "warn"
 		}
-		if !strings.Contains(md, name) {
+		if !strings.Contains(mdWords, name) {
 			inMD = "warn"
 		}
 	}

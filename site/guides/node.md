@@ -12,6 +12,12 @@ import { nodeHandler } from '@bdbrown4/agentgate/node';
 import { gateway } from './agentgate.config.ts';
 
 const server = createServer(nodeHandler(gateway));
+const stop = () => {
+  gateway.mcpRuntime?.closeAll();
+  server.close();
+};
+process.once('SIGTERM', stop);
+process.once('SIGINT', stop);
 server.listen(3000, '127.0.0.1', () => {
   console.log('Harbor Library at http://127.0.0.1:3000/agents');
 });
@@ -49,6 +55,10 @@ Replace the last two branches with your current application handler. Confirm tha
 
 Set `site.url` to the public origin and configure your proxy to preserve the request path and stream responses. The Node adapter uses the connection’s scheme and Host by default. Enable `nodeHandler(gateway, { trustProxy: true })` only when a trusted proxy controls the forwarded host and scheme. `rateLimit.trustProxy` separately controls how the gateway reads forwarded client addresses.
 
-The adapter buffers incoming request bodies up to 1 MiB. The dedicated handler returns HTTP 413 for larger bodies. For large documents, pass an authorized record identifier and load the data in application code. The outgoing response is streamed, so check for proxy buffering when progress events arrive together.
+The adapter buffers incoming bodies up to 1 MiB and returns HTTP 413 for larger uploads. The 30-second upload clock ends once the request body arrives. Set `requestBodyTimeoutMs` in the adapter options to change it. An incomplete upload returns HTTP 408. Set a separate header timeout on your proxy or listener. For UCP routes, [stream directly to the shopping gateway](/docs/ucp/) so it can apply its own smaller limits before buffering.
+
+The outgoing response is streamed. Check for proxy buffering when progress events arrive together. Forward `ctx.signal` to work that can stop when a socket closes. Record durable outcomes for writes before returning success. A lost connection leaves the caller uncertain about an action already sent to a provider.
+
+Relayed response headers preserve their original byte values. For international filenames send an ASCII fallback plus an encoded `filename*` field, for example `attachment; filename="cafe.pdf"; filename*=UTF-8''caf%C3%A9.pdf`. Avoid sending a raw localized filename as UTF-8 header bytes.
 
 Review [deployment and recovery](/docs/deployment/) before running more than one worker.

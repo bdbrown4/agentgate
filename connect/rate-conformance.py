@@ -23,9 +23,9 @@ def batch(c, requests, expected, maximum=2, **options):
     result = c("rate", requests=requests, max=maximum, windowMs=21600000, **options)
     codes = [r["status"] for r in result["replies"]]
     assert codes == expected, (c.name, codes, expected)
-    for r in result["replies"]:
+    for source, r in zip(requests, result["replies"], strict=True):
         h = r["headers"]
-        if r["status"] == 204:
+        if r["status"] == 204 or source["path"] == "/health":
             assert "x-ratelimit-limit" not in h
             continue
         assert h["x-ratelimit-limit"] == str(maximum)
@@ -53,8 +53,10 @@ def individual(c):
                 *("principal:" + sha256(k).hexdigest() for k in (b"alice", b"bob"))}
     assert {key[5:].rsplit(":", 1)[0] for key in keys} == expected, (c.name, keys)
     c("clear")
-    probes = [req(**{"x-forwarded-for": x}) for x in ("one, proxy", "two, proxy", "three, proxy", "proxy, other")]
-    probes += [req(**{"x-real-ip": "other"}), req(remote="::1")]
+    probes = [req(**{"x-forwarded-for": x}) for x in (
+        "192.0.2.1, 192.0.2.2:45000", "192.0.2.3, 192.0.2.2:45001",
+        "192.0.2.4, [::ffff:192.0.2.2]:45002", "192.0.2.2, [2001:db8::1]:45002")]
+    probes += [req(**{"x-real-ip": "2001:0db8::1"}), req(remote="::1")]
     batch(c, probes, [200, 200, 429, 200, 200, 200], trust=True)
     c("clear")
     batch(c, probes, [200, 200, 429, 429, 429, 200])
@@ -64,6 +66,24 @@ def individual(c):
     assert Counter(row["status"] for row in limited["replies"]) == {200: 2, 429: 8}
     batch(c, [req(), req("bad"), req(path="/mcp"), req("alice")], [200, 401, 401, 200], required=True)
     c("clear")
+    for local in (True, False):
+        for key in ("", "static", "alice"):
+            two = legacy(2, key)
+            data = batch(c, [two, req(key), req(path="/health"), req(path="/health")],
+                         [200, 429, 200, 200], local=local)
+            assert int(data["replies"][0]["headers"]["x-ratelimit-remaining"]) == 0
+            assert len(json.loads(data["replies"][0]["body"])) == 2
+            c("clear")
+        batch(c, [legacy(3)], [429], local=local)
+        c("clear")
+        too_large = batch(c, [legacy(257)], [200], local=local)
+        assert json.loads(too_large["replies"][0]["body"])["error"]["code"] == -32600
+        c("clear")
+
+
+def legacy(size, key=""):
+    envelope = [dict(jsonrpc="2.0", method="ping", id=i) for i in range(size)]
+    return {**req(key, "/mcp", method="POST", **{"content-type": "application/json"}), "body": json.dumps(envelope)}
 
 
 def together(clients):
@@ -74,6 +94,9 @@ def together(clients):
     clients[0]("clear")
     results = race(clients, dict(op="rate", max=2, windowMs=21600000, requests=[req("alice")]), 4)
     assert sum(r["replies"][0]["status"] == 200 for r in results) == 2
+    clients[0]("clear")
+    replies = race(clients, dict(op="rate", max=3, windowMs=21600000, requests=[legacy(2, "alice")]), 2)
+    assert sum(r["replies"][0]["status"] == 200 for r in replies) == 1
     clients[0]("clear")
 
 

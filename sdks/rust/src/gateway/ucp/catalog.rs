@@ -252,6 +252,19 @@ impl Engine {
                 .await?;
         valid(!req.cancellation.is_cancelled())?;
         snapshot(&products)?;
+        let requested_currency = b["context"]["currency"]
+            .as_str()
+            .filter(|_| price.is_object());
+        if requested_currency.is_some_and(|currency| {
+            !rows(&products).is_empty()
+                && !rows(&products)
+                    .iter()
+                    .any(|p| p["variants"][0]["currency"] == currency)
+        }) {
+            return Err(UcpError::invalid(
+                "Price filters require the catalog currency.",
+            ));
+        }
         let offset = str_field(&b["pagination"], "cursor")
             .strip_prefix('p')
             .and_then(|v| v.parse::<u64>().ok())
@@ -271,13 +284,8 @@ impl Engine {
                 continue;
             }
             let vs = rows(&p["variants"]);
-            if price.is_object()
-                && b["context"]["currency"].is_string()
-                && b["context"]["currency"] != vs[0]["currency"]
-            {
-                return Err(UcpError::invalid(
-                    "Price filters require the catalog currency.",
-                ));
+            if requested_currency.is_some_and(|c| vs[0]["currency"] != c) {
+                continue;
             }
             let mut eligible = vs
                 .iter()

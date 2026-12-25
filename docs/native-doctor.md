@@ -4,11 +4,11 @@ A site can advertise the right endpoint to a program, hide that address from som
 
 Use the command that fits your project. For example, a Rust application can use its own Doctor in a CI job against a Python staging service. A .NET application can capture a baseline and a Go job can compare it. No other language needs to be installed for either step.
 
-These engines are versioned with [AgentGate Connect](connect.md) **0.1.0 preview**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
+These engines are versioned with [AgentGate Connect](connect.md) **1.0.0**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
 
 ## Pick a language
 
-The following commands use a checkout of [the repository](https://github.com/bdbrown4/agentgate). Source builds work before the registry packages are published. Start in the indicated directory. Replace `https://shop.example` with a site you operate.
+The following commands use a checkout of [the repository](https://github.com/bdbrown4/agentgate). For a packaged CLI, use the [install commands](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release). Start in the indicated directory. Replace `https://shop.example` with a site you operate.
 
 | Directory | Run from source | Command once installed |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ The following commands use a checkout of [the repository](https://github.com/bdb
 | [Go](../sdks/go/README.md) | `go run ./cmd/agentgate-doctor-go https://shop.example` | `agentgate-doctor-go` |
 | [Rust](../sdks/rust/README.md) | `cargo run --locked --bin agentgate-doctor-rs -- https://shop.example` | `agentgate-doctor-rs` |
 
-The Python distribution name is `agentgate-connect`. The .NET library is `AgentGate.Connect`, and the companion .NET tool is `AgentGate.Connect.Doctor`. The Go module is `github.com/bdbrown4/agentgate/sdks/go`. Rust’s crate name is `agentgate-connect`. These are separate builds and release approvals. The TypeScript SDK keeps the npm name `@bdbrown4/agentgate`. Until a preview is published, use the source commands above or a verified build from the same commit.
+The Python distribution name is `agentgate-connect`. The .NET library is `AgentGate.Connect`, and the companion .NET tool is `AgentGate.Connect.Doctor`. The Go module is `github.com/bdbrown4/agentgate/sdks/go`. Rust’s crate name is `agentgate-connect`. These are separate builds and release approvals. The TypeScript SDK keeps the npm name `@bdbrown4/agentgate`. For a source build, keep your library and Doctor on the same revision.
 
 These executables also host the [standalone gateway](connect.md). For website or stdio inspection the native `doctor` subcommand is optional. For example, `agentgate-doctor-go doctor https://shop.example` and `agentgate-doctor-go https://shop.example` run the same Go engine. With the TypeScript CLI the subcommand is required.
 
@@ -40,19 +40,49 @@ Use the home or product page as the starting URL. The website mode inspects that
 
 These checks cannot predict whether a model or client will choose, authorize or execute a tool.
 
+### Inspect an authenticated inventory
+
+First run the same URL without credentials. Then have your secret manager set `AGENT_KEY` to a short-lived token with the minimum scopes needed to see a staff tool. Supply the variable name to Doctor. It adds the `Bearer` prefix.
+
+```sh
+agentgate-doctor-py https://shop.example --bearer-env AGENT_KEY \
+  --expect-tools get_order --json
+```
+
+Replace `get_order` with a name that is private to this caller. Compare `tools.listed` and `assessments.connection` with the anonymous result. A matching name confirms inventory visibility. This check never reads an order. Read the [credential boundaries](#targets-redirects-and-credentials) before using a real site.
+
 ### Inspect an executable
 
 ```sh
 agentgate-doctor-rs --stdio --expect-tools lookup --json -- ./my-mcp-server
 ```
 
-Everything after `--` is a trusted executable and literal arguments. Running an executable can install software, open a browser or change files before answering a single message. Review it first. The engines launch the program directly and keep a small environment for the operating system, home, path, locale and temporary files. Use `--env NAME` for an additional variable. A child still has the operating system permissions of the launching account. Use an isolated environment for unfamiliar programs.
+Everything after `--` is a trusted executable and literal arguments. Running an executable can install software, open a browser or change files before answering a single message. Review it first. A child has the operating system permissions of the launching account. Use an isolated environment for unfamiliar programs.
 
 On Windows only, a bare `npx` or `npx.cmd` invokes the npm JavaScript entry point next to the first `node.exe` on an absolute PATH entry. Arguments stay literal. The launcher does not interpret batch scripts. An MCP server packaged for Node still needs Node and its own dependencies. Native Doctor itself has no such requirement. Prefer an absolute executable and reviewed version for repeatable checks. A package launcher can contact a registry or install software even in metadata-only mode.
 
-By default the local client tries `server/discover` for `2026-07-28`, then falls back to `initialize` on a supported legacy refusal or discovery timeout. Use `--legacy` to start directly with `initialize`. The engines recognize `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. They send `notifications/initialized` after a legacy handshake. They then list tools, check schema shapes, review annotations and look for compact response guidance.
+By default the local client tries `server/discover` for `2026-07-28`. It can fall back to `initialize` on a compatible legacy version offer, a discovery refusal or a silent discovery probe. Use `--legacy` to start directly with `initialize` if the process would quit after an unsupported method. The engines recognize `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. They send `notifications/initialized` after a legacy handshake. If the server declares tools, Doctor lists them, checks schema shapes, reviews annotations and looks for compact response guidance.
 
 A tool without hints uses the protocol defaults. A contradictory pair such as read-only and destructive prompts a warning. These hints never authorize a call.
+
+### Child process environment
+
+Doctor launches the executable directly. It passes the following variables when set. The process runtime may add its own values.
+
+| Platform | Variables inherited by default |
+| --- | --- |
+| POSIX | `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `TMPDIR`, `USER` |
+| Windows | `APPDATA`, `COMSPEC`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PATHEXT`, `PROGRAMFILES`, `SYSTEMROOT`, `TEMP`, `TMP`, `USERPROFILE`, `WINDIR` |
+
+Locale variables such as `LANG`, `LC_ALL` and `LC_CTYPE` require explicit opt-in. If the child needs your existing `LANG` setting, run this after setting it in the parent environment.
+
+```sh
+agentgate-doctor-go --stdio --env LANG --json -- ./my-mcp-server
+```
+
+Repeat `--env NAME` for each additional variable. Values beginning with `()` are excluded. Avoid forwarding secrets to a process that does not need them. `--bearer-env` applies to website requests only.
+
+The child reads one UTF-8 JSON-RPC message per line from stdin. It writes protocol replies to stdout and diagnostics to stderr. A progress banner on stdout can break the inspection. The Doctor command uses its own stdout for the report. It closes the child's input when the run ends and attempts to stop remaining processes. A detached program may outlive its parent.
 
 ### Verify a result on purpose
 
@@ -177,7 +207,7 @@ The example uses Tokio with `macros` and `rt-multi-thread` enabled. Use `doctor.
 | --- | --- |
 | `--json` | Emit report schema 1. The engine identifies itself as `python`, `dotnet`, `go` or `rust`. |
 | `--expect-tools a,b` | Require exact names in the complete listing. This flag grants no execution permission. |
-| `--timeout 5000` | Per-request milliseconds, 1 through 120000. Website runs default to 30 seconds total. A stdio run allows the greater of 30 seconds and twice this timeout. |
+| `--timeout 5000` | Per-request milliseconds from 1 through 120000. The default is 5000. Website runs default to 30 seconds total. A stdio run allows the greater of 30 seconds and twice this timeout. |
 | `--front-door` | Check the MCP link in initial HTML, GET and HEAD, Markdown negotiation, Vary, token counts and the UCP business profile when present. |
 | `--storefront` | Inspect initial JSON-LD, offers, up to 25 distinct names in HTML and the linked Markdown alternate, checkout wording and declarative forms. It can be used on a static site without negotiated Markdown. |
 | `--domain-root` | Compare the chosen endpoint with anonymously fetched catalog cards and the optional slash-path alias. Follow up to eight distinct linked cards. |
@@ -186,7 +216,7 @@ The example uses Tokio with `macros` and `rt-multi-thread` enabled. Use `doctor.
 | `--bearer-env NAME` | Read the bearer token from a local environment variable. Credentials require HTTPS. For local HTTP tests use `127.0.0.1` or `[::1]`. This rule also applies to library headers. |
 | `--header "X-API-Key: value"` | Set one Authorization or X-API-Key value per header name on website checks. For bearer tokens prefer `--bearer-env` so secrets stay out of the process list. |
 | `--allow-cross-origin` | Permit anonymous requests to public HTTPS origins selected by reviewed discovery metadata or redirects. This is an explicit network expansion. |
-| `--disable a2a,ucp` | Omit unused surfaces. Supported names are `mcp`, `a2a`, `aiCatalog`, `guides`, `llmsTxt` and `ucp`. |
+| `--disable a2a,ucp` | Omit unused surfaces. Supported names are `mcp`, `a2a`, `aiCatalog`, `guides`, `llmsTxt` and `ucp`. Disabling `mcp` conflicts with `--expect-tools` and `--registry`. |
 | `--stdio`, `--legacy`, `--env NAME` | Select a local executable, optional legacy negotiation and extra environment variables. End options with `--`. |
 | `--cases FILE` and `--allow-tools a,b` | Explicit local execution only. Neither flag works with URL checks. |
 
@@ -195,9 +225,10 @@ The example uses Tokio with `macros` and `rt-multi-thread` enabled. Use `doctor.
 Start with the HTTP(S) URL of a page you operate or have permission to test. Use a URL without embedded credentials, a query string or a fragment. The starting origin is trusted input and may be a local development server. Never mount the local CLI as a service that accepts arbitrary visitor-supplied URLs.
 
 - By default Doctor follows up to three redirects per request within the original origin and skips an off-origin MCP handshake. A required list or Registry check cannot pass without a verified endpoint. A move from `shop.example` to `www.shop.example` changes the origin. Test the canonical URL first.
-- With `--allow-cross-origin` the network client checks public HTTPS destinations and connects to an approved address. Cross-origin reads and MCP requests omit the original credentials. Do not expect authenticated access to a server on another domain. Inspect that origin directly with a separate account when you control it.
+- With `--allow-cross-origin` the network client checks public HTTPS destinations and connects to an approved address. A redirect that leaves the starting origin drops caller credentials for the rest of that chain. To inspect a private inventory on another origin, start a separate run there with the appropriate account.
+- A legacy MCP session ID must come from the selected endpoint's own origin. A redirect to another host, scheme or port cannot establish a session for that endpoint. Doctor also refuses to forward an existing session ID across origins. A stateless server may omit the header. If supplied, `Mcp-Session-Id` must appear once and contain 1–2048 printable ASCII characters without spaces.
 - `--origin` checks public document response headers using anonymous requests. It does not enable cross-origin navigation. `--registry` performs an anonymous lookup against the official registry. It does not authorize a discovered server.
-- Supply scoped credentials only to a trusted site. An ordinary authenticated check can send them to other paths on that origin. Use a pinned [baseline](#capture-and-compare-a-contract) to restrict authenticated contract collection. Do not include both `--bearer-env` and an Authorization header.
+- Supply scoped credentials only to a trusted site. An ordinary authenticated check can send them to other paths on that origin. Use a pinned [baseline](#capture-and-compare-a-contract) to restrict authenticated contract collection. Do not include both `--bearer-env` and an Authorization header. Baseline commands use `--header-env` with one complete header.
 
 ### Website findings
 
@@ -221,13 +252,16 @@ During a local inspection, Doctor can negotiate an older revision when the serve
 | Resources or prompts without a tools capability | `no-tools`. Doctor skips `tools/list`. A required name makes the check fail. |
 | A successful discovery with invalid protocol versions | The handshake fails. Doctor stops before listing or running any cases. |
 | A tool listing with an invalid schema, description or hint | `listing-failed`. The report keeps the individual checks so you can locate the invalid field. |
-| An empty event followed by the matching JSON-RPC reply | Doctor skips the empty event and closes the stream once the reply arrives. |
+| HTTP 401 or 403 during discovery | Doctor records `unauthorized` or `forbidden` and stops. It does not retry the request as a legacy handshake. |
+| An empty event or a keepalive with a different event type | Doctor waits for the matching JSON-RPC reply on the message stream. It closes the stream once the reply arrives. |
 
 Native Doctor considers up to eight MCP cards from a linked catalog. A card that only describes a local package can appear before the remote server. When a card offers multiple remotes, Doctor prefers the one matching the advertised endpoint and checks its version list.
 
 A tool card may use different wording. The comparison covers names, input and output schemas, and annotations. Reordering `required`, `enum` or a union's types preserves the contract. Reordering positional `prefixItems` or arrays inside `const` changes it.
 
-By default reads are bounded to 512 KiB per HTTP response. Stdio uses newline-delimited JSON-RPC, at most 1 MiB per frame, 8 MiB total and 2,048 messages. Listings stop at 20 pages or 4,096 tools. Duplicate names, repeated cursors and malformed replies fail inspection. Scripts and forms are never executed by website checks.
+By default reads are bounded to 512 KiB per HTTP response. The four native website APIs support up to 16 MiB per response, 0–10 redirects per request and up to 10 minutes for a complete check. The CLI uses the default response and redirect limits.
+
+Stdio accepts at most 1 MiB per line, 8 MiB total and 2,048 messages. Listings stop at 20 pages or 4,096 tools. Duplicate names, repeated cursors, unsafe control characters and malformed replies fail inspection. Scripts and forms are never executed by website checks.
 
 A local process has one request outstanding at a time. The response ID must match that request, including the JSON type. A well-formed notification can arrive between responses. Doctor ignores its contents. A notification with a result, an error, an empty method or a non-object `params` fails inspection even if a correct response follows. One late reply to a timed-out `server/discover` may arrive while Doctor tries `initialize`. A version rejection with a blank entry in `supported` fails negotiation.
 
@@ -260,6 +294,8 @@ Use a regular local file up to 4 MiB. Keep candidates private even though the fi
 
 Exit `0` means the inspection completed without failures. Warnings and skips can still appear. Exit `1` means a check failed. Exit `2` means invalid options or an incomplete run. An option error can occur before there is a report.
 
+With `--json`, collect stdout and stderr separately. Parse the report even when the status is nonzero. If stdout is empty, read stderr for a usage error. Check `toolCalls` before retrying any interrupted local case. A server may have completed work without returning the reply.
+
 Read `schemaVersion` and `engine` before parsing. Key automation on `checks[].id`, `checks[].status`, `assessments`, `tools.listed` and `toolCalls`. The report omits raw credentials, child stderr, session IDs, process arguments and tool payloads. Treat tool names in an authenticated inventory as private. A zero-call report verifies discovery and metadata only.
 
 ## How this compares with the TypeScript Doctor
@@ -269,7 +305,7 @@ The five engines have separate code for HTTP, stdio, discovery, assessment, form
 | Evidence | What the tests compare |
 | --- | --- |
 | [Website and stdio matrix](../connect/doctor-matrix.py) | Exit codes, check IDs and severities, discovery source, protocol outcome, the three website assessments and counts of explicitly authorized local calls. Includes invalid later cases that must suppress the entire batch. |
-| [Advanced fixtures](../connect/doctor-advanced.py) | Catalog media types, redirects, anonymous off-origin boundaries, UCP profile rules and portable baseline fingerprints. |
+| [Advanced fixtures](../connect/doctor-advanced.py) | Catalog media types, redirects, anonymous off-origin boundaries, invalid MCP session headers, UCP profile rules and portable baseline fingerprints. |
 | [Public gateway matrix](../connect/gateway-matrix.py) | All five Doctors against all five gateways for public, scoped and disabled views. |
 | [Two-process bakery](../connect/conformance.mjs) | Clients, access policy, WebMCP and private service combinations. |
 | [Windows launch fixture](../connect/doctor-windows.py) | A controlled local replacement for npm verifies literal arguments and the child environment. No installation occurs. |

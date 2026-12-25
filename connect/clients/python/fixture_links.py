@@ -17,7 +17,7 @@ async def run(c):
             res = await negotiate_markdown(req, render, headers=c["headers"], tokens=tokens)
             out = dict(rendered=count, preferred=prefers_markdown(c["accept"]))
             if res:
-                out.update(body=res.body.decode(), headers={k:v for k,v in res.headers.items() if k != "content-length"})
+                out.update(body=res.body.decode(), headers={k:v for k,v in res.headers.items() if c["method"] == "HEAD" or k != "content-length"})
             return out
         g = AgentGateway(name="Buns & rolls", url=SITE, base_path="/api", guides=dict(agents=True, agentsMarkdown=True),
                          surfaces={k:False for k in c.get("off", [])})

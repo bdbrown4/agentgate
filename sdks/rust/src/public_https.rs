@@ -44,11 +44,16 @@ pub(crate) fn allowed(ip: IpAddr) -> bool {
     !EXCLUDED.iter().any(|n| n.contains(&ip.to_canonical()))
 }
 
+fn permitted_answers(addresses: &[std::net::SocketAddr]) -> bool {
+    !addresses.is_empty() && addresses.iter().all(|a| allowed(a.ip()))
+}
+
 pub(crate) async fn client(u: &Url, per: Duration) -> Option<Client> {
     if u.scheme() != "https" || u.password().is_some() || !u.username().is_empty() {
         return None;
     }
     let mut builder = Client::builder()
+        .user_agent(crate::http_body::USER_AGENT)
         .no_proxy()
         .redirect(Policy::none())
         .timeout(per);
@@ -62,7 +67,7 @@ pub(crate) async fn client(u: &Url, per: Duration) -> Option<Client> {
                     .ok()?
                     .ok()?
                     .collect::<Vec<_>>();
-            if addresses.is_empty() || !addresses.iter().all(|a| allowed(a.ip())) {
+            if !permitted_answers(&addresses) {
                 return None;
             }
             builder = builder.resolve_to_addrs(host, &addresses);
@@ -70,4 +75,34 @@ pub(crate) async fn client(u: &Url, per: Duration) -> Option<Client> {
         _ => return None,
     }
     builder.build().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_addresses_and_mixed_dns_answers_are_rejected_before_connect() {
+        for url in [
+            "https://192.168.1.1/mcp",
+            "https://localhost/mcp",
+            "https://[::1]/mcp",
+        ] {
+            assert!(
+                client(&Url::parse(url).unwrap(), Duration::from_secs(2))
+                    .await
+                    .is_none()
+            );
+        }
+        let loopback = lookup_host(("localhost", 443))
+            .await
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert!(loopback.iter().any(|a| a.ip().is_loopback()));
+        assert!(!permitted_answers(&loopback));
+        let public = "1.1.1.1:443".parse().unwrap();
+        assert!(permitted_answers(&[public]));
+        assert!(!permitted_answers(&[public, loopback[0]]));
+        assert!(!permitted_answers(&[]));
+    }
 }

@@ -1,17 +1,20 @@
 [package]
 name = "agentgate-connect"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Ben Brown"]
 license = "MIT"
-description = "Host a native Axum gateway, expose private Rust tools and inspect websites or local servers with Doctor"
+description = "Native Rust gateway for MCP, WebMCP and A2A with Axum, private tool servers and AgentGate Doctor"
 repository = "https://github.com/bdbrown4/agentgate"
 homepage = "https://bdbrown4.github.io/agentgate/docs/native-rust/"
 readme = "README.md"
-keywords = ["mcp", "agentgate", "axum", "webmcp"]
+keywords = ["mcp", "agentgate", "axum", "webmcp", "a2a"]
 categories = ["web-programming::http-server"]
 include = ["src/**", "examples/**", "tests/**", "LICENSE", "README.md", "Cargo.toml", "Cargo.lock"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 state-redis = ["dep:redis"]
@@ -29,16 +32,21 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 rmcp = { version = "3.17.0", features = ["transport-streamable-http-server"] }
 serde_json = {version="1", features=["float_roundtrip"]}
+encoding_rs = "0.8.44"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 subtle = "2.6"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util", "sync", "signal"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
-scraper = { version = "0.29", default-features = false }
+html5ever = "0.40.1"
 clap = { version = "4.6", features = ["derive"] }
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 sha2 = "0.11"
 hmac = "0.13"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 getrandom = {version="0.4",features=["std"]}
 url = "2"
 ipnet = "2"
@@ -50,5 +58,9 @@ tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = {version="1", features=["v4"]}
 
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
+
 [dev-dependencies]
+ed25519-dalek = { version = "3", features = ["pkcs8", "alloc"] }
 schemars = "1"

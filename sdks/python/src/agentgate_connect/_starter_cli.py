@@ -12,9 +12,9 @@ import sys
 import uuid
 
 import httpx
-import uvicorn
 
-from ._connect_cli import serve
+from ._connect_cli import serve, server_for
+from ._http_pool import USER_AGENT, tls_context
 from ._standalone import address, array, install_home, local_listener, obj, positive, read, require, text
 from .gateway import AgentGateway
 
@@ -136,11 +136,12 @@ async def simulate(cfg):
         gateway, auth, _ = starter(cfg, *sock.getsockname())
         require(not auth)
         base = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        server = uvicorn.Server(uvicorn.Config(gateway, access_log=False, proxy_headers=False,
-                                               log_level="critical", lifespan="off", ws="none"))
+        server = server_for(gateway, *sock.getsockname(), announce=False)
         peer = asyncio.create_task(server.serve(sockets=[sock]))
         try:
-            async with asyncio.timeout(15), httpx.AsyncClient(base_url=base, trust_env=False) as client:
+            async with asyncio.timeout(15), httpx.AsyncClient(
+                    base_url=base, trust_env=False, verify=await tls_context(),
+                    headers={"user-agent": USER_AGENT}) as client:
                 while not server.started:
                     require(not peer.done())
                     await asyncio.sleep(.01)

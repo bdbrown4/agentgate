@@ -10,17 +10,41 @@ permissions:
 
 jobs:
   publish:
+    if: github.repository == 'bdbrown4/agentgate' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: 'https://registry.npmjs.org'
-      - run: npm ci
-      - run: npm install -g npm@latest
+      - name: Require the exact TypeScript version tag
+        run: |
+          node scripts/check-version.mjs
+          version=$(node -p 'require("./sdks/typescript/package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: npm ci --ignore-scripts
+      - run: npm install -g npm@12.2.3
       - run: npm run typecheck
       - run: npm test
-      - run: npm stage publish
+      - run: npm run build
+      - name: Inspect the archive before handing it to npm
+        run: |
+          npm pack --workspace sdks/typescript --json > "$RUNNER_TEMP/agentgate-pack.json"
+          node -e '
+            const output = require(process.env.RUNNER_TEMP + "/agentgate-pack.json");
+            const [info, ...extra] = Object.values(output);
+            if (!info || extra.length) throw Error("Expected exactly one workspace");
+            if (info.name !== "@bdbrown4/agentgate" || "v"+info.version !== process.env.GITHUB_REF_NAME ||
+                info.files.some(f => !/^(?:package\.json$|README\.md$|LICENSE$|dist\/|bin\/)/.test(f.path))) throw Error("Unexpected package");
+            console.log(info.id, info.integrity);'
+      - name: Stage for approval on npm
+        run: npm stage publish
+        working-directory: sdks/typescript
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

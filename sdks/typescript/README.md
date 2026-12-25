@@ -1,0 +1,88 @@
+# AgentGate for TypeScript
+
+[Documentation](https://bdbrown4.github.io/agentgate/) · [Try Doctor](https://bdbrown4.github.io/agentgate/doctor/) · [All five SDKs](https://github.com/bdbrown4/agentgate/tree/main/sdks) · [MIT](./LICENSE)
+
+**How much for two loaves, both sliced?** An assistant needs the right loaf,
+the slicing option, a pickup date and an exact price. At Rustbelt Bakehouse
+the storefront's own pricing code returned a $20 quote. Nothing was reserved
+or charged. The shopper still had to approve payment.
+
+AgentGate connects that application code to agents. Define the tools, schemas
+and access rules you want to expose. Run the gateway in your Node.js process,
+then check discovery from the outside with the Doctor CLI. This package has
+zero runtime dependencies.
+
+**Upgrading from 3.x?** Read the [4.0 migration guide](https://bdbrown4.github.io/agentgate/docs/migration/)
+before deploying. Review identity mappings and custom stores. Stop older workers
+that share a journal or payment store before starting a 4.0 worker.
+
+## Run a local gateway
+
+Use Node.js 22.6 or later. The npm install command selects the published release.
+This repository may contain changes for a later version.
+
+```sh
+npm install @bdbrown4/agentgate
+npx agentgate init
+npx agentgate check
+npx agentgate serve
+```
+
+Set `site.url` in `agentgate.config.ts` to `http://127.0.0.1:3000` for local
+development. Older Node 22 builds need `--experimental-strip-types` to load
+TypeScript files. Connect a client to `http://127.0.0.1:3000/mcp`.
+
+## Mount it in an existing application
+
+```ts
+import { createAgentGateway } from '@bdbrown4/agentgate';
+
+export const gateway = createAgentGateway({
+  site: { name: 'My shop', url: 'http://127.0.0.1:3000' },
+  mcp: {
+    tools: [{
+      name: 'get_store_hours',
+      public: true,
+      description: 'Read our regular hours in Eastern time.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => ({
+        content: [{ type: 'text', text: 'Monday through Friday, 9 am to 5 pm Eastern.' }],
+      }),
+    }],
+  },
+});
+
+export function handle(request: Request) {
+  return gateway.handle(request);
+}
+```
+
+Set `site.url` to the real origin before deploying. Use `public: true` only
+for information anyone may read. For private actions, configure an identity
+source and explicit scopes. The [permissions guide](https://bdbrown4.github.io/agentgate/docs/permissions/)
+covers restricted tools, prompts and resources.
+
+## Verify discovery and connection
+
+```sh
+npx agentgate doctor https://your-site.example --front-door
+```
+
+Doctor reports what a machine can discover, what survives a text-only fetch
+and whether an MCP client can connect. By default it does not run business
+tools. A passing report cannot guarantee that a particular assistant will
+select or connect to your gateway.
+
+For a local stdio server that you trust, supply its startup command after `--`.
+
+```sh
+npx agentgate doctor --stdio --expect-tools lookup -- node ./server.mjs
+```
+
+## Choose the integration
+
+- [Upgrading from 3.x](https://bdbrown4.github.io/agentgate/docs/migration/) covers identity, custom stores and checkout. Stop all older writers before starting 4.x workers that share a journal or payment store.
+- [Remote MCP and WebMCP](https://bdbrown4.github.io/agentgate/docs/webmcp/) share tool definitions. The browser can add page-local tools.
+- [API reference](https://bdbrown4.github.io/agentgate/reference/) includes the Node, Next.js and Express adapters, state stores, federation and Doctor.
+- [Protocol adoption](https://bdbrown4.github.io/agentgate/docs/protocol-adoption/) distinguishes stable features from experimental commerce integrations.
+- [Source and contribution guide](https://github.com/bdbrown4/agentgate/blob/main/CONTRIBUTING.md) explains how to build, test and package from source.

@@ -40,7 +40,7 @@ the AI Catalog format evolves. These classifications leave the SDK’s
 ### MCP
 
 The [Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28)
-adapter serves five revisions. [Official client tests](../test/compact-client.test.ts)
+adapter serves five revisions. [Official client tests](../sdks/typescript/test/compact-client.test.ts)
 exercise `2026-07-28` and `2025-11-25`. The three older revisions stay
 available for compatibility with less client coverage. Modern clients use
 `server/discover`. AgentGate does not implement `subscriptions/listen`.
@@ -52,7 +52,7 @@ revision your client supports.
 
 The [Agent2Agent](https://a2a-protocol.org/latest/specification/) adapter
 uses `A2A-Version: 1.0` to select 1.0. With no header, it serves 0.3.
-[Official SDK tests](../test/independent-clients.test.ts) cover messaging
+[Official SDK tests](../sdks/typescript/test/independent-clients.test.ts) cover messaging
 and task retrieval on both versions, plus streaming on 1.0. Use polling
 or streaming for updates. Push notifications are outside this implementation.
 Start by [publishing a skill](https://bdbrown4.github.io/agentgate/docs/a2a/).
@@ -72,7 +72,7 @@ support enabled. Keep the ordinary form usable when the API is absent.
 [AI Catalog 0.9](https://ai-catalog.io/spec/) is a release candidate.
 AgentGate publishes it by default at `/.well-known/ai-catalog.json`.
 Use [discovery links](guides.md) to give clients direct paths as well.
-The public MCP connection card is [checked against the server card schema](../test/server-card-schema.test.ts).
+The public MCP connection card is [checked against the server card schema](../sdks/typescript/test/server-card-schema.test.ts).
 The caller-specific tool card describes what that caller can access.
 Guides such as `llms.txt` and `agents.md` help readers find those services.
 
@@ -84,10 +84,10 @@ tests use simulations. Your payment provider handles settlement.
 
 | Protocol or format | Adoption | Scope and evidence |
 | --- | --- | --- |
-| UCP | Experimental | [Universal Commerce Protocol](https://ucp.dev/2026-08-25/specification/overview/), shopping subset. [Catalog and transport tests](../test/ucp.test.ts), [merchant controls](../test/ucp-commerce.test.ts) and [limits](ucp.md). |
-| ACP | Experimental | [Agentic Commerce Protocol](https://www.agenticcommerce.dev/) merchant checkout sessions, revision `2026-04-17`. [Session tests](../test/payments-acp.test.ts) |
-| AP2 | Experimental | [Agent Payments Protocol](https://github.com/google-agentic-commerce/AP2) v0.2 merchant verification of checkout and payment mandates, plus receipts. [Mandate tests](../test/payments-ap2.test.ts) |
-| MPP | Experimental | [Machine Payments Protocol](https://mpp.dev/protocol) one-time charges for HTTP resources or MCP tools. Recurring charges and wallets are outside this integration. [Charge tests](../test/payments-mpp.test.ts) |
+| UCP | Experimental | [Universal Commerce Protocol](https://ucp.dev/2026-08-25/specification/overview/), shopping subset. [Catalog and transport tests](../sdks/typescript/test/ucp.test.ts), [merchant controls](../sdks/typescript/test/ucp-commerce.test.ts) and [limits](ucp.md). |
+| ACP | Experimental | [Agentic Commerce Protocol](https://www.agenticcommerce.dev/) merchant checkout sessions, revision `2026-04-17`. [Session tests](../sdks/typescript/test/payments-acp.test.ts) |
+| AP2 | Experimental | [Agent Payments Protocol](https://github.com/google-agentic-commerce/AP2) v0.2 concepts in [AgentGate’s flat merchant profile](native-checkout.md#require-ap2-consent). The SDK verifies checkout and payment presentations and issues receipts. Nested delegation and concatenated credentials are unsupported. [Mandate tests](../sdks/typescript/test/payments-ap2.test.ts) |
+| MPP | Experimental | [Machine Payments Protocol](https://mpp.dev/protocol) one-time charges for HTTP resources or MCP tools. Recurring charges and wallets are outside this integration. [Charge tests](../sdks/typescript/test/payments-mpp.test.ts) |
 
 ## Supporting standards
 

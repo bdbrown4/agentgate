@@ -7,7 +7,8 @@ import ts from 'typescript';
 import { referencePages } from './reference.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+import { build } from './ui.mjs';
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'sdks/typescript/package.json'), 'utf8'));
 const pages = referencePages(root, pkg.version);
 const index = pages.find(p => p.path === 'reference/');
 const symbols = pages.filter(p => p.symbol);
@@ -31,9 +32,9 @@ test('reference routes and cross-links have exact casing and work on case-insens
   for (const m of modules) assert.ok(index.markdown.includes('](/' + m.path + ')'), m.module);
   for (const p of symbols) {
     assert.ok(modules.some(m => m.module === p.module && m.markdown.includes('](/' + p.path + ')')), p.symbol);
-    assert.ok(p.sourceUrl.includes('/blob/v' + pkg.version + '/src/'));
+    assert.ok(p.sourceUrl.includes('/blob/' + build.ref + '/sdks/typescript/src/'));
     const [file, line] = p.sourceUrl.split('/src/')[1].split('#L');
-    assert.ok(fs.readFileSync(path.join(root, 'src', file), 'utf8').split('\n')[Number(line) - 1].includes(p.symbol), p.symbol);
+    assert.ok(fs.readFileSync(path.join(root, 'sdks/typescript/src', file), 'utf8').split('\n')[Number(line) - 1].includes(p.symbol), p.symbol);
     assert.doesNotMatch(p.markdown, /@internal|from 'agentgate'|\bprivate (?:readonly )?\w+;|\bundefined\.ts/);
   }
 });
@@ -68,12 +69,12 @@ test('release review symbols are preview features with the private workflow guid
 });
 
 test('all imports and examples compile and match every export in every entry point', () => {
-  const options = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.build.json'), {}, ts.sys).options;
+  const options = ts.getParsedCommandLineOfConfigFile(path.join(root, 'sdks/typescript/tsconfig.build.json'), {}, ts.sys).options;
   const paths = {};
   const originals = {};
   for (const [subpath, entry] of Object.entries(pkg.exports)) {
     const specifier = subpath.replace(/^\./, pkg.name);
-    paths[specifier] = [path.join(root, entry.types.replace('./dist/', 'src/').replace(/\.d\.ts$/, '.ts'))];
+    paths[specifier] = [path.join(root, entry.types.replace('./dist/', 'sdks/typescript/src/').replace(/\.d\.ts$/, '.ts'))];
     originals[specifier] = [];
   }
   const examples = new Map();

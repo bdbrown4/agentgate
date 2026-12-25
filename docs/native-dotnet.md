@@ -4,13 +4,15 @@ Mount the native gateway on an ASP.NET Core application and use the .NET Doctor 
 
 The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, stores no orders and contacts no external service. Run one example at a time. The only active business tool is `quote_cart`. Its price is fixed in the handler, so a caller cannot supply a different price.
 
-## Set up the preview
+## Install the SDK
 
-Use the .NET 10 SDK. Use a checkout of the [AgentGate repository](https://github.com/bdbrown4/agentgate). The commands below use the reviewed source tree while registry publication is pending. Start in the repository root.
+Use the .NET 10 SDK. Add the [NuGet library](https://www.nuget.org/packages/AgentGate.Connect) to the app and pin the [Doctor tool](https://www.nuget.org/packages/AgentGate.Connect.Doctor) in a local manifest. Start in a new project directory.
 
 ```sh
 dotnet new web --no-https --framework net10.0 -o Bakery
-dotnet add Bakery/Bakery.csproj reference sdks/dotnet/AgentGate.Connect/AgentGate.Connect.csproj
+dotnet add Bakery/Bakery.csproj package AgentGate.Connect --version 1.0.0
+dotnet new tool-manifest
+dotnet tool install --local AgentGate.Connect.Doctor --version 1.0.0
 ```
 
 The project uses `Microsoft.NET.Sdk.Web`, implicit usings and nullable reference types. The library is `AgentGate.Connect`. The separate `AgentGate.Connect.Doctor` tool offers a command-line host for the same Doctor engine included in the library.
@@ -114,13 +116,13 @@ On Windows PowerShell, use `curl.exe`. The response has `result.structuredConten
 
 ## Inspect with .NET Doctor
 
-From the repository root use the CLI project. The separator after the project sends subsequent arguments to Doctor.
+Open a second terminal in the directory containing the tool manifest. After cloning a project with an existing manifest, run `dotnet tool restore` once.
 
 ```sh
-dotnet run --project sdks/dotnet/DoctorCli -- http://127.0.0.1:8010 --disable a2a --expect-tools quote_cart --json
+dotnet tool run agentgate-doctor-dotnet -- http://127.0.0.1:8010 --disable a2a --expect-tools quote_cart --json
 ```
 
-With the tool installed, the command is `agentgate-doctor-dotnet`. In a test, use `await new Doctor().CheckAsync(url, options, cancellationToken)` and inspect the report's `Checks` and `ExitCode`.
+With a global install, the command is `agentgate-doctor-dotnet`. In a test, use `await new Doctor().CheckAsync(url, options, cancellationToken)` and inspect the report's `Checks` and `ExitCode`.
 
 Look for exit code `0`, `assessments.connection.outcome` equal to `"ready"` and `toolCalls` equal to `0`. Doctor follows discovery and lists the tool. The preceding curl request is what runs the quote. The home page includes generated head tags, a visible endpoint and links to the catalog and tool card so a reader can find them without JavaScript.
 

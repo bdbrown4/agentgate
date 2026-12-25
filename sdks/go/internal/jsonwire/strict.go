@@ -5,15 +5,43 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"unicode/utf8"
 )
 
 var errObject = errors.New("expected a single unambiguous JSON object")
 
+// encoding/json silently substitutes U+FFFD for unpaired UTF-16 escapes.
+// Check them before decoding so signed values and member names stay exact.
+func pairedEscapes(data []byte) bool {
+	high := false
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' || i+1 >= len(data) || data[i+1] != 'u' {
+			if high {
+				return false
+			}
+			if data[i] == '\\' {
+				i++ // an escaped backslash is literal text, e.g. "\\ud800"
+			}
+			continue
+		}
+		if i+6 > len(data) {
+			return false
+		}
+		n, err := strconv.ParseUint(string(data[i+2:i+6]), 16, 16)
+		if err != nil || high != (n >= 0xdc00 && n <= 0xdfff) {
+			return false
+		}
+		high = n >= 0xd800 && n <= 0xdbff
+		i += 5
+	}
+	return !high
+}
+
 // StrictObject enforces one UTF-8 object, finite numbers, distinct decoded
 // member names and a depth limit before any signed message is dispatched.
 func StrictObject(data []byte) (map[string]any, error) {
-	if !utf8.Valid(data) {
+	if !utf8.Valid(data) || !pairedEscapes(data) {
 		return nil, errObject
 	}
 	d := json.NewDecoder(bytes.NewReader(data))

@@ -23,8 +23,8 @@ for each feature whose records need to survive a restart or cross workers.
 | --- | --- | --- |
 | Rate counters | `rate:<key>:<windowStart>` | Shared rate limits |
 | OAuth clients, prior authorization markers, optional metadata cache, codes and tokens | `oauth:<issuerHash>:...` | Built-in OAuth via `auth.oauth.store` |
-| Approvals | `approval:<id>`, `approval-match:...` | Approval gates |
-| A2A tasks | `a2a:task:<id>` | `tasks/get`, `tasks/cancel` |
+| Approvals | `approval:<id>`, `approval-match:...`, `approval-pending:<principal>` | Approval gates and per-principal pending limits |
+| A2A tasks | `a2a:task:<id>` | `tasks/get` and `tasks/cancel` when `a2a.store` is configured for sharing |
 | Payment journal | journal keys | Payment idempotency and recovery |
 | Operation records | `operations:...` | One economic operation per key |
 
@@ -52,9 +52,14 @@ createAgentGateway({
 });
 ```
 
-Postgres and Redis adapters take your `pg` `Pool` / `redis` client the same
-way. Details per adapter and the real-service test procedure live in
-[multi-instance.md](multi-instance.md).
+The SQLite adapter sets the connection's busy timeout to 5,000 ms by
+default. For another value, pass `{ busyTimeoutMs: 10000 }` as the second
+argument to `createSqliteStore`. Size this wait alongside request deadlines.
+
+PostgreSQL and Redis adapters take a `pg` pool or a `redis` client. Attach
+an `error` listener before connecting, and keep connection details out of
+logs. The [shared state guide](multi-instance.md) covers recovery, adapter
+requirements and tests with real services.
 
 ## Multiple instances
 
@@ -100,11 +105,20 @@ A2A clients poll `tasks/get` by id.
 - `basePath` lets you serve the whole surface under e.g. `/agent` without
   rewriting routes upstream.
 
-## Zero-downtime deploys
+## Deploying a new version
 
-Start the new worker, check `/health` and drain the old worker. Shared stores
-preserve approvals, A2A tasks, rate counters and payment records during the
-rollout. Workers using the same persistent `auth.oauth.store` can continue
+**For a 3.12.x upgrade, stop all 3.12.2 and earlier writers sharing a journal
+or payment store before starting any new worker.** Include queues, webhooks
+and reconciliation jobs. Drain approvals too. Follow the
+[journal cutover and rollback procedure](migration.md#upgrading-shared-journals). A rolling
+update can dispatch the same operation twice across these versions.
+
+For compatible versions, start the new worker, check `GET /health`, verify
+required dependencies separately and drain the old worker. The health
+route is a liveness check. It skips the rate store, so it can still reply
+during a store outage. Configure [shared state](multi-instance.md) for
+each feature that must survive a restart. Workers using the same persistent
+`auth.oauth.store` and compatible record format can continue
 to accept valid tokens. With private memory, dynamic clients must register
 again and users must authorize again when their worker exits. MCP clients
 reconnect and start fresh sessions regardless of the OAuth store.

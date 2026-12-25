@@ -1,8 +1,8 @@
 # SDK reference by language
 
-Find the TypeScript name in the left column and read across to the API in your application. For example, a Python application can serve the same `/mcp` route with `AgentGateway`, reuse the verified principal with `require_auth` and inspect another deployment with `Doctor.check`. All three execute in Python.
+Find a name in any language and read across to the equivalent API. For example, a Python application can serve `/mcp` with `AgentGateway`, reuse the verified principal with `require_auth` and inspect another deployment with `Doctor.check`. All three execute in Python. On the documentation site, select **Compare** to keep any two SDKs side by side across the page.
 
-This is a task and symbol index. Function arguments, return types and host adapters follow each language. The [TypeScript API reference](https://bdbrown4.github.io/agentgate/reference/) includes the npm signatures and type-only exports. The [language guide](https://bdbrown4.github.io/agentgate/docs/languages/) has installation and runnable examples for the native previews.
+This is a task and symbol index. Function arguments, return types and host adapters follow each language. The [TypeScript API reference](https://bdbrown4.github.io/agentgate/reference/) includes the npm signatures and type-only exports. The [language guide](https://bdbrown4.github.io/agentgate/docs/languages/) has installation and runnable examples for all five SDKs.
 
 [Compare gateway settings](native-configuration.md) before moving an existing configuration. [Follow the same quote on the wire](native-protocols.md) to compare the requests and replies across all five implementations.
 
@@ -20,7 +20,7 @@ This is a task and symbol index. Function arguments, return types and host adapt
 
 ## TypeScript entry points
 
-The index covers **20 entry points** and **144 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
+The index covers **20 entry points** and **145 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
 
 | Import path | Use it for |
 | --- | --- |
@@ -237,6 +237,7 @@ These APIs are experimental. Import them from the language's payments package. [
 | `SandboxMethod` | `SandboxMethod` | `SandboxMethod` | `NewSandboxMethod` | `SandboxMethod::new` |
 | `PaymentsEngine` | `PaymentsEngine` | `PaymentsEngine` | `NewPaymentsEngine` | `PaymentsEngine` |
 | `PaymentsSurface` | `PaymentsSurface` | `PaymentsSurface` | `PaymentsSurface` | `PaymentsSurface` |
+| `InvalidQuote` | `InvalidQuote` | `InvalidQuoteException` | `PriceError` | `PriceError` |
 | `mountPayments` | `mount_payments` | `PaymentsSurface.Mount` | `MountPayments` | `PaymentsSurface::mount` |
 
 ## Connect ACP and AP2

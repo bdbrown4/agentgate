@@ -28,18 +28,18 @@ impl SandboxAcpMerchant {
         catalog: HashMap<String, (String, Money)>,
         currency: &str,
         shipping: Option<Money>,
-        token_secret: Option<&str>,
+        _token_secret: Option<&str>,
     ) -> StoreResult<Self> {
-        if std::env::var("NODE_ENV").is_ok_and(|v| v == "production")
-            && token_secret.is_none_or(str::is_empty)
-        {
-            return Err("sandbox requires an explicit secret in production".into());
+        if !super::sandbox_enabled() {
+            return Err(
+                "SandboxAcpMerchant requires AGENTGATE_ALLOW_SANDBOX=1 outside production".into(),
+            );
         }
-        let format = MoneyFormat::new(currency, 2, None)?;
+        let format = super::money::fiat_format(currency)?;
         for m in catalog.values().map(|(_, m)| m).chain(shipping.iter()) {
             m.validate(true, None)?;
             if m.format != format {
-                return Err("expected one currency with two decimal places".into());
+                return Err("expected one currency with matching precision".into());
             }
         }
         Ok(Self {

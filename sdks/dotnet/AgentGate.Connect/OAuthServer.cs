@@ -78,7 +78,7 @@ public sealed class OAuthServer : IAuthorizationServer
     {
         if (Interlocked.CompareExchange(ref owner, gateway, null) != null)
             throw new InvalidOperationException("Use a separate OAuth server per gateway.");
-        Issuer = (options.Issuer ?? gateway.Absolute("")).TrimEnd('/');
+        Issuer = (options.Issuer ?? gateway.DefaultOAuthIssuer).TrimEnd('/');
         prefix = "oauth:" + Hash(Issuer) + ":";
         audience = gateway.Audience.Select(u => u.TrimEnd('/')).ToArray();
         if (audience.Length == 0) audience = [Issuer];
@@ -129,19 +129,25 @@ public sealed class OAuthServer : IAuthorizationServer
         var body = new JsonObject { ["error"] = code };
         if (detail != null) body["error_description"] = detail;
         if (code == "invalid_client") h.Response.Headers.WWWAuthenticate = "Basic realm=\"agentgate\"";
-        return AgentGateway.JsonAsync(h, body, code == "invalid_client" ? 401 : 400);
+        if (code == "temporarily_unavailable") h.Response.Headers.RetryAfter = "1";
+        return AgentGateway.JsonAsync(h, body, code switch
+        {
+            "invalid_client" => 401, "temporarily_unavailable" => 503, _ => 400
+        });
     }
 
     private static string[]? Redirects(JsonObject? doc)
     {
         var uris = Strings(doc?["redirect_uris"]);
-        if (uris.Length is < 1 or > 5) return null;
+        if (uris.Length is < 1 or > 5 || doc?["redirect_uris"] is not JsonArray items || uris.Length != items.Count)
+            return null;
         foreach (var raw in uris)
         {
             if (raw.Length > 2048 || raw.Any(c => c <= ' ' || c == '\\' || c == '#') ||
                 !Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Host.Length == 0 || uri.Port == 0 ||
                 uri.UserInfo.Length != 0 || !(uri.Scheme == "https" ||
-                    uri.Scheme == "http" && uri.Host is "127.0.0.1" or "[::1]" or "localhost"))
+                    uri.Scheme == "http" && uri.Host is "127.0.0.1" or "[::1]" or "localhost") ||
+                uri.IdnHost.Length == 0)
                 return null;
         }
         return uris;
@@ -163,12 +169,22 @@ public sealed class OAuthServer : IAuthorizationServer
     {
         var ct = h.RequestAborted;
         h.Response.Headers.CacheControl = "no-store";
-        JsonObject? doc;
-        try { doc = await JsonNode.ParseAsync(h.Request.Body, cancellationToken: ct) as JsonObject; }
-        catch (JsonException) { await Error(h, "invalid_client_metadata", "Body must be JSON"); return; }
-        if (Redirects(doc) is not { } uris) { await Error(h, "invalid_redirect_uri"); return; }
+        JsonObject doc;
+        string[] uris;
+        try
+        {
+            if (h.Request.Body.Length > 65536 || await AgentGateway.ReadJsonAsync(h.Request.Body, ct) is not JsonObject value ||
+                value.ContainsKey("client_name") && (IdentityDocument.Text(value["client_name"]) is not string name ||
+                    name.EnumerateRunes().Take(201).Count() > 200))
+            { await Error(h, "invalid_client_metadata"); return; }
+            if (Redirects(value) is not { } redirects) { await Error(h, "invalid_redirect_uri"); return; }
+            doc = value;
+            uris = redirects;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or UriFormatException)
+        { await Error(h, "invalid_client_metadata"); return; }
         var slot = await store.IncrAsync(prefix + "registrations", token: ct) % 1000;
-        var client = Client(doc!, RandomId($"agc_{slot}_"), uris);
+        var client = Client(doc, RandomId($"agc_{slot}_"), uris);
         client["registeredAt"] = Now;
         if (!await store.AddAsync(prefix + "client:" + slot, client, TimeSpan.FromDays(1), ct))
         {
@@ -213,7 +229,7 @@ public sealed class OAuthServer : IAuthorizationServer
         catch (Exception) when (!ct.IsCancellationRequested) { return null; }
     }
 
-    private async Task<(string Key, JsonObject? Client, string? Error)> LookupAsync(string id, CancellationToken ct)
+    private async Task<(string Key, JsonObject? Client, string? Error)> LookupAsync(string id, CancellationToken ct, bool refreshing = false)
     {
         var match = Regex.Match(id, @"\Aagc_([0-9]{1,3})_", RegexOptions.NonBacktracking);
         string key;
@@ -223,8 +239,10 @@ public sealed class OAuthServer : IAuthorizationServer
         else return ("", null, "invalid_client");
         if (await store.GetAsync(key, ct) is JsonObject found && Text(found["client_id"]) == id &&
             (long)found["registeredAt"]! + Day > Now) return (key, found, null);
-        if (match.Success || await FetchAsync(id, ct) is not { } doc || Text(doc["client_id"]) != id)
-            return ("", null, "invalid_client");
+        if (match.Success) return ("", null, "invalid_client");
+        if (await FetchAsync(id, ct) is not { } doc)
+            return ("", null, refreshing ? "temporarily_unavailable" : "invalid_client");
+        if (Text(doc["client_id"]) != id) return ("", null, "invalid_client");
         if (Redirects(doc) is not { } uris) return ("", null, "invalid_redirect_uri");
         var client = Client(doc, id, uris);
         client["registeredAt"] = Now;
@@ -256,10 +274,22 @@ public sealed class OAuthServer : IAuthorizationServer
         void Redirect(string name, string value)
         {
             var target = new Uri(uri);
-            var fields = QueryHelpers.ParseQuery(target.Query);
-            fields[name] = value;
+            var host = target.HostNameType == UriHostNameType.IPv6 ? target.Host : target.IdnHost;
+            var port = target.IsDefaultPort ? "" : ":" + target.Port;
+            var callback = $"{target.Scheme}://{host}{port}{target.AbsolutePath}";
+            // Retain query order, repeated keys, bare flags and escape spelling.
+            // ParseQuery would conflate keys and treat plus signs as spaces.
+            var query = uri.IndexOf('?');
+            if (query >= 0 && query + 1 < uri.Length)
+            {
+                var suffix = new StringBuilder();
+                foreach (var rune in uri.AsSpan(query).EnumerateRunes())
+                    suffix.Append(rune.IsAscii ? rune.ToString() : Uri.EscapeDataString(rune.ToString()));
+                callback += suffix;
+            }
+            var fields = new Dictionary<string, string?> { [name] = value };
             if (q.ContainsKey("state")) fields["state"] = Param(q, "state");
-            h.Response.Redirect(QueryHelpers.AddQueryString(target.GetLeftPart(UriPartial.Path), fields));
+            h.Response.Redirect(QueryHelpers.AddQueryString(callback, fields));
         }
         async Task Deny(string reason)
         {
@@ -313,10 +343,11 @@ public sealed class OAuthServer : IAuthorizationServer
         Redirect("code", code);
     }
 
-    private async ValueTask<bool> AuthorizedAsync(JsonObject grant, bool rotating, CancellationToken ct)
+    private async ValueTask<bool> AuthorizedAsync(JsonObject grant, bool rotating, CancellationToken ct,
+        JsonObject? client = null)
     {
         var id = Text(grant["clientId"]);
-        var (_, client, _) = await LookupAsync(id, ct);
+        if (!rotating) client = (await LookupAsync(id, ct)).Client;
         if (client == null || !Strings(client["redirect_uris"]).Contains(Text(grant["redirectUri"]))) return false;
         var scopes = Strings(grant["scopes"]);
         var supported = SupportedScopes();
@@ -368,15 +399,19 @@ public sealed class OAuthServer : IAuthorizationServer
                     await store.GetAsync(Key("family", family), ct) is not JsonObject current || Expires(current) <= Now)
                 { await Error(h, "invalid_grant"); return; }
                 grant = current;
+                // Reject correctable request errors and provider outages before consuming the ticket.
+                if (client != Text(grant["clientId"])) { await Error(h, "invalid_grant"); return; }
+                bound = Binding(fields, link["audience"]);
+                if (bound == null) { await Error(h, "invalid_target"); return; }
+                var (_, metadata, error) = await LookupAsync(client, ct, refreshing: true);
+                if (error == "temporarily_unavailable") { await Error(h, error); return; }
                 if (await store.TakeAsync(Key("redeem", ticket), ct) == null || !CanRefresh(grant["approver"]) ||
-                    Expires(link) <= Now || client != Text(grant["clientId"]) || !await AuthorizedAsync(grant, true, ct))
+                    Expires(link) <= Now || !await AuthorizedAsync(grant, true, ct, metadata))
                 {
                     // A replay revokes the family, including any concurrently issued child.
                     await store.DeleteAsync(Key("family", family), CancellationToken.None);
                     await Error(h, "invalid_grant"); return;
                 }
-                bound = Binding(fields, link["audience"]);
-                if (bound == null) { await Error(h, "invalid_target"); return; }
                 break;
             default: await Error(h, "unsupported_grant_type"); return;
         }

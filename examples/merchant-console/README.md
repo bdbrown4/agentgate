@@ -24,6 +24,6 @@ Run it:
 node --experimental-strip-types examples/merchant-console/server.ts
 ```
 
-The end-to-end test (`test/merchant-console.test.ts`) drives the same server
+The [end-to-end test](../../sdks/typescript/test/merchant-console.test.ts) drives the same server
 over HTTP: both connectors, the approval of exactly one draft quote, the
 single-use retry, revocation with a pending decision, and history deletion.

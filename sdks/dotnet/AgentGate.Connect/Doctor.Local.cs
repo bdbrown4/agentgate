@@ -10,6 +10,7 @@ public sealed partial class Doctor
     private sealed class Local : Channel, IAsyncDisposable
     {
         private readonly Process process;
+        private readonly Microsoft.Win32.SafeHandles.SafeFileHandle? job;
         private readonly int timeout;
         private readonly byte[] buffer = new byte[8192];
         private int offset, end, total, messages;
@@ -73,8 +74,20 @@ public sealed partial class Doctor
         public Local(ProcessStartInfo start, int timeout)
         {
             this.timeout = timeout;
-            process = Process.Start(start) ?? throw new IOException();
-            discard = process.StandardError.BaseStream.CopyToAsync(Stream.Null, stop.Token);
+            if (OperatingSystem.IsWindows()) job = WindowsJob.Create();
+            try
+            {
+                process = Process.Start(start) ?? throw new IOException();
+                if (OperatingSystem.IsWindows()) WindowsJob.Attach(job!, process);
+                discard = process.StandardError.BaseStream.CopyToAsync(Stream.Null, stop.Token);
+            }
+            catch
+            {
+                job?.Dispose();
+                try { if (process is { HasExited: false }) process.Kill(entireProcessTree: true); }
+                finally { process?.Dispose(); stop.Dispose(); }
+                throw;
+            }
         }
 
         private async Task<JsonNode?> ReadMessage(CancellationToken cancel)
@@ -167,12 +180,14 @@ public sealed partial class Doctor
                 try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(400)); }
                 catch (TimeoutException)
                 {
-                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    if (job != null) job.Dispose();
+                    else if (!process.HasExited) process.Kill(entireProcessTree: true);
                     await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
                 }
             }
             finally
             {
+                job?.Dispose();
                 stop.Cancel();
                 process.Dispose();
                 try { await discard.WaitAsync(TimeSpan.FromMilliseconds(400)); }

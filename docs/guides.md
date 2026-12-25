@@ -62,7 +62,7 @@ Markdown gets the Markdown body (`text/markdown`); otherwise you get the HTML.
 The gateway advertises itself on its own responses (a `Link` header with
 `rel="ai-catalog"`, and `rel="mcp"`/`rel="a2a"`/`rel="llms-txt"` where those are
 served). **It cannot and does not touch your homepage** - that response is yours.
-The helpers in `src/discovery.ts` let a host opt in:
+The helpers in `sdks/typescript/src/discovery.ts` let a host opt in:
 
 ```ts
 import { agentDiscoveryHeaders, agentHeadTags, agentNotice } from '@bdbrown4/agentgate';

@@ -29,16 +29,17 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     };
     let event = c["event"].clone();
     let g = AgentGateway::new(Options {
-        required: true,
+        required: c["allowAnonymous"] != true,
         keys: ["alice", "bob"]
             .into_iter()
             .map(|k| ApiKey {
                 key: k.into(),
                 name: None,
-                scopes: vec!["*".into()],
+                scopes: vec![if k == "alice" { "talk" } else { "*" }.into()],
             })
             .collect(),
         a2a: AgentOptions {
+            scopes: serde_json::from_value(c["scopes"].clone()).unwrap_or_default(),
             store: Some(Arc::new(saved)),
             on_message: Some(handler(move |_, _| {
                 let value = event.clone();

@@ -39,6 +39,9 @@ async fn check(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         serde_json::from_value(c["checkoutKeys"].clone())?,
         serde_json::from_value(c["paymentKeys"].clone())?,
     )?;
+    if let Some(keys) = c.get("merchantKeys") {
+        a.merchant_keys = serde_json::from_value(keys.clone())?;
+    }
     let instant = c["clock"].as_i64().ok_or("clock")?;
     a.now = Arc::new(move || instant);
     a.clock_skew_seconds = 0;

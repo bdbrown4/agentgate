@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { build } from './ui.mjs';
 
 const modules = {
   ucp: ['Universal Commerce Protocol', 'Serve the shopping profile, catalog and optional merchant operations on dedicated routes.', 'ucp', 'createUcpGateway'],
@@ -85,7 +86,7 @@ const articleText = s => flatten(s).replace(/`[^`]+`|<([^>]+)>/g, (v, tag) => ta
 const tableText = s => articleText(s).replaceAll('|', '\\|');
 
 function compile(root, pkg) {
-  const config = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.build.json'),
+  const config = ts.getParsedCommandLineOfConfigFile(path.join(root, 'sdks/typescript/tsconfig.build.json'),
     { declaration: true, emitDeclarationOnly: true, stripInternal: true }, {
       ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n')); },
     });
@@ -115,7 +116,7 @@ function compile(root, pkg) {
   const entries = new Map();
   const byModule = new Map();
   const support = new Map();
-  const sourceRoot = path.join(root, 'src').replaceAll('\\', '/');
+  const sourceRoot = path.join(root, 'sdks/typescript/src').replaceAll('\\', '/');
   for (const [file, names] of emitted) {
     for (const [name, nodes] of names) {
       if (!nodes.every(n => ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n))) continue;
@@ -126,7 +127,7 @@ function compile(root, pkg) {
   for (const [subpath, entrypoint] of Object.entries(pkg.exports)) {
     const slug = moduleSlug(subpath);
     if (!modules[slug]) throw new Error('Add an API reference overview for ' + subpath);
-    const filename = path.resolve(root, entrypoint.types);
+    const filename = path.resolve(root, 'sdks/typescript', entrypoint.types);
     const relative = path.relative(config.options.outDir, filename).replace(/\.d\.ts$/, '.ts');
     const source = program.getSourceFile(path.join(config.options.rootDir, relative));
     if (!source) throw new Error('Cannot resolve ' + entrypoint.types + ' under src/');
@@ -293,6 +294,8 @@ const overview = {
   ACP_SNAPSHOT: 'Identify the ACP revision implemented by this release.',
   ACP_SUPPORTED_VERSIONS: 'Inspect the list of ACP revisions accepted by this checkout implementation.',
   AcpLineItem: 'Describe one priced checkout line, its item identifier, quantity, and unit amount.',
+  InvalidQuote: 'Signal a customer-correctable quote problem. Its message can appear in the HTTP 400 response.',
+  AcpFulfillmentSelection: 'Use the selected option ID, fulfillment type and assigned item IDs when calculating checkout totals.',
   AcpMerchantHost: 'Implement pricing, fulfillment, token redemption, and order creation in your merchant application.',
   AcpOrder: 'Describe the merchant order returned after checkout completion.',
   AcpPaymentHandler: 'Advertise a payment handler the merchant accepts for checkout.',
@@ -613,7 +616,7 @@ function symbolPage(entry, pkg, version) {
   const section = name === 'planFederation' ? 'Release review' : sectionOf(file);
   const guide = entry.file.startsWith('adapters/') ? entry.file.split('/')[1]
     : section ? sections[section][0] : modules[slug][2];
-  const source = 'https://github.com/bdbrown4/agentgate/blob/v' + version + '/src/' + file + '.ts#L' + entry.line;
+  const source = 'https://github.com/bdbrown4/agentgate/blob/' + build.ref + '/sdks/typescript/src/' + file + '.ts#L' + entry.line;
   const content = [
     '# ' + name, articleText(description),
     [entry.kind, '[View source](' + source + ')', '[Read the guide](' + guideUrl(guide) + ')'].join(' · '),
@@ -689,7 +692,7 @@ function indexPage({ entries, byModule }, pkg, version) {
 
 export function referencePages(root, version) {
   root = path.resolve(root);
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'sdks/typescript/package.json'), 'utf8'));
   if (version !== pkg.version) throw new Error('Build the reference from the same release as the package');
   const api = compile(root, pkg);
   const { entries, byModule } = api;

@@ -9,15 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/bdbrown4/agentgate/sdks/go/state"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
+	"github.com/bdbrown4/agentgate/sdks/go/state"
 )
 
 type ApprovalRequest struct {
@@ -95,10 +99,8 @@ func NewApprovalGate(o ApprovalOptions) (*ApprovalGate, error) {
 	return &ApprovalGate{opts: o, store: o.Store}, nil
 }
 func (a *ApprovalGate) IsRequired(tool string, p Principal) bool {
-	if a.opts.Required != nil {
-		return a.opts.Required(tool, p)
-	}
-	return slices.Contains(a.opts.Require, tool) || slices.Contains(a.opts.Require, "*")
+	return slices.Contains(a.opts.Require, tool) || slices.Contains(a.opts.Require, "*") ||
+		a.opts.Required != nil && a.opts.Required(tool, p)
 }
 func (a *ApprovalGate) URL(id string) string {
 	if a.opts.URL != nil {
@@ -247,11 +249,15 @@ func (a *ApprovalGate) finish(ctx context.Context, id, status string, who *Princ
 	if err != nil || !won {
 		return nil, err
 	}
-	if err = a.release(ctx, str(row["principalId"]), id); err != nil {
-		return nil, err
-	}
+	// A successful decision is durable regardless of pending-slot cleanup.
 	a.emit(row, agent, status == "granted")
+	a.releaseDecided(ctx, str(row["principalId"]), id)
 	return next, nil
+}
+func (a *ApprovalGate) releaseDecided(ctx context.Context, principal, id string) {
+	if err := a.release(ctx, principal, id); err != nil {
+		log.Print("agentgate: pending approval cleanup failed after decision")
+	}
 }
 func (a *ApprovalGate) Revoke(ctx context.Context, id string) (bool, error) {
 	row, err := a.finish(ctx, id, "revoked", nil)
@@ -270,11 +276,19 @@ func (a *ApprovalGate) pending(id string) ApprovalOutcome {
 	return ApprovalOutcome{"pending", id, a.URL(id)}
 }
 
+func approvalHash(args any) (string, error) {
+	raw, err := jsonwire.StableApproval(args)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), nil
+}
+
 // Check returns an existing pending request, spends an approved result at most
 // once, or asks for a new decision. A revision change supersedes old terms.
 func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args any, o ApprovalCheck) (ApprovalOutcome, error) {
 	var empty ApprovalOutcome
-	hash, err := HashArguments(args)
+	hash, err := approvalHash(args)
 	if err != nil {
 		return empty, err
 	}
@@ -308,12 +322,10 @@ func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args
 						if !won {
 							continue
 						}
-						if status == "pending" {
-							if err = a.release(ctx, p.ID, previous); err != nil {
-								return empty, err
-							}
-						}
 						a.emit(row, p.Name, false)
+						if status == "pending" {
+							a.releaseDecided(ctx, p.ID, previous)
+						}
 					}
 				} else {
 					switch status {
@@ -357,8 +369,15 @@ func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args
 			}
 			fresh["terms"] = a.opts.Describe(tool, detached)
 		}
-		reserved, err := a.slots(ctx, p.ID, id, expires)
+		if err := ctx.Err(); err != nil {
+			return empty, err
+		}
+		// Once reservation begins, save both records or free the slot even
+		// if the original HTTP caller has already disconnected.
+		tx := context.WithoutCancel(ctx)
+		reserved, err := a.slots(tx, p.ID, id, expires)
 		if err != nil {
+			_ = a.release(tx, p.ID, id)
 			return empty, err
 		}
 		if !reserved {
@@ -372,16 +391,23 @@ func (a *ApprovalGate) Check(ctx context.Context, p Principal, tool string, args
 			return empty, errors.New("too many pending approvals")
 		}
 		won := false
-		if err = a.store.Set(ctx, "approval:"+id, fresh, ttl); err == nil {
+		if err = a.store.Set(tx, "approval:"+id, fresh, ttl); err == nil {
 			if old == nil {
-				won, err = a.store.Add(ctx, match, id, ttl)
+				won, err = a.store.Add(tx, match, id, ttl)
 			} else {
-				won, err = a.store.CompareAndSet(ctx, match, old, id, ttl)
+				won, err = a.store.CompareAndSet(tx, match, old, id, ttl)
+			}
+		}
+		if err != nil {
+			// A lost acknowledgement after installing the match still counts
+			// as a win. Do not tear down an approval that can be reviewed.
+			if current, checkErr := a.store.Get(tx, match); checkErr == nil && current == id {
+				won = true
 			}
 		}
 		if !won {
-			_ = a.store.Delete(ctx, "approval:"+id)
-			if releaseErr := a.release(ctx, p.ID, id); releaseErr != nil {
+			_ = a.store.Delete(tx, "approval:"+id)
+			if releaseErr := a.release(tx, p.ID, id); releaseErr != nil {
 				return empty, releaseErr
 			}
 			if err != nil {
@@ -412,9 +438,9 @@ func (a *ApprovalGate) Mount(g *Gateway) error {
 	}
 	return nil
 }
-func (a *ApprovalGate) token(row Object) string {
+func (a *ApprovalGate) token(row Object, approver string) string {
 	mac := hmac.New(sha256.New, []byte(a.opts.CSRFSecret))
-	fmt.Fprintf(mac, "%s:%s:%s", row["id"], row["status"], row["argsHash"])
+	fmt.Fprintf(mac, "%s:%s:%s:%s", row["id"], row["status"], row["argsHash"], approver)
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
@@ -428,8 +454,27 @@ func approvalHTML(w http.ResponseWriter, status int, body string) {
 	fmt.Fprint(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Approval</title><style>body{font:16px/1.5 system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem}pre{overflow:auto;background:#f6f8fa;padding:1rem}button{font:inherit;padding:.5rem 1rem;margin-right:1rem}button:first-of-type{background:#1a7f37;color:white}</style></head><body>`, body, "</body></html>")
 }
+
+// Show invisible formatting characters explicitly in the text reviewed by
+// the approver. Never rewrite the arguments used for authorization or dispatch.
+func approvalDisplay(text string) string {
+	var out strings.Builder
+	for _, r := range text {
+		if unicode.Is(unicode.Cf, r) || (unicode.IsControl(r) && r != '\n' && r != '\t') ||
+			r == '\u034f' || r == '\u2028' || r == '\u2029' {
+			if r <= 0xffff {
+				fmt.Fprintf(&out, "\\u%04x", r)
+			} else {
+				fmt.Fprintf(&out, "\\U%08x", r)
+			}
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
 func approvalPage(row Object, csrf string) string {
-	esc := func(key string) string { return html.EscapeString(str(row[key])) }
+	esc := func(key string) string { return html.EscapeString(approvalDisplay(str(row[key]))) }
 	var b strings.Builder
 	fmt.Fprintf(&b, "<h1>Approval %s</h1><p><strong>%s</strong> wants to run as <code>%s</code>.</p>", esc("status"), esc("tool"), esc("principalName"))
 	if row["terms"] != nil {
@@ -440,7 +485,7 @@ func approvalPage(row Object, csrf string) string {
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(row["args"])
-	fmt.Fprintf(&b, "<h2>Arguments</h2><pre>%s</pre>", html.EscapeString(args.String()))
+	fmt.Fprintf(&b, "<h2>Arguments</h2><pre>%s</pre>", html.EscapeString(approvalDisplay(args.String())))
 	switch row["status"] {
 	case "pending":
 		b.WriteString(`<form method="post">`)
@@ -487,7 +532,7 @@ func (a *ApprovalGate) handle(w http.ResponseWriter, r *http.Request, _ Principa
 		}
 		if !slices.Contains(who.Scopes, "approvals:admin") {
 			if str(row["tenant"]) != "" && row["tenant"] != who.Tenant {
-				approvalHTML(w, 403, "This request belongs to another tenant.")
+				missing()
 				return
 			}
 			if a.opts.SeparateRequester && row["principalId"] == who.ID {
@@ -495,13 +540,26 @@ func (a *ApprovalGate) handle(w http.ResponseWriter, r *http.Request, _ Principa
 				return
 			}
 		}
-		csrf = a.token(row)
-	} else if r.Method == "POST" && !a.opts.AllowAnonymousDecisions {
+		csrf = a.token(row, who.ID)
+	} else if a.opts.AllowAnonymousDecisions {
+		csrf = a.token(row, "")
+	} else if r.Method == "POST" {
 		approvalHTML(w, 401, "Approval decisions need an authenticated approver.")
 		return
 	}
 	if r.Method == "GET" {
 		approvalHTML(w, 200, approvalPage(row, csrf))
+		return
+	}
+	if values := r.Header.Values("Origin"); len(values) > 0 {
+		source := origin(r.Header.Get("Origin"))
+		if len(values) != 1 || source == nil || source.String() != a.gateway.opts.URL {
+			approvalHTML(w, 403, "Approval must come from the same origin.")
+			return
+		}
+	}
+	if values := r.Header.Values("Sec-Fetch-Site"); len(values) > 0 && (len(values) != 1 || values[0] != "same-origin" && values[0] != "none") {
+		approvalHTML(w, 403, "Approval must come from the same origin.")
 		return
 	}
 	data, err := io.ReadAll(r.Body)
@@ -563,11 +621,11 @@ func (a *ApprovalGate) Authorize(c *Call, info, args, params Object, modern bool
 		if err = json.Unmarshal([]byte(str(pin["args"])), &expected); err != nil {
 			return nil, err
 		}
-		before, err := HashArguments(expected)
+		before, err := approvalHash(expected)
 		if err != nil {
 			return nil, err
 		}
-		after, err := HashArguments(args)
+		after, err := approvalHash(args)
 		if err != nil {
 			return nil, err
 		}
@@ -594,12 +652,12 @@ func (a *ApprovalGate) Authorize(c *Call, info, args, params Object, modern bool
 	}
 	if modern && obj(c.Capabilities["elicitation"]) != nil {
 		token := randomID()
-		raw := string(jsonBytes(args))
+		raw := string(responseJSON(args))
 		if err = a.store.Set(c, "mcp:mrtr:"+token, Object{"principal": p.ID, "tool": name, "args": raw, "approvalId": outcome.ID}, 10*time.Minute); err != nil {
 			return nil, err
 		}
 		schema := Object{"type": "object", "properties": Object{"decision": Object{"type": "string", "enum": []string{"approve", "deny"}, "title": "Decision"}}, "required": []string{"decision"}}
-		message := fmt.Sprintf("Approve %s? It will run with your permissions. The human must decide at %s - answering here alone does not authorize it. Arguments: %.300s", name, link, raw)
+		message := fmt.Sprintf("Approve %s? It will run with your permissions. The human must decide at %s - answering here alone does not authorize it. Arguments: %.300s", name, link, approvalDisplay(raw))
 		input := Object{"method": "elicitation/create", "params": Object{"mode": "form", "message": message, "requestedSchema": schema}}
 		return Object{"resultType": "input_required", "inputRequests": Object{"approval": input}, "requestState": token}, nil
 	}

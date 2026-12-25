@@ -14,9 +14,9 @@
  *
  * Synthetic accounts only.
  */
-import { createAgentGateway } from '../../src/index.ts';
-import { importOpenApiTools, type OpenApiDocument } from '../../src/importers/openapi.ts';
-import type { Principal } from '../../src/types.ts';
+import { createAgentGateway } from '../../sdks/typescript/src/index.ts';
+import { importOpenApiTools, type OpenApiDocument } from '../../sdks/typescript/src/importers/openapi.ts';
+import type { Principal } from '../../sdks/typescript/src/types.ts';
 
 const TOKENS = new Map<string, Principal>([
   ['cust-a', { id: 'user:a', name: 'Ada', scopes: ['quotes:read'], anonymous: false, tenant: 'tenant-a' }],

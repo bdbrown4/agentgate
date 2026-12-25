@@ -188,12 +188,14 @@ async def run_catalog(catalog,op,body):
     limit=min(50,page.get("limit",10))
     ids=set(body.get("ids",[]))
     count,remaining,results=0,MAX_PRODUCT,[]
+    currency=body.get("context",{}).get("currency") if "price" in filters else None
+    if currency and products and not any(p["variants"][0]["currency"]==currency for p in products):
+        _invalid("Price filters require the catalog currency.")
     for p in products:
+        if currency and currency!=p["variants"][0]["currency"]:
+            continue
         if "categories" in filters and not set(filters["categories"]).intersection(p.get("categories",[])):
             continue
-        currency=body.get("context",{}).get("currency")
-        if price and currency and currency!=p["variants"][0]["currency"]:
-            _invalid("Price filters require the catalog currency.")
         vs=[v for v in p["variants"] if low<=v["amount"]<=high]
         if not vs:
             continue

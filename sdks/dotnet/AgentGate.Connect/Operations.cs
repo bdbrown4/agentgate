@@ -9,9 +9,39 @@ public static class Arguments
 {
     /// <summary>Sort object keys using ordinal UTF-16 order while preserving array order.</summary>
     public static string StableStringify(JsonNode? value) => Doctor.Canonical(value, "data");
-    /// <summary>Lowercase SHA-256 digest of stable UTF-8 JSON.</summary>
+    internal static string SignedJson(JsonNode? value)
+    {
+        // StableStringify mirrors JSON.stringify for Doctor baselines. An
+        // approval, operation or payment must never identify two different
+        // integer IDs as the same value after an IEEE 754 conversion.
+        static void Check(JsonNode? node, int depth)
+        {
+            if (depth > 128) throw new ArgumentException("Argument depth exceeds 128.");
+            if (node is JsonObject obj)
+                foreach (var pair in obj) Check(pair.Value, depth + 1);
+            else if (node is JsonArray items)
+                foreach (var child in items) Check(child, depth + 1);
+            else if (node?.GetValueKind() == System.Text.Json.JsonValueKind.Number)
+            {
+                // Keep exactly round-trippable forms such as 1e21. Refuse a
+                // decimal that would collapse onto a different JSON value.
+                try
+                {
+                    if (JsonNumber.Read(node, out var original) &&
+                        JsonNumber.Read(JsonNode.Parse(StableStringify(node)), out var normalized) && original == normalized)
+                        return;
+                }
+                catch (InvalidDataException) { }
+                throw new ArgumentException("Use a string for numbers outside the round-trippable JSON range.");
+            }
+        }
+        Check(value, 0);
+        return StableStringify(value);
+    }
+
+    /// <summary>Lowercase SHA-256 digest of stable UTF-8 JSON. Use strings for integer IDs outside the safe range.</summary>
     public static string HashArguments(JsonNode? value) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(StableStringify(value))));
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(SignedJson(value))));
 }
 
 /// <summary>An existing operation belongs to a different tool, input or principal.</summary>
@@ -95,6 +125,35 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
         throw new OperationConflictException(id);
     }
 
+    private JsonObject Next(JsonObject row, string target)
+    {
+        var next = row.DeepClone().AsObject();
+        next["status"] = target;
+        next["updatedAt"] = Stamp();
+        next.Remove("cancelledFrom");
+        next.Remove("claimToken");
+        if (target == "running") next["claimToken"] = Guid.NewGuid().ToString();
+        if (target == "cancelled" && (string?)row["status"] == "running") next["cancelledFrom"] = "running";
+        if (target == "succeeded" && (string?)row["status"] == "cancelled") next["lateOutcome"] = true;
+        return next;
+    }
+
+    private async ValueTask<bool> ClaimAsync(string id, JsonObject row, JsonObject next, CancellationToken token)
+    {
+        // A storage client can retry the CAS itself after a lost acknowledgement.
+        // Only this worker's unique token can confirm that we won the race.
+        try
+        {
+            if (await store.CompareAndSetAsync(Key(id), row, next, token: token)) return true;
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            if (JsonNode.DeepEquals(next, await Read(id, token))) return true;
+            throw;
+        }
+        return JsonNode.DeepEquals(next, await Read(id, token));
+    }
+
     private async ValueTask<JsonObject> Change(string id, string[] from, string target, CancellationToken token,
         Principal? caller = null, Action<JsonObject>? patch = null)
     {
@@ -103,13 +162,12 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
             var row = await Read(id, token) ?? throw new KeyNotFoundException(id);
             if (!May(row, caller)) throw new OperationOwnershipException(id);
             var status = (string)row["status"]!;
-            if (!from.Contains(status)) throw new OperationTransitionException(id, status, target);
-            var next = row.DeepClone().AsObject();
-            next["status"] = target;
-            next["updatedAt"] = Stamp();
-            if (target == "succeeded" && status == "cancelled") next["lateOutcome"] = true;
+            if (!from.Contains(status) || target == "unknown" && status == "cancelled" && (string?)row["cancelledFrom"] != "running")
+                throw new OperationTransitionException(id, status, target);
+            var next = Next(row, target);
             patch?.Invoke(next);
-            if (await store.CompareAndSetAsync(Key(id), row, next, token: token)) return next;
+            if (target == "running" ? await ClaimAsync(id, row, next, token)
+                : await store.CompareAndSetAsync(Key(id), row, next, token: token)) return next;
         }
         throw new OperationTransitionException(id, "concurrent writes", target);
     }
@@ -118,16 +176,33 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
     public ValueTask<JsonObject> StartAsync(string id, CancellationToken token = default) =>
         Change(id, ["pending"], "running", token);
 
-    internal ValueTask<bool> InterruptPaymentAsync(JsonObject claim, bool dispatched)
+    internal ValueTask<bool> InterruptPaymentAsync(JsonObject claim, bool dispatched) =>
+        FinishPaymentAsync(claim, dispatched ? "unknown" : "pending",
+            dispatched ? "Interrupted while recording the provider outcome" : null);
+
+    // Retry storage failures against one exact attempt. A cancelled in-flight
+    // payment can still report a confirmed late effect or a lost answer.
+    internal async ValueTask<bool> FinishPaymentAsync(JsonObject claim, string target, string? detail = null)
     {
-        if ((string?)claim["status"] != "running") return ValueTask.FromResult(false);
-        // Compare the actual claim, including its attempt, without depending
-        // on the HTTP request's cancellation token for durable cleanup.
-        var next = claim.DeepClone().AsObject();
-        next["status"] = dispatched ? "unknown" : "pending";
-        next["updatedAt"] = Stamp();
-        if (dispatched) next["error"] = "Interrupted while recording the provider outcome";
-        return store.CompareAndSetAsync(Key((string)claim["id"]!), claim, next);
+        var id = (string)claim["id"]!;
+        var expected = claim;
+        for (var i = 0; ; i++)
+        {
+            try
+            {
+                var next = Next(expected, target);
+                if (!string.IsNullOrEmpty(detail)) next[target == "succeeded" ? "resultRef" : "error"] = detail;
+                if (await store.CompareAndSetAsync(Key(id), expected, next)) return true;
+                var actual = await Read(id, CancellationToken.None);
+                if (actual == null || !JsonNode.DeepEquals(actual["attempt"], claim["attempt"])) return false;
+                if ((string?)actual["status"] == target) return true;
+                if ((string?)actual["status"] != "cancelled" || (string?)actual["cancelledFrom"] != "running" ||
+                    (string?)claim["status"] != "running" || target == "pending") return false;
+                expected = actual;
+                if (i >= 6) return false;
+            }
+            catch (Exception) when (i < 6) { await Task.Delay(20 << i); }
+        }
     }
 
     /// <summary>Record a known effect. A success after cancellation is marked late.</summary>
@@ -141,7 +216,7 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
 
     /// <summary>Record an uncertain result until the provider confirms it.</summary>
     public ValueTask<JsonObject> MarkUnknownAsync(string id, string? detail = null, CancellationToken token = default) =>
-        Change(id, ["pending", "running"], "unknown", token,
+        Change(id, ["pending", "running", "cancelled"], "unknown", token,
             patch: row => { if (!string.IsNullOrEmpty(detail)) row["error"] = detail; });
 
     /// <summary>Cancel locally. In-flight effects can still succeed upstream.</summary>
@@ -190,7 +265,19 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
         return (true, changed, reason);
     }
 
-    /// <summary>Offline legacy migration. Dry run unless apply is true. Stop all writers first.</summary>
+    // Force lazy JSON strings and property names to decode before copying.
+    // One damaged nested field must not stop later records or be overwritten.
+    private static bool ValidRecord(JsonNode? node)
+    {
+        if (node is JsonObject obj) return obj.All(entry => ValidRecord(entry.Value));
+        if (node is JsonArray arr) return arr.All(ValidRecord);
+        if (node?.GetValueKind() == System.Text.Json.JsonValueKind.String) _ = node.GetValue<string>();
+        return true;
+    }
+
+    /// <summary>Offline legacy migration. Dry run unless apply is true. Stop all writers first.
+    /// Malformed source or destination rows are skipped and their keys listed under
+    /// <c>malformed</c>. A damaged payment row still prevents a downgrade.</summary>
     public async ValueTask<JsonObject> MigrateAsync(string to, bool apply = false, CancellationToken token = default)
     {
         if (to is not ("op" or "legacy")) throw new ArgumentException("Invalid direction", nameof(to));
@@ -198,20 +285,44 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
         var blocked = new JsonArray();
         var rows = new List<JsonObject>();
         int skipped = 0, copied = 0;
+        var malformed = new JsonArray();
+        async ValueTask<(JsonObject? Row, bool Malformed)> Load(string key, string id)
+        {
+            JsonNode? record;
+            try { record = await store.GetAsync(key, token); }
+            catch (System.Text.Json.JsonException) { return (null, true); }
+            if (record == null) return (null, false);
+            try
+            {
+                if (record is not JsonObject row || !ValidRecord(row)) return (null, true);
+                if (AgentGateway.Str(row["tool"]) == DowngradeFence) return (row, false);
+                if (AgentGateway.Str(row["id"]) != id || string.IsNullOrEmpty(AgentGateway.Str(row["status"])) ||
+                    (row["updatedAt"] != null && AgentGateway.Str(row["updatedAt"]) == null))
+                    return (null, true);
+                return (row, false);
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+            { return (null, true); }
+        }
         foreach (var key in await store.ListAsync(source, token))
         {
             if (to == "op" && (key.StartsWith(destination, StringComparison.Ordinal) ||
                                key.StartsWith(prefix + "lock:", StringComparison.Ordinal))) continue;
             var id = key[source.Length..];
-            if (await store.GetAsync(key, token) is not JsonObject row || (string?)row["id"] != id ||
-                (string?)row["status"] is not { } status)
+            var (row, damaged) = await Load(key, id);
+            var payment = to == "legacy" && id.StartsWith("pay2:", StringComparison.Ordinal);
+            if (row == null || AgentGateway.Str(row["tool"]) == DowngradeFence)
             {
+                if (damaged) malformed.Add(key);
+                if (payment && (damaged || row != null))
+                    blocked.Add(new JsonObject { ["key"] = key, ["id"] = id, ["status"] = "unknown", ["state"] = "unresolved" });
                 skipped++;
                 continue;
             }
             rows.Add(row);
-            if (to != "legacy" || !id.StartsWith("pay2:", StringComparison.Ordinal)) continue;
-            var state = (status == "reconciled" ? (string?)row["reconciledAs"] : status) switch
+            if (!payment) continue;
+            var status = AgentGateway.Str(row["status"]);
+            var state = (status == "reconciled" ? AgentGateway.Str(row["reconciledAs"]) : status) switch
             {
                 "pending" or "running" => "in-flight",
                 "succeeded" => "settled",
@@ -222,20 +333,22 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
         }
         if (blocked.Count != 0) return new JsonObject
         {
-            ["to"] = to, ["applied"] = false, ["copied"] = 0, ["skipped"] = 0, ["blocked"] = blocked
+            ["to"] = to, ["applied"] = false, ["copied"] = 0, ["skipped"] = skipped, ["blocked"] = blocked,
+            ["malformed"] = malformed
         };
         foreach (var row in rows)
         {
             var id = (string)row["id"]!;
-            var old = await store.GetAsync(destination + id, token);
-            if (old != null && (old is not JsonObject prior || (string?)prior["tool"] == DowngradeFence ||
-                string.CompareOrdinal((string?)row["updatedAt"], (string?)prior["updatedAt"]) <= 0))
+            var (prior, damaged) = await Load(destination + id, id);
+            if (damaged) malformed.Add(destination + id);
+            if (damaged || prior != null && (AgentGateway.Str(prior["tool"]) == DowngradeFence ||
+                string.CompareOrdinal(AgentGateway.Str(row["updatedAt"]), AgentGateway.Str(prior["updatedAt"])) <= 0))
             {
                 skipped++;
                 continue;
             }
             if (to == "legacy" && id.StartsWith("pay:", StringComparison.Ordinal) &&
-                (string?)row["status"] == "reconciled" && (string?)row["reconciledAs"] == "failed")
+                AgentGateway.Str(row["status"]) == "reconciled" && AgentGateway.Str(row["reconciledAs"]) == "failed")
             {
                 row["status"] = "failed";
                 row["error"] ??= "reconciled as failed at the provider";
@@ -243,6 +356,6 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
             if (apply) await store.SetAsync(destination + id, row, token: token);
             copied++;
         }
-        return new JsonObject { ["to"] = to, ["applied"] = apply, ["blocked"] = blocked, ["copied"] = copied, ["skipped"] = skipped };
+        return new JsonObject { ["to"] = to, ["applied"] = apply, ["blocked"] = blocked, ["copied"] = copied, ["skipped"] = skipped, ["malformed"] = malformed };
     }
 }

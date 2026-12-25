@@ -1,12 +1,42 @@
 # Upgrading AgentGate
 
-## Moving from 3.12.x to the native gateway preview
+## TypeScript 4.0 upgrade
 
-The npm package keeps its name, imports, default TypeScript starter and existing gateway routes. Applications can keep running their current TypeScript gateway. To evaluate a gateway inside another application, start with [the five-language comparison](https://bdbrown4.github.io/agentgate/docs/languages/) and [the API mapping](language-reference.md). The optional `init --portable` starter writes a JSON project. A TypeScript configuration that imports application code still runs in TypeScript.
+This guide covers version `4.0.0` of [`@bdbrown4/agentgate`](https://www.npmjs.com/package/@bdbrown4/agentgate) and the Python, .NET, Go and Rust SDKs at `1.0.0`. The npm name, package imports, CLI name, TypeScript starter and gateway URLs stay the same. The major version reflects changes to identity, store requirements, approval decisions and payment validation. Plan the upgrade around the features you use.
+
+| If you use | Before serving production traffic |
+| --- | --- |
+| Only public, read-only tools | Check the declared access policy, discovery documents, request limits and a representative tool call against a local deployment. |
+| A shared operation journal, payments or approvals | Schedule a coordinated cutover. Stop all old writers before starting the first new one. |
+| External identity providers, private tasks or scoped tools | Verify principal IDs and retained record ownership with separate test accounts in each tenant. |
+| Federated services or an OpenAPI import | Recheck the target, imported parameters, access rules and credential handling with a test upstream. |
+| A source checkout, local example or CI job | Point repository paths at `sdks/typescript`. Run `npm ci` and `npm run build` at the root, then `npm run pack:examples` before installing the examples. |
+
+Each language has an independent gateway and Doctor. To evaluate one, see the [five-language comparison](https://bdbrown4.github.io/agentgate/docs/languages/) and [API mapping](language-reference.md). The `init --portable` starter writes a JSON project. A TypeScript configuration that imports application code still runs in TypeScript. Use an isolated copy of the data for a trial run.
+
+### Upgrading shared journals
+
+**Stop every 3.12.x worker that writes to a shared journal or payment store before starting any new worker.** This includes 3.12.2, background jobs, webhook handlers and reconciliation processes. An old worker and a new worker can each believe they own the same operation. A rolling upgrade can dispatch it twice even when both use the same key and database.
+
+1. Pause incoming work and disable automatic retries. Stop issuing new MPP challenges. Let outstanding challenges expire, including those priced in a network-specific asset.
+2. Drain active handlers. Reconcile payments against provider records. Preserve the original operation ID, key, terms and delivery evidence for any uncertain outcome. Keep unresolved work out of the automatic retry queue.
+3. Stop all old writers and take a consistent backup of the namespace. Verify the store's atomic operations and the principal mapping on an isolated copy. Keep the namespace, key prefixes and trusted clock settings consistent across workers.
+4. If records already use `operations:op:`, leave the keys in place. Only use [operations-migrate](operations.md) for the older unprefixed layout. Check dry-run counts, including skipped rows, and investigate damaged records before applying a migration.
+5. Start the new workers together. Use a sandbox operation to check that a second worker can read the first worker's outcome without re-dispatching. Confirm that unknown outcomes remain held for reconciliation, then resume traffic.
+
+**Rollback requires the same pause.** Stop all new writers, inspect every operation created or changed since the backup and reconcile provider outcomes first. Restoring a stale snapshot can forget a completed charge, spent budget or consumed approval. Keep the new journal available to reviewers until any unresolved work is settled.
+
+### Identity and access
+
+Introspection now binds the principal to the provider namespace and the kind of subject. User tokens must supply a stable `sub` or a unique, stable `username`. A reply with only `client_id` represents the application. Use distinct namespaces for distinct providers, and configure the same namespace on every worker. The default namespace is the exact endpoint string. Check both [the resulting principal IDs](native-identity.md) and provider credentials containing punctuation. Client ID and secret are form-encoded separately for HTTP Basic authentication.
+
+Map old owners to new owners only when the application can verify the account and tenant independently. Check task ownership, approvals, quotas, payment records and any application rows keyed by `principal.id`. If a former application identity represented several people, retire the ambiguous grants and request fresh approval. Verify that two people using the same application cannot read or cancel each other's work.
+
+Recheck scoped task access after a policy change, including terminal tasks and delegated work. A missing or inaccessible task produces the same response. For shared A2A tasks explicitly configure a [shared task store](multi-instance.md). OAuth refresh requests must name the correct resource. A rejected resource does not consume the token. A previously used token still triggers replay protection.
 
 ### Upgrading shared approval workers
 
-For a site using `ApprovalGate` with shared persistent storage, use a coordinated upgrade. The value under `approval-pending:<principal>` changes from an integer to a map of approval IDs and expiry times in milliseconds. The separate approval records keep their IDs and deadlines.
+For a site using `ApprovalGate` with shared persistent storage, use a coordinated upgrade. The value under `approval-pending:<principal>` changes from an integer to a map of approval IDs and expiry times in milliseconds. The separate approval records keep their IDs and deadlines. TypeScript now applies `approvals.pendingLimit` when configured on the gateway. It defaults to 10 pending requests per principal and accepts positive integers. Check for values previously configured but ignored. A [custom store](extending.md#stores) must supply atomic `add`, `compareAndSet` and `take` with `takeIsAtomic: true`.
 
 1. Pause new approval requests. Allow in-flight creation and decision requests to finish. For older counters that already expired, wait out the longest configured pending lifetime or decide or withdraw all outstanding requests before cutover.
 2. Take a consistent backup of the application’s namespace. Stop every older writer sharing that namespace, including background workers. Keep the same prefixes, principal identifiers, tenant values and store clocks.
@@ -19,7 +49,10 @@ For a rollback, pause new writes again. Drain pending decisions while all new wo
 
 - OpenAPI calls now target the final upstream URL and refuse redirects. Check operation-level parameter overrides and the headers supplied by your host. See [OpenAPI import](native-openapi.md).
 - Verify custom connection card URLs under any non-root base path. Keep MCP request headers on the browser CORS allowlist. Use [Doctor](native-doctor.md) to compare anonymous and credentialed reports.
-- For shared experimental ACP checkout, provide a store with atomic add and compare-and-set. For AP2 match the signed basket, holder, revision, precision and delegated constraints. For MPP check challenge binding, including the submitted body when a digest is required. Use sandbox credentials for [transaction recovery](native-payments.md#recover-from-an-interruption) and [paid resource delivery](native-mpp.md).
+- Review [payment upgrades](payments.md#upgrade-an-existing-integration). In ACP, price exactly the requested items and quantities and include the selected fulfillment cost in the total. Read the [checkout and mandate profile](native-checkout.md) for the nested credential field and supported flat AP2 evidence. Keep merchant verification keys separate from holder keys.
+- With MPP, `auth: true` requires a signed-in principal for both HTTP and MCP. Supplying a payment credential alone does not sign in the buyer. Verify the route's header, body, query and network binding and test [durable delivery](native-mpp.md).
+- Check cap settings against the [spending limit format](native-payments.md#configure-spending-limits). Omit unused fields. Fix misspellings and explicit null values.
+- Review [request limits](config-reference.md), proxy trust and MCP session capacity. Keep health probes separate from a real readiness check for storage and identity providers.
 - If testing stdio, correct peers that send unmatched responses, blank protocol revisions or malformed notifications. Test a known executable first. An inspection lists capabilities without calling tools. Explicitly selected functional cases can invoke tools.
 
 ## Upgrade to 3.4

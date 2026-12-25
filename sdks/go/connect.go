@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/bdbrown4/agentgate/sdks/go/internal/release"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -74,7 +75,7 @@ func New(namespace, tokenEnv string) (*Server, error) {
 		return nil, errors.New("connect: invalid namespace or AGENTGATE_ environment variable name")
 	}
 	return &Server{namespace: namespace, tokenEnv: tokenEnv, tools: map[string]declaration{},
-		server: mcp.NewServer(&mcp.Implementation{Name: namespace, Version: "0.1.0"}, nil)}, nil
+		server: mcp.NewServer(&mcp.Implementation{Name: namespace, Version: release.Version}, nil)}, nil
 }
 
 // AddTool infers schemas from structs or maps. The context propagates cancellation.

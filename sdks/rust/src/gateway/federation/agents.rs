@@ -1,8 +1,7 @@
-use super::super::a2a::{read_message, to_modern};
+use super::super::a2a::{DELEGATED_TASK_PREFIX as TASK, read_message, to_modern};
 use super::*;
 
 const SELECTOR: &str = "agentgate.skill";
-const TASK: &str = "agf-task-";
 const CONTEXT: &str = "agf-context-";
 
 fn missing() -> GatewayError {
@@ -113,7 +112,7 @@ fn reply(v: &Value, modern: bool, tid: &str, cid: &str) -> GatewayResult {
             && d["parts"]
                 .as_array()
                 .is_some_and(|p| !p.is_empty() && p.iter().all(|v| v["kind"].is_string()))
-            && d.get("messageId").is_none_or(Value::is_string),
+            && (d["messageId"].is_null() || d["messageId"].is_string()),
     )?;
     let mut out = json!({"kind":"message","role":d["role"],"parts":d["parts"],"messageId":d["messageId"].as_str().map_or_else(uuid,str::to_string)});
     if !tid.is_empty() {
@@ -154,10 +153,10 @@ fn task_reply(raw: &Value, modern: bool, tid: &str, cid: &str) -> GatewayResult 
     if let Some(t) = raw["status"]["timestamp"].as_str() {
         task["status"]["timestamp"] = t.into()
     }
-    if let Some(m) = raw["status"].get("message") {
+    if let Some(m) = raw["status"].get("message").filter(|v| !v.is_null()) {
         task["status"]["message"] = reply(m, modern, tid, cid)?
     }
-    if let Some(history) = raw.get("history") {
+    if let Some(history) = raw.get("history").filter(|v| !v.is_null()) {
         task["history"] = Value::Array(
             history
                 .as_array()
@@ -167,7 +166,7 @@ fn task_reply(raw: &Value, modern: bool, tid: &str, cid: &str) -> GatewayResult 
                 .collect::<GatewayResult<_>>()?,
         );
     }
-    if let Some(artifacts) = raw.get("artifacts") {
+    if let Some(artifacts) = raw.get("artifacts").filter(|v| !v.is_null()) {
         let mut entries = vec![];
         for a in artifacts.as_array().ok_or_else(invalid)? {
             check(a["parts"].is_array())?;
@@ -200,7 +199,7 @@ impl Agents {
             .routes
             .get(str_field(&v, "selector"))
             .ok_or_else(missing)?;
-        if v["endpoint"] != peer.url.as_str()
+        if url::Url::parse(str_field(&v, "endpoint")).as_ref().ok() != Some(&peer.url)
             || v.get("owner") != Some(&owner(c))
             || v["tenant"] != json!(c.principal.tenant)
             || !c.principal.has(&peer.scopes)
@@ -327,13 +326,13 @@ impl Agents {
         _=c.cancellation.cancelled()=>return Err(failed())
         };
         let (raw, is_message) = if send && modern {
-            let is_msg = result.get("message").is_some();
-            check(is_msg != result.get("task").is_some())?;
+            let is_msg = !result["message"].is_null();
+            check(is_msg == result["task"].is_null())?;
             (&result[if is_msg { "message" } else { "task" }], is_msg)
         } else {
             (&result, send && result["kind"] == "message")
         };
-        check(raw.get("contextId").is_none_or(Value::is_string))?;
+        check(raw["contextId"].is_null() || raw["contextId"].is_string())?;
         let old = str_field(prior, "contextId");
         let mut remote = str_field(raw, "contextId");
         if remote.is_empty() {
@@ -356,7 +355,7 @@ impl Agents {
         let mut remote_id = str_field(prior, "taskId");
         let mut tid = local_id.to_owned();
         let value = if is_message {
-            check(raw.get("taskId").is_none_or(|id| id == remote_id))?;
+            check(raw["taskId"].is_null() || raw["taskId"] == remote_id)?;
             let msg = reply(raw, modern, &tid, &cid)?;
             check(msg["role"] == "agent")?;
             msg
@@ -371,7 +370,14 @@ impl Agents {
             if tid.is_empty() {
                 tid = format!("{TASK}{}", uuid())
             }
-            task_reply(raw, modern, &tid, &cid)?
+            let mut task = task_reply(raw, modern, &tid, &cid)?;
+            if !c.principal.anonymous {
+                task["metadata"]["owner"] = json!(c.principal.id);
+            }
+            if let Some(tenant) = &c.principal.tenant {
+                task["metadata"]["tenant"] = tenant.as_str().into();
+            }
+            task
         };
         let ttl = Some(Duration::from_secs(86400));
         if !cid.is_empty() {

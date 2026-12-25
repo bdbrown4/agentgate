@@ -141,7 +141,11 @@ fn expires(row: &Value) -> i64 {
     row["expiresAt"].as_i64().unwrap_or_default()
 }
 fn error(name: &str) -> Response {
-    if name == "invalid_client" {
+    if name == "temporarily_unavailable" {
+        let mut response = json_response(503, json!({"error":name}));
+        set(response.headers_mut(), "retry-after", "1");
+        response
+    } else if name == "invalid_client" {
         let mut res = json_response(401, json!({"error":name}));
         set(
             res.headers_mut(),
@@ -241,8 +245,12 @@ impl OAuthServer {
             mount: OnceLock::new(),
         })
     }
-    pub(super) fn mount(self: Arc<Self>, g: &mut AgentGateway) -> GatewayResult<()> {
-        let base = g.absolute("").trim_end_matches('/').to_owned();
+    pub(super) fn mount(
+        self: Arc<Self>,
+        g: &mut AgentGateway,
+        configured_url: &str,
+    ) -> GatewayResult<()> {
+        let base = format!("{configured_url}{}", g.opts.base_path);
         let issuer = self
             .opts
             .issuer
@@ -301,8 +309,7 @@ impl OAuthServer {
                         "/oauth/authorize" => server.authorize(r).await,
                         _ => server.token(&r).await,
                     };
-                    let mut res = result
-                        .unwrap_or_else(|_| json_response(500, json!({"error":"server_error"})));
+                    let mut res = result.unwrap_or_else(|_| error("temporarily_unavailable"));
                     set(res.headers_mut(), "cache-control", "no-store");
                     res
                 }
@@ -399,9 +406,18 @@ impl OAuthServer {
         client
     }
     async fn register(&self, r: &HttpRequest) -> StoreResult<Response> {
+        if r.body.len() > 65_536 {
+            return Ok(error("invalid_client_metadata"));
+        }
         let Ok(doc) = serde_json::from_slice::<Value>(&r.body) else {
             return Ok(error("invalid_client_metadata"));
         };
+        if doc
+            .get("client_name")
+            .is_some_and(|n| n.as_str().is_none_or(|v| v.chars().count() > 200))
+        {
+            return Ok(error("invalid_client_metadata"));
+        }
         let Some(uris) = redirects(&doc) else {
             return Ok(error("invalid_redirect_uri"));
         };
@@ -509,7 +525,7 @@ impl OAuthServer {
             return Ok(Err("invalid_client"));
         };
         let Ok(Some(doc)) = tokio::time::timeout(TIMEOUT, self.fetch(id, u)).await else {
-            return Ok(Err("invalid_client"));
+            return Ok(Err("temporarily_unavailable"));
         };
         if doc["client_id"] != id {
             return Ok(Err("invalid_client"));
@@ -656,8 +672,10 @@ impl OAuthServer {
     }
     async fn authorized(&self, grant: &Value, rotating: bool) -> StoreResult<bool> {
         let id = str_field(grant, "clientId");
-        let Ok((_, client)) = self.lookup(id).await? else {
-            return Ok(false);
+        let client = match self.lookup(id).await? {
+            Ok((_, client)) => client,
+            Err("temporarily_unavailable") => return Err("OAuth metadata unavailable".into()),
+            Err(_) => return Ok(false),
         };
         let scopes = strings(&grant["scopes"]);
         if !strings(&client["redirect_uris"])
@@ -764,25 +782,28 @@ impl OAuthServer {
                 let Some(grant) = self.store.get(&family_key).await? else {
                     return Ok(error("invalid_grant"));
                 };
-                if expires(&grant) <= now() {
+                if expires(&grant) <= now() || grant["clientId"] != client {
                     return Ok(error("invalid_grant"));
                 }
+                // Do not consume a valid ticket on a correctable target mismatch
+                // or a transient metadata/authorization provider outage.
+                let Some(bound) = self.binding(&q, Some(&row["audience"])) else {
+                    return Ok(error("invalid_target"));
+                };
+                let authorized = self.can_refresh(&grant["approver"])
+                    && expires(&row) > now()
+                    && self.authorized(&grant, true).await?;
                 if self
                     .store
                     .take(&self.key("redeem", ticket))
                     .await?
                     .is_none()
-                    || !self.can_refresh(&grant["approver"])
+                    || !authorized
                     || expires(&row) <= now()
-                    || grant["clientId"] != client
-                    || !self.authorized(&grant, true).await?
                 {
                     self.store.delete(&family_key).await?;
                     return Ok(error("invalid_grant"));
                 }
-                let Some(bound) = self.binding(&q, Some(&row["audience"])) else {
-                    return Ok(error("invalid_target"));
-                };
                 (family, grant, bound)
             }
             _ => return Ok(error("unsupported_grant_type")),

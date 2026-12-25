@@ -13,9 +13,9 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { startDoctorSite } from '../test/fixtures/doctor-site.ts';
-import type { DoctorSiteOptions } from '../test/fixtures/doctor-site.ts';
-import { probeSite } from '../src/doctor.ts';
+import { startDoctorSite } from '../sdks/typescript/test/fixtures/doctor-site.ts';
+import type { DoctorSiteOptions } from '../sdks/typescript/test/fixtures/doctor-site.ts';
+import { probeSite } from '../sdks/typescript/src/doctor.ts';
 
 const MODES: ReadonlyArray<readonly [label: string, slug: string, options: DoctorSiteOptions]> = [
   ['no helpers', 'no-helpers', { homepageMode: 'off' }],

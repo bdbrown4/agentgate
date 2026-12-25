@@ -9,17 +9,33 @@ public sealed partial class Doctor
     private static Uri? Resolve(Uri? root, string? reference)
     {
         if (string.IsNullOrEmpty(reference) || reference.Length > 4096 ||
-            reference.Any(c => c is '\\' or '?' or '#' || char.IsWhiteSpace(c) || char.IsControl(c))) return null;
+            (root == null && reference.IndexOfAny(['?', '#']) >= 0) ||
+            reference.Any(c => c == '\\' || char.IsWhiteSpace(c) || char.IsControl(c))) return null;
         if (!Uri.TryCreate(root, reference, out var url) || !url.IsAbsoluteUri ||
             url.Scheme is not ("http" or "https") || url.UserInfo.Length != 0 || url.Host.Length == 0 ||
             url.Host.Contains('%')) return null;
-        return url;
+        // The operator's starting address is deliberately stricter. Documents
+        // may use query strings. Fragments are never sent to a server.
+        return url.Fragment.Length == 0 ? url : new UriBuilder(url) { Fragment = "" }.Uri;
     }
 
     private static bool Same(Uri a, Uri b) => a.Scheme == b.Scheme && a.IdnHost == b.IdnHost && a.Port == b.Port;
+
+    // Further requests go to the configured endpoint, not the last redirect.
+    // Never attach a session issued elsewhere to the original endpoint.
+    private static string AcceptSession(Uri? endpoint, Uri? issuer, IEnumerable<string> fields)
+    {
+        Require(endpoint != null && issuer != null && Same(endpoint, issuer));
+        using var values = fields.GetEnumerator();
+        Require(values.MoveNext());
+        var id = values.Current;
+        Require(!values.MoveNext() && id.Length is > 0 and <= 2048 && id.All(c => c is >= '!' and <= '~'));
+        return id;
+    }
+
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private sealed record Page(int Status = 0, string Media = "", string Body = "",
-        HttpResponseHeaders? Headers = null)
+        HttpResponseHeaders? Headers = null, Uri? Final = null)
     {
         public string Header(string name) => Headers != null && Headers.TryGetValues(name, out var values)
             ? string.Join(",", values) : "";
@@ -38,22 +54,20 @@ public sealed partial class Doctor
         internal bool OriginViolation { get; private set; }
         internal Evidence? Contract { get; init; }
         internal Uri? Endpoint { get; set; }
-        private readonly HttpClient client = new(new SocketsHttpHandler
-        {
-            UseCookies = false, UseProxy = false, AllowAutoRedirect = false, MaxResponseHeadersLength = 64
-        }) { Timeout = Timeout.InfiniteTimeSpan };
+        private readonly HttpClient client = OutboundHttp.Client();
 
         internal SiteOptions Limits { get; init; } = new();
         private readonly HttpClient anonymousClient = PublicHttps.Create();
         public void Dispose() { client.Dispose(); anonymousClient.Dispose(); }
 
-        private async Task<string> Read(Stream stream, int? sseId, CancellationToken token)
+        private async Task<string> Read(Stream stream, int? sseId, CancellationToken token, Encoding? textEncoding = null)
         {
             byte[] buffer = new byte[8192];
             using var output = new MemoryStream();
             var data = new StringBuilder();
             int count = 0;
-            bool cr = false;
+            bool cr = false, first = true;
+            string eventType = "";
             while (true)
             {
                 int n = await stream.ReadAsync(buffer, token);
@@ -73,19 +87,27 @@ public sealed partial class Doctor
                     if (!cr && b != '\n') { output.WriteByte(b); continue; }
                     string line = Utf8.GetString(output.GetBuffer(), 0, (int)output.Length);
                     output.SetLength(0);
+                    if (first) { line = line.TrimStart('\ufeff'); first = false; }
+                    if (line.StartsWith("event:", StringComparison.Ordinal))
+                        eventType = line[(line.StartsWith("event: ", StringComparison.Ordinal) ? 7 : 6)..];
+                    else if (line == "event") eventType = "";
                     if (line.StartsWith("data:", StringComparison.Ordinal))
                         data.Append(line.AsSpan(line.StartsWith("data: ", StringComparison.Ordinal) ? 6 : 5)).Append('\n');
-                    if (line.Length == 0 && data.Length != 0)
+                    if (line.Length == 0)
                     {
-                        string frame = data.ToString();
-                        if (!string.IsNullOrWhiteSpace(frame) && Unpack(Parse(Utf8.GetBytes(frame)), sseId.Value) != null)
-                            return frame;
+                        if (data.Length != 0 && eventType is "" or "message")
+                        {
+                            string frame = data.ToString();
+                            if (!string.IsNullOrWhiteSpace(frame) && Unpack(Parse(Utf8.GetBytes(frame)), sseId.Value) != null)
+                                return frame;
+                        }
                         data.Clear();
+                        eventType = "";
                     }
                 }
             }
             Require(sseId == null);
-            return Utf8.GetString(output.GetBuffer(), 0, (int)output.Length);
+            return OutboundHttp.Decode(textEncoding ?? Utf8, output.GetBuffer().AsSpan(0, (int)output.Length));
         }
 
         private async Task<Page> Fetch(Uri? uri, CancellationToken stop, bool anonymous = false,
@@ -111,8 +133,7 @@ public sealed partial class Doctor
                 anonymous |= head || uri.AbsoluteUri != (rpc == null ? contract.Card : contract.Pin);
             }
             if (!anonymous)
-                foreach (var (key, value) in auth) request.Headers.Add(key, value);
-            request.Headers.Add("Accept-Encoding", "identity");
+                foreach (var (key, value) in auth) OutboundHttp.AddHeader(request, key, value);
             if (accept != null) request.Headers.Add("Accept", accept);
             if (origin != null) request.Headers.Add("Origin", origin);
             if (rpc != null)
@@ -148,15 +169,17 @@ public sealed partial class Doctor
                 Contract.Blocked = "MCP endpoint redirected";
                 throw new InvalidDataException();
             }
-            var media = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+            var media = OutboundHttp.MediaType(response);
             string body = "";
             bool htmlError = rpc == null && media.Contains("html", StringComparison.Ordinal) && (int)response.StatusCode >= 400;
             if (!head && ((int)response.StatusCode == 200 || htmlError) && (rpc == null || id != null))
             {
                 using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
-                body = await Read(stream, media == "text/event-stream" ? id : null, limit.Token);
+                var encoding = rpc == null && (media == "" || media.StartsWith("text/") || media == "application/xhtml+xml")
+                    ? OutboundHttp.TextEncoding(response) : null;
+                body = await Read(stream, media == "text/event-stream" ? id : null, limit.Token, encoding);
             }
-            return new((int)response.StatusCode, media, body, response.Headers);
+            return new((int)response.StatusCode, media, body, response.Headers, uri);
         }
 
         public async Task<Page> Get(string? reference, CancellationToken token, bool anonymous = false,
@@ -173,16 +196,13 @@ public sealed partial class Doctor
             var page = await Fetch(Endpoint, cancel, accept: "application/json, text/event-stream", rpc: msg, id: id);
             string? method = Text(msg["method"]);
             if (page.Status is 401 or 403) Denied = page.Status;
-            if (method == "server/discover" && page.Status is 400 or 404 or 405 or 406 or 415 or 422)
+            if (method == "server/discover" && page.Status is >= 400 and not (401 or 403))
                 throw new DiscoveryUnsupported();
             if (id == null && page.Status is >= 200 and < 300) return null;
             Require(id != null && page.Status == 200 && page.Media is "application/json" or "text/event-stream");
             var response = Unpack(Parse(Utf8.GetBytes(page.Body)), id!.Value) ?? throw new InvalidDataException();
             if (method == "initialize" && page.Headers!.TryGetValues("Mcp-Session-Id", out var ids))
-            {
-                Session = ids.Single();
-                Require(Session.Length is > 0 and <= 2048 && Session.All(c => c >= '!' && c <= '~'));
-            }
+                Session = AcceptSession(Endpoint, page.Final, ids);
             if (Contract != null)
             {
                 if (method is "initialize" or "server/discover") Contract.Info = response;

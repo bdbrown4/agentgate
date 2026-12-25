@@ -71,10 +71,39 @@ fn doc(s: &str) -> StoreResult<Value> {
     decode_object(&decode(s)?).ok_or_else(|| invalid("invalid signed object"))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Location {
+    Root,
+    Constraints,
+    Constraint,
+    Items,
+    Item,
+    Alternatives,
+    Other,
+}
+impl Location {
+    fn property(self, name: &str) -> Self {
+        match (self, name) {
+            (Self::Root, "constraints") => Self::Constraints,
+            (Self::Constraint, "items") => Self::Items,
+            (Self::Constraint, "allowed") | (Self::Item, "acceptable_items") => Self::Alternatives,
+            _ => Self::Other,
+        }
+    }
+    fn element(self) -> Self {
+        match self {
+            Self::Constraints => Self::Constraint,
+            Self::Items => Self::Item,
+            _ => Self::Other,
+        }
+    }
+}
+
 struct Disclosures {
     parts: HashMap<String, Vec<Value>>,
     seen: HashSet<String>,
     missing: bool,
+    missing_constraint: bool,
 }
 impl Disclosures {
     fn take(&mut self, slot: &Value, size: usize) -> StoreResult<Option<Vec<Value>>> {
@@ -91,7 +120,7 @@ impl Disclosures {
         self.missing |= tuple.is_none();
         Ok(tuple)
     }
-    fn visit(&mut self, value: Value, depth: usize) -> StoreResult<Value> {
+    fn visit(&mut self, value: Value, depth: usize, location: Location) -> StoreResult<Value> {
         if depth > 48 {
             return Err(invalid("excessive nested claims"));
         }
@@ -104,10 +133,16 @@ impl Disclosures {
                             return Err(invalid("invalid array slot"));
                         }
                         if let Some(mut parts) = self.take(slot, 2)? {
-                            output.push(self.visit(parts.remove(1), depth + 1)?)
+                            output.push(self.visit(
+                                parts.remove(1),
+                                depth + 1,
+                                location.element(),
+                            )?)
+                        } else if location != Location::Alternatives {
+                            self.missing_constraint = true;
                         }
                     } else {
-                        output.push(self.visit(entry, depth + 1)?)
+                        output.push(self.visit(entry, depth + 1, location.element())?)
                     }
                 }
                 Ok(Value::Array(output))
@@ -120,7 +155,8 @@ impl Disclosures {
                 let slots = raw.remove("_sd");
                 let mut output = Map::new();
                 for (k, v) in raw {
-                    output.insert(k, self.visit(v, depth + 1)?);
+                    let child = location.property(&k);
+                    output.insert(k, self.visit(v, depth + 1, child)?);
                 }
                 if let Some(slots) = slots {
                     for slot in slots
@@ -137,7 +173,12 @@ impl Disclosures {
                             {
                                 return Err(invalid("duplicate or reserved disclosure"));
                             }
-                            output.insert(key.to_string(), self.visit(value, depth + 1)?);
+                            output.insert(
+                                key.to_string(),
+                                self.visit(value, depth + 1, location.property(key))?,
+                            );
+                        } else {
+                            self.missing_constraint = true;
                         }
                     }
                 }
@@ -150,6 +191,7 @@ impl Disclosures {
 struct Presentation<'a> {
     claims: Value,
     hidden: bool,
+    hidden_constraint: bool,
     binding: &'a str,
     hash: String,
 }
@@ -158,6 +200,27 @@ pub(super) struct Evidence {
     pub mode: &'static str,
     pub hash: String,
     pub limits: Vec<Value>,
+    pub open_hashes: Vec<String>,
+    pub issuer_hashes: Vec<String>,
+}
+
+// Compare every field and array position, accepting equivalent integral
+// JSON spellings without treating a numeric string as a number.
+fn same_claim(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_claim(v, w)))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same_claim(v, w))
+        }
+        (Value::Number(_), Value::Number(_)) => {
+            a == b || amount(a).is_some_and(|v| amount(b) == Some(v))
+        }
+        _ => a == b,
+    }
 }
 
 impl Ap2Verifier {
@@ -197,6 +260,10 @@ impl Ap2Verifier {
             return Err(invalid("no trusted key verified this signature"));
         }
         let payload = doc(p)?;
+        self.times(&payload, expiry)?;
+        Ok(payload)
+    }
+    fn times(&self, payload: &Value, expiry: bool) -> StoreResult<()> {
         let current = (self.now)().div_euclid(1000) as f64;
         let skew = self.clock_skew_seconds as f64;
         if expiry && payload.get("exp").is_none() {
@@ -204,7 +271,7 @@ impl Ap2Verifier {
         }
         for key in ["exp", "iat", "nbf"] {
             if let Some(raw) = payload.get(key) {
-                let n = raw.as_f64().ok_or_else(|| invalid("invalid timestamp"))?;
+                let n = amount(raw).ok_or_else(|| invalid("invalid timestamp"))? as f64;
                 if key == "exp" && n + skew < current {
                     return Err(ap2error("expired", "the mandate has expired"));
                 }
@@ -213,7 +280,7 @@ impl Ap2Verifier {
                 }
             }
         }
-        Ok(payload)
+        Ok(())
     }
     fn presentation<'a>(&self, text: &'a str, keys: &[Value]) -> StoreResult<Presentation<'a>> {
         if text.len() > 1048576 || text.bytes().filter(|&b| b == b'~').count() > 257 {
@@ -226,7 +293,7 @@ impl Ap2Verifier {
             return Err(invalid("invalid binding"));
         }
         let mut entries = body.split('~');
-        let payload = self.check(entries.next().unwrap_or_default(), keys, true, false)?;
+        let payload = self.check(entries.next().unwrap_or_default(), keys, false, false)?;
         if payload.get("_sd_alg").is_some_and(|v| v != AP2_HASH_ALG) {
             return Err(invalid("unsupported disclosure algorithm"));
         }
@@ -234,6 +301,7 @@ impl Ap2Verifier {
             parts: HashMap::new(),
             seen: HashSet::new(),
             missing: false,
+            missing_constraint: false,
         };
         for encoded in entries {
             let mut buf = b"{\"d\":".to_vec();
@@ -253,13 +321,15 @@ impl Ap2Verifier {
                 return Err(invalid("invalid or repeated disclosure"));
             }
         }
-        let claims = d.visit(payload, 0)?;
+        let claims = d.visit(payload, 0, Location::Root)?;
+        self.times(&claims, true)?;
         if !d.parts.is_empty() {
             return Err(invalid("unused disclosure"));
         }
         Ok(Presentation {
             claims,
             hidden: d.missing,
+            hidden_constraint: d.missing_constraint,
             binding,
             hash: digest(&format!("{body}~")),
         })
@@ -285,39 +355,88 @@ impl Ap2Verifier {
                 "credential-provider",
             )
         };
-        let mut chain = vec![];
+        let mut holder: Option<Value> = None;
+        let mut open_hashes = Vec::<String>::new();
+        let mut issuer_hashes = vec![];
+        let mut fixed = vec![];
         let mut limits = vec![];
         if let Some(values) = options.get("openMandates") {
             for item in values
                 .as_array()
                 .ok_or_else(|| invalid("invalid mandate list"))?
             {
-                let proof = self.presentation(
-                    item.as_str()
-                        .ok_or_else(|| invalid("invalid open presentation"))?,
-                    keys,
-                )?;
-                if proof.hidden || proof.claims["vct"] != open_vct {
+                let raw = item
+                    .as_str()
+                    .ok_or_else(|| invalid("invalid open presentation"))?;
+                // Each parent authorizes exactly one next signer. Never let
+                // earlier wallet keys substitute for the endorsed delegate.
+                let trusted = holder
+                    .as_ref()
+                    .map(std::slice::from_ref)
+                    .unwrap_or(keys.as_slice());
+                let proof = self.presentation(raw, trusted)?;
+                if proof.hidden_constraint
+                    || !proof.binding.is_empty()
+                    || proof.claims["vct"] != open_vct
+                    || proof.claims.get("aud").is_some_and(|v| v != aud)
+                    || proof.claims.get("sd_hash").map(Value::as_str)
+                        != open_hashes.last().map(|s| Some(s.as_str()))
+                {
                     return Err(constraint());
                 }
                 let key = &proof.claims["cnf"]["jwk"];
                 if permitted(key).is_none() {
                     return Err(invalid("missing holder key"));
                 }
-                chain.push(key.clone());
+                holder = Some(key.clone());
                 if let Some(c) = proof.claims.get("constraints") {
-                    limits.extend(c.as_array().ok_or_else(constraint)?.iter().cloned())
+                    limits.extend(c.as_array().ok_or_else(constraint)?.iter().cloned());
                 }
+                if !checkout {
+                    for field in [
+                        "payment_amount",
+                        "payee",
+                        "payment_instrument",
+                        "pisp",
+                        "execution_date",
+                    ] {
+                        if let Some(value) = proof.claims.get(field) {
+                            fixed.push((field, value.clone()));
+                        }
+                    }
+                }
+                open_hashes.push(proof.hash);
+                // Different disclosures of the same issuer-signed grant must
+                // contend for the same single-use claim.
+                issuer_hashes.push(digest(raw.split('~').next().unwrap_or_default()));
             }
         }
-        let mut trusted = keys.clone();
-        trusted.extend(chain.iter().cloned());
-        let present = self.presentation(text, &trusted)?;
-        if present.claims["vct"] != vct {
-            return Err(ap2error("invalid_mandate", "incorrect mandate type"));
+        let trusted = holder
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(keys.as_slice());
+        let present = self.presentation(text, trusted)?;
+        if present.claims["vct"] != vct
+            || present.claims.get("aud").is_some_and(|v| v != aud)
+            || present.claims.get("sd_hash").map(Value::as_str)
+                != open_hashes.last().map(|s| Some(s.as_str()))
+        {
+            return Err(ap2error(
+                "invalid_mandate",
+                "incorrect mandate type, parent or audience",
+            ));
+        }
+        if fixed.iter().any(|(key, value)| {
+            present
+                .claims
+                .get(*key)
+                .is_none_or(|v| !same_claim(v, value))
+        }) {
+            return Err(constraint());
         }
         if present.binding.is_empty() {
-            if !chain.is_empty()
+            if holder.is_some()
+                || present.hidden
                 || options.get("nonce").is_some()
                 || present.claims.get("cnf").is_some()
                 || present.claims.get("aud").is_some()
@@ -325,7 +444,7 @@ impl Ap2Verifier {
                 return Err(invalid("missing holder proof"));
             }
         } else {
-            let holder = chain.last().unwrap_or(&present.claims["cnf"]["jwk"]);
+            let holder = holder.as_ref().unwrap_or(&present.claims["cnf"]["jwk"]);
             let check = self.check(present.binding, std::slice::from_ref(holder), true, true)?;
             if check["sd_hash"] != present.hash
                 || check.get("iat").is_none()
@@ -338,13 +457,15 @@ impl Ap2Verifier {
         }
         Ok(Evidence {
             claims: present.claims,
-            mode: if chain.is_empty() {
+            mode: if holder.is_none() {
                 "direct"
             } else {
                 "delegated"
             },
             hash: present.hash,
             limits,
+            open_hashes,
+            issuer_hashes,
         })
     }
 }

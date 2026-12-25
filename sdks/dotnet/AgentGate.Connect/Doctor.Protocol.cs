@@ -5,6 +5,11 @@ namespace AgentGate.Connect;
 public sealed partial class Doctor
 {
     private sealed class DiscoveryUnsupported : Exception;
+    private static bool LegacyOffered(JsonNode? value) =>
+        value is JsonArray versions &&
+        versions.All(v => Nonblank(v) && string.CompareOrdinal(Text(v), Modern) < 0) &&
+        versions.Any(v => Revisions.Contains(Text(v)));
+
     private abstract class Channel
     {
         private int id;
@@ -39,11 +44,9 @@ public sealed partial class Doctor
             if (msg.ContainsKey("error"))
             {
                 if (msg.ContainsKey("result") || msg["error"] is not JsonObject error) throw new InvalidDataException();
-                if (Number(error["code"]) is -32601 or -32600 ||
-                    Number(error["code"]) == -32022 && error["data"] is JsonObject dataObject &&
-                    dataObject["supported"] is JsonArray versions &&
-                    versions.All(v => Nonblank(v) && string.CompareOrdinal(Text(v), Modern) < 0) &&
-                    versions.Any(v => Revisions.Contains(Text(v))))
+                if (Number(error["code"]) is double code && Math.Abs(code) <= 9007199254740991d &&
+                    code == Math.Truncate(code) && Text(error["message"]) != null &&
+                    (code != -32022 || LegacyOffered((error["data"] as JsonObject)?["supported"])))
                     throw new DiscoveryUnsupported();
                 throw new InvalidDataException();
             }
@@ -60,6 +63,7 @@ public sealed partial class Doctor
             catch (DiscoveryUnsupported) { }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
         }
+        if (info != null && LegacyOffered(info["supportedVersions"])) info = null;
         if (info is not null)
         {
             Require(info["supportedVersions"] is JsonArray versions && versions.All(Nonblank) &&
@@ -122,7 +126,9 @@ public sealed partial class Doctor
         foreach (var t in raw)
         {
             var name = Text(t["name"]) ?? "";
-            bool valid = stdio ? ToolName.IsMatch(name) : name.Length != 0 && !name.Any(c => char.IsWhiteSpace(c) || c < ' ' || c == 127);
+            bool valid = stdio ? ToolName.IsMatch(name) : name.Length != 0 &&
+                !name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || char.GetUnicodeCategory(c) ==
+                    System.Globalization.UnicodeCategory.Format);
             if (!valid || !tools.TryAdd(name, t))
             {
                 names = false;

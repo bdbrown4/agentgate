@@ -163,7 +163,7 @@ func starterCommand(command string, args []string) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err = listen(ctx, gw, host, port); err != nil {
+	if err = listen(ctx, gw, host, port, 5*time.Second); err != nil {
 		return fail()
 	}
 	return 0

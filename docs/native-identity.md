@@ -140,7 +140,7 @@ The principal ID for a verified JWT is `jwt:<issuer>#<subject>`. Scopes come fro
 
 ### Opaque tokens
 
-Use the introspection authenticator in the same slot as the JWT verifier. Supply a fixed HTTPS endpoint, client ID, secret and audience. Loopback HTTP is available for local fixtures. Each request to the provider uses HTTP Basic and a form containing `token` and `token_type_hint=access_token`. A successful response must carry `active: true` and an accepted audience.
+Use the introspection authenticator in the same slot as the JWT verifier. Supply a fixed HTTPS endpoint, client ID, secret and audience. Loopback HTTP is available for local fixtures. The SDK form-encodes the client ID and secret before building the HTTP Basic credential. Each introspection POST contains `token` and `token_type_hint=access_token`. A successful response must carry `active: true` and an accepted audience.
 
 | Runtime | Constructor | Supply to the gateway |
 | --- | --- | --- |
@@ -149,7 +149,11 @@ Use the introspection authenticator in the same slot as the JWT verifier. Supply
 | Go | `gateway.NewIntrospectionAuthenticator(gateway.IntrospectionOptions{...})` | The returned `gateway.Authenticator` |
 | Rust | `IntrospectionAuthenticator::new(IntrospectionOptions { ... })?` | Its `into_authenticator()` result |
 
-A subject maps to `introspect-user:<sub>`. If there is no subject, a client ID maps to `introspect-client:<client_id>`. This prevents an app and a user with the same identifier from sharing a task, a quota or a decision. Avoid forwarding another service's bearer token to this endpoint. Verifiers run in configuration order until one returns an identity.
+A user token must return a stable, unique `sub` or `username`. The verifier selects `sub` first and uses `username` only when the subject is absent. A response with neither is a **client identity** if it supplies `client_id`. Returning only a shared application ID for user tokens would put all those users under one owner. Reject that setup before serving private data.
+
+The stored IDs use `introspect-user:<authority>:<sub>`, `introspect-username:<authority>:<username>` or `introspect-client:<authority>:<client_id>`. The authority is a digest of the exact endpoint string or a configured, stable namespace. Use a distinct namespace per issuer. All workers in the same deployment must agree on it. [Plan the identity cutover](migration.md#identity-and-access) before upgrading a shared deployment.
+
+Only send credentials intended for this provider. A provider outage can return 503. Invalid credentials still fail authentication. A display name claim has no effect on ownership.
 
 For the underlying standards see [JWT Best Current Practices](https://www.rfc-editor.org/rfc/rfc8725.html) and [OAuth token introspection](https://www.rfc-editor.org/rfc/rfc7662.html).
 
@@ -189,7 +193,9 @@ An exhausted bucket returns 429, `Retry-After` in seconds and `retryAfterMs` in 
 
 The work limit bounds simultaneous credential verifications per address to the lesser of the configured maximum and 64. An unattributed connection has a separate ceiling of 64. **A sequential stream of invalid credentials can still reach a remote verifier.** If introspection costs money or has a hard upstream quota, enforce an additional request budget at the network edge. An anonymous caller exhausting a shared address bucket cannot take away a verified user's principal quota.
 
-Leave proxy trust disabled unless the nearest proxy appends the observed address. When enabled, the rightmost nonempty `X-Forwarded-For` value wins, followed by `X-Real-IP` and the peer address. An empty address collapses anonymous traffic into one shared bucket.
+A single MCP batch consumes one unit per entry before any handler runs. The gateway rejects a batch that exceeds the remaining allowance. `GET /health` bypasses the shared quota check so store latency does not block liveness probes.
+
+Leave proxy trust disabled unless the nearest proxy appends the observed address. When enabled, the rightmost nonempty `X-Forwarded-For` value wins, followed by `X-Real-IP` and the peer address. An empty address collapses anonymous traffic into one shared bucket. The ASGI server can rewrite the peer address before the SDK sees it. In the Uvicorn example, `proxy_headers=False` preserves the socket peer. Use `--no-proxy-headers` with the command-line server. If you choose to have Uvicorn interpret forwarding headers, restrict its trusted addresses to your actual proxies and avoid applying a second forwarding policy in the gateway.
 
 ## Require a human decision
 

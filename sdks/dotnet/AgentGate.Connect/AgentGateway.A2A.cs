@@ -1,4 +1,5 @@
-using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -11,7 +12,11 @@ public sealed record AgentOptions(bool Public = false, JsonObject? Provider = nu
     JsonArray? Skills = null, string[]? Scopes = null, GatewayHandler? OnMessage = null,
     GatewayHandler? OnGetTask = null, GatewayHandler? OnCancelTask = null,
     Func<JsonObject, CallContext, IAsyncEnumerable<JsonObject>>? Stream = null,
-    Func<JsonObject, string?>? TaskOwner = null, IAgentTaskStore? Store = null);
+    Func<JsonObject, string?>? TaskOwner = null, IAgentTaskStore? Store = null)
+{
+    // Only MountAgents installs a binding-aware resolver for opaque task IDs.
+    internal bool DelegatedTasks { get; init; }
+}
 
 /// <summary>Throw to return an explicit error that is safe to show to the caller.</summary>
 public sealed class AgentRequestException(int code, string message) : Exception(message)
@@ -30,7 +35,7 @@ public interface IAgentTaskStore
 }
 
 /// <summary>Persist A2A task state and owner on any shared AgentGate store.</summary>
-public sealed class StateTaskStore(IStateStore store, TimeSpan? ttl = null) : IAgentTaskStore
+public sealed class StateTaskStore(IStateStore store, TimeSpan? ttl = null) : IAtomicAgentTaskStore
 {
     /// <inheritdoc/>
     public async ValueTask<JsonObject?> GetAsync(string id, CancellationToken cancellation = default) =>
@@ -40,6 +45,15 @@ public sealed class StateTaskStore(IStateStore store, TimeSpan? ttl = null) : IA
     {
         if (AgentGateway.Str(task["id"]) is not { Length: > 0 } id) throw new ArgumentException("Missing task id");
         return store.SetAsync("a2a:task:" + id, task, ttl, cancellation);
+    }
+    /// <inheritdoc/>
+    public ValueTask<bool> CompareAndSetAsync(string id, JsonObject? expected, JsonObject task,
+        CancellationToken cancellation = default)
+    {
+        if (id.Length == 0 || AgentGateway.Str(task["id"]) != id) throw new ArgumentException("Invalid task id.");
+        return expected == null
+            ? store.AddAsync("a2a:task:" + id, task, ttl, cancellation)
+            : store.CompareAndSetAsync("a2a:task:" + id, expected, task, ttl, cancellation);
     }
 }
 
@@ -110,11 +124,17 @@ public sealed class MemoryTaskStore(int limit = 1000) : IAgentTaskStore
 public sealed partial class AgentGateway
 {
     private readonly MemoryTaskStore memoryTasks = new();
-    private readonly SemaphoreSlim taskMutex = new(1, 1);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> tasksInFlight = [];
+    private readonly Dictionary<string, HashSet<AgentRun>> tasksInFlight = [];
     private IAgentTaskStore Tasks => options.A2A!.Store ?? memoryTasks;
-    private static bool ModernAgent(HttpContext c) =>
-        Regex.IsMatch(c.Request.Headers["A2A-Version"].ToString().Trim(), "^0*[1-9]");
+    private static int AgentMajor(HttpContext c)
+    {
+        var version = c.Request.Headers["A2A-Version"].ToString().Trim();
+        if (version.Length == 0) return 0;
+        return Regex.IsMatch(version, @"\A0*[01](?:\.[0-9]+){0,2}\z", RegexOptions.NonBacktracking)
+            ? version.AsSpan().TrimStart('0') is ['1', ..] ? 1 : 0
+            : -1;
+    }
+    private static bool ModernAgent(HttpContext c) => AgentMajor(c) == 1;
 
     /// <summary>Build an anonymous A2A agent card for the selected version.</summary>
     public JsonObject AgentCard(bool modern = false)
@@ -144,10 +164,24 @@ public sealed partial class AgentGateway
         }
         else { card["url"] = href; card["protocolVersion"] = "0.3.0"; }
         var security = modern ? "securityRequirements" : "security";
-        if (keys.Count > 0)
+        if (keys.Count > 0 && modern)
         {
-            JsonObject api = new() { ["type"] = "apiKey", ["in"] = "header", ["name"] = modern ? "X-API-Key" : "Authorization" };
-            if (!modern) api["description"] = "Bearer <api key>";
+            card["securitySchemes"] = new JsonObject
+            {
+                ["apiKey"] = new JsonObject { ["apiKeySecurityScheme"] = new JsonObject
+                    { ["name"] = "X-API-Key", ["location"] = "header" } },
+                ["bearer"] = new JsonObject { ["httpAuthSecurityScheme"] = new JsonObject { ["scheme"] = "bearer" } }
+            };
+            static JsonObject Requirement(string key) => new()
+            {
+                ["schemes"] = new JsonObject { [key] = new JsonObject { ["list"] = new JsonArray() } }
+            };
+            card[security] = new JsonArray(Requirement("apiKey"), Requirement("bearer"));
+        }
+        else if (keys.Count > 0)
+        {
+            JsonObject api = new() { ["type"] = "apiKey", ["in"] = "header", ["name"] = "Authorization" };
+            api["description"] = "Bearer <api key>";
             card["securitySchemes"] = new JsonObject { ["apiKey"] = api, ["bearer"] = new JsonObject { ["type"] = "http", ["scheme"] = "bearer" } };
             card[security] = new JsonArray(new JsonObject { ["apiKey"] = new JsonArray() }, new JsonObject { ["bearer"] = new JsonArray() });
         }
@@ -172,6 +206,8 @@ public sealed partial class AgentGateway
                 part["kind"] = "file";
                 part["file"] = part["url"] != null ? new JsonObject { ["uri"] = Str(part["url"]) }
                     : new JsonObject { ["bytes"] = Str(part["raw"]) };
+                if (part.Remove("filename", out var name)) part["file"]!["name"] = name;
+                if (part.Remove("mediaType", out var type)) part["file"]!["mimeType"] = type;
                 part.Remove("url");
                 part.Remove("raw");
             }
@@ -192,6 +228,8 @@ public sealed partial class AgentGateway
                 if (p["file"] is not JsonObject file) continue;
                 if (file["uri"] != null) p["url"] = Str(file["uri"]);
                 else p["raw"] = Str(file["bytes"]);
+                if (file["name"] != null) p["filename"] = Str(file["name"]);
+                if (file["mimeType"] != null) p["mediaType"] = Str(file["mimeType"]);
                 p.Remove("file");
             }
         if (v["status"] is JsonObject status)
@@ -212,94 +250,236 @@ public sealed partial class AgentGateway
         return v;
     }
 
+    private sealed class AgentRun(Principal owner, CancellationTokenSource work)
+    {
+        internal Principal Owner => owner;
+        internal CancellationTokenSource Work => work;
+        internal readonly HashSet<string> Ids = [];
+        internal readonly CancellationTokenSource Monitor = new();
+        internal readonly List<Task> Pollers = [];
+        internal JsonObject? Canceled;
+    }
+
     private bool Owns(JsonObject task, Principal p)
     {
         var owner = options.A2A!.TaskOwner is { } fn ? fn(task) : Str(task["metadata"]?["owner"]);
-        return p.Anonymous ? owner is null or "anon" or "anonymous" || owner.StartsWith("anon:", StringComparison.Ordinal) : owner == p.Id;
+        if (Str(task["metadata"]?["tenant"]) != p.Tenant) return false;
+        return p.Anonymous ? owner is null or "anon" or "anonymous" || owner.StartsWith("anon:", StringComparison.Ordinal)
+            : owner == p.Id;
     }
 
-    private static AgentRequestException Missing(string id) => new(-32001, "Task not found: " + id);
+    private static AgentRequestException Missing() => new(-32001, "Task not found");
+    private static bool Terminal(JsonObject? task) =>
+        Str(task?["status"]?["state"]) is "completed" or "canceled" or "failed" or "rejected";
 
-    private async Task PersistAsync(JsonObject item, CallContext call)
+    private static void TrimHistory(JsonObject task, JsonObject? config)
+    {
+        if (task["history"] is not JsonArray history || config?["historyLength"] is not JsonValue v ||
+            !v.TryGetValue<int>(out var length)) return;
+        if (length <= 0) task.Remove("history");
+        else if (length < history.Count)
+            task["history"] = new JsonArray(history.TakeLast(length).Select(x => x?.DeepClone()).ToArray());
+    }
+
+    private void Track(string id, AgentRun run)
+    {
+        if (!run.Ids.Add(id)) return;
+        lock (tasksInFlight)
+        {
+            if (!tasksInFlight.TryGetValue(id, out var active)) tasksInFlight[id] = active = [];
+            active.Add(run);
+        }
+        if (Tasks is IAtomicAgentTaskStore)
+            run.Pollers.Add(WatchCancellationAsync(id, run));
+    }
+
+    private async Task UntrackAsync(AgentRun run)
+    {
+        lock (tasksInFlight)
+        {
+            foreach (var id in run.Ids)
+                if (tasksInFlight.TryGetValue(id, out var active) && active.Remove(run) && active.Count == 0)
+                    tasksInFlight.Remove(id);
+        }
+        await run.Monitor.CancelAsync();
+        await Task.WhenAll(run.Pollers);
+        run.Monitor.Dispose();
+    }
+
+    // A separate worker can accept tasks/cancel. A long-running handler must
+    // see that decision even if it has no further progress events to publish.
+    private async Task WatchCancellationAsync(string id, AgentRun run)
+    {
+        var token = run.Monitor.Token;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(500, token);
+                var saved = await Tasks.GetAsync(id, token).AsTask().WaitAsync(token);
+                if (saved != null && Terminal(saved) && Owns(saved, run.Owner))
+                {
+                    if (Str(saved["status"]?["state"]) == "canceled") await StopAsync(run, saved);
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex) { LogFailure(null, "A2A cancellation watch", ex); }
+        }
+    }
+
+    private static async Task StopAsync(AgentRun run, JsonObject canceled)
+    {
+        if (Interlocked.CompareExchange(ref run.Canceled, Copy(canceled), null) != null) return;
+        try { await run.Work.CancelAsync(); }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { LogFailure(null, "A2A cancellation callback", ex); }
+    }
+
+    private async Task NotifyCanceledAsync(string id, JsonObject canceled)
+    {
+        AgentRun[] active;
+        lock (tasksInFlight)
+            active = tasksInFlight.TryGetValue(id, out var set) ? [.. set] : [];
+        await Task.WhenAll(active.Where(x => Owns(canceled, x.Owner)).Select(x => StopAsync(x, canceled)));
+    }
+
+    private static void ApplyArtifact(JsonObject task, JsonObject item)
+    {
+        if (item["artifact"] is not JsonObject artifact) throw new InvalidOperationException("Missing artifact.");
+        task["artifacts"] ??= new JsonArray();
+        var artifacts = task["artifacts"]!.AsArray();
+        if (Str(artifact["artifactId"]) is { } id)
+        {
+            for (var i = 0; i < artifacts.Count; i++)
+            {
+                if (artifacts[i] is not JsonObject current || Str(current["artifactId"]) != id) continue;
+                if (!Bool(item["append"])) artifacts[i] = Copy(artifact);
+                else if (artifact["parts"] is JsonArray parts)
+                {
+                    current["parts"] ??= new JsonArray();
+                    foreach (var part in parts) current["parts"]!.AsArray().Add(part?.DeepClone());
+                }
+                return;
+            }
+        }
+        artifacts.Add(Copy(artifact));
+    }
+
+    private async Task<JsonObject?> PersistAsync(JsonObject item, CallContext call, AgentRun run)
     {
         var kind = Str(item["kind"]);
         if (kind is not ("task" or "status-update" or "artifact-update") ||
-            Str(item[kind == "task" ? "id" : "taskId"]) is not { } key) return;
-        await taskMutex.WaitAsync(call.Cancellation);
-        try
+            Str(item[kind == "task" ? "id" : "taskId"]) is not { Length: > 0 } key) return null;
+        Track(key, run);
+        JsonObject? terminal = null;
+        await AgentTaskUpdates.UpdateAsync(Tasks, key, task =>
         {
-            var task = await Tasks.GetAsync(key, call.Cancellation);
-            if (task != null && !Owns(task, call.Principal)) throw Missing(key);
+            if (task != null && !Owns(task, call.Principal)) throw Missing();
+            if (Terminal(task)) { terminal = task; return null; }
             if (kind == "task")
             {
                 var saved = task?["metadata"] as JsonObject;
-                task = Copy(item);
-                var meta = task["metadata"] as JsonObject ?? new();
+                var next = Copy(item);
+                if (!next.ContainsKey("artifacts") && task?["artifacts"] is JsonArray prior)
+                    next["artifacts"] = prior.DeepClone();
+                if (next["metadata"] is not JsonObject) next["metadata"] = new JsonObject();
+                var meta = next["metadata"]!.AsObject();
                 if (saved != null)
-                    foreach (var (k, v) in saved) if (!meta.ContainsKey(k) || k == "owner") meta[k] = v?.DeepClone();
+                    foreach (var (k, v) in saved) if (!meta.ContainsKey(k)) meta[k] = v?.DeepClone();
                 meta["owner"] = Str(saved?["owner"]) ?? call.Principal.Id;
-                task["metadata"] ??= meta;
+                if (call.Principal.Tenant != null) meta["tenant"] = call.Principal.Tenant;
+                else meta.Remove("tenant");
+                return next;
             }
-            else if (task == null) return;
-            else if (kind == "status-update") task["status"] = item["status"]?.DeepClone();
-            else
-            {
-                task["artifacts"] ??= new JsonArray();
-                task["artifacts"]!.AsArray().Add(item["artifact"]?.DeepClone());
-            }
-            await Tasks.SetAsync(task, call.Cancellation);
-        }
-        finally { taskMutex.Release(); }
+            if (task == null) return null;
+            if (kind == "status-update") task["status"] = item["status"]?.DeepClone();
+            else ApplyArtifact(task, item);
+            return task;
+        }, call.Cancellation);
+        return terminal;
     }
 
     private async Task<JsonObject> TaskRequestAsync(JsonObject parameters, CallContext call, bool cancel)
     {
         var id = Str(parameters["id"]) ?? throw new AgentRequestException(-32602, "Invalid params: id is required");
+        var handlers = options.A2A!;
+        bool delegated = Federation.IsDelegatedTask(id);
+        if (delegated && !handlers.DelegatedTasks) throw Missing();
         var task = await Tasks.GetAsync(id, call.Cancellation);
-        if (task != null && !Owns(task, call.Principal)) throw Missing(id);
-        var handler = cancel ? options.A2A!.OnCancelTask : options.A2A!.OnGetTask;
-        if (handler != null && await handler(parameters, call) is { } found && !ReferenceEquals(found, Federation.UseLocalTask))
+        if (task != null && !Owns(task, call.Principal)) throw Missing();
+        static AgentRequestException TooLate() => new(-32002, "Task cannot be canceled");
+
+        // A completed task remains immutable, but its delegated scope, endpoint,
+        // owner and tenant must still match. Only a read may recheck that access.
+        var finished = Terminal(task);
+        var handler = cancel && !finished ? handlers.OnCancelTask : handlers.OnGetTask;
+        JsonObject? remote = null;
+        if (handler != null)
         {
-            if (!Owns(found, call.Principal) && !(task != null && options.A2A.TaskOwner == null &&
-                Str(found["id"]) == id && found["metadata"]?["owner"] == null)) throw Missing(id);
-            if (cancel && tasksInFlight.TryGetValue(id, out var other)) await other.CancelAsync();
-            return found;
-        }
-        if (task == null) throw Missing(id);
-        if (cancel)
-        {
-            await taskMutex.WaitAsync(call.Cancellation);
-            try
+            var found = await handler(parameters, call) ?? throw Missing();
+            if (!ReferenceEquals(found, Federation.UseLocalTask))
             {
-                task = await Tasks.GetAsync(id, call.Cancellation);
-                if (task == null || !Owns(task, call.Principal)) throw Missing(id);
-                var status = task["status"]!.AsObject();
-                if (Str(status["state"]) is "completed" or "canceled" or "failed" or "rejected")
-                    throw new AgentRequestException(-32002, "Task cannot be canceled");
-                if (tasksInFlight.TryGetValue(id, out var active)) active.Cancel();
+                if (Str(found["id"]) != id || found["metadata"] is not (null or JsonObject)) throw Missing();
+                var meta = found["metadata"] as JsonObject;
+                var bound = task != null && handlers.TaskOwner == null &&
+                    meta?.ContainsKey("owner") != true && meta?.ContainsKey("tenant") != true;
+                if (!bound && !Owns(found, call.Principal)) throw Missing();
+                if (finished) return cancel ? throw TooLate() : task!;
+
+                var answer = Copy(found);
+                if (bound && task!["metadata"] is JsonObject stored)
+                {
+                    if (answer["metadata"] == null) answer["metadata"] = stored.DeepClone();
+                    else
+                        foreach (var field in new[] { "owner", "tenant" })
+                            if (stored.ContainsKey(field)) answer["metadata"]![field] = stored[field]?.DeepClone();
+                }
+                if (!cancel || Str(answer["status"]?["state"]) != "canceled") return answer;
+                remote = answer;
+            }
+            else if (delegated) throw Missing();
+        }
+        else if (delegated) throw Missing();
+
+        if (!cancel) return task ?? throw Missing();
+        if (finished) throw TooLate();
+
+        // Publish the decision before notifying handlers. Preserve the saved
+        // task's ownership and history even if the peer returns only a status.
+        var canceled = await AgentTaskUpdates.UpdateAsync(Tasks, id, current =>
+        {
+            if (current == null)
+                return remote != null && Owns(remote, call.Principal) ? remote : throw Missing();
+            if (!Owns(current, call.Principal)) throw Missing();
+            if (Terminal(current)) throw TooLate();
+            if (remote != null) current["status"] = remote["status"]!.DeepClone();
+            else
+            {
+                var status = current["status"]!.AsObject();
                 status["state"] = "canceled";
                 status["timestamp"] = DateTimeOffset.UtcNow.ToString("O");
-                await Tasks.SetAsync(task, call.Cancellation);
             }
-            finally { taskMutex.Release(); }
-        }
-        else if (task["history"] is JsonArray history && parameters["historyLength"] is JsonValue value &&
-                 value.TryGetValue<int>(out var n))
-        {
-            if (n <= 0) task.Remove("history");
-            else task["history"] = new JsonArray(history.TakeLast(n).Select(v => v?.DeepClone()).ToArray());
-        }
-        return task;
+            return current;
+        }, call.Cancellation) ?? throw Missing();
+        await NotifyCanceledAsync(id, canceled);
+        return canceled;
     }
 
     private async Task A2AAsync(HttpContext c, Principal caller)
     {
         var a = options.A2A!;
-        var modern = ModernAgent(c);
+        var version = AgentMajor(c);
+        var modern = version == 1;
         JsonObject? body;
-        try { body = await JsonNode.ParseAsync(c.Request.Body, cancellationToken: c.RequestAborted) as JsonObject; }
+        try { body = await ReadJsonAsync(c.Request.Body, c.RequestAborted) as JsonObject; }
         catch (JsonException) { await JsonAsync(c, RpcError(null, -32700, "Parse error")); return; }
         var id = Id(body);
+        if (version < 0)
+        {
+            await JsonAsync(c, RpcError(id, -32009, "Unsupported A2A version"));
+            return;
+        }
         if (Str(body?["jsonrpc"]) != "2.0" || Str(body?["method"]) is not { } method)
         {
             await JsonAsync(c, RpcError(id, -32600, "Invalid Request"));
@@ -311,30 +491,63 @@ public sealed partial class AgentGateway
             "GetTask" => "tasks/get", "CancelTask" => "tasks/cancel", _ => method
         };
         var parameters = body!["params"] as JsonObject ?? new();
-        using var scope = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted);
-        var call = new CallContext(this, c, caller, id?.DeepClone(), scope.Token);
+        var config = parameters["configuration"] as JsonObject;
+        var stopping = c.RequestServices?.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? default;
+        using var scope = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        var run = new AgentRun(caller, scope);
+        var call = new CallContext(this, c, caller, id?.DeepClone(), c.RequestAborted);
         var streaming = false;
-        string? activeId = null;
-        async Task Send(JsonObject item)
+        var disconnected = false;
+        var terminalSent = false;
+
+        async Task Write(JsonObject payload)
         {
-            await PersistAsync(item, call);
+            if (disconnected || c.RequestAborted.IsCancellationRequested) return;
+            try
+            {
+                if (streaming) await FrameAsync(c, payload);
+                else await JsonAsync(c, payload);
+            }
+            catch (Exception ex) when (ex is IOException || c.RequestAborted.IsCancellationRequested)
+            {
+                disconnected = true;
+            }
+        }
+
+        async Task Reply(JsonObject item)
+        {
             var key = Str(item["kind"]) switch
             {
                 "task" => "task", "status-update" => "statusUpdate", "artifact-update" => "artifactUpdate", _ => "message"
             };
-            var payload = Result(id, modern ? new JsonObject { [key] = ModernEvent(item) } : Copy(item));
-            if (streaming) await FrameAsync(c, payload);
-            else await JsonAsync(c, payload);
+            var result = modern ? ModernEvent(item) : Copy(item);
+            if (key == "task") TrimHistory(result, config);
+            await Write(Result(id, modern ? new JsonObject { [key] = result } : result));
         }
+
+        async Task Send(JsonObject item)
+        {
+            scope.Token.ThrowIfCancellationRequested();
+            var prior = await PersistAsync(item, call, run);
+            scope.Token.ThrowIfCancellationRequested();
+            terminalSent = prior != null || Terminal(item);
+            await Reply(prior ?? item);
+        }
+
         try
         {
             if (method is "tasks/get" or "tasks/cancel")
             {
+                if (!caller.Has(a.Scopes!)) throw Missing();
                 var task = await TaskRequestAsync(parameters, call, method == "tasks/cancel");
-                await JsonAsync(c, Result(id, modern ? ModernEvent(task) : Copy(task)));
+                var reply = modern ? ModernEvent(task) : Copy(task);
+                TrimHistory(reply, parameters);
+                await Write(Result(id, reply));
                 return;
             }
             if (method is not ("message/send" or "message/stream")) throw new AgentRequestException(-32601, "Method not found: " + method);
+            if (!a.DelegatedTasks && parameters["message"] is JsonObject continuation &&
+                Federation.IsDelegatedTask(Str(continuation["taskId"]))) throw Missing();
             if (a.OnMessage == null && (method != "message/stream" || a.Stream == null))
                 throw new AgentRequestException(-32004, "Method not supported: " + method);
             if (!caller.Has(a.Scopes!)) throw new AgentRequestException(-32600, "Insufficient scope for " + method);
@@ -342,47 +555,58 @@ public sealed partial class AgentGateway
                 throw new AgentRequestException(-32602, "Invalid params: message.parts is required");
             if (parameters.ContainsKey("configuration") && !(modern && parameters["configuration"] == null))
             {
-                if (parameters["configuration"] is not JsonObject configuration)
-                    throw new AgentRequestException(-32602, "Invalid configuration");
-                if (configuration.ContainsKey("acceptedOutputModes") && !(modern && configuration["acceptedOutputModes"] == null))
+                if (config == null) throw new AgentRequestException(-32602, "Invalid configuration");
+                if (config.ContainsKey("acceptedOutputModes") && !(modern && config["acceptedOutputModes"] == null))
                 {
-                    if (configuration["acceptedOutputModes"] is not JsonArray modes || modes.Any(m => string.IsNullOrWhiteSpace(Str(m))))
+                    if (config["acceptedOutputModes"] is not JsonArray modes || modes.Any(m => string.IsNullOrWhiteSpace(Str(m))))
                         throw new AgentRequestException(-32602, "Invalid output modes");
                     call = call with { AcceptedOutputModes = modes };
                 }
             }
-            if (Str(message["taskId"]) is { } tid)
+            if (message.ContainsKey("taskId") && !(modern && message["taskId"] == null))
             {
-                var saved = await Tasks.GetAsync(tid, scope.Token);
-                if (saved != null && !Owns(saved, caller)) throw Missing(tid);
-                activeId = tid;
-                tasksInFlight[tid] = scope;
+                if (Str(message["taskId"]) is not { Length: > 0 } tid)
+                    throw new AgentRequestException(-32602, "Invalid task id");
+                var prior = await TaskRequestAsync(new JsonObject { ["id"] = tid }, call, false);
+                if (Terminal(prior)) throw new AgentRequestException(-32004, "A completed task cannot be continued.");
+                Track(tid, run);
+                // Cover a cancellation racing the initial lookup and local registration.
+                if (await Tasks.GetAsync(tid, c.RequestAborted) is { } saved && (!Owns(saved, caller) || Terminal(saved)))
+                {
+                    if (!Owns(saved, caller)) throw Missing();
+                    throw new AgentRequestException(-32004, "A completed task cannot be continued.");
+                }
             }
+            c.RequestAborted.ThrowIfCancellationRequested();
+            // A client disconnect closes this response, not the work behind a task.
+            // Only explicit cancellation or shutdown should stop persisting the result.
+            call = call with { Http = RequestSnapshot(c, scope.Token), Cancellation = scope.Token };
             if (modern) message = ReadMessage(message);
-            if (method == "message/stream" && a.Stream != null)
+            streaming = method == "message/stream";
+            if (streaming && a.Stream != null)
             {
-                streaming = true;
                 StreamHeaders(c);
-                await foreach (var item in a.Stream(message, call).WithCancellation(scope.Token)) await Send(item);
+                await foreach (var item in a.Stream(message, call).WithCancellation(scope.Token))
+                {
+                    await Send(item);
+                    if (terminalSent) break;
+                }
+                if (!terminalSent && Volatile.Read(ref run.Canceled) is { } stopped) await Reply(stopped);
             }
-            else
-            {
-                var reply = await a.OnMessage!(message, call);
-                streaming = method == "message/stream";
-                await Send(reply);
-            }
+            else await Send(await a.OnMessage!(message, call));
             Emit(new JsonObject { ["type"] = "a2a_message", ["agent"] = caller.Name, ["ok"] = true });
+        }
+        catch (Exception) when (Volatile.Read(ref run.Canceled) != null)
+        {
+            if (!terminalSent) await Reply(run.Canceled!);
         }
         catch (Exception ex) when (!scope.IsCancellationRequested)
         {
+            if (ex is not AgentRequestException) LogFailure(Logger(c), "A2A", ex);
             var err = ex is AgentRequestException known ? RpcError(id, known.Code, known.Message)
                 : RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error");
-            if (streaming) await FrameAsync(c, err);
-            else await JsonAsync(c, err);
+            await Write(err);
         }
-        finally
-        {
-            if (activeId != null) tasksInFlight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(activeId, scope));
-        }
+        finally { await UntrackAsync(run); }
     }
 }

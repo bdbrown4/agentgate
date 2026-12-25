@@ -8,8 +8,8 @@ and pickup eligibility. AgentGate never queries the store.
 
 Use a single snapshot for the visible page, its Markdown version and the
 [Schema.org menu](https://schema.org/Menu). The
-[working fixture](../test/fixtures/storefront.ts) renders all three without
-JavaScript. The [tests](../test/catalog-markup.test.ts) compare the menu
+[working fixture](../sdks/typescript/test/fixtures/storefront.ts) renders all three without
+JavaScript. The [tests](../sdks/typescript/test/catalog-markup.test.ts) compare the menu
 and product page and cover both an empty menu and an unavailable snapshot.
 
 Try the [sample shop](https://bdbrown4.github.io/agentgate/demo/) and
@@ -178,7 +178,7 @@ attributes and remove the form spread.
 ### Browser verification
 
 Chrome 159.0.8154.60 with experimental WebMCP enabled executed the native
-`document.modelContext` API against the [local fixture](../test/fixtures/storefront.ts).
+`document.modelContext` API against the [local fixture](../sdks/typescript/test/fixtures/storefront.ts).
 The form received quantity 2 and the checked slicing option. A manual edit
 to 3 followed by a click produced one local POST. The tool disappeared after
 navigation. Disabled and conflicting forms exposed no tools. The ordinary

@@ -83,21 +83,22 @@ public sealed partial class Doctor
         return n < 0 ? "-" + result : result;
     }
 
-    internal static string Canonical(JsonNode? value, string context, int depth = 0)
+    internal static string Canonical(JsonNode? value, string context, int depth = 0, bool exactNumbers = false)
     {
         CheckContract(depth <= 128);
         if (value is JsonObject map)
             return "{" + string.Join(',', map.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p =>
-                Quoted(p.Key) + ":" + Canonical(p.Value, ContractContext(context, p.Key), depth + 1))) + "}";
+                Quoted(p.Key) + ":" + Canonical(p.Value, ContractContext(context, p.Key), depth + 1, exactNumbers))) + "}";
         if (value is JsonArray list)
         {
             var mode = context is "schema" or "schemas" ? "schema" : "data";
-            var parts = list.Select(v => Canonical(v, mode, depth + 1));
+            var parts = list.Select(v => Canonical(v, mode, depth + 1, exactNumbers));
             if (context is "schemas" or "values") parts = parts.Order(StringComparer.Ordinal);
             return "[" + string.Join(',', parts) + "]";
         }
         if (value == null) return "null";
         if (Text(value) is string s) return Quoted(s);
+        if (exactNumbers && JsonNumber.Read(value, out var number)) return number.Key;
         return value.GetValueKind() == JsonValueKind.Number ? NumberText(double.Parse(value.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture)) : value.ToJsonString();
     }
 

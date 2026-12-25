@@ -7,10 +7,7 @@ namespace AgentGate.Connect;
 
 public static partial class Federation
 {
-    private static readonly HttpClient Direct=new(new SocketsHttpHandler{
-        AllowAutoRedirect=false,UseCookies=false,UseProxy=false,MaxResponseHeadersLength=64,
-        PooledConnectionLifetime=TimeSpan.FromMinutes(2)
-    }){Timeout=Timeout.InfiniteTimeSpan};
+    private static readonly HttpClient Direct = OutboundHttp.Client();
     private static readonly HttpClient Restricted=PublicHttps.Create();
     private sealed class BlockedException:Exception;
     private static async Task<bool> Allow(FederationControls controls,CancellationToken token)
@@ -70,13 +67,14 @@ public static partial class Federation
         // Read until the matching reply. A stream may remain open indefinitely after the response.
         private static async Task<JsonObject> ReadAsync(HttpResponseMessage response,string? id,CancellationToken token)
         {
-            var media=response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant()??"";
+            var media = OutboundHttp.MediaType(response);
             var sse=media=="text/event-stream"&&id!=null;
             Check((sse||media=="application/json"||media.EndsWith("+json",StringComparison.Ordinal))
                 &&response.Content.Headers.ContentLength is null or <=Maximum);
             JsonObject? Decode(string data)
             {
-                var doc=JsonNode.Parse(data.TrimStart('\uFEFF'),documentOptions:new(){MaxDepth=256}) as JsonObject??throw Invalid();
+                var doc = JsonNode.Parse(DisplayText.RepairRemoteJson(data.TrimStart('\uFEFF')),
+                    documentOptions: new() { MaxDepth=256, AllowDuplicateProperties=false }) as JsonObject ?? throw Invalid();
                 if(id==null)return doc;
                 if(sse&&Str(doc["id"])!=id)return null;
                 Check(Str(doc["id"])==id&&Str(doc["jsonrpc"])=="2.0"&&!doc.ContainsKey("error"));
@@ -125,13 +123,6 @@ public static partial class Federation
         {
             var method=operation switch{"card"=>HttpMethod.Get,"close"=>HttpMethod.Delete,_=>HttpMethod.Post};
             using var req=new HttpRequestMessage(method,operation=="card"?Card:Url);
-            if(Spec.Headers is { } service)
-            {
-                await AuthorizeAsync(token);
-                var values=await Task.Run(async()=>await service(token),token).WaitAsync(token);
-                foreach(var (key,value) in values)
-                    if(!Reserved.Contains(key))req.Headers.Add(key,value);
-            }
             string? id=null;
             if(method==HttpMethod.Post)
             {
@@ -141,12 +132,21 @@ public static partial class Federation
                 req.Content=new StringContent(body.ToJsonString(),Encoding.UTF8,"application/json");
             }
             if(method==HttpMethod.Get)req.Headers.Accept.ParseAdd("application/json");
-            if(headers!=null)foreach(var h in headers)req.Headers.Add(h.Key,h.Value);
+            if (Spec.Headers is { } service)
+            {
+                await AuthorizeAsync(token);
+                var values = await Task.Run(async () => await service(token), token).WaitAsync(token);
+                foreach (var (key, value) in values)
+                    if (!Reserved.Contains(key) && !key.StartsWith("Mcp-Param-", StringComparison.OrdinalIgnoreCase))
+                        OutboundHttp.AddHeader(req, key, value);
+            }
+            if (headers != null) foreach (var h in headers) OutboundHttp.AddHeader(req, h.Key, h.Value);
+            OutboundHttp.Prepare(req);
             await AuthorizeAsync(token);
             var client=Policy.AllowedOrigins==null?Direct:Restricted;
             using var reply=Spec.Send is { } custom ? await custom(req,token):
                 await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,token);
-            Check(reply.IsSuccessStatusCode);
+            Check(reply.IsSuccessStatusCode || operation == "close" && reply.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed);
             var document=operation is "close" or "notifications/initialized"?null:await ReadAsync(reply,id,token);
             return new(document,reply.Headers.TryGetValues("mcp-session-id",out var ids)?ids.Single():null);
         }
@@ -167,6 +167,7 @@ public static partial class Federation
             {
                 outcome=timedOut?.Invoke()==true?"timeout":parent.IsCancellationRequested?"cancelled":
                     ttl.IsCancellationRequested?"timeout":ex is BlockedException||ex.InnerException is InvalidDataException?"blocked":"failed";
+                if (ex is OutboundHttp.InvalidHeader) throw;
                 throw new InvalidOperationException("Federation request failed for "+Spec.Namespace);
             }
             finally{Observe(operation,outcome,start);}

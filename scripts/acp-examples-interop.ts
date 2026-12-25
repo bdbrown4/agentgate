@@ -10,15 +10,15 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { createAgentGateway } from '../src/gateway.ts';
-import { MemoryStore } from '../src/state.ts';
-import { OperationJournal } from '../src/operations.ts';
-import { ToolPolicy } from '../src/policy.ts';
-import { PaymentsEngine } from '../src/payments/engine.ts';
-import { SandboxMethod } from '../src/payments/sandbox.ts';
-import { mountAcp, sandboxAcpMerchant, ACP_SNAPSHOT } from '../src/payments/acp.ts';
-import { money, moneyFormat } from '../src/payments/money.ts';
-import type { PaymentReceipt } from '../src/payments/contracts.ts';
+import { createAgentGateway } from '../sdks/typescript/src/gateway.ts';
+import { MemoryStore } from '../sdks/typescript/src/state.ts';
+import { OperationJournal } from '../sdks/typescript/src/operations.ts';
+import { ToolPolicy } from '../sdks/typescript/src/policy.ts';
+import { PaymentsEngine } from '../sdks/typescript/src/payments/engine.ts';
+import { SandboxMethod } from '../sdks/typescript/src/payments/sandbox.ts';
+import { mountAcp, sandboxAcpMerchant, ACP_SNAPSHOT } from '../sdks/typescript/src/payments/acp.ts';
+import { money, moneyFormat } from '../sdks/typescript/src/payments/money.ts';
+import type { PaymentReceipt } from '../sdks/typescript/src/payments/contracts.ts';
 
 const USD = moneyFormat('USD', 2);
 const EXAMPLES = 'C:/dev/agentgate-evidence/v2/payments/interop/examples.agentic_checkout.json';

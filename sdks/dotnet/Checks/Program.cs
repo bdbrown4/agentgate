@@ -2,6 +2,9 @@ using System.Text.Json;
 using AgentGate.Connect;
 using Microsoft.AspNetCore.Builder;
 
+if (args is ["--hold-pipes"]) { await Task.Delay(15_000); return; }
+if (args is ["--doctor-peer", var marker]) { await GatewayChecks.RunDoctorPeer(marker); return; }
+
 const string token = "AGENTGATE_TEST_TOKEN";
 static void Reject<T>(Action action) where T : Exception
 {
@@ -54,3 +57,18 @@ foreach (var (key, value, url) in new[]
 Reject<ArgumentException>(() => doctor.CheckStdioAsync(["no-such-program"], new(AllowTools: ["lookup"]))
     .GetAwaiter().GetResult());
 Console.WriteLine("PASS Doctor target, credential and case plan checks.");
+await GatewayChecks.DoctorLocalChecks();
+await GatewayChecks.DoctorHttpChecks();
+await GatewayChecks.Mcp();
+await GatewayChecks.MppChecks();
+await GatewayChecks.ApprovalChecks();
+await GatewayChecks.RoutingChecks();
+await GatewayChecks.OpenApiChecks();
+await GatewayChecks.FederationHttpChecks();
+await GatewayChecks.IdentityChecks();
+await GatewayChecks.AgentChecks();
+await GatewayChecks.StoreChecks();
+await GatewayChecks.PaymentChecks();
+await GatewayChecks.MandateChecks();
+await GatewayChecks.CheckoutChecks();
+await GatewayChecks.UcpChecks();

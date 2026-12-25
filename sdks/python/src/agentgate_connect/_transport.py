@@ -5,15 +5,17 @@ import asyncio
 import json
 import os
 import re
+import zlib
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from ._protocol import LEGACY, MODERN, strict_json
+from ._http_pool import USER_AGENT, chunks
+from ._protocol import MODERN, legacy_offered, strict_json
 from ._public import public_client
-from contextlib import nullcontext
 
 
 def unpack(message, expected: int):
@@ -25,13 +27,15 @@ def unpack(message, expected: int):
         if not isinstance(message["error"], dict) or "result" in message:
             raise ValueError()
         error = message["error"]
-        if error.get("code") in (-32600, -32601):
+        code = error.get("code")
+        if (not isinstance(error.get("message"), str) or type(code) not in (int, float)
+                or abs(code) > 2**53 - 1 or code != int(code)):
+            raise ValueError()
+        # Only server/discover can trigger a retry. An explicit version
+        # rejection must name at least one compatible older revision.
+        data = error.get("data")
+        if code != -32022 or (isinstance(data, dict) and legacy_offered(data.get("supported"))):
             raise NotImplementedError()
-        if error.get("code") == -32022 and isinstance(error.get("data"), dict):
-            versions = error["data"].get("supported")
-            if (isinstance(versions, list) and all(isinstance(v, str) and v.strip() and v < MODERN for v in versions)
-                    and any(v in LEGACY for v in versions)):
-                raise NotImplementedError()
         raise ValueError()
     if not isinstance(message.get("result"), dict):
         raise ValueError()
@@ -46,9 +50,10 @@ class Stdio:
     messages = 0
     size = 0
 
-    def __init__(self, proc: asyncio.subprocess.Process, timeout: float):
+    def __init__(self, proc: asyncio.subprocess.Process, timeout: float, close_tree=None):
         self.proc = proc
         self.timeout = timeout
+        self._close_tree = close_tree
         self._expired_probe: int | None = None
 
     async def _send(self, obj):
@@ -110,23 +115,21 @@ class Stdio:
                     continue
                 if msg["id"] != self.count:
                     raise ValueError()
-                if "error" in msg:
-                    error = msg["error"]
-                    if not isinstance(error, dict) or "result" in msg or not isinstance(error.get("message"), str):
-                        raise ValueError()
-                    code = error.get("code")
-                    if type(code) not in (int, float) or abs(code) > 2**53 - 1 or code != int(code):
-                        raise ValueError()
-                    if method == "server/discover" and code != -32022:
-                        raise NotImplementedError()
                 return unpack(msg, self.count)
 
     async def close(self):
-        if self.proc.stdin:
-            self.proc.stdin.close()
         try:
+            if self.proc.stdin:
+                self.proc.stdin.close()
             await asyncio.wait_for(self.proc.wait(), .4)
         except TimeoutError:
+            pass
+        finally:
+            # A Windows runner may finish while the tool server keeps a
+            # timer, network pool or pipe open. Reap our job in either case.
+            if self._close_tree is not None:
+                self._close_tree()
+        if self.proc.returncode is None:
             try:
                 self.proc.kill()
             except ProcessLookupError:
@@ -157,7 +160,10 @@ async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
             or not all(isinstance(x, str) and "\x00" not in x for x in command) or not command[0].strip()):
         raise ValueError("Expected a trusted executable and literal arguments")
     keep = {"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER"}
+    flags = 0
     if os.name == "nt":
+        from . import _windows_job
+        flags = _windows_job.CREATION_FLAGS
         if command[0].lower() in ("npx", "npx.cmd"):
             command = _npx_command(list(command[1:]))
         elif command[0].lower().endswith((".cmd", ".bat")):
@@ -169,21 +175,44 @@ async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
     env = {k: os.environ[k] for k in keep.union(extra)
            if k in os.environ and not os.environ[k].startswith("()")}
     proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=1 << 20)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=1 << 20,
+        creationflags=flags)
+    if os.name == "nt":
+        try:
+            close_tree = _windows_job.start(proc.pid)
+        except BaseException:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
+            raise
+        return Stdio(proc, timeout, close_tree)
     return Stdio(proc, timeout)
 
 
 def absolute(base: str, ref: str) -> str:
-    if not isinstance(ref, str) or not ref or len(ref) > 4096 or re.search(r"[\s\\\x00-\x1f#?{}]", ref):
+    # Operator-supplied roots must be clean URLs. A site may publish links
+    # with query parameters. Never put a discovered fragment on the wire.
+    if (not isinstance(ref, str) or not ref or len(ref) > 4096 or re.search(r"[\s\\\x00-\x1f\x7f{}]", ref)
+            or not base and ("?" in ref or "#" in ref)):
         raise ValueError("Invalid URL")
-    parsed = httpx.URL(urljoin(base, ref))
-    if not parsed.host or parsed.scheme not in ("http", "https") or parsed.userinfo or parsed.query:
-        raise ValueError("Expected an HTTP(S) URL without credentials or query")
+    try:
+        target = urljoin(base, ref)
+        parts = urlsplit(target)
+        if "@" in parts.netloc or "%" in parts.netloc or not parts.hostname or parts.port == 0:
+            raise ValueError()
+        parsed = httpx.URL(target).copy_with(fragment=None)
+    except (httpx.InvalidURL, ValueError):
+        raise ValueError("Invalid URL") from None
+    if not parsed.host or parsed.scheme not in ("http", "https") or parsed.userinfo:
+        raise ValueError("Expected an HTTP(S) URL without credentials")
     return str(parsed)
 
 
 def origin(url: str) -> str:
-    return str(httpx.URL(url).copy_with(path="/"))
+    return str(httpx.URL(url).copy_with(path="/", query=None, fragment=None))
 
 
 @dataclass
@@ -191,6 +220,7 @@ class Page:
     status: int
     body: str
     headers: httpx.Headers
+    address: str = ""
 
     @property
     def media(self):
@@ -201,6 +231,50 @@ class Page:
             return {}
         value = strict_json(self.body)
         return value if isinstance(value, dict) else {}
+
+
+async def _response_chunks(response: httpx.Response, limit: int):
+    """Some sites send gzip despite Accept-Encoding: identity. Bound both representations."""
+    if response.headers.get("content-encoding", "identity").strip().lower() != "gzip":
+        async for block in chunks(response, limit):
+            yield block
+        return
+    if not 0 <= int(response.headers.get("content-length", "0")) <= limit:
+        raise ValueError("Response exceeds byte limit")
+    if response.is_stream_consumed:  # A custom transport may return an already decoded response.
+        if len(response.content) > limit:
+            raise ValueError("Response exceeds byte limit")
+        yield response.content
+        return
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    wire = decoded = limit
+    async for block in response.aiter_raw():
+        wire -= len(block)
+        if wire < 0:
+            raise ValueError("Response exceeds byte limit")
+        try:
+            data = decoder.decompress(block, decoded + 1)
+        except zlib.error:
+            raise ValueError("Invalid gzip response") from None
+        decoded -= len(data)
+        if decoded < 0 or decoder.unconsumed_tail or decoder.unused_data:
+            raise ValueError("Oversized or invalid gzip response")
+        if data:
+            yield data
+    if not decoder.eof:
+        raise ValueError("Incomplete gzip response")
+
+
+def _html_text(raw: bytearray, charset: str | None) -> str:
+    # Restrict server-selected encodings to text codecs used on the web.
+    charset = (charset or "").strip().lower().replace("_", "-")
+    if re.fullmatch(r"utf-?8|utf-?16(?:-?[bl]e)?|(?:us-)?ascii|(?:iso-?8859-?|latin)\d{1,2}"
+                    r"|(?:windows-|cp)125\d|shift-jis|sjis|euc-jp|euc-kr|gbk|gb18030|big5|koi8-[ru]", charset):
+        try:
+            return raw.decode(charset, errors="replace")
+        except (LookupError, UnicodeError):
+            pass
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 class Http:
@@ -229,6 +303,7 @@ class Http:
             anonymous |= remote
             request = httpx.Request(method, url, headers={
                 **({} if anonymous else self.headers), "accept-encoding": "identity", **(headers or {})}, content=body)
+            request.headers.setdefault("user-agent", USER_AGENT)
             page = await self._read(request, remote, rpc_id)
             if (registry or n == self.max_redirects or not 300 <= page.status < 400 or
                     not page.headers.get("location") or httpx.URL(url).path == "/.well-known/ucp"):
@@ -247,7 +322,7 @@ class Http:
             scope = public_client(request, self.timeout) if remote else nullcontext(self.client)
             async with asyncio.timeout(self.timeout), scope as client:
                 response = await client.send(request, stream=True, follow_redirects=False)
-                page = Page(response.status_code, "", response.headers)
+                page = Page(response.status_code, "", response.headers, str(request.url))
                 try:
                     # Error pages can still carry diagnostic discovery links. Never read an RPC error body here.
                     inspect_html = request.method == "GET" and "html" in page.media and page.status >= 400
@@ -256,10 +331,9 @@ class Http:
                     raw = bytearray()
                     line, data = bytearray(), bytearray()
                     cr = False
-                    async for block in response.aiter_raw():
+                    event = b""
+                    async for block in _response_chunks(response, self.max_bytes):
                         raw.extend(block)
-                        if len(raw) > self.max_bytes:
-                            raise ValueError("Response exceeds byte limit")
                         if rpc_id is not None and page.media == "text/event-stream":
                             # Consume each byte once even for a slow or long-running stream.
                             for b in block:
@@ -270,23 +344,30 @@ class Http:
                                 if not cr and b != 10:
                                     line.append(b)
                                     continue
-                                if not line and data:
+                                if not line:
                                     # An empty data event can prime the SSE reconnect cursor.
-                                    if data.strip() and unpack(strict_json(data), rpc_id) is not None:
+                                    if (event in (b"", b"message") and data.strip()
+                                            and unpack(strict_json(data), rpc_id) is not None):
                                         page.body = data.decode("utf-8")
                                         return page
                                     data.clear()
-                                if line.startswith(b"data:"):
+                                    event = b""
+                                elif line == b"event" or line.startswith(b"event:"):
+                                    event = bytes(line[6:]).removeprefix(b" ")
+                                elif line.startswith(b"data:"):
                                     data.extend(line[5:].removeprefix(b" ") + b"\n")
                                 line.clear()
                     if rpc_id is not None and page.media == "text/event-stream":
                         raise ValueError("Incomplete event")
-                    page.body = raw.decode("utf-8")
+                    page.body = (_html_text(raw, response.charset_encoding)
+                                 if page.media in ("text/html", "application/xhtml+xml") else raw.decode("utf-8"))
                     return page
                 finally:
                     await response.aclose()
         except PermissionError:
             raise ValueError("Public HTTPS destination required") from None
+        except httpx.InvalidURL:
+            raise ValueError("Invalid URL") from None
         except httpx.HTTPError:
             raise OSError() from None
 
@@ -316,15 +397,19 @@ class Http:
         if page.status in (401, 403):
             self.denied = page.status
             raise ValueError()
-        if method == "server/discover" and page.status in (400, 404, 405, 406, 415, 422):
+        if method == "server/discover" and page.status >= 400:
             raise NotImplementedError()
         if page.status != 200 or page.media not in ("application/json", "text/event-stream"):
             raise ValueError()
         result = unpack(strict_json(page.body), self.count)
         if result is None:
             raise ValueError()
-        if method == "initialize":
-            self.session = page.headers.get("mcp-session-id", "")
-            if self.session and not re.fullmatch(r"[!-~]{1,2048}", self.session):
+        if method == "initialize" and "mcp-session-id" in page.headers:
+            # Subsequent RPCs start at self.url. Never forward another
+            # origin's session ID there after a redirect.
+            ids = page.headers.get_list("mcp-session-id")
+            if (len(ids) != 1 or origin(page.address) != origin(self.url)
+                    or not re.fullmatch(r"[!-~]{1,2048}", ids[0])):
                 raise ValueError()
+            self.session = ids[0]
         return result

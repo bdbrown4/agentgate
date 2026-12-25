@@ -7,17 +7,22 @@ namespace AgentGate.Connect;
 
 /// <summary>Shared state in a dedicated namespace of an application-owned Redis 6+ database.
 /// Uses SCAN for literal prefixes and one-key scripts for atomic mutations.</summary>
-public sealed class RedisStateStore : IStateStore
+public sealed class RedisStateStore : IBatchStateStore
 {
     private readonly IDatabase db;
     private readonly string prefix;
 
-    /// <summary>Keep the supplied multiplexer alive while the gateway is running.</summary>
+    /// <summary>Supply a raw database and a distinct prefix for each environment.
+    /// WithKeyPrefix wrappers cannot safely scope raw SCAN commands and are refused.
+    /// Keep the supplied multiplexer alive while the gateway is running.</summary>
     public RedisStateStore(IDatabase database, string prefix = "agentgate:")
     {
         ArgumentException.ThrowIfNullOrEmpty(prefix);
         this.prefix = prefix;
         db = database ?? throw new ArgumentNullException(nameof(database));
+        if (db.GetType().Namespace == typeof(StackExchange.Redis.KeyspaceIsolation.DatabaseExtensions).Namespace)
+            throw new ArgumentException("Use the raw Redis database and pass a dedicated namespace to RedisStateStore instead of WithKeyPrefix.",
+                nameof(database));
     }
 
     /// <inheritdoc/>
@@ -30,7 +35,22 @@ public sealed class RedisStateStore : IStateStore
     }
 
     private async Task<string?> Raw(string key, CancellationToken token) =>
-        (string?)await Command("GET", token, prefix + key);
+        (string?)await db.StringGetAsync(prefix + key).WaitAsync(token);
+
+    /// <inheritdoc/>
+    public async ValueTask<JsonNode?[]> GetManyAsync(IReadOnlyList<string> keys, CancellationToken token = default)
+    {
+        var result = new JsonNode?[keys.Count];
+        var offset = 0;
+        foreach (var chunk in keys.Chunk(256))
+        {
+            token.ThrowIfCancellationRequested();
+            var names = Array.ConvertAll(chunk, k => (RedisKey)(prefix + k));
+            var rows = await db.StringGetAsync(names).WaitAsync(token);
+            foreach (var row in rows) result[offset++] = StoreValues.Decode((string?)row);
+        }
+        return result;
+    }
 
     /// <inheritdoc/>
     public async ValueTask<JsonNode?> GetAsync(string key, CancellationToken token = default) =>
@@ -38,7 +58,7 @@ public sealed class RedisStateStore : IStateStore
 
     private async Task<bool> Write(string key, JsonNode? value, TimeSpan? ttl, bool nx, CancellationToken token)
     {
-        List<object> args = [prefix + key, StoreValues.Encode(value)];
+        List<object> args = [(RedisKey)(prefix + key), StoreValues.Encode(value)];
         if (StoreValues.Milliseconds(ttl) is long ms) args.AddRange(["PX", ms]);
         if (nx) args.Add("NX");
         var reply = await Command("SET", token, args.ToArray());
@@ -54,7 +74,7 @@ public sealed class RedisStateStore : IStateStore
     /// <inheritdoc/>
     public async ValueTask DeleteAsync(string key, CancellationToken token = default)
     {
-        await Command("DEL", token, prefix + key);
+        await Command("DEL", token, (RedisKey)(prefix + key));
     }
 
     /// <inheritdoc/>
@@ -69,7 +89,7 @@ public sealed class RedisStateStore : IStateStore
             if v then redis.call('DEL',KEYS[1]) end
             return v
             """;
-        return StoreValues.Decode((string?)await Command("EVAL", token, take, 1, prefix + key));
+        return StoreValues.Decode((string?)await Command("EVAL", token, take, 1, (RedisKey)(prefix + key)));
     }
 
     private static string Ttl(TimeSpan? duration) =>
@@ -87,7 +107,7 @@ public sealed class RedisStateStore : IStateStore
             else redis.call('SET',KEYS[1],ARGV[2],'PX',ARGV[3]) end
             return 1
             """;
-        return (long)await Command("EVAL", token, replace, 1, prefix + key, raw, StoreValues.Encode(value), Ttl(ttl)) == 1;
+        return (long)await Command("EVAL", token, replace, 1, (RedisKey)(prefix + key), raw, StoreValues.Encode(value), Ttl(ttl)) == 1;
     }
 
     /// <inheritdoc/>
@@ -98,7 +118,7 @@ public sealed class RedisStateStore : IStateStore
             if n==1 and ARGV[1]~='' then redis.call('PEXPIRE',KEYS[1],ARGV[1]) end
             return n
             """;
-        return (long)await Command("EVAL", token, incr, 1, prefix + key, Ttl(ttl));
+        return (long)await Command("EVAL", token, incr, 1, (RedisKey)(prefix + key), Ttl(ttl));
     }
 
     private async IAsyncEnumerable<string[]> Scan(string literal,
@@ -129,6 +149,6 @@ public sealed class RedisStateStore : IStateStore
     public async ValueTask ClearAsync(CancellationToken token = default)
     {
         await foreach (var batch in Scan(prefix, token))
-            foreach (var group in batch.Chunk(128)) await Command("DEL", token, group.Cast<object>().ToArray());
+            foreach (var group in batch.Chunk(128)) await Command("DEL", token, group.Select(key => (object)(RedisKey)key).ToArray());
     }
 }

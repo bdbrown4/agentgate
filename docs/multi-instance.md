@@ -32,20 +32,50 @@ below is per-instance by design.
 
 | State | Owner | Lifetime | Operations | Outage behavior |
 |---|---|---|---|---|
-| Approval records `approval:<id>` | `ApprovalGate` | TTL (default 300 s) or until decided | get, set, take, compareAndSet | Protected calls fail closed (no write, error result) |
-| Approval match index `approval-match:<principal>:<tool>:<hash>` | `ApprovalGate` | Same TTL as the decision | get, set, delete | Same: fail closed |
-| Rate-limit counters `rate:<key>:<windowStart>` | `RateLimiter` via `rateLimit.store` | One window | incr (atomic) | Degrades to a per-instance cap, never to no limit |
-| A2A tasks `a2a:task:<id>` | `createStateTaskStore` (opt-in) | Until terminal, or TTL | get, set | Requests fail; in-memory store remains the default |
-| Operations journal `operations:op:<id>` (locks `operations:lock:<id>`) | `OperationJournal` | Records retained until removed by host policy | get, add, compareAndSet | Requests fail; no write |
-| MPP payment outcomes `mpp:outcome:<id>`, payloads `mpp:payload:<id>`, used challenges `mpp:used:<id>` | `MppPayments` | Payment TTL | get, set, incr | Payment requests fail; no write |
-| Payment budget `payments:budget:*` | `PaymentBudget` | Rolling window | get, set, add | Payment requests fail; no write |
-| MCP sessions, SSE streams, in-flight cancellations | `mcp` surface | Connection | process-local Maps | Instance-local: requires sticky routing |
-| OAuth clients, codes, access and refresh tokens | `OAuthServer` via `auth.oauth.store` | Per-record TTL | Atomic incr and take | Shared when configured. Private memory by default |
+| Approval records `approval:<id>` | `ApprovalGate` | Until consumed or expired, default 300 seconds | get, set, delete, atomic take and compareAndSet | Refuse protected work if the decision cannot be confirmed |
+| Match and deadline indexes `approval-match:…` and `approval-pending:<principal>` | `ApprovalGate` | Each pending ID has its own deadline | get, set, delete, atomic add and compareAndSet, list for upgrading old counters | Refuse a new request if no slot can be confirmed |
+| Rate counters `rate:<key>:<windowStart>` | `RateLimiter` via `rateLimit.store` | One fixed window plus a cleanup margin | atomic incr, optionally get, add and compareAndSet for batches | Fall back to one cap per instance |
+| A2A tasks `a2a:task:<id>` | `createStateTaskStore` (opt-in) | No expiry by default, including terminal tasks. Set `ttlSeconds` to expire after the last write | get, set, atomic add and compareAndSet | Fail requests that need the unavailable store |
+| Journal `operations:op:<id>` | `OperationJournal` | Until removed by host policy | get, atomic add and compareAndSet for shared work | Read back uncertain writes before retrying |
+| MPP `mpp:used:…`, `mpp:payload:…`, `mpp:accepted:…`, `mpp:outcome:…`, `mpp:claim:…` and `mpp:retry:…` | `Mpp` | Challenge lifetime plus recovery time, with a renewable delivery lease | get, set, atomic add and compareAndSet | Treat a possible acceptance or delivery as uncertain and retain provider evidence |
+| Payment budget `payments:budget:*` | `SpendBudget` | Holds have deadlines. Settled spend counts through its fixed window | get, list, atomic add and compareAndSet, optional getMany | Reconcile with the journal before releasing an uncertain hold |
+| MCP sessions, SSE streams, in-flight cancellations | `mcp` surface | Session, connection or active request | process-local maps | Route to the owning worker |
+| OAuth clients, codes, grants and tokens | `OAuthServer` via `auth.oauth.store` | Lifetime depends on the record | get, set, delete, atomic incr and take, optional add | Private memory by default. A shared store outage can interrupt sign-in and verification |
 
-Deployment limits:
+### Retention and availability
+
+Setting `state` alone does not share A2A tasks. The default TypeScript
+store keeps at most 1,000 tasks in process memory. With a shared store,
+choose a retention period that covers task execution, polling and support.
+For example, `createStateTaskStore(store, { ttlSeconds: 86400 })` retains
+each task for one day after its last write. Completed and cancelled tasks
+remain readable by authorized owners during that period. Without a TTL,
+arrange cleanup yourself. Keep journal and payment evidence independently.
+
+An expired SQL value is logically missing even if a row still exists. The
+TypeScript SQLite and PostgreSQL adapters also remove up to 128 expired
+rows after every 64 counted writes. These sweeps require traffic. Schedule
+separate maintenance if the database must reclaim space while idle.
+
+`GET /health` checks process liveness without consulting shared quota
+state. Test database readiness separately. A failed quota operation, or
+one taking over 500 ms in TypeScript, activates the local cap. Each worker
+can then admit its own allowance. The [rate settings](config-reference.md#ratelimit)
+explain batch costs and the separate verification limit.
+
+### Adapter requirements
 
 - **SQLite** is a shared store only for several processes on one host
-  (the database serializes writers). Do not put it on a network share.
+  (the database serializes writers). Keep it off network shares. The
+  TypeScript adapter sets `PRAGMA busy_timeout` on the supplied connection,
+  including during setup. `busyTimeoutMs` defaults to 5000. Use short
+  transactions and allow for the wait in your request timeout.
+- **Redis and PostgreSQL** clients can emit asynchronous `error` events.
+  Install a listener on your client or pool before connecting. For example,
+  `pool.on('error', () => logger.warn('Database connection interrupted'))`
+  avoids recording connection details. For event emitters without a listener
+  the TypeScript adapters install a generic warning handler. Application
+  code still handles rejected queries and reconnects.
 - **MCP sessions** live in one process. Use `Mcp-Session-Id` for sticky routing.
 - **OAuth** can use a [shared store](oauth-state.md) across instances. Set
   `auth.oauth.store` explicitly. With private memory, route all steps of a
@@ -56,7 +86,9 @@ Deployment limits:
   clients.
 - Atomic `take` uses `getDel` or `getdel` (Redis 6.2+). If the client exposes
   neither, the adapter can use `eval`. OAuth requires atomic consumption.
-  `compareAndSet` needs a client that exposes `eval` (Lua).
+  `compareAndSet` needs a client that exposes `eval` (Lua). Approvals require
+  atomic `take`, `add` and `compareAndSet`. MPP checks for `add` and
+  `compareAndSet` at startup. A shared counter cannot replace either one.
 
 ## Enabling shared state
 
@@ -67,11 +99,15 @@ const gateway = createAgentGateway({
   site,
   state: store,                                  // approvals and other gateway state
   rateLimit: { max: 100, windowMs: 60_000, store }, // one quota across instances
-  a2a: { onMessage, store: createStateTaskStore(store) },
+  a2a: { onMessage, store: createStateTaskStore(store, { ttlSeconds: 86400 }) },
 });
 ```
 
 ## Migration and rollback
+
+These steps cover moving compatible workers from memory to shared storage.
+For a 3.12.x cutover, [stop every old journal and payment writer](migration.md#upgrading-shared-journals)
+and [upgrade shared approvals together](migration.md#upgrading-shared-approval-workers).
 
 1. **Prepare the service** (Redis or PostgreSQL) and confirm connectivity from
    every instance. The adapters create their table/keyspace lazily.
@@ -90,14 +126,14 @@ The in-repo suite proves the contract on memory and SQLite. Against disposable
 Redis/PostgreSQL services, run:
 
 ```
-npm run test:services   # with:
-AGENTGATE_TEST_REDIS_URL=redis://127.0.0.1:6379
-AGENTGATE_TEST_POSTGRES_URL=postgres://user:pass@127.0.0.1:5432/agentgate_test
+export AGENTGATE_TEST_REDIS_URL=redis://127.0.0.1:6379
+export AGENTGATE_TEST_POSTGRES_URL=postgres://user:pass@127.0.0.1:5432/agentgate_test
+npm run test:services
 ```
 
-`test/multi-instance-services.test.ts` checks, on both services: atomic
+`sdks/typescript/test/multi-instance-services.test.ts` checks, on both services: atomic
 `incr` (20 concurrent increments → exactly 1..20), exactly one `compareAndSet`
-winner, and single-use `take`. `test/multi-instance.test.ts` checks the
+winner, and single-use `take`. `sdks/typescript/test/multi-instance.test.ts` checks the
 gateway-level behavior on memory and SQLite: 20 concurrent requests with limit
 10 → exactly 10 admitted, a second tenant gets its own quota, window reset, a
 quota-store outage keeps a per-instance cap, approvals decided and consumed

@@ -42,20 +42,24 @@ async fn open(c: &Value) -> StoreResult<SharedStore> {
     Ok(match text(c, "store") {
         "memory" => Arc::new(MemoryStore::new()),
         "redis" => {
-            let conn = redis::Client::open(env::var("AGENTGATE_TEST_REDIS_URL")?)?
-                .get_multiplexed_async_connection()
-                .await?;
-            Arc::new(RedisStore::new(conn, &format!("{ns}:")))
+            let client = redis::Client::open(env::var("AGENTGATE_TEST_REDIS_URL")?)?;
+            Arc::new(RedisStore::connect(client, &format!("{ns}:")).await?)
         }
-        "postgres" => {
-            let (db, connection) = tokio_postgres::connect(
-                &env::var("AGENTGATE_TEST_POSTGRES_URL")?,
-                tokio_postgres::NoTls,
+        "postgres" => Arc::new(
+            PostgresStore::postgres_with(
+                || async {
+                    let (db, connection) = tokio_postgres::connect(
+                        &env::var("AGENTGATE_TEST_POSTGRES_URL")?,
+                        tokio_postgres::NoTls,
+                    )
+                    .await?;
+                    tokio::spawn(connection);
+                    Ok(Arc::new(db))
+                },
+                ns,
             )
-            .await?;
-            tokio::spawn(connection);
-            Arc::new(PostgresStore::postgres(Arc::new(db), ns).await?)
-        }
+            .await?,
+        ),
         "sqlite" => {
             let db = rusqlite::Connection::open(env::var("AGENTGATE_TEST_SQLITE")?)?;
             Arc::new(SqliteStore::sqlite(db, ns).await?)

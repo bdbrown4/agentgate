@@ -17,7 +17,7 @@ public sealed partial class UcpGateway
     private static readonly Regex AgentHeader=new("\\Aprofile=\"([^\"\\\\\\s]+)\"\\z",RegexOptions.NonBacktracking);
     private static readonly Regex ResourceId=new(@"\A[a-zA-Z0-9_~-][a-zA-Z0-9._~-]{0,255}\z");
     private static string? Platform(IHeaderDictionary h)=>AgentHeader.Match(h["UCP-Agent"].ToString()) is {Success:true} m?m.Groups[1].Value:null;
-    private static bool Uuid(string? value)=>value?.Length==36&&Guid.TryParseExact(value,"D",out _);
+    private static bool Uuid(string? value)=>GatewaySchema.Uuid(value);
     private static UcpError Bad()=>new(400,"invalid_request","Invalid UCP request");
     private static (UcpError,JsonObject) Failure(Exception ex){
         var e=ex as UcpError;
@@ -105,7 +105,7 @@ public sealed partial class UcpGateway
                h.ContainsKey("Idempotency-Key")&&h["Idempotency-Key"].ToString()!=key)throw Bad();
             return await ExecuteAsync(op,Negotiate(platform,"mcp",op.Capability),call.Http,"mcp",platform,key,Str(args["id"]),
                 raw,op.Body==null?new():args[op.Body]!.AsObject(),call.Cancellation);
-        }catch(Exception ex)when(ex is not OperationCanceledException){
+        }catch(Exception ex)when(ex is not OperationCanceledException||!call.Cancellation.IsCancellationRequested){
             var(e,data)=Failure(ex);
             if(e.Status==200)return data;
             return new JsonObject{["content"]=new JsonArray(),["error"]=new JsonObject{
@@ -177,7 +177,10 @@ public sealed partial class UcpGateway
                 return;
             }
             if(methods.Count>0)await Reply(405,"method_not_allowed",string.Join(", ",methods));else await Reply(404,"not_found");
-        }catch(OperationCanceledException)when(c.RequestAborted.IsCancellationRequested){}
+        }catch(OperationCanceledException)when(c.RequestAborted.IsCancellationRequested){
+            if(!response.HasStarted)throw;
+            c.Abort();
+        }
         catch(Exception ex)when(!response.HasStarted){
             var(e,doc)=Failure(ex);
             await JsonAsync(c,doc,e.Status);

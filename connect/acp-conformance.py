@@ -10,7 +10,9 @@ from consumer import COMMANDS, sessions
 
 
 CART = {"line_items": [{"id": "tea", "quantity": 2, "unit_amount": 0}], "metadata": {"tag": "茶"}}
-PAY = {"payment_data": {"handler_id": "sandbox_token", "token": "TEST_TOKEN"}}
+LEGACY_PAY = {"payment_data": {"handler_id": "sandbox_token", "token": "TEST_TOKEN"}}
+PAY = {"payment_data": {"handler_id": "sandbox_token", "instrument": {
+    "type": "card", "credential": {"type": "sandbox", "token": "TEST_TOKEN"}}}}
 CHECKOUT = "/api/checkout_sessions"
 NOW = 1_700_000_000_000
 
@@ -42,7 +44,10 @@ def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-
     if status == 201:
         assert hdr["idempotency-key"] == key and hdr["request-id"] == "shop", hdr
     if status == 202:
-        assert hdr["location"] == got["links"][0]["url"]
+        assert got["links"] == [] and hdr["location"] in json.dumps(got["messages"]), (c.name, got)
+        request.approval_location = hdr["location"]
+    if status == 409:
+        assert "operationId" not in got, (c.name, got)
     if kw.get("repeat"):
         again = res["repeated"]
         assert again["status"] == status and json.loads(again["body"]) == got and again[
@@ -60,6 +65,8 @@ def checks(c):
     for opts,want,code in (
         (dict(version=None),400,"api_version_required"),(dict(version="unknown"),400,"unsupported_api_version"),
         (dict(key=None),400,"idempotency_key_required"),(dict(key="k"*256),400,"idempotency_key_invalid"),
+        (dict(raw='{"line_items":[{"id":"\\ud800","quantity":1}]}'),400,"invalid_json"),
+        (dict(raw='{"line_items":[{"id":"tea","quantity":'+('9'*309)+'}]}'),400,"invalid_json"),
         (dict(raw="null"),400,"invalid_json"),(dict(raw="[]"),400,"invalid_json"),
         (dict(raw='{"line_items":[],"line_items":[]}'),400,"invalid_json"),
         (dict(user=None),401,None),(dict(user="denied"),403,"insufficient_scope"),
@@ -105,7 +112,11 @@ def checks(c):
     assert edited["buyer"]==edit["buyer"] and edited["messages"][0]["code"]=="price_change"
     assert edited["ap2_checkout_jwt"]=="test-"+ident+"-2" and edited["totals"][-1]["amount"]==1020
     assert request(c,p,{},key="again")["ap2_checkout_jwt"]==edited["ap2_checkout_jwt"]
-    paid=request(c,p+"/complete",PAY,captures=1,state="completed",tokenSession=ident,repeat=True)
+    buyer = {"email": "customer@example.invalid", "first_name": "Sample", "last_name": "Buyer"}
+    paid=request(c,p+"/complete",dict(PAY,buyer=buyer),captures=1,state="completed",tokenSession=ident,repeat=True)
+    assert paid["buyer"] == buyer
+    legacy = start(c, "legacy-payment")
+    request(c, "/"+legacy["id"]+"/complete", LEGACY_PAY, key="legacy", captures=1, state="completed")
     order=paid["order"]
     assert order["checkout_session_id"]==ident and order["status"]=="confirmed" and order["totals"]==edited["totals"]
     assert request(c,p+"/complete",{},key="other")==request(c,p)==paid
@@ -128,6 +139,9 @@ def checks(c):
         request(c,sub+"/complete",PAY,behaviors=[b],check=want,captures=n)
         request(c,sub,state=status)
         if want==409:
+            # A different transport key cannot start a second charge while
+            # this session's provider outcome is still unresolved.
+            request(c,sub+"/complete",PAY,key="retry-lost",check=409,captures=0)
             request(c,sub+"/cancel",{},check=409,code="payment_in_progress")
             request(c,sub,{},check=409,code="payment_in_progress")
     c("clear")
@@ -162,7 +176,7 @@ def interop(clients):
         assert request(c,p+"/complete",PAY,key=f"new-token-{idx}")==paid
     p="/"+start(a,"pending")["id"]
     pending=request(clients[-1],p+"/complete",PAY,approvals=True,state="pending_approval",check=202)
-    ident=pending["links"][0]["url"].split("/")[-1]
+    ident=request.approval_location.split("/")[-1]
     clients[len(clients)//2]("approval",action="decide",id=ident,decision="approve",reviewer="admin")
     done=request(a,p+"/complete",PAY,approvals=True,state="completed",captures=1)
     assert request(clients[-1],p)==done

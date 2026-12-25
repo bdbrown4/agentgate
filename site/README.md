@@ -1,6 +1,14 @@
 # AgentGate documentation site
 
-The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Pages project. The repository root contains the TypeScript gateway, and `sdks/` contains the Python, .NET, Go and Rust implementations. The generated API reference covers TypeScript exports. The private `site/package.json` owns the Markdown compiler, syntax highlighting, fonts, icons and browser tests. No site dependency is installed by SDK consumers.
+The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Pages project. All five implementations live in [sdks/](../sdks/README.md). The site reads the npm manifest, compiler options and source files from `sdks/typescript/`. The generated API reference covers TypeScript exports. The private `site/package.json` owns the Markdown compiler, syntax highlighting, fonts, icons and browser tests. No site dependency is installed by SDK consumers.
+
+## Release labels
+
+The version selector calls a build a release when the TypeScript package,
+source, compiler options and CLI match its release tag. A development tree
+gets an Unreleased label, a link to the newest tagged guides and source
+links pinned to the build commit. The JSON API records the source reference.
+Tagged guides are read as Markdown. The build never executes their source.
 
 ## Preview a change
 

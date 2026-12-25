@@ -108,6 +108,9 @@ impl RateLimiter {
         }
     }
     pub fn check_local(&self, key: &str) -> RateDecision {
+        self.charge_local(key, 1)
+    }
+    fn charge_local(&self, key: &str, units: u16) -> RateDecision {
         let mut local = self.local.lock().unwrap_or_else(|e| e.into_inner());
         let t = now();
         let mut bucket = local
@@ -119,7 +122,7 @@ impl RateLimiter {
                 local.sequence += 1;
                 (0, t + self.window_ms, local.sequence)
             });
-        bucket.0 += 1;
+        bucket.0 = bucket.0.saturating_add(i64::from(units));
         local.buckets.insert(key.to_owned(), bucket);
         if local.buckets.len() > 10_000 {
             local.buckets.retain(|_, (_, end, _)| *end > t);
@@ -137,34 +140,77 @@ impl RateLimiter {
         self.result(bucket.0, bucket.1)
     }
     pub async fn check_shared(&self, key: &str) -> RateDecision {
+        self.charge_shared(key, 1).await
+    }
+    async fn charge_shared(&self, key: &str, units: u16) -> RateDecision {
         if let Some(s) = &self.store {
             let t = now();
             let start = t - t % self.window_ms;
             let reset = start + self.window_ms;
             let ttl = Duration::from_secs(((reset - t + 999) / 1000 + 1) as u64);
-            if let Ok(n) = s.incr(&format!("rate:{key}:{start}"), Some(ttl)).await {
+            let key = format!("rate:{key}:{start}");
+            if let Ok(Ok(n)) = tokio::time::timeout(
+                Duration::from_millis(500),
+                s.incr_by(&key, Some(ttl), units),
+            )
+            .await
+            {
                 return self.result(n, reset);
             }
         }
-        self.check_local(key)
+        self.charge_local(key, units)
     }
-    fn address(&self, r: &HttpRequest) -> String {
-        if self.trust_proxy {
-            let ip = r
-                .headers
+    pub(super) fn forwarded_host(headers: &HeaderMap) -> Option<String> {
+        use std::net::{IpAddr, SocketAddr};
+        {
+            // Trust only the last hop added by our proxy. Ignore malformed
+            // prefixes without discarding the proxy's own trailing address.
+            let value = headers
                 .get_all("x-forwarded-for")
                 .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|s| s.split(','))
-                .map(str::trim)
-                .rfind(|s| !s.is_empty())
-                .unwrap_or_else(|| header(&r.headers, "x-real-ip").trim());
-            if !ip.is_empty() {
-                return format!("ip:{ip}");
+                .next_back()
+                .or_else(|| headers.get("x-real-ip"));
+            if let Some(raw) = value {
+                let bytes = raw
+                    .as_bytes()
+                    .rsplit(|b| *b == b',')
+                    .next()
+                    .unwrap_or_default();
+                let host = std::str::from_utf8(bytes).unwrap_or_default().trim();
+                let plain = host
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(host);
+                if let Some(ip) = plain
+                    .parse::<IpAddr>()
+                    .ok()
+                    .or_else(|| host.parse::<SocketAddr>().ok().map(|addr| addr.ip()))
+                {
+                    return Some(ip.to_canonical().to_string());
+                }
+                // A trusted proxy may supply a hostname rather than a literal.
+                if !host.is_empty()
+                    && host.len() <= 253
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+                {
+                    return Some(host.to_ascii_lowercase());
+                }
             }
         }
-        r.remote_addr
-            .map_or_else(|| "unattributed".into(), |a| format!("ip:{}", a.ip()))
+        None
+    }
+    fn address(&self, r: &HttpRequest) -> String {
+        if self.trust_proxy
+            && let Some(host) = Self::forwarded_host(&r.headers)
+        {
+            return format!("ip:{host}");
+        }
+        r.remote_addr.map_or_else(
+            || "unattributed".into(),
+            |a| format!("ip:{}", a.ip().to_canonical()),
+        )
     }
     fn acquire<'a>(&'a self, address: &'a str) -> Option<Permit<'a>> {
         let mut local = self.local.lock().unwrap_or_else(|e| e.into_inner());
@@ -215,7 +261,8 @@ impl Quota for RateLimiter {
         g: &AgentGateway,
         r: Arc<HttpRequest>,
         protected: bool,
-    ) -> (Option<Principal>, bool, HeaderMap) {
+    ) -> GatewayResult<(Option<Principal>, bool, HeaderMap)> {
+        let units = g.quota_units(&r);
         let token = credential(&r.headers);
         let address = self.address(&r);
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
@@ -226,16 +273,16 @@ impl Quota for RateLimiter {
             } else {
                 address
             };
-            let (ok, h) = self.check_shared(&key).await.response();
-            return (
+            let (ok, h) = self.charge_shared(&key, units).await.response();
+            return Ok((
                 if ok && protected {
-                    g.identify(r).await
+                    g.identify(r).await?
                 } else {
                     None
                 },
                 ok,
                 h,
-            );
+            ));
         }
         let Some(_guard) = self.acquire(&address) else {
             let (ok, h) = RateDecision {
@@ -245,10 +292,17 @@ impl Quota for RateLimiter {
                 reset_at: now() + 1000,
             }
             .response();
-            return (None, ok, h);
+            return Ok((None, ok, h));
         };
-        let p = g.identify(r.clone()).await;
-        let (ok, h) = self.check(&r, p.as_ref(), true).await;
-        (p, ok, h)
+        let p = g.identify(r).await?;
+        let key = p
+            .as_ref()
+            .filter(|p| !p.anonymous && !p.id.is_empty())
+            .map_or_else(
+                || format!("failed:{address}"),
+                |p| format!("principal:{}", digest(&p.id)),
+            );
+        let (ok, h) = self.charge_shared(&key, units).await.response();
+        Ok((p, ok, h))
     }
 }

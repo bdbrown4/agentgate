@@ -158,7 +158,7 @@ public sealed partial class AgentGateway
         var canonical = E(d["canonicalUrl"]);
         var footer = links.Length==0?canonical:string.Join(" · ",links);
         var name = E(d["name"]);
-        var description = d["description"]==null?$"Agent guide for {name}.":E(d["description"]);
+        var description = string.IsNullOrWhiteSpace(Str(d["description"]))?$"Agent guide for {name}.":E(d["description"]);
         return string.Join("\n",new string[] {
             "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
             $"<title>Agents · {name}</title>",$"<meta name=\"description\" content=\"{description}\">",

@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "sdks/go"
 OUT = ROOT / "connect/artifacts"
 MODULE = "github.com/bdbrown4/agentgate/sdks/go"
-VERSION = "v0.1.0"
+VERSION = "v1.0.0"
+TAG = f"{SDK.relative_to(ROOT).as_posix()}/{VERSION}"
 FILES = ("go.mod", "go.sum", "LICENSE", "README.md", "gateway/webmcp.js", "gateway/webmcp.mjs", "gateway/unicode-17.json",
          "gateway/governance.schema.json",
          "gateway/ucp.schema.json",
@@ -22,6 +23,10 @@ def main():
     mod = (SDK / "go.mod").read_bytes()
     if mod.splitlines()[0].decode() != f"module {MODULE}":
         raise ValueError("Module name changed")
+    expected = f"{MODULE} {VERSION}"
+    client_mod = (ROOT / "connect/clients/go/go.mod").read_text(encoding="utf-8")
+    if expected not in {line.strip() for line in client_mod.splitlines()}:
+        raise ValueError(f"The Go consumer must require {expected}")
     # Verify the exact archive through Go's module loader without contacting a registry.
     with TemporaryDirectory(prefix="connect-go-") as directory:
         work = Path(directory)
@@ -63,8 +68,12 @@ def main():
         for args in (["mod", "edit", f"-replace={MODULE}={installed.as_posix()}"],
                      ["build", "-mod=readonly", "-o", str(OUT / ("agentgate-conformance-go.exe" if os.name == "nt" else "agentgate-conformance-go")), "."]):
             subprocess.run(["go", *args], cwd=client, check=True, env=dict(os.environ, GOWORK="off"))
+        cli = OUT / ("agentgate-doctor-go.exe" if os.name == "nt" else "agentgate-doctor-go")
+        reported = subprocess.check_output([str(cli), "--version"], cwd=work, text=True).strip()
+        if reported != f"agentgate-doctor-go {VERSION.removeprefix('v')}":
+            raise ValueError("Packaged Doctor and Go module versions differ")
         (OUT / f"agentgate-connect-go-{VERSION}.zip").write_bytes(archive.read_bytes())
-        print("PASS", MODULE, VERSION, details["Sum"])
+        print("PASS", MODULE, VERSION, details["Sum"], "expected repository tag", TAG)
 
 if __name__ == "__main__":
     main()

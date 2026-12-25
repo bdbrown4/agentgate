@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { base, pkg, version } from './ui.mjs';
+import { base, build, pkg, version } from './ui.mjs';
 import { serve } from './server.mjs';
 import { doctorBrowser } from './doctor-browser.mjs';
 import { countsBrowser } from './counts-browser.mjs';
@@ -55,7 +55,7 @@ try{
     console.log('Rendered 1200 × 630 link preview');
   } else {
     await open('');await fit();
-    await has('.release',version);
+    await has('.release',build.released?version:'Preview');
     assert.deepEqual(await page.locator('.languages a').allTextContents(),['TypeScript','Python','.NET','Go','Rust']);
     await click('.languages a[href$="#net"]');
     await page.waitForURL('**/docs/languages/#net');
@@ -163,7 +163,12 @@ try{
         await target.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
         const all=['TypeScript','Python','.NET','Go','Rust'];
         const text=await page.locator('.sdk-columns td code').allTextContents();
-        for(const name of [...all.slice(1),'all']){
+        const cases=[['all',all]];
+        for(let i=0;i<all.length;i++)for(let j=i+1;j<all.length;j++){
+          cases.unshift([i+'-'+j,[all[i],all[j]]]);
+        }
+        assert.equal(await target.locator('option').count(),11);
+        for(const [name,visible] of cases){
           const before=(await target.boundingBox()).y;
           await target.selectOption({value:name});
           const after=(await target.boundingBox()).y;
@@ -174,7 +179,7 @@ try{
             clipped:[...table.querySelectorAll('td:not([hidden])')].some(c=>c.scrollWidth>c.clientWidth+1),
           })));
           for(const row of rows){
-            assert.deepEqual(row.cols,name==='all'?all:['TypeScript',name]);
+            assert.deepEqual(row.cols,visible);
             if(name!=='all'||width===1440)assert.ok(row.overflow<=1&&!row.clipped,guide+' clipped at '+width);
           }
           assert.deepEqual(await selects.evaluateAll(els=>[...new Set(els.map(el=>el.value))]),[name]);

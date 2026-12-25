@@ -23,14 +23,20 @@ func (s *fedSource) connection(ctx context.Context, startup bool, run func(fedRe
 		return run(func(method string, p Object) (Object, error) {
 			h := map[string]string{"mcp-method": method, "mcp-protocol-version": Current}
 			if method == "tools/call" {
-				h["mcp-name"] = str(p["name"])
+				name := str(p["name"])
+				h["mcp-name"] = mcpFieldValue(name)
+				for _, param := range s.parameters[name] {
+					if err := param.write(h, obj(p["arguments"])); err != nil {
+						return nil, err
+					}
+				}
 			}
 			p["_meta"] = Object{"io.modelcontextprotocol/protocolVersion": Current, "io.modelcontextprotocol/clientCapabilities": Object{}}
 			value, _, err := s.exchange(ctx, method, p, h)
 			return value, err
 		})
 	}
-	value, headers, err := s.exchange(ctx, "initialize", Object{"protocolVersion": "2025-11-25", "capabilities": Object{}, "clientInfo": Object{"name": "agentgate", "version": "0.1.0"}}, nil)
+	value, headers, err := s.exchange(ctx, "initialize", Object{"protocolVersion": "2025-11-25", "capabilities": Object{}, "clientInfo": Object{"name": "agentgate", "version": sdkVersion}}, nil)
 	if err != nil {
 		return err
 	}
@@ -182,11 +188,19 @@ func (s *fedSource) importTools(parent context.Context) ([]Tool, error) {
 	}
 	var tools []Tool
 	var descriptors []Object
+	s.parameters = make(map[string][]mcpParam)
 	for _, key := range slices.Sorted(maps.Keys(s.tools)) {
 		p := s.tools[key]
 		desc := selected[key]
 		if desc == nil {
 			return nil, invalidFederation
+		}
+		if s.version == Current {
+			fields, err := mcpParams(obj(desc["inputSchema"]))
+			if err != nil {
+				return nil, err
+			}
+			s.parameters[key] = fields
 		}
 		name := s.Namespace + "__" + key
 		desc["name"] = name

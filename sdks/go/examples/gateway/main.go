@@ -92,11 +92,13 @@ func main() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		notice, err := g.AgentNotice(gateway.NoticeOptions{Page: page})
 		must(err)
+		head, err := g.HeadTags(page)
+		must(err)
 		fmt.Fprintf(w, `<!doctype html><html><head>%s</head><body>
 <h1>Example Bakery</h1><p>Connect via MCP at <a href="/mcp">%s/mcp</a></p>
 %s
 <a href="/.well-known/mcp-server-card.json">MCP tool card</a>
-<a href="/.well-known/agent-card.json">A2A card</a></body></html>`, g.HeadTags(page), url, notice)
+<a href="/.well-known/agent-card.json">A2A card</a></body></html>`, head, url, notice)
 	}
 	must(g.Route("GET", "/webmcp.mjs", false, func(w http.ResponseWriter, _ *http.Request, _ gateway.Principal) {
 		w.Header().Set("Content-Type", "text/javascript")

@@ -19,6 +19,10 @@ For signed-in resources keep the ordinary bearer identity in `Authorization`. Th
 
 ## Exercise delivery and replay
 
+Run the following code with `AGENTGATE_ALLOW_SANDBOX=1` in an isolated
+development process. See the [per-command examples](native-payments.md#run-the-same-operation-twice).
+Never deploy the sandbox method or enable the test flag in production.
+
 The examples act as both sides of a local simulation. They issue a challenge, supply a sandbox proof, record a small result and verify that the next call has no new claim on delivery. No payment network is contacted. The two fixture strings are test keys. Load independent secrets from your trusted deployment environment in a real setup. Share the challenge key, realm, clock assumptions, method configuration and state namespace across workers.
 
 ### Python
@@ -174,7 +178,13 @@ Use the mounted resource for normal gateway traffic. It handles challenge genera
 
 An HTTP handler builds the response from the request and delivery context. The MCP handler receives the tool arguments and its delivery context. Both must treat the fulfillment ID as an idempotency key for any write, including external requests to render a report. Restrict the returned data to a bounded response suitable for storing and replaying. Keep secrets, cookies, unbounded downloads and streaming bodies out of that response.
 
-The mounted handlers bind the operation to its price and method. An authenticated request binds an opaque account value. The ordinary HTTP binding also covers the resource and query. A POST includes a digest of the body. An MCP call binds the tool name and its arguments. The encoded challenge is readable by the client. Minimize the request data even when the proof is protected. If you override the HTTP request mapping, include all business fields that can change the result.
+The mounted handlers bind the operation to its price and method, including the asset network when configured. An authenticated request binds an opaque account value. The ordinary HTTP binding also covers the resource and query. A POST includes a digest of the body. An MCP call binds the tool name and its arguments. The encoded challenge is readable by the client. Minimize the request data even when the proof is protected. If you override the HTTP request mapping, include all business fields that can change the result.
+
+For the ordinary HTTP binding, keep the original query order. For example, `?q=O'Reilly` is signed as `?q=O%27Reilly`. A bare `?` gives an empty query. Proxy rewrites can change the signed request. Test a challenge from each worker on the next worker before switching traffic.
+
+### Upgrade a live route
+
+Stop issuing challenges and let outstanding challenges expire, including those priced in a network-specific asset. Reconcile accepted payments and retain unresolved delivery evidence. Stop every previous writer before the [shared-store cutover](migration.md#upgrading-shared-journals). Check that signed-in resources require a user credential as well as payment evidence. In TypeScript, `auth: true` enforces sign-in even when gateway-wide authentication is optional.
 
 ## Handle failure without charging again
 

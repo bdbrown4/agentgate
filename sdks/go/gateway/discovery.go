@@ -99,7 +99,9 @@ func MergeVary(fields ...string) string {
 	}
 	return strings.Join(values, ", ")
 }
-func vary(h http.Header, names string) { h.Set("Vary", MergeVary(h.Get("Vary"), names)) }
+func vary(h http.Header, names string) {
+	h.Set("Vary", MergeVary(strings.Join(h.Values("Vary"), ","), names))
+}
 func MarkdownPage(w http.ResponseWriter, body string, tokens bool) {
 	vary(w.Header(), "Accept")
 	writeMarkdownDocument(w, body, Guides{Tokens: tokens})
@@ -149,12 +151,7 @@ func (g *Gateway) RobotsTxt() string {
 
 // MCPServerCardURL returns the public URL used in the AI catalog.
 func (g *Gateway) MCPServerCardURL() string {
-	if g.opts.ServerCardURL != "" {
-		if url := g.publicURL(g.opts.ServerCardURL); url != "" {
-			return url
-		}
-	}
-	return g.Absolute(ServerCardPath)
+	return g.opts.ServerCardURL
 }
 func (g *Gateway) Catalog() Object {
 	host := g.url.Hostname()
@@ -237,7 +234,7 @@ func (g *Gateway) WebMCPScript() string {
 }
 func (g *Gateway) document(w http.ResponseWriter, r *http.Request, path string, p Principal) bool {
 	h := w.Header()
-	accept := r.Header.Get("Accept")
+	accept := strings.Join(r.Header.Values("Accept"), ",")
 	doc := func(typ string, obj any) { h.Set("Content-Type", typ+"; charset=utf-8"); jsonResponse(w, 200, obj) }
 	switch {
 	case path == CatalogPath && g.enabled("aiCatalog"):

@@ -269,7 +269,9 @@ func RenderAgentsPage(d PublicDescription) string {
 		footer = e(d.CanonicalURL)
 	}
 	intro := ""
+	description := "Agent guide for " + d.Name + "."
 	if d.Description != "" {
+		description = d.Description
 		intro = "<p>" + e(d.Description) + "</p>"
 	}
 	return strings.Join([]string{`<!doctype html>
@@ -277,7 +279,7 @@ func RenderAgentsPage(d PublicDescription) string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">`,
-		"<title>Agents · " + e(d.Name) + "</title>", `<meta name="description" content="` + e(d.Description) + `">`,
+		"<title>Agents · " + e(d.Name) + "</title>", `<meta name="description" content="` + e(description) + `">`,
 		`<link rel="canonical" href="` + e(d.CanonicalURL) + `">`, `<style>
 body { font: 16px/1.55 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1.25rem; color: #1b1b1f; }
 h1 { font-size: 2rem; margin-bottom: 0.25rem; }

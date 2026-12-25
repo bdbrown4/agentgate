@@ -77,6 +77,9 @@ pub struct Ap2Verifier {
     merchant: Value,
     checkout_keys: Vec<Value>,
     payment_keys: Vec<Value>,
+    /// Dedicated shop checkout signers. Empty by default. Wallet keys
+    /// never authorize a merchant-priced checkout document.
+    pub merchant_keys: Vec<Value>,
     pub receipt_key: Option<Ap2ReceiptKey>,
     pub receipt_issuer: Option<String>,
     /// Current time in milliseconds since the Unix epoch.
@@ -85,20 +88,18 @@ pub struct Ap2Verifier {
     pub credential_provider: Option<Arc<dyn MandateVerifier>>,
 }
 fn same_party(x: &Value, y: &Value) -> bool {
-    let key = if x.get("id").is_some() { "id" } else { "name" };
-    !field(x, key).is_empty() && x[key] == y[key]
+    if x.get("id").is_some() {
+        return !field(x, "id").is_empty() && x["id"] == y["id"];
+    }
+    ["name", "website"]
+        .iter()
+        .all(|k| !field(x, k).trim().is_empty() && x[*k] == y[*k])
 }
 fn format(code: &str) -> StoreResult<MoneyFormat> {
-    let c = code.to_ascii_uppercase();
-    let decimals = match c.as_str() {
-        "JPY" | "KRW" | "VND" | "CLP" | "ISK" => 0,
-        "BHD" | "KWD" | "JOD" | "OMR" | "TND" => 3,
-        _ => 2,
-    };
-    MoneyFormat::new(&c, decimals, None)
+    super::money::fiat_format(&code.to_ascii_uppercase())
 }
 fn amount(raw: &Value) -> Option<u64> {
-    raw.as_u64().filter(|n| *n <= MAX_MINOR)
+    super::money::integer(raw)
 }
 fn positive(raw: &Value) -> Option<u64> {
     amount(raw).filter(|n| *n > 0)
@@ -152,7 +153,7 @@ pub fn checkout_payload(input: &Value) -> StoreResult<Value> {
         return Err(terms());
     }
     let now = now_ms() / 1000;
-    let mut v = json!({"merchant":input["merchant"],"currency":code,"iat":now,"exp":now+600,"line_items":lines,"totals":{"total":n,"currency":code}});
+    let mut v = json!({"jti":uuid::Uuid::new_v4().to_string(),"merchant":input["merchant"],"currency":code,"iat":now,"exp":now+600,"line_items":lines,"totals":{"total":n,"currency":code}});
     if !field(input, "orderId").is_empty() {
         v["order_id"] = input["orderId"].clone()
     }
@@ -197,12 +198,17 @@ impl Ap2Verifier {
             merchant,
             payment_keys: payment_keys.unwrap_or_else(|| checkout_keys.clone()),
             checkout_keys,
+            merchant_keys: Vec::new(),
             receipt_key: None,
             receipt_issuer: None,
             now: Arc::new(now_ms),
             clock_skew_seconds: 60,
             credential_provider: None,
         })
+    }
+    pub fn with_merchant_keys(mut self, keys: Vec<Value>) -> Self {
+        self.merchant_keys = keys;
+        self
     }
     fn issuer(&self) -> &str {
         self.receipt_issuer
@@ -222,7 +228,10 @@ impl Ap2Verifier {
         {
             return Err(terms());
         }
-        let doc = self.check(jwt, &self.checkout_keys, true, false)?;
+        let doc = self.check(jwt, &self.merchant_keys, true, false)?;
+        if doc.get("aud").is_some_and(|aud| aud != self.merchant_id()) {
+            return Err(terms());
+        }
         let view = &options["expected"];
         if !same_party(&doc["merchant"], &self.merchant)
             || view["merchantId"] != self.merchant_id()
@@ -233,7 +242,7 @@ impl Ap2Verifier {
         if let Some(revision) = view.get("revision") {
             let current = match &doc["revision"] {
                 Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
+                Value::Number(_) => amount(&doc["revision"]).ok_or_else(terms)?.to_string(),
                 _ => return Err(terms()),
             };
             if revision != &current {
@@ -245,14 +254,15 @@ impl Ap2Verifier {
         {
             return Err(terms());
         }
-        self.constraints(true, &ev.limits, &doc, &hash)?;
+        self.constraints(true, &ev.limits, &doc, &[])?;
         let mut fields = json!({"status":"Success","reference":ev.hash});
         if doc["order_id"].is_string() {
             fields["order_id"] = doc["order_id"].clone()
         }
         let receipt = self.issue_receipt("checkout", &fields)?;
         Ok(
-            json!({"checkoutJwt":jwt,"checkoutHash":hash,"checkout":doc,"mode":ev.mode,"receipt":receipt}),
+            json!({"checkoutJwt":jwt,"checkoutHash":hash,"checkout":doc,"mode":ev.mode,"receipt":receipt,
+            "openCheckoutHashes":ev.open_hashes,"openClaimHashes":ev.issuer_hashes}),
         )
     }
     /// Verify a mandate for exactly the amount and checkout the merchant approved.
@@ -279,7 +289,17 @@ impl Ap2Verifier {
         {
             return Err(terms());
         }
-        self.constraints(false, &ev.limits, &ev.claims, hash)?;
+        if let Some(when) = ev.claims.get("execution_date")
+            && constraints::date(when)? > (self.now)()
+        {
+            return Err(constraint());
+        }
+        let hashes = options
+            .get("openCheckoutHashes")
+            .map(|v| v.as_array().map(Vec::as_slice).ok_or_else(constraint))
+            .transpose()?
+            .unwrap_or(&[]);
+        self.constraints(false, &ev.limits, &ev.claims, hashes)?;
         let (authority, reference) = if let Some(provider) = &self.credential_provider {
             if !provider.supports(ev.mode) {
                 return Err(ap2error("unsupported_mode", "unsupported payment mode"));
@@ -299,7 +319,7 @@ impl Ap2Verifier {
             &json!({"status":"Success","reference":ev.hash,"payment_id":reference}),
         )?;
         Ok(
-            json!({"checkoutHash":hash,"payee":payee,"amount":total,"mode":ev.mode,"verifiedBy":authority,"reference":reference,"receipt":receipt}),
+            json!({"checkoutHash":hash,"payee":payee,"amount":total,"mode":ev.mode,"verifiedBy":authority,"reference":reference,"receipt":receipt,"openClaimHashes":ev.issuer_hashes}),
         )
     }
     pub fn issue_receipt(&self, kind: &str, fields: &Value) -> StoreResult<String> {
@@ -360,8 +380,7 @@ impl ConsentVerifier for Ap2Verifier {
             co["openMandates"] = mandates["openCheckout"].clone()
         }
         let checkout = self.verify_checkout_mandate(field(mandates, "checkout"), &co)?;
-        let mut po =
-            json!({"checkoutHash":checkout["checkoutHash"],"payee":self.merchant,"amount":total});
+        let mut po = json!({"checkoutHash":checkout["checkoutHash"],"openCheckoutHashes":checkout["openCheckoutHashes"],"payee":self.merchant,"amount":total});
         if !mandates["openPayment"].is_null() {
             po["openMandates"] = mandates["openPayment"].clone()
         }
@@ -369,7 +388,8 @@ impl ConsentVerifier for Ap2Verifier {
             .verify_payment_mandate(field(mandates, "payment"), &po)
             .await?;
         Ok(
-            json!({"checkoutReceipt":checkout["receipt"],"paymentReceipt":payment["receipt"],"checkoutHash":checkout["checkoutHash"]}),
+            json!({"checkoutReceipt":checkout["receipt"],"paymentReceipt":payment["receipt"],"checkoutHash":checkout["checkoutHash"],
+            "openClaimHashes":checkout["openClaimHashes"].as_array().into_iter().flatten().chain(payment["openClaimHashes"].as_array().into_iter().flatten()).collect::<Vec<_>>()}),
         )
     }
 }

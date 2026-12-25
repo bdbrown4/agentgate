@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { catalogLinkTag, nodeHandler } from '../src/index.ts';
+import { catalogLinkTag, nodeHandler } from '../sdks/typescript/src/index.ts';
 import { gateway } from './config.ts';
 
 const port = Number(process.env.PORT ?? 8787);

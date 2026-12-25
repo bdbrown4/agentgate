@@ -93,7 +93,7 @@ public sealed partial class DoctorReport
 /// <summary>Independent .NET Doctor for operator-selected sites and trusted local executables.</summary>
 public sealed partial class Doctor
 {
-    internal const string Version = "0.1.0";
+    internal const string Version = AgentGateway.SdkVersion;
     private const string Modern = "2026-07-28";
     private static readonly string[] Revisions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
     private static readonly Regex ToolName = new(@"\A[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}\z", RegexOptions.NonBacktracking);
@@ -163,6 +163,11 @@ public sealed partial class Doctor
         deadline.CancelAfter(options.MaxDurationMs);
         using var site = new Site(target, timeout, auth) { Limits = options };
         try { await InspectSite(report, site, options, deadline.Token); }
+        catch (MarkupTooComplex)
+        {
+            report.Incomplete = true;
+            report.Add("doctor.transport", "fail", "HTML exceeded the safe parsing budget");
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             report.Incomplete = ex is OperationCanceledException or IOException or HttpRequestException;

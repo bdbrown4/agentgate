@@ -13,7 +13,7 @@ Choose the check that matches how your client connects.
 The command examples below use the TypeScript CLI and hosted checker.
 You can replace `npx @bdbrown4/agentgate doctor` with
 `agentgate-doctor-py`, `agentgate-doctor-dotnet`, `agentgate-doctor-go` or
-`agentgate-doctor-rs` for a local URL check. These [native previews](native-doctor.md)
+`agentgate-doctor-rs` for a local URL check. These [native engines](native-doctor.md)
 also implement stdio cases, cross-origin checks, storefront and UCP
 inspection, registry lookups and release baselines in their own languages.
 The hosted browser form is a separate service with stricter limits.
@@ -59,13 +59,42 @@ command and run it in your terminal.
 ```bash
 npx @bdbrown4/agentgate doctor https://kitchen.example
 npx @bdbrown4/agentgate doctor https://kitchen.example --json
-npx @bdbrown4/agentgate doctor https://kitchen.example --header "authorization: Bearer $AGENT_KEY"
 npx @bdbrown4/agentgate doctor https://kitchen.example --front-door --origin https://reader.example --json
 ```
 
 For comparisons across releases, [capture and compare a baseline](release-review.md).
 Ordinary Doctor JSON records tool names and counts. It cannot reconstruct a
 historical schema or verify the gateway's private policy.
+
+### Check what a signed-in caller can see
+
+Run an anonymous check first. Then ask your secret manager to put a
+short-lived, read-only token in `AGENT_KEY`. Pass the variable's name to
+Doctor. The CLI builds `Authorization: Bearer <token>` from that value,
+keeping the token out of command arguments. Keep the resulting inventory private.
+
+Use a CLI whose help lists `--bearer-env`. Older TypeScript releases can
+ignore that option and give you an anonymous report. To test the current
+TypeScript implementation from a checkout, start at the repository root.
+
+```sh
+npm ci
+npm run build
+node sdks/typescript/bin/agentgate.js doctor --help
+node sdks/typescript/bin/agentgate.js doctor https://kitchen.example \
+  --bearer-env AGENT_KEY --expect-tools get_order --json
+```
+
+Replace `get_order` with a tool available only to the intended caller.
+`--expect-tools` requires that name to appear in `tools/list`. Doctor
+sends no order request. A public tool appearing in both reports tells you
+little about whether the site recognized this identity.
+
+Use HTTPS. For an HTTP test on your machine, use `127.0.0.1` or `[::1]`.
+Doctor refuses credentials on `http://localhost`. An ordinary check can send
+the token to several paths on the starting origin. To limit credential use
+to a pinned MCP endpoint and its tool card, see the
+[authenticated baseline workflow](release-review.md).
 
 ## Check a local stdio server
 
@@ -86,7 +115,7 @@ For a client configured with `"command": "node"` and
 `"args": ["./server.mjs", "--profile", "demo"]`, run
 
 ```sh
-npx @bdbrown4/agentgate@3.11.0 doctor --stdio -- node ./server.mjs --profile demo
+npx @bdbrown4/agentgate doctor --stdio -- node ./server.mjs --profile demo
 ```
 
 Put Doctor flags **before** the separator. Every argument **after** it
@@ -94,7 +123,7 @@ belongs to the server. The following check requires two tools and prints a
 machine-readable report.
 
 ```sh
-npx @bdbrown4/agentgate@3.11.0 doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
+npx @bdbrown4/agentgate doctor --stdio --json --expect-tools search,lookup -- node ./server.mjs
 ```
 
 | Option | Effect |
@@ -110,17 +139,21 @@ npx @bdbrown4/agentgate@3.11.0 doctor --stdio --json --expect-tools search,looku
 Doctor launches the command directly without a shell. Pass literal arguments
 individually. On Windows, bare `npx` and `npx.cmd` use the npm JavaScript
 entry beside Node. For custom installations, call `node` with the full
-path to the server's JavaScript entry point. By default the child gets a
-small set of platform variables including the executable path and home
-directory. It can still read files in that directory. Doctor never takes
-a command from a URL, imports your MCP client configuration or sends the
-command to the hosted service.
+path to the server's JavaScript entry point. The child receives a
+[small set of platform variables](native-doctor.md#child-process-environment)
+including the executable path and home directory. It can still read files
+in that directory. Use `--env LANG` to forward an existing locale setting.
+Doctor never takes a command from a URL, imports your MCP client
+configuration or sends the command to the hosted service.
 
 ### Read the local result
 
-1. Doctor probes `server/discover` using MCP 2026-07-28. A legacy error or
-   silent probe triggers `initialize` in the **same** process, followed by
-   `notifications/initialized` on success. `--legacy` skips the probe.
+1. Doctor probes `server/discover` using MCP 2026-07-28. If the server
+   offers only older revisions and Doctor recognizes one, it attempts
+   `initialize` in the **same** process. An unsupported method or a silent
+   probe can trigger the same fallback. After legacy initialization it
+   sends `notifications/initialized`. A malformed version list fails inspection.
+   `--legacy` skips the probe.
 2. If the server advertises tools, Doctor follows listing cursors and checks
    names, input and output schema structure, descriptions, annotation
    types and compact-response guidance.
@@ -141,9 +174,11 @@ messages and schema bodies. Tool names can still be sensitive. Review them
 before sharing. Exit codes are `0` for success including warnings, `1` for
 failed checks, and `2` for invalid arguments or an incomplete run.
 
-Keep stdout to one UTF-8 JSON-RPC message per line. Direct logs to stderr.
-Doctor caps each line at 1 MiB and stdout at 8 MiB and 2048 messages per
-run. Listings are bounded to 20 pages and 4096 tools. The overall request
+The server reads UTF-8 JSON-RPC from stdin and writes one UTF-8 JSON-RPC
+message per line to stdout. Direct server logs to stderr. A startup banner
+on stdout can invalidate the handshake. Doctor caps each server line at
+1 MiB and stdout at 8 MiB and 2,048 messages per run.
+Listings are bounded to 20 pages and 4,096 tools. The overall request
 budget is the greater of 30 seconds and twice the per-request timeout.
 Doctor closes stdin and gives the process a short grace period before
 attempting termination. A server can start independent background programs.
@@ -205,8 +240,8 @@ Run both commands in that directory. The first checks the listing. The second
 authorizes one lookup and checks its result.
 
 ```sh
-npx @bdbrown4/agentgate@3.11.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
-npx @bdbrown4/agentgate@3.11.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate doctor --stdio --expect-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
 ```
 
 The first report should show zero business tool calls. The second should
@@ -313,7 +348,7 @@ Use `connection.outcome` to decide what to do next.
 | Outcome | Next step |
 | --- | --- |
 | `ready` | Check `report.tools.listed` for the tools this caller can see. |
-| `unauthorized`, `forbidden` | HTTP 401 or 403 blocked the handshake or listing. Verify the caller’s credentials and permissions before retrying with `--header`. |
+| `unauthorized`, `forbidden` | HTTP 401 or 403 blocked the handshake or listing. Check the caller’s credentials and permissions. For a bearer token, [use an environment variable](#check-what-a-signed-in-caller-can-see). |
 | `handshake-failed`, `listing-failed` | Inspect `mcp.handshake` or `mcp.tools-list` for the failing step. |
 | `disabled`, `off-origin`, `no-endpoint`, `incomplete` | Readiness is unverified. Review the enabled surfaces, origin policy and discovery results. |
 
@@ -327,10 +362,13 @@ The detailed checks still determine `ok` and the CLI exit code.
 | --- | --- |
 | `0` | The run completed and no check failed (warnings and skips are fine) |
 | `1` | The run completed but at least one check failed |
-| `2` | Invalid usage or an incomplete run, including a transport timeout |
+| `2` | Invalid usage or an incomplete run, such as an exhausted time budget |
 
-`--json` prints one versioned JSON document (`schemaVersion: 1`) and nothing
-else on stdout. Problems with the invocation go to stderr.
+When a report exists, `--json` prints one versioned JSON document
+(`schemaVersion: 1`) on stdout. Parse it even on failure. A missing
+environment variable, conflicting flags or another usage error can end the
+command before there is a report. Read stderr if stdout is empty. An
+initial stdio discovery timeout can recover through `initialize`.
 
 ## What it checks
 
@@ -342,17 +380,22 @@ else on stdout. Problems with the invocation go to stderr.
    homepage link checks specifically look for a server-rendered `<a href>`.
    They can warn about metadata-only links even when machine-readable
    discovery passes. Doctor flags links that require JavaScript and tries
-   conventional paths when nothing is advertised.
+   conventional paths when nothing is advertised. An explicit MCP link
+   or the conventional endpoint outranks an ordinary link to a guide
+   such as `/docs/mcp`. The latter can still be a custom endpoint if
+   the page marks it with `rel="mcp"`.
 3. **Destinations** - each discovered URL answers (protocol endpoints may
    answer 400/401/403/405/406 to GET: a POST-only endpoint is valid; 404 and
    5xx are not).
 4. **AI Catalog** - the document parses, and every entry's media type matches
    what its URL actually serves (this is how a `text/plain` llms.txt entry
    pointing at `text/markdown` gets caught).
-5. **MCP** - Doctor uses `server/discover` on modern servers. For a legacy
-   connection it sends `initialize`, then `notifications/initialized` with
-   the negotiated version and any session ID. It requests `tools/list`
-   only when the server declares that capability.
+5. **MCP** - Doctor first tries `server/discover`. A supported legacy offer
+   or refusal can lead to `initialize`. A malformed offer or HTTP 401 or
+   403 stops the handshake. After legacy initialization, Doctor sends
+   `notifications/initialized` with the negotiated version and any valid
+   session ID. It requests `tools/list` only when the server declares
+   that capability.
 6. **Consistency** - the caller-specific tool card agrees with `tools/list`
    on each tool's name, `inputSchema`, `outputSchema` and `annotations`. The
    guide names only tools that exist. The connection card advertises the
@@ -445,8 +488,8 @@ Use `--origin https://reader.example` to compare two anonymous GETs to
 each discovered public Markdown guide, llms.txt, AI Catalog, A2A card and
 MCP connection card. The second request sends that value as the Origin
 header. The destination stays the same. Neither request includes headers
-from `--header`. The comparison excludes the caller-specific MCP tool
-card, protocol POSTs, authenticated requests and the HTML guide.
+from `--header` or `--bearer-env`. The comparison excludes the caller-specific
+MCP tool card, protocol POSTs, authenticated requests and the HTML guide.
 
 Each `origin.*` check requires HTTP 200, matching final URLs and bodies,
 and a readable response. For a different reader origin, the response must
@@ -542,22 +585,32 @@ interactions separately in a browser with sample data.
 
 ## Bounds and the origin policy
 
-- Every request has a timeout (`--timeout`, default 5000 ms), and the whole
-  run has a time budget (`maxDurationMs`, default 30 000 ms): each request's
-  timeout is capped at the budget that remains, so a slow site cannot stretch
-  one probe into an unbounded run. Once the budget is spent, further requests
-  surface as fetch failures in the report.
-- Only run Doctor against a starting URL you trust. It can be a local
-  development server. By default, all discovery stays on that origin.
+- The default timeout is 5 seconds per request and 30 seconds for a website
+  check. The TypeScript client caps each request at the remaining budget.
+  Once that budget runs out, further requests appear as fetch failures.
+- Start with an HTTP(S) page that you operate or have permission to test.
+  Leave credentials, query strings and fragments out of the URL. A local
+  development server is a valid target. Treat the CLI and library as
+  operator tools. Passing an arbitrary visitor's URL would let the visitor
+  select the starting origin, including an internal service.
 - Redirects are capped at three by default. With `--allow-cross-origin`,
   other origins must use public HTTPS. This applies to catalog entries,
   redirects, cards and MCP requests. The Node HTTPS transport checks the
   literal IP or every DNS answer as the socket connects. A private or mixed
   address response stops the request. A destination refusal appears as
   `network.origin-bound`. Each redirect hop goes through the same checks.
-  Doctor keeps custom headers on the original site and refuses cross-origin
-  redirects carrying an MCP session. To check a local service on another
-  port, run Doctor directly against its own URL.
+  A redirect that leaves the starting origin drops caller headers for the
+  rest of that redirect chain, even if it returns to the original site.
+  To check a local service on another port, give Doctor that service's URL.
+- A legacy MCP session belongs to the selected MCP endpoint's origin.
+  Doctor rejects a session ID returned after a redirect to a different
+  origin. It also refuses to forward an established session across origins.
+  An ID must be 1–2048 printable ASCII characters without spaces. An
+  absent header allows a stateless reply. An empty header is invalid.
+- Public UCP profiles, the separate storefront Markdown alternate,
+  `--origin` comparison requests, domain-root checks and registry lookups
+  omit caller credentials. A negotiated Markdown response on the original
+  page can still reflect the caller's identity.
 - Response bodies are capped (512 KiB by default) and read through a bounded
   reader. HTML discovery skips inert blocks in a forward scan. An unclosed
   script, style, template or comment hides the remaining markup.
@@ -602,9 +655,12 @@ are separate.
 | CLI | `DoctorOptions` | Default | Notes |
 | --- | --- | --- | --- |
 | `--json` | - | off | Machine-readable report |
-| `--timeout <ms>` | `timeoutMs` | `5000` | Per request |
+| `--timeout <ms>` | `timeoutMs` | `5000` | Per request. The CLI accepts integer milliseconds from 1 through 120000. |
 | - | `maxDurationMs` | `30000` | Whole run (API only) |
-| `--header "name: value"` | `headers` | none | Repeatable. Applies to normal requests on the site origin. |
+| - | `maxRedirects` | `3` | Redirects per request (API only) |
+| - | `maxResponseBytes` | `524288` | Bytes per response (API only) |
+| `--bearer-env NAME` | `headers` | none | Read the token from a named environment variable. In code, set the complete Authorization header. |
+| `--header "name: value"` | `headers` | none | Repeat for distinct keys. The portable choices are Authorization and X-API-Key. CLI values can appear in process lists. |
 | `--front-door` | `frontDoor` | `false` | Verify initial discovery, Markdown and public document content |
 | `--storefront` | `storefront` | `false` | Inspect storefront markup and the linked Markdown catalog |
 | `--domain-root` | `domainRoot` | `false` | Check anonymous root discovery independently of the starting path |
@@ -614,7 +670,11 @@ are separate.
 | `--expect-tools a,b` | `expectedTools` | none | Names that must be in `tools/list` |
 | `--disable mcp,a2a,...` | `disabledSurfaces` | none | Skip checks for surfaces you do not run |
 
-Surfaces: `mcp`, `a2a`, `llmsTxt`, `aiCatalog`, `guides`.
+Supported surfaces are `mcp`, `a2a`, `llmsTxt`, `aiCatalog`, `guides` and
+`ucp`. Pass one comma-separated list per option. A CLI check that disables
+`mcp` cannot require `--expect-tools` or `--registry`. Use a single
+Authorization source. Supplying both `--bearer-env` and an Authorization
+header is a usage error.
 
 ## Reading the report
 
@@ -627,7 +687,8 @@ the A2A card, the guide consistency check, the connection-card check and the
 tool-card comparison only run when the corresponding document was discovered,
 and everything about a disabled surface is `skip`, never `fail`.
 
-The healthy SDK fixture's report is saved in
-`test/fixtures/doctor-baseline.json` (URL, port, timing and version stripped),
-so a change in check ids, statuses or discovery sources shows up as a diff in
-`test/doctor.test.ts`.
+The [TypeScript report fixture](../sdks/typescript/test/fixtures/doctor-baseline.json)
+omits URL, port, timing and version. The [regression test](../sdks/typescript/test/doctor.test.ts)
+compares check IDs, statuses and discovery sources. The
+[cross-language fixtures](native-doctor.md#how-this-compares-with-the-typescript-doctor)
+compare the five independent engines against the same local sites and servers.

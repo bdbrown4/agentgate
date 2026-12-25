@@ -1,12 +1,12 @@
 # Extending AgentGate
 
 Everything here is the **public** surface: the exports of `@bdbrown4/agentgate`
-(`src/index.ts`), the documented adapter entry points (`@bdbrown4/agentgate/state/sqlite`,
+(`sdks/typescript/src/index.ts`), the documented adapter entry points (`@bdbrown4/agentgate/state/sqlite`,
 `/state/postgres`, `/state/redis`, `/importers/openapi`), and the types exported
 from `gateway.ts`, `registry.ts` and `types.ts`. If an extension needs a private
 module or a core edit, that is a bug in this document — report it.
 
-The runnable fixture suite for every contract below is `test/extensions.test.ts`.
+The runnable fixture suite for every contract below is `sdks/typescript/test/extensions.test.ts`.
 The sample plugin, custom store and consumer project are in `examples/extension/`.
 
 ## Plugins
@@ -65,15 +65,14 @@ and stop early. The signal is never already-aborted for a fresh call.
 
 ## Authorization
 
-A tool is one of three things:
+Declare `public: true` for a public tool or supply `scopes: ['x:read']` for a
+restricted tool. Callers need every required scope. The default access
+policy rejects a missing declaration at registration. Requiring sign-in on
+the endpoint also applies to public tools.
 
-- `public: true` — anyone, including anonymous callers.
-- `scopes: ['x:read']` — only principals holding every scope.
-- neither — private: hidden from every listing and refused on call.
-
-`tools/list`, the server card and discovery all use the same decision, so what a
-caller sees is exactly what it can call. Anonymous callers are refused with an
-error that names the missing scope.
+Discovery filters tools for the caller. A direct call to a hidden tool gets
+the same JSON-RPC `-32602` response as a call to an unknown name. In
+particular, this response omits the tool's required scopes and input schema.
 
 ## Redaction
 
@@ -84,31 +83,34 @@ your exception text (which may hold connection strings or customer data). Set
 
 ## Stores
 
-A `StateStore` is what makes approvals, quotas, tasks and OAuth state durable
-and shared. Implement `get`, `set`, `delete`, `take`, `incr`, `list`, `clear`;
-`compareAndSet` is optional but production adapters should implement it
-(without it, approval decisions fall back to a non-atomic get+set). `take`
-backs single-use codes and approvals, so it must be one atomic operation when
-the store is used for approvals; the store declares that with
-`takeIsAtomic: true` and the gateway refuses to enable approvals otherwise.
-The Redis adapter sets it when the client exposes `getDel` (node-redis) or
-`getdel` (ioredis) or `EVAL`; with none of those it falls back to get+del and
-flags itself non-atomic.
-`incr` is the shared quota counter: atomic, creating at 1, TTL in **seconds**
-applied only on creation. `compareAndSet` swaps only an existing key whose JSON
-value equals `expected`; it never creates. The conformance tests in
-`test/extensions.test.ts` run against `MemoryStore` and `createSqliteStore` and
-are the contract to copy for your adapter.
+Implement `get`, `set`, `delete`, `take`, `incr`, `list` and `clear` for the
+base `StateStore` interface. Choose the atomic operations needed by the
+[features you enable](multi-instance.md#state-inventory).
+
+- **Approvals require all three guarantees at startup.** Implement atomic
+  `take`, `add` and `compareAndSet`. Declare `takeIsAtomic: true` only if
+  reading and deleting a single-use record is one atomic operation. The
+  gate refuses a missing guarantee. Use `list` for the one-time upgrade
+  of a legacy pending counter.
+- `add` creates a value only if no live value exists. `compareAndSet` replaces
+  an existing value only if it still equals the expected JSON value. A
+  missing or expired key must fail the comparison. Run each operation
+  inside the storage engine so a second worker can never interleave a write.
+- `incr` atomically creates a counter at 1 or increments it. Apply its TTL
+  in seconds on creation only. OAuth also needs atomic `take`.
+- For Redis, `getDel`, `getdel` or `eval` supplies atomic consumption.
+  Conditional updates also need `eval`. For a starting point see the
+  [TypeScript adapter tests](../sdks/typescript/test/extensions.test.ts).
 
 ## The conformance kit
 
-`examples/extension/conformance/state-store-conformance.ts` exports
-`checkStore(name, store, { expiry? })`: it runs every line of the contract
-above against your adapter (round-trip, overwrite, delete, incr, single-use
-take, concurrent takes, prefix list, compareAndSet including the
-cannot-create rule and the one-winner race, `takeIsAtomic`, optional TTL
-expiry, clear) and returns `{ passed, failures }` instead of stopping at the
-first problem. Run it against the sample stores:
+The [store checks](../examples/extension/conformance/state-store-conformance.ts)
+call `clear()`. **Use a disposable, isolated namespace.** Run
+`checkStore(name, store, { approvals: true, expiry: true })` to test the
+approval requirements and expiry alongside the base contract. Inspect
+`failures` and test races across real workers before deployment. The file
+example demonstrates quotas for one process. It lacks all three approval
+guarantees. Run the base checks against the samples with the following command.
 
 ```bash
 node --experimental-strip-types examples/extension/conformance/run.ts
@@ -128,8 +130,9 @@ sources; the resolution order is API key → built-in OAuth → `verify` →
 `examples/extension/` is a separate project that only uses the public surface:
 
 ```bash
-node --experimental-strip-types --test examples/extension/extension.test.ts
+npm run test:extensions
 npx tsc -p examples/extension/tsconfig.json --noEmit
+npx tsc -p examples/extension-library/tsconfig.json --noEmit
 ```
 
 It contains a namespaced plugin with scoped tools (`order-notes-plugin.ts`), a
@@ -139,9 +142,10 @@ custom JSON-file `StateStore` (`file-store.ts`), a gateway that wires both
 `examples/extension-library/` is a second, unrelated domain using the same
 public surface from a different angle: a lending-library plugin
 (`library-plugin.ts`, tools `loans__renew`, `loans__waive_fine`, `loans__list`),
-a custom identity adapter (a library card number instead of an API key), a
-custom approval channel (a slip at the desk) and a test that drives the whole
-approval round trip (`library.test.ts`).
+an example card database, a desk slip for human approval and a test of the
+complete round trip (`library.test.ts`). A supervisor authenticates separately
+and submits the token from the approval form. Replace the test card numbers
+with real account and staff-session checks before deploying an integration.
 
 ## Upgrading
 
@@ -154,10 +158,9 @@ npx agentgate doctor <site-url>   # checks the deployed site end to end
 npm test                   # your own suite, against the new version
 ```
 
-Behavior changes that need a migration are collected in `docs/migration.md`
-(for example, per-caller `tools/list` visibility is the one deliberate change
-since 0.1). Protocol support per release is in `docs/compatibility.md`, and the
-2.1 adoption and rollback steps are in its "2.1 metadata corrections" section.
+Review the [upgrade guide](migration.md) for changes to identity, approvals,
+storage and payments. Check [protocol support](compatibility.md) for the
+release you intend to deploy.
 
 ## Tool metadata
 

@@ -34,14 +34,18 @@ type JWTOptions struct {
 }
 
 // IntrospectionOptions authenticates an opaque token over RFC 7662 HTTP Basic.
+// Supply raw client credentials. End-user tokens must return a stable sub or
+// username. A token with only client_id is treated as an application identity.
 type IntrospectionOptions struct {
 	Endpoint, ClientID, ClientSecret string
-	Audience                         []string
-	AllowAnyAudience                 bool
-	ScopesClaim, NameClaim           string
-	Timeout                          time.Duration
-	MaxBytes                         int64
-	Client                           *http.Client
+	// Namespace defaults to Endpoint. Keep it stable and unique per issuer.
+	Namespace              string
+	Audience               []string
+	AllowAnyAudience       bool
+	ScopesClaim, NameClaim string
+	Timeout                time.Duration
+	MaxBytes               int64
+	Client                 *http.Client
 }
 
 type provider struct {
@@ -50,6 +54,8 @@ type provider struct {
 	timeout  time.Duration
 	size     int64
 }
+
+var errProviderUnavailable = errors.New("identity provider temporarily unavailable")
 
 func newProvider(uri string, client *http.Client, timeout time.Duration, size int64) (provider, error) {
 	u, err := url.Parse(uri)
@@ -66,8 +72,8 @@ func newProvider(uri string, client *http.Client, timeout time.Duration, size in
 	if timeout < 0 || size < 0 || size >= 1<<62 {
 		return provider{}, errors.New("invalid provider limits")
 	}
-	var tr http.RoundTripper = http.DefaultTransport
-	if client != nil {
+	var tr http.RoundTripper = directTransport
+	if client != nil && client.Transport != nil {
 		tr = client.Transport
 	}
 	locked := &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
@@ -88,22 +94,33 @@ func (p provider) read(ctx context.Context, token, id, secret string) (Object, e
 	req.Header.Set("Accept-Encoding", "identity")
 	if token != "" {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.SetBasicAuth(id, secret)
+		// RFC 6749 §2.3.1 encodes each component before joining them with ':'.
+		req.SetBasicAuth(formCredential(id), formCredential(secret))
 	}
 	res, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errProviderUnavailable
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+		return nil, errProviderUnavailable
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 || res.ContentLength > p.size {
 		return nil, errors.New("invalid identity response")
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, p.size+1))
+	if err != nil {
+		return nil, errProviderUnavailable
+	}
 	var doc Object
-	if err != nil || int64(len(raw)) > p.size || json.Unmarshal(raw, &doc) != nil || doc == nil {
+	if int64(len(raw)) > p.size || json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return nil, errors.New("invalid identity document")
 	}
 	return doc, nil
+}
+
+func formCredential(raw string) string {
+	return strings.NewReplacer("%2A", "*", "~", "%7E").Replace(url.QueryEscape(raw))
 }
 
 func audienceMatches(claim any, accepted []string, anyAudience bool) bool {
@@ -161,6 +178,13 @@ func NewIntrospectionAuthenticator(o IntrospectionOptions) (Authenticator, error
 	if err != nil {
 		return nil, err
 	}
+	if o.Namespace == "" {
+		o.Namespace = o.Endpoint
+	}
+	if strings.TrimSpace(o.Namespace) == "" {
+		return nil, errors.New("empty introspection namespace")
+	}
+	namespace := oauthHash(o.Namespace)
 	o.Audience = slices.Clone(o.Audience)
 	return func(r *http.Request) (*Principal, error) {
 		t := credential(r)
@@ -168,19 +192,24 @@ func NewIntrospectionAuthenticator(o IntrospectionOptions) (Authenticator, error
 			return nil, nil
 		}
 		doc, err := p.read(r.Context(), t, o.ClientID, o.ClientSecret)
+		if errors.Is(err, errProviderUnavailable) {
+			return nil, err
+		}
 		if err != nil || doc["active"] != true || !audienceMatches(doc["aud"], o.Audience, o.AllowAnyAudience) {
 			return nil, nil
 		}
-		sub, user := doc["sub"].(string)
-		prefix := "introspect-user:"
-		if !user {
-			prefix = "introspect-client:"
-			sub = str(doc["client_id"])
+		key, kind := "sub", "user"
+		if _, ok := doc[key]; !ok {
+			key, kind = "username", "username"
+			if _, ok := doc[key]; !ok {
+				key, kind = "client_id", "client"
+			}
 		}
-		if sub == "" {
+		sub := str(doc[key])
+		if strings.TrimSpace(sub) == "" {
 			return nil, nil
 		}
-		return fromClaims(doc, prefix+sub, o.NameClaim, o.ScopesClaim), nil
+		return fromClaims(doc, "introspect-"+kind+":"+namespace+":"+sub, o.NameClaim, o.ScopesClaim), nil
 	}, nil
 }
 
@@ -228,23 +257,26 @@ func (s *jwksCache) load() {
 	close(s.pending)
 	s.pending = nil
 }
-func (s *jwksCache) lookup(ctx context.Context, kid string) []Object {
+
+var errSigningKeysUnavailable = errors.New("signing keys temporarily unavailable")
+
+func (s *jwksCache) lookup(ctx context.Context, kid string) ([]Object, error) {
 	s.mu.Lock()
 	now := time.Now()
 	fresh := now.Before(s.expires)
 	if fresh && (kid == "" || slices.ContainsFunc(s.keys, func(k Object) bool { return k["kid"] == kid })) {
 		keys := s.keys
 		s.mu.Unlock()
-		return keys
+		return keys, nil
 	}
 	if s.pending == nil {
 		if now.Before(s.retry) || fresh && now.Before(s.refresh) {
 			keys := s.keys
 			s.mu.Unlock()
 			if fresh {
-				return keys
+				return keys, nil
 			}
-			return nil
+			return nil, errSigningKeysUnavailable
 		}
 		if fresh {
 			s.refresh = now.Add(s.cooldown)
@@ -256,14 +288,14 @@ func (s *jwksCache) lookup(ctx context.Context, kid string) []Object {
 	s.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil
+		return nil, ctx.Err()
 	case <-done:
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if time.Now().Before(s.expires) {
-			return s.keys
+			return s.keys, nil
 		}
-		return nil
+		return nil, errSigningKeysUnavailable
 	}
 }
 
@@ -362,7 +394,10 @@ func NewJWTAuthenticator(o JWTOptions) (Authenticator, error) {
 		}
 		keys := inline
 		if keys == nil {
-			keys = cache.lookup(r.Context(), kid)
+			keys, err = cache.lookup(r.Context(), kid)
+			if err != nil {
+				return nil, err
+			}
 		}
 		for _, k := range keys {
 			if !compatibleJWK(k, alg, kid) {

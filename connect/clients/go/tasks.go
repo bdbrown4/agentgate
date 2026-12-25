@@ -33,9 +33,13 @@ func (c *consumer) tasks(ctx context.Context, r obj) (any, error) {
 		return out, nil
 	}
 	tasks := gateway.StateTaskStore{Store: c.store, TTL: time.Duration(integer(r["ttlMs"])) * time.Millisecond}
-	g, err := gateway.New(gateway.Options{URL: site, Name: "A2A test", Required: true,
-		Keys: []gateway.APIKey{{Key: "alice"}, {Key: "bob"}},
-		A2A:  gateway.AgentOptions{Store: tasks, OnMessage: func(*gateway.Call, obj) (obj, error) { return r["event"].(obj), nil }}})
+	var scopes []string
+	if r["scopes"] != nil {
+		scopes = stringsOf(r["scopes"])
+	}
+	g, err := gateway.New(gateway.Options{URL: site, Name: "A2A test", Required: r["allowAnonymous"] != true,
+		Keys: []gateway.APIKey{{Key: "alice", Scopes: []string{"talk"}}, {Key: "bob"}},
+		A2A:  gateway.AgentOptions{Store: tasks, Scopes: scopes, OnMessage: func(*gateway.Call, obj) (obj, error) { return r["event"].(obj), nil }}})
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,20 @@ pub(super) trait Channel {
     }
 }
 
+fn legacy_offered(value: &Value) -> bool {
+    value.as_array().is_some_and(|versions| {
+        versions
+            .iter()
+            .all(|v| nonblank(v) && v.as_str().is_some_and(|s| s < MODERN))
+            && versions
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| LEGACY.contains(&s)))
+    })
+}
+fn unsafe_label(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 pub(super) fn unpack(msg: &Value, id: usize) -> Probe<Option<Value>> {
     require(msg["jsonrpc"] == "2.0")?;
     if msg.get("method").is_some() || msg["id"].as_f64() != Some(id as f64) {
@@ -19,17 +33,12 @@ pub(super) fn unpack(msg: &Value, id: usize) -> Probe<Option<Value>> {
     }
     if let Some(e) = msg.get("error") {
         require(e.is_object() && msg.get("result").is_none())?;
-        let legacy_only = e["code"].as_f64() == Some(-32022.0)
-            && e["data"]["supported"].as_array().is_some_and(|versions| {
-                versions
-                    .iter()
-                    .all(|v| nonblank(v) && v.as_str().is_some_and(|s| s < MODERN))
-                    && versions
-                        .iter()
-                        .any(|v| v.as_str().is_some_and(|s| LEGACY.contains(&s)))
-            });
+        let code = e["code"].as_f64().ok_or(Fault::Protocol)?;
+        require(code.fract() == 0.0 && code.abs() <= 9_007_199_254_740_991.0)?;
         return Err(
-            if legacy_only || matches!(e["code"].as_i64(), Some(-32601 | -32600)) {
+            if code != -32022.0 || legacy_offered(&e["data"]["supported"]) {
+                // Only the discovery probe interprets this as permission to try
+                // initialize. Errors in later exchanges still fail the check.
                 Fault::Legacy
             } else {
                 Fault::Protocol
@@ -63,6 +72,7 @@ impl<C: Channel> Rpc<'_, C> {
             None
         } else {
             match self.request("server/discover", json!({})).await {
+                Ok(v) if legacy_offered(&v["supportedVersions"]) => None,
                 Ok(v) => Some(v),
                 Err(Fault::Timeout | Fault::Legacy) => None,
                 Err(e) => return Err(e),
@@ -158,10 +168,7 @@ fn inspect_tools(
         let valid = if stdio {
             NAME.is_match(name)
         } else {
-            !name.is_empty()
-                && !name
-                    .chars()
-                    .any(|c| c.is_whitespace() || c < ' ' || c as u32 == 127)
+            !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || unsafe_label(c))
         };
         if !valid || tools.contains_key(name) {
             valid_names = false;
@@ -264,7 +271,7 @@ pub(super) async fn inspect(
   if r.transport!="stdio"{
       r.handshake["session"]=json!(rpc.channel.session());
       let server = info.get("serverInfo").unwrap_or(&info["_meta"]["io.modelcontextprotocol/serverInfo"]);
-      if let Some(name) = server["name"].as_str().filter(|s| s.chars().count() <= 128 && !s.chars().any(|c| c.is_control() || matches!(c,'\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))) {
+      if let Some(name) = server["name"].as_str().filter(|s| s.chars().count() <= 128 && !s.chars().any(unsafe_label)) {
           r.handshake["serverName"]=json!(name);
       }
   }
@@ -298,4 +305,92 @@ pub(super) async fn inspect(
         r.add(&format!("mcp.case.{i}"), "skip", "")
     }
     tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ProbePeer {
+        offer: Value,
+        requests: Vec<String>,
+    }
+    impl Channel for ProbePeer {
+        async fn exchange(&mut self, message: Value, id: Option<usize>, _: &str) -> Probe<Value> {
+            let method = message["method"].as_str().unwrap();
+            self.requests.push(method.to_string());
+            match method {
+                "server/discover" if self.offer.get("error").is_some() => {
+                    unpack(&self.offer, id.unwrap())?.ok_or(Fault::Protocol)
+                }
+                "server/discover" => Ok(self.offer.clone()),
+                "initialize" => Ok(
+                    json!({"protocolVersion":"2025-06-18","serverInfo":{"name":"Legacy","version":"1"},"capabilities":{"tools":{}}}),
+                ),
+                "notifications/initialized" => Ok(Value::Null),
+                "tools/list" => Ok(json!({"tools":[]})),
+                _ => panic!("No business tools are expected"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn old_versions_or_generic_rejection_probe_initialize_and_do_not_relax_later_exchanges() {
+        for offer in [
+            json!({"supportedVersions":["2024-11-05","2025-06-18"]}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Unknown probe"}}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":["2025-11-25"]}}}),
+        ] {
+            let mut peer = ProbePeer {
+                offer,
+                requests: vec![],
+            };
+            let mut report = Report::new("http");
+            inspect(&mut report, &mut peer, &[], false, &[]).await;
+            assert_eq!(
+                peer.requests,
+                [
+                    "server/discover",
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/list"
+                ]
+            );
+            assert_eq!(report.handshake["protocolVersion"], "2025-06-18");
+            assert!(report.ok);
+        }
+        for malformed in [
+            json!({}),
+            json!({"supportedVersions":[]}),
+            json!({"supportedVersions":["future","2025-06-18"]}),
+            json!({"supportedVersions":["2025-11-25",false]}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32022,"data":{"supported":["9999-01-01"]}}}),
+            json!({"jsonrpc":"2.0","id":1,"error":{}}),
+        ] {
+            let mut peer = ProbePeer {
+                offer: malformed,
+                requests: vec![],
+            };
+            let mut report = Report::new("http");
+            inspect(&mut report, &mut peer, &[], false, &[]).await;
+            assert_eq!(peer.requests, ["server/discover"]);
+            assert!(!report.ok);
+        }
+    }
+
+    #[test]
+    fn text_reports_only_include_display_safe_tool_names() {
+        for c in [
+            '\u{7f}', '\u{9b}', '\u{200f}', '\u{202d}', '\u{2067}', '\u{061c}', 'é',
+        ] {
+            let name = format!("caf{c}");
+            let mut report = Report::new("http");
+            let tool = json!({"name":name,"inputSchema":{"type":"object"}});
+            let result = inspect_tools(&mut report, vec![tool], &Value::Null, &[], false);
+            assert_eq!(result.is_ok(), c == 'é');
+            if c != 'é' {
+                assert!(!report.to_string().contains(c));
+            }
+        }
+    }
 }

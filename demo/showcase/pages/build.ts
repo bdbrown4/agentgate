@@ -25,7 +25,7 @@ cpSync(publicDir, out, { recursive: true });
 console.log('3/5 writing static discovery documents');
 // Advertise the static documents only. A downloadable example card is
 // deliberately outside discovery so clients won't try to connect to it.
-const { homepage } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+const { homepage } = JSON.parse(readFileSync(join(repo, 'sdks/typescript/package.json'), 'utf8'));
 const demoUrl = new URL('demo/', homepage).href;
 const remote = readFileSync(join(repo, 'demo/hosted/origin.txt'), 'utf8').trim();
 if (!/^https:\/\/[a-z0-9.-]+$/.test(remote) || /\.(?:invalid|tmp\.now)$/.test(remote)) {
@@ -58,7 +58,7 @@ writeFileSync(join(out, 'ai-catalog.json'), JSON.stringify({
 console.log('4/5 preparing browser modules');
 // This optional OAuth transport depends on Node DNS and sockets. The static
 // demo never retrieves remote client metadata. Keep that operation disabled.
-writeFileSync(join(out, 'src/public-https.js'),
+writeFileSync(join(out, 'sdks/typescript/src/public-https.js'),
   "export async function getPublicHttps() { throw new Error('Remote client metadata is unavailable in the static showcase.'); }\n");
 const shim = join(out, 'demo/showcase/browser/crypto-shim.js');
 const walk = (dir: string): string[] =>

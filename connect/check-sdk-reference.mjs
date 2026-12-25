@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
-const pkg = JSON.parse(read('package.json'));
+const pkg = JSON.parse(read('sdks/typescript/package.json'));
 const markdown = read('docs/language-reference.md');
 const paths = Object.keys(pkg.exports).map(id => pkg.name + id.slice(1));
 const documented = [];
@@ -40,7 +40,7 @@ console.log('PASS', paths.length, 'entry points and', runtime.size, 'distinct ru
 // example ApprovalGate) have their own configuration in the linked guides.
 const declarations = new Map();
 for (const source of ['src/types.ts', 'src/surfaces/mcp.ts']) {
-  const file = ts.createSourceFile(source, read(source), ts.ScriptTarget.Latest);
+  const file = ts.createSourceFile(source, read('sdks/typescript/' + source), ts.ScriptTarget.Latest);
   for (const node of file.statements) {
     if (ts.isInterfaceDeclaration(node)) declarations.set(node.name.text, node);
   }

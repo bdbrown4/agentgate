@@ -43,6 +43,8 @@ func numeric(v any) (float64, bool) {
 
 var schemaTime = regexp.MustCompile(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 var schemaHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+var schemaUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[a-f0-9]{12}$`)
+var schemaEmailLocal = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~.-]+$")
 var schemaSpace = regexp.MustCompile(`[\x00-\x20\\\x7f\x{feff}\x{2028}\x{2029}\p{Zs}]`)
 var schemaSpecial = regexp.MustCompile(`(?i)^(https?|wss?|ftp):/*`)
 var schemaWeb = regexp.MustCompile(`(?i)^https?://`)
@@ -113,8 +115,7 @@ func validFormat(s, key string) bool {
 		v, e := netip.ParseAddr(s)
 		return e == nil && v.Zone() == "" && v.Is4() == (key == "ipv4")
 	case "uuid":
-		matched, _ := regexp.MatchString(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[a-f0-9]{12}$`, s)
-		return matched
+		return schemaUUID.MatchString(s)
 	case "hostname":
 		if len(s) > 253 {
 			return false
@@ -130,8 +131,7 @@ func validFormat(s, key string) bool {
 		if !ok || len(s) > 254 || len(local) > 64 || strings.Contains(local, "..") || strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") {
 			return false
 		}
-		matched, _ := regexp.MatchString("^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~.-]+$", local)
-		return matched && validFormat(domain, "hostname")
+		return schemaEmailLocal.MatchString(local) && validFormat(domain, "hostname")
 	case "url", "uri", "uri-reference":
 		return validURI(s, key)
 	}
@@ -141,9 +141,40 @@ func validFormat(s, key string) bool {
 var errWorkLimit = errors.New("schema validation exceeds the work limit")
 var errInvalid = errors.New("invalid or unsupported schema")
 
-type mismatch string
+// Keep paths as references during validation. In particular, a large object
+// key must not be copied for every array item or unsuccessful anyOf branch.
+type schemaPath struct {
+	parent *schemaPath
+	key    string
+	item   int // index + 1 for array items, 0 for named properties
+}
 
-func (e mismatch) Error() string { return string(e) }
+func (p *schemaPath) write(s *strings.Builder) {
+	if p == nil {
+		s.WriteByte('$')
+		return
+	}
+	p.parent.write(s)
+	if p.item > 0 {
+		fmt.Fprintf(s, "[%d]", p.item-1)
+	} else {
+		s.WriteByte('.')
+		s.WriteString(p.key)
+	}
+}
+
+type mismatch struct {
+	path    *schemaPath
+	message string
+}
+
+func (e mismatch) Error() string {
+	var s strings.Builder
+	e.path.write(&s)
+	s.WriteString(": ")
+	s.WriteString(e.message)
+	return s.String()
+}
 
 // Validate applies the gateway schema subset with bounded work, local-only
 // references and Unicode schema patterns. JSON values use encoding/json shapes.
@@ -238,12 +269,12 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 		}
 		return nil
 	}
-	var visit func(any, any, int, string) error
-	visit = func(node, data any, depth int, path string) error {
+	var visit func(any, any, int, *schemaPath) error
+	visit = func(node, data any, depth int, path *schemaPath) error {
 		if err := charge(depth); err != nil {
 			return err
 		}
-		fail := func(what string) error { return mismatch(path + ": " + what) }
+		fail := func(what string) error { return mismatch{path, what} }
 		if ok, b := node.(bool); b {
 			if ok {
 				return nil
@@ -253,6 +284,24 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 		s := obj(node)
 		if s == nil {
 			return errInvalid
+		}
+		for _, key := range []string{"minItems", "maxItems", "minLength", "maxLength"} {
+			if raw, present := s[key]; present {
+				if n, ok := numeric(raw); !ok || n < 0 || n != math.Trunc(n) {
+					return errInvalid
+				}
+			}
+		}
+		if raw, present := s["required"]; present {
+			names, ok := raw.([]any)
+			if !ok {
+				return errInvalid
+			}
+			for _, name := range names {
+				if _, ok := name.(string); !ok {
+					return errInvalid
+				}
+			}
 		}
 		number, isNumber := numeric(data)
 		if t, set := s["type"]; set {
@@ -407,7 +456,7 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 		case Object:
 			for _, key := range asStrings(s["required"]) {
 				if !has(v, key) {
-					return mismatch(path + "." + key + ": required")
+					return mismatch{&schemaPath{parent: path, key: key}, "required"}
 				}
 			}
 			props := obj(s["properties"])
@@ -419,10 +468,10 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 						continue
 					}
 					if child == false {
-						return mismatch(path + "." + key + ": not allowed")
+						return mismatch{&schemaPath{parent: path, key: key}, "not allowed"}
 					}
 				}
-				if err := visit(child, item, depth+1, path+"."+key); err != nil {
+				if err := visit(child, item, depth+1, &schemaPath{parent: path, key: key}); err != nil {
 					return err
 				}
 			}
@@ -451,7 +500,7 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 					seen[key] = true
 				}
 				if child, ok := s["items"]; ok {
-					if e := visit(child, item, depth+1, fmt.Sprintf("%s[%d]", path, i)); e != nil {
+					if e := visit(child, item, depth+1, &schemaPath{parent: path, item: i + 1}); e != nil {
 						return e
 					}
 				}
@@ -503,7 +552,7 @@ func ValidateWithOptions(schema Object, value any, output, strictFormats bool) e
 		}
 		return nil
 	}
-	return visit(root, value, 0, "$")
+	return visit(root, value, 0, nil)
 }
 
 var compactOutputConstraints = strings.Fields("allOf anyOf oneOf prefixItems not if then else const enum dependencies dependentRequired dependentSchemas minProperties maxProperties patternProperties propertyNames unevaluatedProperties contains minContains maxContains additionalItems unevaluatedItems")

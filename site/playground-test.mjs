@@ -3,7 +3,7 @@ import test from 'node:test';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import * as sdk from '../src/index.ts';
+import * as sdk from '../sdks/typescript/src/index.ts';
 import { buildGateway, compare, defaults, execute, presets, settings } from './assets/playground.js';
 
 test('the MCP presets call the SDK and preserve compatibility copies', async () => {
@@ -93,7 +93,7 @@ test('generated starter files typecheck against this checkout without evaluating
   const files = new Map([defaults, custom].map((config,i) => {
     const file = resolve(root, 'site', `gateway-${i}.mts`);
     const { source } = buildGateway(sdk, config);
-    return [file, ts.createSourceFile(file, source.replace("from '@bdbrown4/agentgate'", "from '../src/index.ts'"), options.target, true)];
+    return [file, ts.createSourceFile(file, source.replace("from '@bdbrown4/agentgate'", "from '../sdks/typescript/src/index.ts'"), options.target, true)];
   }));
   host.getSourceFile = (file, ...args) => files.get(resolve(file)) ?? original(file, ...args);
   const program = ts.createProgram([...files.keys()], options, host);

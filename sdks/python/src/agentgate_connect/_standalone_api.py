@@ -4,6 +4,7 @@ import asyncio
 import re
 import httpx
 
+from ._http_pool import USER_AGENT, chunks, tls_context
 from ._protocol import strict_json
 from ._public import public_client
 from ._standalone import array, obj, require, text
@@ -34,18 +35,18 @@ class _Transport(httpx.AsyncBaseTransport):
             obj(strict_json(content))
             headers["content-type"] = "application/json"
         outgoing = httpx.Request(self.method, url, content=content, headers=headers)
+        outgoing.headers.setdefault("user-agent", USER_AGENT)
+        outgoing.headers["accept-encoding"] = "identity"
         timeout = self.source["timeoutMs"] / 1000
         cm = public_client(outgoing, timeout) if self.source["_pinPublic"] else httpx.AsyncClient(
-            timeout=timeout, trust_env=False)
+            timeout=timeout, trust_env=False, verify=await tls_context())
         async with asyncio.timeout(timeout), cm as client:
             response = await client.send(outgoing, follow_redirects=False, stream=True)
             try:
                 mime = response.headers.get("content-type", "").split(";")[0].lower().strip()
-                require(response.is_success and (mime == "application/json" or mime.endswith("+json"))
-                        and int(response.headers.get("content-length", "0")) <= _LIMIT)
+                require(response.is_success and (mime == "application/json" or mime.endswith("+json")))
                 data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    require(len(data)+len(chunk) <= _LIMIT)
+                async for chunk in chunks(response, _LIMIT):
                     data.extend(chunk)
                 return httpx.Response(200, json=obj(strict_json(bytes(data))))
             finally:

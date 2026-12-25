@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bdbrown4/agentgate/sdks/go/internal/release"
 	"github.com/bdbrown4/agentgate/sdks/go/registry"
 )
 
-const Version = "0.1.0"
+// Version is the Go SDK release reported by Doctor.
+const Version = release.Version
 const modern = "2026-07-28"
 
 var revisions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}

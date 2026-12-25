@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import math
+import random
+from contextlib import asynccontextmanager, AsyncExitStack, suppress
+from uuid import uuid4
 import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, NotRequired, TypedDict
 
 from ..operations import hash_arguments
+from .._protocol import _count
 from ..state import StateStore
 
 
@@ -26,9 +30,9 @@ class Money(TypedDict):
 def money_format(code: str, decimals: int, network: str | None = None) -> MoneyFormat:
     if not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9]{1,15}", code):
         raise ValueError("Invalid money code")
-    if type(decimals) is not int or not 0 <= decimals <= 18:
+    if not _count(decimals) or decimals > 18:
         raise ValueError("Invalid currency precision")
-    fmt: MoneyFormat = dict(code=code, decimals=decimals)
+    fmt: MoneyFormat = dict(code=code, decimals=int(decimals))
     if network is not None:
         if not isinstance(network, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9:._-]*", network):
             raise ValueError("Invalid currency network")
@@ -37,9 +41,9 @@ def money_format(code: str, decimals: int, network: str | None = None) -> MoneyF
 
 
 def money(minor: int, fmt: MoneyFormat) -> Money:
-    if type(minor) is not int or not 0 <= minor <= 9007199254740991 or not isinstance(fmt, dict):
+    if not _count(minor) or not isinstance(fmt, dict):
         raise ValueError("Expected nonnegative, interoperable integer minor units")
-    return dict(minor=minor, format=money_format(fmt.get("code"), fmt.get("decimals"), fmt.get("network")))
+    return dict(minor=int(minor), format=money_format(fmt.get("code"), fmt.get("decimals"), fmt.get("network")))
 
 
 def assert_money(value: Any, *, allow_zero=False, max_minor: int | None = None) -> Money:
@@ -138,11 +142,16 @@ class SpendBudget:
                  allow_unconfigured_currencies=False):
         self.store, self.prefix, self.now = store, prefix, now
         self.limits = {}
+        if type(allow_unconfigured_currencies) is not bool:
+            raise ValueError("allow_unconfigured_currencies must be a boolean")
         self.allow_other = allow_unconfigured_currencies
         for entry in limits:
+            if not isinstance(entry, dict) or entry.keys() - {"currency", "decimals", "windowSeconds", "perWindow", "perOperation"}:
+                raise ValueError("Unknown spend limit option")
             currency = entry["currency"]
             fmt = money_format(currency,entry["decimals"])
-            if currency in self.limits or type(entry.get("windowSeconds",86400)) is not int or entry.get("windowSeconds",86400) < 1:
+            seconds = entry.get("windowSeconds", 86400)
+            if currency in self.limits or type(seconds) is not int or not 1 <= seconds <= 9_000_000_000:
                 raise ValueError("Invalid or duplicate spend window")
             for cap in ("perOperation","perWindow"):
                 if cap in entry:
@@ -159,37 +168,115 @@ class SpendBudget:
 
     async def _index(self, currency, ident=None):
         key = self.prefix+"live:"+currency
-        for _ in range(12):
-            prior = await self.store.get(key)
+        deadline = time.monotonic() + 4
+        tracked = "perWindow" in self._limit(currency)
+        while time.monotonic() < deadline:
+            prior = await self.store.get(key) if tracked else None
             if prior is None:
                 # Only a missing index needs a scan. Preserve earlier, still active holds.
                 prefix = self._key("")
                 ids = [x[len(prefix):] for x in await self.store.list(prefix) if not x.endswith(":lock")]
                 if ident is not None and ident not in ids:
                     ids.append(ident)
-                if await self.store.add(key, ids):
+                if not tracked or await self.store.add(key, ids):
                     return ids
             elif ident is None or ident in prior:
                 return prior
             elif await self.store.compare_and_set(key, prior, [*prior,ident]):
                 return [*prior,ident]
-        raise BudgetExceededError("Could not record reservation in the live index")
+            await asyncio.sleep(random.uniform(.001, .016))
+        raise RuntimeError("Budget index busy, retry this operation")
 
-    async def _live(self,currency):
-        span = self._limit(currency).get("windowSeconds",86400)*1000
-        start = self.now()//span*span
+    @asynccontextmanager
+    async def _locked(self, ident):
+        key = self._key(ident)
+        lock = key + ":lock"
+        token = {"owner": str(uuid4())}
+        prior = await self.store.get(lock)
+        try:
+            if prior is None:
+                won = await self.store.add(lock, token, 10)
+            else:
+                won = (isinstance(prior, dict) and prior.get("status") == "released"
+                       and await self.store.compare_and_set(lock, prior, token, 10))
+        except Exception:
+            if await self.store.get(lock) != token:
+                raise
+            won = True
+        if not won and await self.store.get(lock) != token:
+            raise RuntimeError("Reservation busy, retry this operation")
+
+        async def check():
+            if not await self.store.compare_and_set(lock, token, token, 10):
+                raise RuntimeError("Reservation lease expired")
+
+        try:
+            yield key, check
+        finally:
+            with suppress(Exception):
+                await self.store.compare_and_set(lock, token, {"status": "released"}, 10)
+
+    async def _live(self, currency):
+        span = self._limit(currency).get("windowSeconds", 86400) * 1000
+        start = stamp(self.now() // span * span)
         ids = await self._index(currency)
-        live = []
-        for ident in ids:
-            item = await self.store.get(self._key(ident))
-            if not item or item["state"]=="released" or item["amount"]["format"]["code"]!=currency:
-                continue
-            if item["state"]=="settled" and item.get("settledAt") and item["settledAt"] < stamp(start):
-                continue
-            live.append(item)
-        if len(live)!=len(ids):
-            await self.store.compare_and_set(self.prefix+"live:"+currency,ids,[x["id"] for x in live])
+
+        def active(item):
+            return (item and item["state"] != "released" and item["amount"]["format"]["code"] == currency
+                    and not (item["state"] == "settled" and item.get("settledAt") and item["settledAt"] < start))
+
+        live, stale = [], []
+        batch = getattr(self.store, "get_many", None)
+        for offset in range(0, len(ids), 256):
+            part = ids[offset:offset + 256]
+            keys = [self._key(ident) for ident in part]
+            rows = await batch(keys) if batch else await asyncio.gather(*(self.store.get(key) for key in keys))
+            for ident, item in zip(part, rows, strict=True):
+                if active(item):
+                    live.append(item)
+                else:
+                    stale.append(ident)
+        if stale and "perWindow" in self._limit(currency):
+            # Do not prune a revived reservation based on a stale read.
+            with suppress(Exception):
+                async with AsyncExitStack() as stack:
+                    remove = set()
+                    for ident in stale[:16]:
+                        key, _ = await stack.enter_async_context(self._locked(ident))
+                        if not active(await self.store.get(key)):
+                            remove.add(ident)
+                    if remove:
+                        await self.store.compare_and_set(self.prefix+"live:"+currency, ids,
+                                                        [i for i in ids if i not in remove])
         return live
+
+    @staticmethod
+    def _match(old, terms):
+        if any(old[k] != terms[k] for k in ("id", "amount", "principalId", "operationId")):
+            raise BudgetExceededError(f"Reservation {terms['id']} already exists with different terms")
+
+    async def record_settlement(self, id, principal_id, operation_id, amount):
+        """Restore a confirmed charge after an expired or interrupted hold."""
+        m = assert_money(amount)
+        code = m["format"]["code"]
+        limit = self._limit(code)
+        terms = dict(id=id, principalId=principal_id, operationId=operation_id, amount=m)
+        async with self._locked(id) as (key, check):
+            old = await self.store.get(key)
+            if old:
+                self._match(old, terms)
+            if not old or old["state"] != "settled":
+                now = self.now()
+                span = limit.get("windowSeconds", 86400) * 1000
+                ttl = math.ceil((span - now % span) / 1000) + 60
+                row = dict(terms, state="settled", settledAt=stamp(now), createdAt=(old or {}).get("createdAt", stamp(now)),
+                           expiresAt=stamp(now + ttl * 1000))
+                wrote = await self.store.compare_and_set(key, old, row, ttl) if old else await self.store.add(key, row, ttl)
+                if not wrote:
+                    raise RuntimeError("Reservation changed during settlement")
+            if "perWindow" in limit:
+                await self._index(code, id)
+            await check()
 
     async def reserve(self, id: str, principal_id: str, operation_id: str, amount: Money, *, ttl_seconds=900) -> dict:
         m = assert_money(amount)
@@ -198,47 +285,47 @@ class SpendBudget:
         if limit and limit["decimals"] != scale:
             raise BudgetExceededError(f"Budget for {code} is configured with {limit['decimals']} decimals, amount has {scale}")
         if "perOperation" in limit and m["minor"] > limit["perOperation"]:
-            raise BudgetExceededError(f"Amount {m['minor']} exceeds the per-operation cap {limit['perOperation']} {code}")
+            cap = format_money(money(limit["perOperation"], m["format"]))
+            raise BudgetExceededError(f"Amount {format_money(m)} exceeds the per-operation cap {cap}")
         if not id or not principal_id or not operation_id or ttl_seconds <= 0:
             raise ValueError("Invalid reservation")
-        key = self._key(id)
-        at = self.now()
-        reservation = dict(id=id,principalId=principal_id,operationId=operation_id,amount=m,state="held",
-                           createdAt=stamp(at),expiresAt=stamp(at+ttl_seconds*1000))
-
-        def replay(old):
-            if any(old[k]!=reservation[k] for k in ("amount","principalId","operationId")):
-                raise BudgetExceededError(f"Reservation {id} already exists with different terms")
-            return old
-
-        if old := await self.store.get(key):
-            return replay(old)
-        lock = key+":lock"
-        if await self.store.incr(lock,10)!=1:
-            if old := await self.store.get(key):
-                return replay(old)
-            raise BudgetExceededError(f"Reservation {id} is being created by another worker")
-        try:
-            if old := await self.store.get(key):
-                return replay(old)
-            await self.store.set(key,reservation,ttl_seconds+60)
-            try:
-                await self._index(code,id)
-                if "perWindow" in limit:
-                    for attempt in range(3):
-                        live = await self._live(code)
-                        total = sum(r["amount"]["minor"] for r in live)
-                        if total <= limit["perWindow"]:
-                            break
-                        if attempt==2 or max(live,key=lambda r:(r["createdAt"],r["id"]))["id"] != id:
-                            raise BudgetExceededError(f"Window cap {limit['perWindow']} {code} would be exceeded ({total} held)")
-                        await asyncio.sleep(0.01)
-                return reservation
-            except Exception:
-                await self.release(id)
-                raise
-        finally:
-            await self.store.delete(lock)
+        terms = dict(id=id, principalId=principal_id, operationId=operation_id, amount=m)
+        async with self._locked(id) as (key, check):
+            old = await self.store.get(key)
+            if old:
+                self._match(old, terms)
+                if old["state"] == "settled":
+                    return old
+            at = self.now()
+            reservation = dict(terms, state="held", expiresAt=stamp(at + ttl_seconds * 1000),
+                               createdAt=old["createdAt"] if old and old["state"] == "held" else stamp(at))
+            if old and old["state"] == "held" and old["expiresAt"] > stamp(at):
+                # Keep the original lifetime, but always finish the cap check.
+                reservation, wrote = old, True
+            else:
+                wrote = (await self.store.compare_and_set(key, old, reservation, ttl_seconds + 60) if old
+                         else await self.store.add(key, reservation, ttl_seconds + 60))
+            if not wrote:
+                raise RuntimeError("Reservation changed, retry this operation")
+            if "perWindow" in limit:
+                # Even an existing hold can predate the index write or limit check.
+                await self._index(code, id)
+                for attempt in range(3):
+                    live = await self._live(code)
+                    if not any(x["id"] == id for x in live):
+                        raise RuntimeError("Reservation missing from live index")
+                    total = sum(r["amount"]["minor"] for r in live)
+                    if total <= limit["perWindow"]:
+                        break
+                    if attempt == 2 or max(live, key=lambda r: (r["createdAt"], r["id"]))["id"] != id:
+                        await check()
+                        if not await self.store.compare_and_set(key, reservation, dict(reservation, state="released"), 60):
+                            raise RuntimeError("Reservation changed, retry this operation")
+                        cap = format_money(money(limit["perWindow"], m["format"]))
+                        raise BudgetExceededError(f"Window cap {cap} would be exceeded")
+                    await asyncio.sleep(.01)
+            await check()
+            return reservation
 
     async def window_total(self,currency: str) -> int:
         return sum(x["amount"]["minor"] for x in await self._live(currency))
@@ -258,7 +345,7 @@ class SpendBudget:
             if not old or old["state"]!="held":
                 raise ValueError("Reservation is missing or already closed")
             item = dict(old,state=outcome)
-            ttl = None
+            ttl = 60
             if outcome=="settled":
                 now = self.now()
                 item["settledAt"] = stamp(now)

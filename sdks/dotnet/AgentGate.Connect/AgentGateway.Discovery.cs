@@ -24,8 +24,9 @@ public sealed partial class AgentGateway
     public const string McpServerCardType = "application/mcp-server-card+json";
     /// <summary>Schema for the public MCP connection card used by registry export.</summary>
     public const string ServerCardSchemaUrl = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
+    private readonly string serverCardUrl;
     /// <summary>The public connection card URL advertised in the catalog.</summary>
-    public string McpServerCardUrl() => string.IsNullOrEmpty(options.ServerCardUrl) ? Absolute(ConnectionPath) : ResolvePublic(options.ServerCardUrl);
+    public string McpServerCardUrl() => serverCardUrl;
     private static readonly HashSet<string> Reserved = [CatalogPath, AgentCardPath, OldAgent, ToolCardPath,
         ConnectionPath, ConnectionAlias, "/mcp", "/a2a", "/webmcp.js", "/health"];
 
@@ -81,11 +82,13 @@ public sealed partial class AgentGateway
 
     private string ResolvePublic(string value)
     {
-        if (value.IndexOfAny(['\\', '"', '<', '>']) >= 0 || value.Any(char.IsWhiteSpace) ||
+        if (value.IndexOfAny(['\\', '"', '<', '>']) >= 0 || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+            value.StartsWith("//", StringComparison.Ordinal) ||
             !Uri.TryCreate(new Uri(Absolute("/")), value, out var parsed) ||
             parsed.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(parsed.UserInfo))
             throw new ArgumentException("Invalid discovery URL.");
-        return parsed.AbsoluteUri;
+        try { return AsciiHost(parsed).AbsoluteUri; }
+        catch (UriFormatException) { throw new ArgumentException("Invalid discovery host."); }
     }
 
     /// <summary>Append to the site's existing robots.txt policy.</summary>

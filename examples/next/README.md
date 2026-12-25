@@ -2,10 +2,14 @@
 
 An App Router project whose todo app doubles as an agent gateway, mounted at `/agent`.
 
+From the repository root, build the local npm package and install both
+consumer examples. The tarball in `examples/artifacts/` is generated locally.
+
 ```bash
-# The example depends on a packed tarball of this checkout:
-(cd ../.. && npm pack)
-npm install
+npm ci
+npm run pack:examples
+npm run pack:examples:check
+cd examples/next
 npm run dev        # http://localhost:3100
 ```
 

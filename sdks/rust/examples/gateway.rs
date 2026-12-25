@@ -135,7 +135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         format!("# Example Bakery\n\nConnect via MCP at {mcp}\n\nPickup only.\n");
                     markdown_page(md, true)
                 } else {
-                    let head = g.head_tags(&page);
+                    let head = g.head_tags(&page).expect("valid public paths");
                     let notice = g
                         .agent_notice(&page, &NoticeOptions::default())
                         .expect("valid public paths");
@@ -162,11 +162,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into_response()
     })?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let sessions = g.mcp.clone();
     axum::serve(
         listener,
         g.router()
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        sessions.close_all();
+    })
     .await?;
     Ok(())
 }

@@ -13,6 +13,7 @@ use std::{
 mod agents;
 mod http;
 mod inventory;
+mod params;
 mod tools;
 pub use inventory::{FederationInventory, compare_federation_inventories};
 
@@ -300,14 +301,16 @@ pub async fn create_federated_gateway(
                 tools.push((p.namespace.clone(), entries))
             }
         }
-        if !routes.is_empty() {
+        let delegated = !routes.is_empty();
+        if delegated {
             agents::install(
                 &mut o.a2a,
                 routes,
                 f.store.unwrap_or_else(|| Arc::new(MemoryStore::new())),
             )
         }
-        let g = AgentGateway::new(o)?;
+        let mut g = AgentGateway::new(o)?;
+        g.agent.delegated = delegated;
         for (ns, items) in tools {
             g.use_named(&format!("federation:{ns}"), "", |api| {
                 for t in items {

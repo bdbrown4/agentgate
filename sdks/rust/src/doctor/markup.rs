@@ -1,7 +1,8 @@
 use super::{Report, Value, advisory, cases::decode, transport::Page};
 use regex::Regex;
-use scraper::{ElementRef, Html, Selector};
+mod tokens;
 use std::{collections::BTreeSet, sync::LazyLock};
+use url::Url;
 
 pub(super) struct Link {
     pub rel: String,
@@ -12,6 +13,8 @@ pub(super) struct Link {
 
 #[derive(Default)]
 pub(super) struct Document {
+    base: Option<Url>,
+    pub limited: bool,
     pub links: Vec<Link>,
     pub body: String,
     names: Vec<String>,
@@ -21,6 +24,31 @@ pub(super) struct Document {
     forms: usize,
     complete: usize,
     automatic: bool,
+}
+
+fn absolute(base: Option<&Url>, value: &str) -> Option<String> {
+    super::resolve(base, value.trim()).map(Into::into)
+}
+
+fn words(value: &str) -> String {
+    let mut text = String::from(" ");
+    for c in value.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() || c == '_' {
+            text.push(c);
+            continue;
+        }
+        if !text.ends_with(' ') {
+            text.push(' ');
+        }
+        if !c.is_whitespace() {
+            text.push(c);
+            text.push(' ');
+        }
+    }
+    if !text.ends_with(' ') {
+        text.push(' ');
+    }
+    text
 }
 
 fn split_link(value: &str, separator: char) -> Vec<&str> {
@@ -70,7 +98,7 @@ pub(super) fn header_links(p: &Page) -> Vec<Link> {
             let Some(href) = parts
                 .next()
                 .and_then(|v| v.strip_prefix('<')?.strip_suffix('>'))
-                .filter(|v| !v.is_empty())
+                .and_then(|v| absolute(p.url.as_ref(), v))
             else {
                 continue;
             };
@@ -166,133 +194,53 @@ impl Document {
     }
 
     pub fn parse(p: &Page) -> Self {
-        static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b").unwrap()
-        });
-        let mut forms = BTreeSet::new();
-        let mut d = Self {
-            links: header_links(p),
-            ..Default::default()
-        };
-        let dom = Html::parse_document(&p.body);
-        let controls = Selector::parse("input,select,textarea,button").unwrap();
-        for node in dom.tree.root().descendants() {
-            if node.ancestors().enumerate().any(|(depth, parent)| {
-                depth >= 64
-                    || parent.value().as_element().is_some_and(|e| {
-                        matches!(
-                            e.name(),
-                            "script" | "style" | "template" | "noscript" | "title"
-                        ) || e.attr("hidden").is_some()
-                            || e.attr("inert").is_some()
-                            || e.attr("aria-hidden")
-                                .is_some_and(|s| s.eq_ignore_ascii_case("true"))
-                            || e.attr("style").is_some_and(|s| HIDDEN.is_match(s))
-                    })
-            }) {
-                continue;
-            }
-            if let Some(t) = node.value().as_text() {
-                d.body.push_str(t);
-                d.body.push(' ')
-            }
-            let Some(el) = ElementRef::wrap(node) else {
-                continue;
-            };
-            let tag = el.value().name();
-            if tag == "script"
-                && el
-                    .attr("type")
-                    .is_some_and(|s| s.eq_ignore_ascii_case("application/ld+json"))
-            {
-                if let Ok(ld) = decode(el.text().collect::<String>().as_bytes()) {
-                    d.collect(&ld)
-                } else {
-                    d.invalid = true
-                }
-            }
-            if matches!(tag, "a" | "link")
-                && let Some(href) = el.attr("href").filter(|s| !s.is_empty())
-            {
-                let source = if tag == "a" {
-                    "body-link"
-                } else {
-                    "head-metadata"
-                };
-                let relations = el.attr("rel").unwrap_or_default().to_lowercase();
-                let mut rels: Vec<_> = relations.split_whitespace().collect();
-                if rels.is_empty() {
-                    rels.push("")
-                }
-                for rel in rels {
-                    d.links.push(Link {
-                        rel: rel.into(),
-                        href: href.into(),
-                        source,
-                        media: link_media(el.attr("type").unwrap_or_default()),
-                    });
-                }
-            }
-            if tag == "form"
-                && (el.attr("toolname").is_some() || el.attr("tooldescription").is_some())
-            {
-                d.forms += 1;
-                d.automatic |= el.attr("toolautosubmit").is_some();
-                let mut valid = ["toolname", "tooldescription"]
-                    .iter()
-                    .all(|k| el.attr(k).is_some_and(|s| !s.is_empty()));
-                valid &= forms.insert(el.attr("toolname").unwrap_or_default().to_owned());
-                let mut submit = false;
-                let mut fields = false;
-                for child in el.select(&controls) {
-                    if child.attr("disabled").is_some() {
-                        continue;
-                    }
-                    let kind = child.attr("type").unwrap_or_default();
-                    if (child.value().name() == "button" && (kind.is_empty() || kind == "submit"))
-                        || (child.value().name() == "input" && kind == "submit")
-                    {
-                        submit = true
-                    } else if child.value().name() != "button"
-                        && !matches!(kind, "hidden" | "image" | "button" | "reset")
-                    {
-                        fields = true;
-                        valid &= child.attr("name").is_some_and(|s| !s.trim().is_empty());
-                        valid &= child
-                            .attr("toolparamdescription")
-                            .is_some_and(|s| !s.is_empty())
-                    }
-                }
-                if valid && fields && submit {
-                    d.complete += 1
-                }
-            }
-        }
-        d
+        tokens::parse(p)
     }
 
+    fn foreign(&self, url: &Url) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|u| url.origin() != u.origin())
+    }
+    pub fn declared_mcp(&self, href: &str) -> bool {
+        self.links.iter().any(|l| l.rel == "mcp" && l.href == href)
+    }
+    pub fn sibling_endpoint(&self) -> Option<Url> {
+        self.base.as_ref()?.join("mcp").ok()
+    }
     pub fn find(&self, rel: &str, ending: &str) -> Option<&str> {
-        for source in ["body-link", "head-metadata", "http-header"] {
-            for l in &self.links {
-                if l.source != source {
-                    continue;
-                }
-                let path = l
-                    .href
-                    .split(['?', '#'])
-                    .next()
-                    .unwrap_or_default()
-                    .trim_end_matches('/');
-                if !rel.is_empty() && l.rel == rel
+        let sibling = self.sibling_endpoint();
+        self.links
+            .iter()
+            .filter_map(|link| {
+                let url = Url::parse(&link.href).ok()?;
+                let path = url.path().trim_end_matches('/');
+                let named = !rel.is_empty() && link.rel == rel;
+                let suitable = named
                     || !ending.is_empty() && path.ends_with(ending)
                     || ending == "/.well-known/agent-card.json"
-                        && path.ends_with("/.well-known/agent.json")
-                {
-                    return Some(&l.href);
+                        && path.ends_with("/.well-known/agent.json");
+                if !suitable {
+                    return None;
                 }
-            }
-        }
-        None
+                let conventional =
+                    path == "/mcp" || sibling.as_ref().is_some_and(|u| path == u.path());
+                // Prefer the site's own resources. Explicit RPC links outrank
+                // anchors ending in /mcp, which may simply point to documentation.
+                let priority = (
+                    self.foreign(&url),
+                    rel == "mcp" && !named,
+                    rel == "mcp" && !named && !conventional,
+                    match link.source {
+                        "body-link" => 0,
+                        "head-metadata" => 1,
+                        _ => 2,
+                    },
+                );
+                Some((priority, link.href.as_str()))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, href)| href)
     }
 
     pub fn source(&self, target: Option<&str>) -> Option<&'static str> {
@@ -302,12 +250,18 @@ impl Document {
             .find(|s| self.links.iter().any(|l| l.href == href && l.source == *s))
     }
     pub fn alternate(&self) -> &str {
-        ["head-metadata", "http-header", "body-link"]
+        self.links
             .iter()
-            .find_map(|s| {
-                self.links
-                    .iter()
-                    .find(|l| l.source == *s && l.rel == "alternate" && l.media == "text/markdown")
+            .filter(|l| l.rel == "alternate" && l.media == "text/markdown")
+            .min_by_key(|l| {
+                (
+                    Url::parse(&l.href).is_ok_and(|url| self.foreign(&url)),
+                    match l.source {
+                        "head-metadata" => 0,
+                        "http-header" => 1,
+                        _ => 2,
+                    },
+                )
             })
             .map_or("", |l| l.href.as_str())
     }
@@ -343,12 +297,13 @@ impl Document {
                     "skip"
                 } else {
                     let mut seen = BTreeSet::new();
+                    let tokens = words(text);
                     advisory(
                         self.names
                             .iter()
                             .filter(|n| seen.insert(*n))
                             .take(25)
-                            .all(|n| text.contains(n)),
+                            .all(|n| tokens.contains(&words(n))),
                     )
                 },
                 "",
@@ -368,5 +323,125 @@ impl Document {
             advisory(self.forms > 0 && self.forms == self.complete && !self.automatic),
             "",
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inspect(body: &str) -> Document {
+        Document::parse(&Page {
+            body: body.to_owned(),
+            url: Some(Url::parse("https://shop.example/store/").unwrap()),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn typed_and_local_links_beat_docs_and_foreign_links() {
+        let d = inspect(
+            r#"
+        <a href="https://other.example/mcp">Third-party</a>
+        <a href="/docs/mcp/">Introduction</a>
+        <a href="/mcp">Local</a>
+        <link href="remote?region=west#connect" rel="mcp">
+        <a href="https://other.example/agents">Other guide</a>
+        <a href="agents">Local guide</a>
+        "#,
+        );
+        assert_eq!(
+            d.find("mcp", "/mcp"),
+            Some("https://shop.example/store/remote?region=west")
+        );
+        assert_eq!(
+            d.find("", "/agents"),
+            Some("https://shop.example/store/agents")
+        );
+        assert_eq!(
+            inspect("<a href='/docs/mcp'></a><a href='mcp'></a>").find("mcp", "/mcp"),
+            Some("https://shop.example/store/mcp")
+        );
+        assert_eq!(
+            inspect("<a href='https://external.example/mcp'></a>").find("mcp", "/mcp"),
+            Some("https://external.example/mcp")
+        );
+        assert_eq!(
+            inspect("<a href='/api/mcp'></a>").find("mcp", "/mcp"),
+            Some("https://shop.example/api/mcp")
+        );
+    }
+
+    #[test]
+    fn hidden_links_still_count_but_script_style_and_template_are_inert() {
+        let d = inspect(
+            r#"
+            <script>let x="<a href='/script/mcp'>";</script>
+            <template><a href='/template/mcp'>Discard</a></template>
+            <style>body { content:"<a href='/style/mcp'>" }</style>
+            <title>Ignore</title>
+            <noscript><a href='mcp#connect'>Hidden one</a></noscript>
+            <nav style="display:none"><a href='agents'>Hidden two</a></nav>
+            <script type="application/ld+json; charset=UTF-8">
+              {"@type":"Product","name":"Sea Salt & Pepper"}
+            </script>
+            <form toolname="add" tooldescription="Add a product">
+              <input name="quantity" toolparamdescription="Quantity"><button>Add</button>
+            </form>
+            <p>Sea <b>Salt</b>
+            &amp; Pepper</p>
+        "#,
+        );
+        assert_eq!(d.links.len(), 2);
+        assert_eq!(
+            d.find("mcp", "/mcp"),
+            Some("https://shop.example/store/mcp")
+        );
+        assert_eq!(
+            d.find("", "/agents"),
+            Some("https://shop.example/store/agents")
+        );
+        assert!(
+            !d.body.contains("Ignore") && !d.body.contains("Hidden") && !d.body.contains("Discard")
+        );
+        assert_eq!(d.products, 1);
+        assert_eq!(d.complete, 1);
+        let mut r = Report::new("http");
+        d.storefront(&mut r, "Sea Salt&Pepper", false);
+        for id in [
+            "storefront.catalog",
+            "storefront.text",
+            "storefront.markdown",
+            "storefront.webmcp",
+        ] {
+            assert!(
+                r.checks.iter().any(|v| v.id == id && v.status == "pass"),
+                "{id}"
+            );
+        }
+        let d = inspect(
+            r#"<script type="application/ld+json">{"@type":"Product","name":"Salt"}</script>Salted"#,
+        );
+        let mut r = Report::new("http");
+        d.storefront(&mut r, "Basalt", false);
+        for id in ["storefront.text", "storefront.markdown"] {
+            assert!(r.checks.iter().any(|v| v.id == id && v.status == "warn"));
+        }
+    }
+
+    #[test]
+    fn streaming_markup_keeps_late_links_without_a_rendering_tree() {
+        let document = inspect(&format!(
+            "{}{}<a href='mcp'>Endpoint</a>",
+            "<div>".repeat(20_000),
+            "<b><p>".repeat(3_000)
+        ));
+        assert!(!document.limited);
+        assert_eq!(document.links.len(), 1);
+        assert_eq!(
+            document.find("mcp", "/mcp"),
+            Some("https://shop.example/store/mcp")
+        );
+        assert!(document.body.contains("Endpoint"));
     }
 }

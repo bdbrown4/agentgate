@@ -1,6 +1,7 @@
 import asyncio
+import hashlib
 from agentgate_connect import (
-    ApprovalGate,StateTaskStore,FederationInventory,compare_federation_inventories,
+    ApprovalGate,StateTaskStore,Principal,FederationInventory,compare_federation_inventories,
     create_federated_gateway,plan_federation,
 )
 from fixture_approval import SITE,exchange
@@ -36,6 +37,12 @@ async def run(store,c):
         options=dict(name="Federation",url=SITE,state=store,surfaces=c.get("surfaces"),required=c.get("required",False),
             keys=[] if c.get("noIdentity") else [dict(key="alice",scopes=["read","talk"]),dict(key="bob",scopes=["talk"])],
             a2a=agents,approvals=ApprovalGate(store,require=c["approval"]) if "approval" in c else None)
+        if isinstance(c.get("tenant"), str):
+            identity = "key:" + hashlib.sha256(b"alice").hexdigest()[:8]
+            def verify(key, _request):
+                if key == "alice":
+                    return Principal(identity, "Alice", ("read", "talk"), tenant=c["tenant"])
+            options.update(keys=[], verify=verify)
         controls=dict(allowedOrigins=c.get("origins"),onEvent=observe)
         if "switch" in c or "enabled" in c:
             controls["enabled"]=enabled if c.get("switch") else c["enabled"]

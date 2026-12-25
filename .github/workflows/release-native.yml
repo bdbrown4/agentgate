@@ -1,0 +1,149 @@
+name: Publish verified Connect packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: Publish one registry from the reviewed Connect build
+        required: true
+        type: choice
+        options: [verify, pypi, nuget, crates-io]
+        default: verify
+      run_id:
+        description: Successful AgentGate Connect run ID on main
+        required: true
+        type: string
+      manifest_sha:
+        description: Reviewed SHA-256 of SHA256SUMS from that run
+        required: true
+        type: string
+      nuget_user:
+        description: NuGet profile name (only required for NuGet)
+        type: string
+      rust_bootstrap:
+        description: Use publish-new token for the first crates.io release only
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-native-${{ inputs.registry }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'bdbrown4/agentgate' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact: ${{ steps.match.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: match
+        name: Match repository, workflow, commit, manifest and all six package files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run_id }}
+          SHA: ${{ inputs.manifest_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[1-9][0-9]*$ && "$SHA" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > "$RUNNER_TEMP/run.json"
+          python -c 'import json,sys; sys.path.insert(0,"connect"); from verify_release import check_run; check_run(json.load(sys.stdin),sys.argv[1])' "$GITHUB_SHA" < "$RUNNER_TEMP/run.json"
+          artifact="agentgate-connect-1.0.0-$GITHUB_SHA"
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$RUNNER_TEMP/review"
+          python connect/verify_release.py "$RUNNER_TEMP/review" "$GITHUB_SHA" "$SHA" --run "$RUNNER_TEMP/run.json"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: check
+    if: inputs.registry != 'verify'
+    environment: ${{ inputs.registry }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: ${{ needs.check.outputs.artifact }}
+          path: review
+      - name: Recheck the same manifest and payloads before publisher login
+        working-directory: review
+        env:
+          SHA: ${{ inputs.manifest_sha }}
+        run: |
+          set -euo pipefail
+          printf '%s  SHA256SUMS\n' "$SHA" | sha256sum --check --strict -
+          sha256sum --check --strict SHA256SUMS
+          test "$(cat REVISION)" = "$GITHUB_SHA"
+
+      - name: Select the wheel and source distribution
+        if: inputs.registry == 'pypi'
+        run: |
+          mkdir dist
+          cp review/agentgate_connect-1.0.0-py3-none-any.whl review/agentgate_connect-1.0.0.tar.gz dist/
+      - name: Publish to PyPI with the project trusted publisher
+        if: inputs.registry == 'pypi'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: inputs.registry == 'nuget'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Request a short-lived NuGet key
+        if: inputs.registry == 'nuget'
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        id: nuget
+        with:
+          user: ${{ inputs.nuget_user }}
+      - name: Publish the NuGet library and standalone Doctor
+        if: inputs.registry == 'nuget'
+        env:
+          KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          for name in AgentGate.Connect AgentGate.Connect.Doctor; do
+            dotnet nuget push "review/$name.1.0.0.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json
+          done
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: inputs.registry == 'crates-io'
+        with:
+          persist-credentials: false
+          path: source
+      - name: Rebuild the locked crate and require an exact archive match
+        if: inputs.registry == 'crates-io'
+        working-directory: source/sdks/rust
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo package --locked
+          cmp target/package/agentgate-connect-1.0.0.crate "$GITHUB_WORKSPACE/review/agentgate-connect-1.0.0.crate"
+      - name: Request a short-lived crates.io token for an existing crate
+        if: inputs.registry == 'crates-io' && !inputs.rust_bootstrap
+        id: crates
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+      - name: Publish the checked crate
+        if: inputs.registry == 'crates-io'
+        working-directory: source/sdks/rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ inputs.rust_bootstrap && secrets.CRATES_IO_TOKEN || steps.crates.outputs.token }}
+        run: |
+          test -n "$CARGO_REGISTRY_TOKEN"
+          cargo publish --locked --registry crates-io

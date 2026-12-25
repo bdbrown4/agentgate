@@ -94,4 +94,7 @@ builder.WebHost.UseUrls(url);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 var app = builder.Build();
 handler.Map(app);
+// The example owns this whole origin. Embedded gateways leave unknown
+// paths to the host, which chooses how to respond to a missing page.
+app.MapFallback("/{**path}", () => Results.NotFound(new { error = "not_found" }));
 await app.RunAsync();

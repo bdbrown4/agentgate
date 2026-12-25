@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import logging
+from urllib.parse import quote_from_bytes
 from contextlib import suppress
 from dataclasses import dataclass
 import re
 from typing import Callable
 from starlette.responses import Response, JSONResponse
 from ..gateway import AgentGateway, invoke
-from .money import assert_money
+from .money import assert_money, format_money
+from ..operations import stable_stringify
 from .mpp import HEADER, Mpp, MppError, encode_receipt, serialize_challenge, sha
 
 _PROBLEMS={
@@ -63,6 +67,7 @@ class MppTool:
     input_schema:dict
     deliver:Callable
     description:str|None=None
+    timeout_ms:int|None=None
 
 
 def _problem(code):
@@ -76,7 +81,8 @@ async def _heartbeat(mpp,v):
         await asyncio.sleep(max(.01,mpp.lease_ms/3000))
         try:
             if not await mpp.renew(v):return
-        except Exception:return
+        except Exception:
+            logging.getLogger("agentgate").warning("Delivery heartbeat failed. Will retry.")
 
 
 async def _fulfill(mpp,v,deliver,failure):
@@ -89,6 +95,7 @@ async def _fulfill(mpp,v,deliver,failure):
             try:
                 result=await deliver(dict(v,fulfillmentId=ident))
             except Exception as exc:
+                logging.getLogger("agentgate").exception("Paid delivery failed")
                 state="failed"
                 if failure:
                     try:
@@ -110,20 +117,44 @@ async def _fulfill(mpp,v,deliver,failure):
     return "pending",{}
 
 
-async def _read(response):
-    buf=getattr(response,"body",None)
-    if buf is None:
-        parts=[]
-        async for part in response.body_iterator:
-            parts.append(part.encode() if isinstance(part,str) else bytes(part))
-        buf=b"".join(parts)
-    return dict(status=response.status_code,body=bytes(buf).decode("utf-8"),
-                headers={k:v for k,v in response.headers.items() if k.lower() not in _FILTER})
+async def _read(response,request):
+    """Run the ASGI response exactly once, including streams, files and background work."""
+    headers={}
+    result={}
+    data=bytearray()
+    async def capture(event):
+        if event["type"]=="http.response.start":
+            result["status"]=event["status"]
+            for key,value in event.get("headers",[]):
+                key=key.decode("latin-1").lower()
+                if key in _FILTER: continue
+                text=value.decode("latin-1")
+                headers[key]=headers[key]+", "+text if key in headers else text
+        elif event["type"]=="http.response.body":
+            data.extend(event.get("body",b""))
+    async def receive():
+        await asyncio.Event().wait()
+    scope=dict(request.scope,asgi={"version":"3.0","spec_version":"2.4"},extensions={})
+    await response(scope,receive,capture)
+    result["headers"]=headers
+    try:
+        result["body"]=data.decode("utf-8")
+    except UnicodeDecodeError:
+        result.update(body=base64.b64encode(data).decode("ascii"),bodyEncoding="base64")
+    return result
+
+
+def _restore(result,headers):
+    body=result.get("body","")
+    if result.get("bodyEncoding")=="base64":
+        body=base64.b64decode(body,validate=True)
+    safe={k.lower():v for k,v in result.get("headers",{}).items() if k.lower() not in _FILTER}
+    return Response(body,result.get("status",200),headers={**safe,**headers})
 
 
 def mount_mpp(gateway:AgentGateway,*,mpp:Mpp,path:str,price:dict,deliver:Callable,method="GET",auth=None,
               request=None,description=None,on_delivery_failure=None,mcp_tool:MppTool|None=None):
-    """Mount a priced text or JSON response and optionally a paid MCP tool.
+    """Mount a priced HTTP response and optionally a paid MCP tool.
 
     The delivery callback receives (request, verification). Use fulfillmentId as
     a host idempotency key, even after a crash. A receipt means the configured
@@ -133,23 +164,24 @@ def mount_mpp(gateway:AgentGateway,*,mpp:Mpp,path:str,price:dict,deliver:Callabl
     f=price["format"]
     amount=dict(minor=price["minor"],currency=f["code"],decimals=f["decimals"])
     if "network" in f:amount["network"]=f["network"]
-    label=f'{price["minor"]} {f["code"]}'
+    label=format_money(price)
+    sign_in=gateway.has_identity if auth is None else auth
     if method not in ("GET","POST"):raise ValueError("MPP expects GET or POST")
 
     @gateway.route(method,path,authenticated=auth is not False)
     async def resource(req,principal=None):
-        if principal and principal.anonymous and (auth is True or gateway.keys):
+        if sign_in and (not principal or principal.anonymous):
             return JSONResponse({"error":"unauthorized"},401,headers={**_PRIVATE,"www-authenticate":"Bearer"})
         alt=bool(re.match(r"(?ai)^bearer\s+",req.headers.get("authorization","")))
         transport=HEADER if alt else "Authorization"
         token=req.headers.get(transport)
-        pathname=req.scope.get("raw_path",b"").decode("ascii") or req.url.path
+        pathname=(req.scope.get("raw_path") or b"").decode("ascii") or req.url.path
         if request:
             bound=await invoke(request,req)
         else:
-            q=req.scope.get("query_string",b"").decode("ascii")
+            q=quote_from_bytes(req.scope.get("query_string",b""),safe="!$%&()*+,-./:;=?@[\\]^_`{|}~")
             bound=dict(method=method,path=pathname,query="?"+q if q else "")
-            if method=="POST" and (raw:=await req.body()):bound["bodyHash"]=sha(raw.decode())
+            if method=="POST" and (raw:=await req.body()):bound["bodyHash"]=sha(raw)
         terms=mpp._bind(bound,amount,principal)
         def challenge(code,receipt=None):
             headers={**_PRIVATE,**_EXPOSE}
@@ -159,61 +191,74 @@ def mount_mpp(gateway:AgentGateway,*,mpp:Mpp,path:str,price:dict,deliver:Callabl
                 body["receipt"]=receipt
                 if code=="verification_failed":body["detail"]=_REFUND
             if code=="in_progress":headers["retry-after"]="1"
-            if not receipt or code=="in_progress":
+            if not receipt and code!="in_progress":
                 c=mpp.issue(terms,description=description or f"{method} {pathname} for {label}",header=HEADER if alt else None)
+                if not c.get("description","").isascii():
+                    body["description"]=c.pop("description")
                 body["challenge"]=headers["www-authenticate"]=serialize_challenge(c)
                 if code not in ("in_progress","expired"):
                     headers["vary"]="Authorization, Payment-Authorization"
                     body.update(amount=price,method=c["method"])
             return JSONResponse(body,402,headers=headers)
         if not token:return challenge("payment_required")
-        try:v=await mpp.verify(token,terms,transport=transport)
-        except MppError as e:return challenge(e.code,e.receipt)
-        except Exception:return challenge("verification_failed")
+        async def purchase():
+            try:v=await mpp.verify(token,terms,transport=transport)
+            except MppError as e:return challenge(e.code,e.receipt)
+            except Exception:return challenge("in_progress")
 
-        async def send(ctx):
-            return await _read(await invoke(deliver,req,ctx))
-        status,result=await _fulfill(mpp,v,send,on_delivery_failure)
-        receipt=v["receipt"]
-        headers={**_PRIVATE,"payment-receipt":encode_receipt(receipt)}
-        if status=="delivered":
-            return Response(result.get("body",""),result.get("status",200),headers={**result.get("headers",{}),**headers})
-        if status=="pending":
-            return JSONResponse(dict(_problem("in_progress"),receipt=receipt),402,headers={**headers,"retry-after":"1"})
-        parked=status=="refund-review"
-        return JSONResponse(dict(error="refund_review" if parked else "delivery_failed",
-                                 detail=_REFUND if parked else _FAILED,receipt=receipt),502,headers=headers)
+            async def send(ctx):
+                return await _read(await gateway._call(deliver,req,ctx),req)
+            status,result=await _fulfill(mpp,v,send,on_delivery_failure)
+            receipt=v["receipt"]
+            headers={**_PRIVATE,"payment-receipt":encode_receipt(receipt)}
+            if status=="delivered":
+                return _restore(result,headers)
+            if status=="pending":
+                return JSONResponse(dict(_problem("in_progress"),receipt=receipt),402,headers={**headers,"retry-after":"1"})
+            parked=status=="refund-review"
+            return JSONResponse(dict(error="refund_review" if parked else "delivery_failed",
+                                     detail=_REFUND if parked else _FAILED,receipt=receipt),502,headers=headers)
+        return await gateway._finish_write(purchase())
 
     if mcp_tool:
         @gateway.tool(mcp_tool.name,description=mcp_tool.description or description or "A one-time paid tool (MPP).",
-                      input_schema=mcp_tool.input_schema,public=True)
+                      input_schema=mcp_tool.input_schema,public=True,timeout_ms=mcp_tool.timeout_ms)
         async def paid_tool(args,ctx):
+            if sign_in and ctx.principal.anonymous:
+                return dict(content=[],error=dict(code=-32001,message="Authentication required"))
             token=getattr(ctx,"meta",{}).get("org.paymentauth/credential")
-            terms=mpp._bind(dict(tool=mcp_tool.name,arguments=args),amount,ctx.principal)
+            terms=mpp._bind(dict(tool=mcp_tool.name,argumentsHash=sha(stable_stringify(args))),amount,ctx.principal)
             if not token:
                 c=mpp.issue(terms,description=f"One-time {mcp_tool.name} for {label}")
                 data=dict(challenge=serialize_challenge(c),amount=price,method=c["method"])
                 return dict(content=[],error=dict(code=-32042,message="Payment Required",data=data))
-            try:
-                v=await mpp.verify(token,terms,transport="Authorization")
-            except Exception as exc:
-                e=exc if isinstance(exc,MppError) else MppError("verification_failed")
-                c=mpp.issue(terms)
-                detail=_REFUND if e.receipt and e.code=="verification_failed" else _PROBLEMS[e.code][1]
-                data=dict(error=e.code,detail=detail,challenge=serialize_challenge(c),method=c["method"])
-                return dict(content=[],error=dict(code=-32043,message="Payment verification failed",data=data))
-            async def send(info):
-                result=await invoke(mcp_tool.deliver,args,info)
-                if not isinstance(result,dict):raise ValueError("Expected an object")
-                return result
-            status,result=await _fulfill(mpp,v,send,on_delivery_failure)
-            ref=v["receipt"]["reference"]
-            meta={"org.paymentauth/receipt":v["receipt"]}
-            if status=="delivered":
-                text=f"Paid {label}; receipt {ref}."
-                return {"content":[dict(type="text",text=text)],**result,"_meta":meta}
-            text=f"Payment accepted ({ref}) but delivery failed."
-            if status=="refund-review":text=f"Payment accepted ({ref}) but delivery failed; it is under refund review - do not pay again."
-            elif status=="pending":text=f"Payment accepted ({ref}); delivery is still in progress elsewhere. Retry with the same credential - no second charge."
-            else:text+=" Retry with the same credential - no second charge."
-            return dict(content=[dict(type="text",text=text)],isError=True,_meta=meta)
+            async def purchase():
+                try:
+                    v=await mpp.verify(token,terms,transport="Authorization")
+                except Exception as exc:
+                    e=exc if isinstance(exc,MppError) else MppError("in_progress")
+                    detail=_REFUND if e.receipt and e.code=="verification_failed" else _PROBLEMS[e.code][1]
+                    data=dict(error=e.code,detail=detail)
+                    if e.receipt:data["receipt"]=e.receipt
+                    if e.code=="in_progress":
+                        return dict(content=[],error=dict(code=-32603,message="Payment in progress",data=data))
+                    if not e.receipt:
+                        c=mpp.issue(terms)
+                        data.update(challenge=serialize_challenge(c),method=c["method"])
+                    return dict(content=[],error=dict(code=-32043,message="Payment verification failed",data=data))
+                async def send(info):
+                    result=await gateway._call(mcp_tool.deliver,args,info)
+                    if not isinstance(result,dict):raise ValueError("Expected an object")
+                    return result
+                status,result=await _fulfill(mpp,v,send,on_delivery_failure)
+                ref=v["receipt"]["reference"]
+                meta={"org.paymentauth/receipt":v["receipt"]}
+                if status=="delivered":
+                    text=f"Paid {label}; receipt {ref}."
+                    return {"content":[dict(type="text",text=text)],**result,"_meta":meta}
+                text=f"Payment accepted ({ref}) but delivery failed."
+                if status=="refund-review":text=f"Payment accepted ({ref}) but delivery failed; it is under refund review - do not pay again."
+                elif status=="pending":text=f"Payment accepted ({ref}); delivery is still in progress elsewhere. Retry with the same credential - no second charge."
+                else:text+=" Retry with the same credential - no second charge."
+                return dict(content=[dict(type="text",text=text)],isError=True,_meta=meta)
+            return await gateway._finish_write(purchase())

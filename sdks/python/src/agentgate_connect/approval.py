@@ -1,10 +1,12 @@
 """Host-controlled human review and single-use MCP approval continuations."""
 from __future__ import annotations
 
+import asyncio
+import logging
 import base64
 import copy
 from datetime import datetime, timezone
-from html import escape
+from html import escape as _escape_html
 import hmac
 import json
 import re
@@ -28,8 +30,13 @@ def _match(principal_id, tool, fingerprint):
     return f"approval-match:{principal_id}:{tool}:{fingerprint}"
 
 
-def _form_token(secret, row):
-    msg = f"{row['id']}:{row['status']}:{row['argsHash']}".encode()
+def escape(value):
+    return _escape_html(re.sub(r"[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ud800-\udfff\ufeff]",
+                               lambda m: f"\\u{ord(m[0]):04x}", value))
+
+
+def _form_token(secret, row, approver):
+    msg = f"{row['id']}:{row['status']}:{row['argsHash']}:{approver.id}".encode()
     return base64.urlsafe_b64encode(hmac.digest(secret, msg, "sha256")).decode().rstrip("=")
 
 
@@ -80,11 +87,15 @@ class ApprovalGate:
                  authenticate_approver=None, separate_requester=False, allow_anonymous_decisions=False,
                  csrf_secret=None, channels=()):
         self.store = store if store is not None else MemoryStore()
-        if (not self.store.take_is_atomic or not callable(getattr(self.store, "compare_and_set", None))
+        if (not getattr(self.store, "take_is_atomic", False) or not callable(getattr(self.store, "add", None))
+                or not callable(getattr(self.store, "compare_and_set", None))
                 or not isinstance(ttl_ms, int) or ttl_ms < 1 or not isinstance(pending_limit, int) or pending_limit < 1
                 or not re.fullmatch(r"(?:/[a-zA-Z0-9_-]+)+", path)):
             raise ConfigurationError("Expected atomic approval storage, a safe route and positive approval limits")
-        self.path, self.require, self._url = path, require, url
+        if isinstance(require, (str, bytes)):
+            raise ConfigurationError("Approval require must be a collection of tool names or a matcher")
+        self.path, self.require, self._url = path, require if callable(require) else frozenset(require), url
+        self._pending_work = set()
         self.ttl_ms, self.limit = ttl_ms, pending_limit
         self.authenticate, self.separate = authenticate_approver, separate_requester
         self.allow_anonymous = allow_anonymous_decisions
@@ -154,7 +165,22 @@ class ApprovalGate:
                 return allowed
         raise RuntimeError("Could not update pending approval slots")
 
+    async def _run_atomic(self, work):
+        if self._gateway:
+            return await self._gateway._finish_write(work)
+        task = asyncio.create_task(work)
+        self._pending_work.add(task)
+        def done(t):
+            self._pending_work.discard(t)
+            if not t.cancelled():
+                t.exception()
+        task.add_done_callback(done)
+        return await asyncio.shield(task)
+
     async def _finish(self, ident, status, approver=None):
+        return await self._run_atomic(self._decision(ident, status, approver))
+
+    async def _decision(self, ident, status, approver):
         row = await self.get(ident)
         if not row or row["status"] != "pending":
             return None
@@ -165,9 +191,12 @@ class ApprovalGate:
                 changed["approverTenant"] = approver.tenant
         if not await self.store.compare_and_set("approval:" + ident, row, changed):
             return None
-        await self._slots(row)
         await self._emit(row, "revoked" if status == "revoked" else approver.id if approver else row["principalName"],
                          status == "granted")
+        try:
+            await self._slots(row)
+        except Exception:
+            logging.getLogger("agentgate").warning("Decided approval slot will expire at its original deadline")
         return changed
 
     async def revoke(self, ident: str) -> bool:
@@ -183,7 +212,24 @@ class ApprovalGate:
         return {"kind": "pending", "id": ident, "url": self.url(ident)}
 
     async def check(self, principal: Principal, tool: str, args, *, revision: str | None = None, independent=False):
-        args = copy.deepcopy(args)
+        return await self._run_atomic(self._check(principal, tool, copy.deepcopy(args), revision, independent))
+
+    async def _check(self, principal, tool, args, revision, independent):
+        def require_exact(v):
+            if isinstance(v, str):
+                v.encode("utf-8")
+            if type(v) in (int, float) and abs(v) > 9007199254740991:
+                raise ValueError("Approval arguments require safe integers")
+            if isinstance(v, dict):
+                for key, x in v.items():
+                    if not isinstance(key, str):
+                        raise ValueError("Approval object keys must be strings")
+                    require_exact(key)
+                    require_exact(x)
+            elif isinstance(v, (list, tuple)):
+                for x in v:
+                    require_exact(x)
+        require_exact(args)
         fingerprint = hash_arguments(args)
         match = _match(principal.id, tool, fingerprint)
         ttl = self.ttl_ms / 1000
@@ -271,14 +317,17 @@ class ApprovalGate:
                 return _html("Sign in to decide this request.", 401)
             if "approvals:admin" not in who.scopes:
                 if row.get("tenant") and row["tenant"] != who.tenant:
-                    return _html("This request belongs to another tenant.", 403)
+                    return JSONResponse({"error": "not_found"}, 404)
                 if self.separate and row["principalId"] == who.id:
                     return _html("The requester cannot approve their own request.", 403)
-            csrf = _form_token(self.secret, row)
+            csrf = _form_token(self.secret, row, who)
         elif request.method == "POST" and not self.allow_anonymous:
             return _html("Approval decisions need an authenticated approver.", 401)
         if request.method == "GET":
             return _html(_page(row, csrf))
+        if (request.headers.get("origin") not in (None, self._gateway.url) or
+                request.headers.get("sec-fetch-site") not in (None, "same-origin", "none")):
+            return _html("Decisions must originate on this site.", 403)
         form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
         if csrf and not hmac.compare_digest(form.get("csrf", [""])[0].encode(), csrf.encode()):
             return _html("This form is stale or did not come from the approval page.", 403)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 )
 
 const catalogPath = "/.well-known/ai-catalog.json"
@@ -59,7 +60,10 @@ func remote(card object, base, preferred string) (string, []any) {
 
 func catalogCards(doc object) []object {
 	var cards []object
-	for _, v := range arr(doc["entries"]) {
+	for i, v := range arr(doc["entries"]) {
+		if i >= 64 {
+			break
+		}
 		media, _, _ := strings.Cut(str(obj(v)["type"]), ";")
 		if strings.EqualFold(strings.TrimSpace(media), "application/mcp-server-card+json") {
 			cards = append(cards, obj(v))
@@ -224,7 +228,7 @@ func (s *site) linkParity(home, head page, d *document) bool {
 	}
 	areas := map[string]string{"ai-catalog": "aiCatalog", "llms-txt": "llmsTxt", "service-doc": "guides", "mcp": "mcp", "a2a": "a2a"}
 	type entry struct{ rel, media, target string }
-	records := func(links []link, source string) map[entry]bool {
+	records := func(base string, links []link, source string) map[entry]bool {
 		all := map[entry]bool{}
 		for _, l := range links {
 			if l.source != source {
@@ -237,20 +241,20 @@ func (s *site) linkParity(home, head page, d *document) bool {
 			} else if area, known := areas[l.rel]; !known || s.disabled(area) {
 				continue
 			}
-			if target := resolve(s.base, l.href); target != "" {
+			if target := resolve(base, l.href); target != "" {
 				all[entry{l.rel, l.media, target}] = true
 			}
 		}
 		return all
 	}
-	initial := records(d.links, "head-metadata")
+	initial := records(home.address, d.links, "head-metadata")
 	alternates := 0
 	for l := range initial {
 		if l.rel == "alternate" {
 			alternates++
 		}
 	}
-	if alternates != 1 || !reflect.DeepEqual(initial, records(d.links, "http-header")) || !reflect.DeepEqual(initial, records(headerLinks(head.headers), "http-header")) {
+	if alternates != 1 || !reflect.DeepEqual(initial, records(home.address, d.links, "http-header")) || !reflect.DeepEqual(initial, records(head.address, headerLinks(head.headers), "http-header")) {
 		return false
 	}
 	for _, item := range []entry{
@@ -264,7 +268,7 @@ func (s *site) linkParity(home, head page, d *document) bool {
 		if rel == "service-doc" {
 			rel = "-"
 		}
-		if ref := d.find(rel, item.target, "").href; ref != "" && !initial[entry{item.rel, item.media, resolve(s.base, ref)}] {
+		if ref := d.find(rel, item.target, "").href; ref != "" && !initial[entry{item.rel, item.media, ref}] {
 			return false
 		}
 	}
@@ -274,7 +278,7 @@ func (s *site) linkParity(home, head page, d *document) bool {
 func (s *site) front(r *Report, d *document, home page) string {
 	if s.options.Storefront {
 		ref := d.find("alternate", "", "text/markdown").href
-		alt, _ := s.fetch(resolve(s.base, ref), "GET", http.Header{"Accept": {"text/markdown"}}, true, false, nil, 0)
+		alt, _ := s.fetch(resolve(home.address, ref), "GET", http.Header{"Accept": {"text/markdown"}}, true, false, nil, 0)
 		linked := ""
 		if validDocument(alt, "guides.agents-md") {
 			linked = string(alt.body)
@@ -397,7 +401,8 @@ func hasRemote(card object, endpoint string) bool {
 		return false
 	}
 	for _, v := range arr(card["remotes"]) {
-		if obj(v)["type"] == "streamable-http" && resolve("", str(obj(v)["url"])) == endpoint {
+		ref := str(obj(v)["url"])
+		if obj(v)["type"] == "streamable-http" && origin(ref) != "" && resolve(endpoint, ref) == endpoint {
 			return true
 		}
 	}
@@ -415,9 +420,13 @@ func (s *site) domain(r *Report, alias page) {
 	fallback := hasRemote(alias.document(), s.endpoint)
 	matched := false
 	if !s.disabled("aiCatalog") {
-		root := s.get(catalogPath, true).document()
+		p := s.get(catalogPath, true)
+		root := p.document()
 		targets := map[string]bool{}
-		for _, item := range arr(root["entries"]) {
+		for i, item := range arr(root["entries"]) {
+			if i >= 64 {
+				break
+			}
 			e := obj(item)
 			if e["type"] != "application/mcp-server-card+json" {
 				continue
@@ -426,7 +435,7 @@ func (s *site) domain(r *Report, alias page) {
 				if !has(e, "url") && hasRemote(obj(e["data"]), s.endpoint) {
 					matched = true
 				}
-			} else if target := str(e["url"]); target != "" && len(targets) < 8 && !targets[target] {
+			} else if target := resolve(p.address, str(e["url"])); target != "" && len(targets) < 8 && !targets[target] {
 				targets[target] = true
 				if hasRemote(s.get(target, true).document(), s.endpoint) {
 					matched = true
@@ -478,6 +487,7 @@ func (s *site) inspect(r *Report) {
 	llms, guide := s.guides(r, d)
 	markdown := s.front(r, d, home)
 	var catalog object
+	var catalogBase string
 	var cards map[string]page
 	var advertisedProfile bool
 	catalogItem := d.find("ai-catalog", catalogPath, "")
@@ -499,7 +509,8 @@ func (s *site) inspect(r *Report) {
 			s.cors(r, path, "ai-catalog")
 			r.add("catalog.entries", result(len(arr(catalog["entries"])) > 0, "fail"), "")
 		}
-		cards, advertisedProfile = s.checkEntries(r, catalog, path)
+		catalogBase = doc.address
+		cards, advertisedProfile = s.checkEntries(r, catalog, catalogBase)
 	}
 	if s.options.FrontDoor && !s.disabled("ucp") && slices.ContainsFunc([]string{"llmsTxt", "guides", "aiCatalog", "mcp", "a2a"}, func(k string) bool { return !s.disabled(k) }) {
 		target := resolve(s.base, ucpPath)
@@ -518,15 +529,17 @@ func (s *site) inspect(r *Report) {
 	direct := d.find("mcp", "/mcp", "")
 	var cardRef, address string
 	var versions []any
-	preferred := resolve(s.base, direct.href)
+	preferred := resolve(home.address, direct.href)
 	// A local package can precede the HTTP server in a catalog.
 	for _, entry := range catalogCards(catalog) {
 		card := obj(entry["data"])
+		cardBase := catalogBase
 		if ref := str(entry["url"]); ref != "" {
 			cardRef = ref
 			card = cards[ref].document()
+			cardBase = cards[ref].address
 		}
-		candidate, supported := remote(card, s.base, direct.href)
+		candidate, supported := remote(card, cardBase, direct.href)
 		if candidate == "" {
 			continue
 		}
@@ -539,7 +552,7 @@ func (s *site) inspect(r *Report) {
 	}
 	catalogRemote := address
 	aliasPage := s.get(aliasPath, true)
-	alias, aliasVersions := remote(aliasPage.document(), s.base, direct.href)
+	alias, aliasVersions := remote(aliasPage.document(), aliasPage.address, direct.href)
 	if address == "" && cardRef == "" {
 		address, versions = alias, aliasVersions
 	}
@@ -554,22 +567,34 @@ func (s *site) inspect(r *Report) {
 	s.inspectDocument(r, toolPage, "mcp.tool-card", toolLink != "")
 	toolCard := toolPage.document()
 	target := direct.href
-	if target == "" {
+	// A same-origin card identifying the transport is stronger evidence
+	// than a plain navigation link to a page such as /docs/mcp.
+	if target == "" || address != "" && origin(address) == origin(s.base) && (direct.foreign || direct.rel != "mcp") {
 		target = address
 	}
-	toolRemote, _ := remote(toolCard, s.base, target)
+	toolRemote, _ := remote(toolCard, toolPage.address, target)
 	choice := target
 	if choice == "" {
 		choice = toolRemote
 	}
-	if choice == "" {
-		choice = "/mcp"
+	conventional := choice == ""
+	if conventional {
+		choice = resolve(home.address, "mcp")
 	}
-	s.endpoint = resolve(s.base, choice)
+	s.endpoint = resolve(home.address, choice)
+	if direct.href != "" && direct.href != s.endpoint && s.endpoint != "" {
+		direct = link{}
+	}
+	bodyLink := slices.ContainsFunc(d.links, func(l link) bool {
+		return l.source == "body-link" && !l.hidden && l.href == s.endpoint
+	})
+	if bodyLink && direct.href != "" {
+		direct.source = "body-link"
+	}
 	signals := []string{}
 	for _, source := range []string{"head-metadata", "http-header"} {
 		if slices.ContainsFunc(d.links, func(l link) bool {
-			return l.rel == "mcp" && l.source == source && resolve(s.base, l.href) == s.endpoint
+			return l.rel == "mcp" && l.source == source && l.href == s.endpoint
 		}) {
 			signals = append(signals, source)
 		}
@@ -591,8 +616,12 @@ func (s *site) inspect(r *Report) {
 	missing := false
 	if s.endpoint != "" && (origin(s.endpoint) == origin(s.base) || s.options.AllowCrossOrigin) {
 		probe := s.get(s.endpoint, false)
+		if conventional && probe.status == 404 && s.endpoint != resolve(s.base, "/mcp") {
+			s.endpoint = resolve(s.base, "/mcp")
+			probe = s.get(s.endpoint, false)
+		}
 		r.discovery("mcp.endpoint", direct.source, probe, via)
-		missing = direct.source == "" && via == "" && (probe.status == 0 || probe.status >= 400)
+		missing = direct.source == "" && via == "" && (probe.status == 0 || probe.status == 404 || probe.status >= 500)
 	} else {
 		r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
 	}
@@ -654,7 +683,7 @@ func (s *site) inspect(r *Report) {
 			r.add("registry.mcp", result(activeListing(reg.document(), name, s.endpoint), "fail"), "")
 		}
 	}
-	html, md := view(d.text, s.endpoint, direct.source == "body-link", false), "skip"
+	html, md := view(d.text, s.endpoint, bodyLink, false), "skip"
 	if home.status != 200 {
 		signals = []string{}
 	}

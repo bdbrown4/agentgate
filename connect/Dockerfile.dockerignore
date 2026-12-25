@@ -1,10 +1,9 @@
 **
-!src/
-!src/**
-!bin/
-!bin/agentgate.js
+!sdks/typescript/src/**
+!sdks/typescript/bin/agentgate.js
 !package.json
 !package-lock.json
-!tsconfig.json
-!tsconfig.build.json
-!LICENSE
+!sdks/typescript/package.json
+!sdks/typescript/tsconfig.json
+!sdks/typescript/tsconfig.build.json
+!sdks/typescript/LICENSE

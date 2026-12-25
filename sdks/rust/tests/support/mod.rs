@@ -1,0 +1,96 @@
+//! In-process failpoints for testing before-write and lost-reply paths.
+//! No backing services, sockets or credentials.
+use agentgate_connect::state::{MemoryStore, StateStore, StoreResult};
+use async_trait::async_trait;
+use serde_json::Value;
+use std::{sync::Mutex, time::Duration};
+
+#[derive(Default)]
+pub struct Flaky {
+    pub inner: MemoryStore,
+    pub paused: tokio::sync::Notify,
+    pub resume: tokio::sync::Notify,
+    failures: Mutex<Vec<(&'static str, &'static str)>>,
+}
+impl Flaky {
+    pub fn once(&self, op: &'static str, prefix: &'static str) {
+        self.failures.lock().unwrap().push((op, prefix));
+    }
+    fn check(&self, op: &str, key: &str) -> StoreResult<()> {
+        let mut pending = self.failures.lock().unwrap();
+        if let Some(at) = pending
+            .iter()
+            .position(|&(which, prefix)| which == op && key.starts_with(prefix))
+        {
+            pending.remove(at);
+            return Err("injected store failure".into());
+        }
+        Ok(())
+    }
+    pub fn checked(&self) {
+        assert_eq!(self.failures.lock().unwrap().as_slice(), &[]);
+    }
+}
+#[async_trait]
+impl StateStore for Flaky {
+    fn take_is_atomic(&self) -> bool {
+        true
+    }
+    async fn get(&self, k: &str) -> StoreResult<Option<Value>> {
+        self.check("get", k)?;
+        self.inner.get(k).await
+    }
+    async fn set(&self, k: &str, val: Value, ttl: Option<Duration>) -> StoreResult<()> {
+        self.check("set", k)?;
+        self.inner.set(k, val, ttl).await?;
+        self.check("after_set", k)
+    }
+    async fn add(&self, k: &str, val: Value, ttl: Option<Duration>) -> StoreResult<bool> {
+        self.check("add", k)?;
+        let r = self.inner.add(k, val, ttl).await?;
+        if self.check("pause_after_add", k).is_err() {
+            self.paused.notify_one();
+            self.resume.notified().await;
+        }
+        self.check("after_add", k)?;
+        Ok(r)
+    }
+    async fn compare_and_set(
+        &self,
+        k: &str,
+        expected: &Value,
+        new: Value,
+        ttl: Option<Duration>,
+    ) -> StoreResult<bool> {
+        self.check("cas", k)?;
+        let r = self.inner.compare_and_set(k, expected, new, ttl).await?;
+        if self.check("pause_after_cas", k).is_err() {
+            self.paused.notify_one();
+            self.resume.notified().await;
+        }
+        self.check("after_cas", k)?;
+        Ok(r)
+    }
+    async fn delete(&self, k: &str) -> StoreResult<()> {
+        self.check("delete", k)?;
+        self.inner.delete(k).await
+    }
+    async fn take(&self, k: &str) -> StoreResult<Option<Value>> {
+        self.check("take", k)?;
+        self.inner.take(k).await
+    }
+    async fn incr(&self, k: &str, ttl: Option<Duration>) -> StoreResult<i64> {
+        if self.check("stall_incr", k).is_err() {
+            return std::future::pending().await;
+        }
+        self.check("incr", k)?;
+        self.inner.incr(k, ttl).await
+    }
+    async fn list(&self, prefix: &str) -> StoreResult<Vec<String>> {
+        self.check("list", prefix)?;
+        self.inner.list(prefix).await
+    }
+    async fn clear(&self) -> StoreResult<()> {
+        self.inner.clear().await
+    }
+}

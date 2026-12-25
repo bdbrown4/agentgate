@@ -4,9 +4,11 @@ package payments
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -49,16 +51,17 @@ type ACPOrderInput struct {
 // ACPMerchantHost owns inventory and settlement. Keep redeem/create idempotent
 // by session ID and operation ID in case recovery follows a storage outage.
 type ACPMerchantHost struct {
-	Name, Currency     string
-	LineItems          func(context.Context, []ACPItem) ([]ACPPricedItem, error)
-	Totals             func(context.Context, []ACPPricedItem) (ACPTotals, error)
-	Handlers           func() []map[string]any
-	FulfillmentOptions func() []map[string]any
-	ValidateToken      func(context.Context, ACPTokenInput) error
-	RedeemToken        func(context.Context, ACPTokenInput) (string, error)
-	SignCheckout       func(context.Context, map[string]any) (string, error)
-	CreateOrder        func(context.Context, ACPOrderInput) (map[string]any, error)
-	GetOrder           func(context.Context, string) (map[string]any, error)
+	Name, Currency        string
+	LineItems             func(context.Context, []ACPItem) ([]ACPPricedItem, error)
+	Totals                func(context.Context, []ACPPricedItem) (ACPTotals, error)
+	TotalsWithFulfillment func(context.Context, []ACPPricedItem, []ACPFulfillmentSelection) (ACPTotals, error)
+	Handlers              func() []map[string]any
+	FulfillmentOptions    func() []map[string]any
+	ValidateToken         func(context.Context, ACPTokenInput) error
+	RedeemToken           func(context.Context, ACPTokenInput) (string, error)
+	SignCheckout          func(context.Context, map[string]any) (string, error)
+	CreateOrder           func(context.Context, ACPOrderInput) (map[string]any, error)
+	GetOrder              func(context.Context, string) (map[string]any, error)
 }
 type ACPSurface struct {
 	Engine                     *PaymentsEngine
@@ -71,14 +74,20 @@ type ACPSurface struct {
 	SessionTTL, IdempotencyTTL time.Duration
 }
 type ACPRecord struct {
-	Session     object `json:"session"`
-	PrincipalID string `json:"principalId"`
-	Revision    int    `json:"revision"`
-	CreatedAt   int64  `json:"createdAt"`
-	CheckoutJWT string `json:"checkoutJwt,omitempty"`
-	Order       object `json:"order,omitempty"`
-	Redemption  object `json:"redemption,omitempty"`
+	Session        object `json:"session"`
+	PrincipalID    string `json:"principalId"`
+	Revision       int    `json:"revision"`
+	CreatedAt      int64  `json:"createdAt"`
+	CheckoutJWT    string `json:"checkoutJwt,omitempty"`
+	Order          object `json:"order,omitempty"`
+	Redemption     object `json:"redemption,omitempty"`
+	PaymentAttempt int    `json:"paymentAttempt,omitempty"`
+	snapshot       any
 }
+
+const maxACPSessionSize = 1 << 20
+
+var errACPSessionTooLarge = errors.New("checkout record is too large")
 
 func (s *ACPSurface) Load(ctx context.Context, id string) (*ACPRecord, error) {
 	v, e := s.Store.Get(ctx, "acp:session:"+id)
@@ -92,10 +101,64 @@ func (s *ACPSurface) Load(ctx context.Context, id string) (*ACPRecord, error) {
 	if rec.Session["id"] != id {
 		return nil, errors.New("invalid checkout")
 	}
+	rec.snapshot = v
 	return &rec, nil
 }
 func (s *ACPSurface) Save(ctx context.Context, rec *ACPRecord) error {
-	return s.Store.Set(ctx, "acp:session:"+asString(rec.Session["id"]), rec, s.SessionTTL)
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxACPSessionSize {
+		return errACPSessionTooLarge
+	}
+	if err = ownsACP(ctx); err != nil {
+		return err
+	}
+	key := "acp:session:" + asString(rec.Session["id"])
+	ttl := s.SessionTTL
+	if rec.Session["status"] == "complete_in_progress" {
+		ttl = max(ttl, 24*time.Hour)
+	}
+	if rec.snapshot == nil {
+		err = s.Store.Set(ctx, key, rec, ttl)
+	} else {
+		var won bool
+		won, err = s.Store.CompareAndSet(ctx, key, rec.snapshot, rec, ttl)
+		if err == nil && !won {
+			err = errACPLeaseLost
+		}
+	}
+	if err != nil {
+		// A connection may drop after the store durably accepts this
+		// write. Only accept the exact state, never overwrite a successor.
+		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		current, check := s.Store.Get(read, key)
+		if check != nil || current == nil {
+			return err
+		}
+		var value any
+		if json.Unmarshal(raw, &value) != nil {
+			return err
+		}
+		expected, e := digest(value)
+		got, f := digest(current)
+		if e != nil || f != nil || expected != got {
+			return err
+		}
+	}
+	// Each subsequent write compares the exact prior value, even if a
+	// slow merchant callback outlives its lease during a network outage.
+	rec.snapshot = nil
+	return json.Unmarshal(raw, &rec.snapshot)
+}
+
+func acpSaveError(err error) acpReply {
+	if errors.Is(err, errACPSessionTooLarge) {
+		return acpError(400, "invalid_checkout", err.Error())
+	}
+	return acpInternal()
 }
 func (r *ACPRecord) body() object {
 	v := maps.Clone(r.Session)
@@ -152,14 +215,17 @@ func acpTotal(v object) int64 {
 	}
 	return 0
 }
-func (s *ACPSurface) format() MoneyFormat { return MoneyFormat{Code: s.Merchant.Currency, Decimals: 2} }
+func (s *ACPSurface) format() MoneyFormat { f, _ := commerceFormat(s.Merchant.Currency); return f }
 
 var errPrice = errors.New("the checkout could not be priced")
 
-func (s *ACPSurface) price(ctx context.Context, raw any) ([]object, []object, ACPTotals, error) {
+func (s *ACPSurface) price(ctx context.Context, raw any, choices []any, offered []object) ([]object, []object, ACPTotals, error) {
 	var input []object
 	var zero ACPTotals
-	if decode(raw, &input) != nil || len(input) == 0 {
+	if rows, ok := raw.([]any); ok && len(rows) > 500 {
+		return nil, nil, zero, errPrice
+	}
+	if decode(raw, &input) != nil || len(input) == 0 || len(input) > 500 {
 		return nil, nil, zero, errPrice
 	}
 	// Decode exact JSON keys, since encoding/json otherwise accepts
@@ -173,6 +239,10 @@ func (s *ACPSurface) price(ctx context.Context, raw any) ([]object, []object, AC
 		}
 		items = append(items, i)
 		want[i]++
+	}
+	selected, e := fulfillmentSelections(choices, offered, items)
+	if e != nil {
+		return nil, nil, zero, errPrice
 	}
 	lines, e := s.Merchant.LineItems(ctx, items)
 	if e != nil || len(lines) != len(items) {
@@ -195,7 +265,7 @@ func (s *ACPSurface) price(ctx context.Context, raw any) ([]object, []object, AC
 		}
 		priced = append(priced, row)
 	}
-	t, e := s.Merchant.Totals(ctx, lines)
+	t, e := s.Merchant.calculate(ctx, lines, selected, offered)
 	if e != nil || t.Currency != s.Merchant.Currency || t.Subtotal != subtotal || t.Total <= 0 {
 		return nil, nil, zero, errPrice
 	}
@@ -228,24 +298,45 @@ func (s *ACPSurface) quote(ctx context.Context, rec *ACPRecord, body object, cre
 	if raw == nil && !create {
 		raw = session["line_items"]
 	}
-	lines, totals, t, e := s.price(ctx, raw)
+	options := []object{}
+	if s.Merchant.FulfillmentOptions != nil {
+		options = s.Merchant.FulfillmentOptions()
+		if options == nil {
+			options = []object{}
+		}
+	}
+	prior, _ := session["selected_fulfillment_options"].([]any)
+	choices := prior
+	if v, has := body["selected_fulfillment_options"]; has {
+		var ok bool
+		choices, ok = v.([]any)
+		if !ok {
+			return acpError(400, "invalid_checkout", "Invalid fulfillment choices")
+		}
+	}
+	lines, totals, t, e := s.price(ctx, raw, choices, options)
 	if e != nil {
 		return acpError(400, "invalid_checkout", errPrice.Error())
 	}
 	if !create {
 		next, _ := digest(lines)
 		before, _ := digest(session["line_items"])
-		if next != before || acpTotal(session) != t.Total {
+		oldSelection, _ := digest(prior)
+		newSelection, _ := digest(choices)
+		if next != before || acpTotal(session) != t.Total || oldSelection != newSelection {
 			rec.Revision++
+			rec.PaymentAttempt = 0
 			rec.Order = nil
+			rec.Redemption = nil
 			session["links"] = []object{}
 			session["messages"] = []object{{"type": "warning", "code": "price_change", "content_type": "plain",
 				"content": "The total changed: a previous approval or payment attempt no longer applies to these terms."}}
 		}
-		if choices, ok := body["selected_fulfillment_options"].([]any); ok {
-			session["selected_fulfillment_options"] = choices
-		}
 		session["updated_at"] = stamp(instant(s.Now))
+	}
+	session["fulfillment_options"] = options
+	if choices != nil {
+		session["selected_fulfillment_options"] = choices
 	}
 	for _, key := range []string{"buyer", "fulfillment_details"} {
 		if v, ok := body[key]; ok && (!create || v != nil) {
@@ -270,8 +361,8 @@ func (s *ACPSurface) quote(ctx context.Context, rec *ACPRecord, body object, cre
 			return acpError(400, "invalid_checkout", "Unable to sign checkout")
 		}
 	}
-	if s.Save(ctx, rec) != nil {
-		return acpInternal()
+	if err := s.Save(ctx, rec); err != nil {
+		return acpSaveError(err)
 	}
 	return acpOK(rec)
 }
@@ -281,17 +372,13 @@ func (s *ACPSurface) create(ctx context.Context, uid string, body object, idem, 
 		return acpError(400, "missing_line_items", "line_items is required", "$.line_items")
 	}
 	ts := instant(s.Now)
-	options := []object{}
-	if s.Merchant.FulfillmentOptions != nil {
-		options = s.Merchant.FulfillmentOptions()
-	}
 	handlers := s.Merchant.Handlers()
 	if handlers == nil {
 		handlers = []object{}
 	}
 	session := object{"id": "cs_" + rand.Text(), "protocol": object{"version": ACPSnapshot}, "currency": s.Merchant.Currency,
 		"created_at": stamp(ts), "updated_at": stamp(ts), "expires_at": stamp(ts.Add(s.SessionTTL)),
-		"messages": []object{}, "links": []object{}, "fulfillment_options": options, "capabilities": object{"payment": object{"handlers": handlers}}}
+		"messages": []object{}, "links": []object{}, "capabilities": object{"payment": object{"handlers": handlers}}}
 	if v := body["metadata"]; v != nil {
 		session["metadata"] = v
 	}
@@ -307,158 +394,6 @@ func (s *ACPSurface) create(ctx context.Context, uid string, body object, idem, 
 	return reply
 }
 
-func (s *ACPSurface) complete(ctx context.Context, g *ag.Gateway, who ag.Principal, rec *ACPRecord, body object) acpReply {
-	session := rec.Session
-	switch session["status"] {
-	case "completed":
-		return acpOK(rec)
-	case "canceled":
-		return acpError(409, "session_canceled", "The checkout was canceled")
-	}
-	pd := asObject(body["payment_data"])
-	handlerID, token := asString(pd["handler_id"]), asString(pd["token"])
-	if handlerID == "" || token == "" {
-		return acpError(400, "missing_payment_data", "payment_data with handler_id and token is required", "$.payment_data")
-	}
-	var handler object
-	for _, h := range s.Merchant.Handlers() {
-		if h["id"] == handlerID {
-			handler = h
-			break
-		}
-	}
-	if handler == nil {
-		return acpError(400, "unsupported_handler", "Unknown payment handler")
-	}
-	raw := asObject(body["mandates"])
-	var mandates object
-	checkout, hasCheckout := raw["checkout"].(string)
-	payment, hasPayment := raw["payment"].(string)
-	if hasCheckout && hasPayment {
-		if rec.CheckoutJWT == "" {
-			return acpError(500, "checkout_not_signed", "The merchant has no signed checkout")
-		}
-		if jwt, has := raw["checkout_jwt"]; has && jwt != rec.CheckoutJWT {
-			return acpError(400, "checkout_mismatch", "The mandates are bound to a different checkout")
-		}
-		mandates = object{"checkout": checkout, "payment": payment, "checkoutJwt": rec.CheckoutJWT}
-		for k, key := range map[string]string{"open_checkout": "openCheckout", "open_payment": "openPayment"} {
-			if a, ok := raw[k].([]any); ok {
-				mandates[key] = a
-			}
-		}
-	} else if s.Engine.AP2 != nil || s.RequireAP2 {
-		return acpError(400, "ap2_mandate_required", "This merchant requires AP2 Checkout and Payment Mandates", "$.mandates")
-	}
-	total, e := NewMoney(acpTotal(session), s.format())
-	if e != nil || total.Minor <= 0 {
-		return acpInternal()
-	}
-	tokenInput := func() ACPTokenInput {
-		var copy object
-		_ = decode(session, &copy)
-		return ACPTokenInput{handlerID, token, who.ID, total, copy}
-	}
-	if rec.Redemption == nil && s.Merchant.ValidateToken != nil && s.Merchant.ValidateToken(ctx, tokenInput()) != nil {
-		return acpError(400, "invalid_payment_token", "The payment token is invalid for this checkout")
-	}
-	var lines []ACPPricedItem
-	if decode(session["line_items"], &lines) != nil || len(lines) == 0 {
-		return acpInternal()
-	}
-	method := handlerID
-	if s.Method != nil {
-		method = s.Method(handler)
-	}
-	in := PayInput{Principal: who, Action: "checkout:complete", Merchant: s.Merchant.Name, Method: method, Tool: "acp__checkout_complete",
-		Total: total, Mandates: mandates, IdempotencyKey: fmt.Sprintf("acp:%s:r%d", session["id"], rec.Revision),
-		Description: fmt.Sprintf("ACP checkout %s revision %d", session["id"], rec.Revision)}
-	for _, l := range lines {
-		in.Items = append(in.Items, Item{ID: l.ID, Quantity: l.Quantity, Unit: Money{Minor: l.UnitAmount, Format: s.format()}})
-	}
-	recovering := session["status"] == "complete_in_progress"
-	session["status"], session["updated_at"] = "complete_in_progress", stamp(instant(s.Now))
-	if s.Save(ctx, rec) != nil {
-		return acpInternal()
-	}
-	mark := func(status, code, msg string, res acpReply) acpReply {
-		if recovering && (code == "payment_declined" || code == "approval_required") {
-			status = "complete_in_progress"
-		}
-		line := object{"type": "error", "code": code, "content_type": "plain", "content": msg}
-		if code == "approval_required" {
-			line["resolution"] = "requires_buyer_review"
-		}
-		session["status"], session["updated_at"], session["messages"] = status, stamp(instant(s.Now)), []object{line}
-		if s.Save(ctx, rec) != nil {
-			return acpInternal()
-		}
-		if res.body == nil {
-			res.body = rec.body()
-		}
-		return res
-	}
-	out, e := s.Engine.Pay(ctx, in)
-	if e != nil {
-		return acpError(502, "payment_engine_error", "The payment could not be processed")
-	}
-	note := asString(out["note"])
-	switch out["result"] {
-	case "needs-approval":
-		url := asString(out["approvalUrl"])
-		session["links"] = []object{{"type": "approval", "url": url}}
-		return mark("pending_approval", "approval_required", "A human must approve this payment at "+url+" - then retry complete with the same Idempotency-Key.",
-			acpReply{status: 202, headers: map[string]string{"Location": url}})
-	case "needs-reconcile":
-		id := asString(out["operationId"])
-		r := mark("complete_in_progress", "intervention_required", "The payment outcome is unknown (operation "+id+"). It will be reconciled before any new payment; do not pay again.", acpReply{status: 409})
-		if r.status == 409 {
-			r.body["operation_id"] = id
-		}
-		return r
-	case "declined":
-		r := acpError(402, "payment_declined", note)
-		if strings.HasPrefix(note, "AP2:") {
-			r = acpError(400, "ap2_mandate_rejected", note)
-		}
-		return mark("ready_for_payment", "payment_declined", note, r)
-	case "failed":
-		return mark("ready_for_payment", "invalid", note, acpError(502, "payment_failed", note))
-	case "paid", "already-paid":
-	default:
-		return acpInternal()
-	}
-	op := asString(asObject(out["receipt"])["operationId"])
-	if op == "" {
-		return acpInternal()
-	}
-	if rec.Redemption == nil {
-		ref, e := s.Merchant.RedeemToken(ctx, tokenInput())
-		if e != nil || ref == "" {
-			return mark("complete_in_progress", "intervention_required", "Payment succeeded ("+op+") but the payment token could not be redeemed. Retry complete to recover.",
-				acpError(500, "redemption_failed", "The payment token could not be redeemed"))
-		}
-		rec.Redemption = object{"reference": ref}
-		if s.Save(ctx, rec) != nil {
-			return acpInternal()
-		}
-	}
-	if rec.Order == nil {
-		order, e := s.Merchant.CreateOrder(ctx, ACPOrderInput{tokenInput().Session, asString(rec.Redemption["reference"]), op})
-		if e != nil || asString(order["id"]) == "" {
-			return mark("complete_in_progress", "intervention_required", "Payment succeeded ("+op+") but the order could not be created. Recover with the same Idempotency-Key.",
-				acpError(500, "order_failed", "The order could not be created"))
-		}
-		rec.Order = order
-	}
-	session["status"], session["messages"], session["links"], session["updated_at"] = "completed", []object{}, []object{}, stamp(instant(s.Now))
-	if s.Save(ctx, rec) != nil {
-		return acpInternal()
-	}
-	g.Emit(object{"type": "tool_call", "tool": "acp__checkout_complete", "agent": who.Name, "ok": true})
-	return acpOK(rec)
-}
-
 func (s *ACPSurface) mutate(ctx context.Context, g *ag.Gateway, who ag.Principal, rec *ACPRecord, action string, body object) acpReply {
 	session := rec.Session
 	ts := instant(s.Now)
@@ -467,7 +402,7 @@ func (s *ACPSurface) mutate(ctx context.Context, g *ag.Gateway, who ag.Principal
 	if e != nil {
 		return acpInternal()
 	}
-	if ts.After(expires) && !closed {
+	if ts.After(expires) && !closed && session["status"] != "complete_in_progress" {
 		session["status"] = "expired"
 		if s.Save(ctx, rec) != nil {
 			return acpInternal()
@@ -500,7 +435,13 @@ func (s *ACPSurface) mutate(ctx context.Context, g *ag.Gateway, who ag.Principal
 	return s.quote(ctx, rec, body, false)
 }
 
-func (s *ACPSurface) dispatch(g *ag.Gateway, r *http.Request, who ag.Principal) acpReply {
+func (s *ACPSurface) dispatch(g *ag.Gateway, r *http.Request, who ag.Principal) (replyOut acpReply) {
+	defer func() {
+		if recover() != nil {
+			log.Print("agentgate ACP: checkout callback panicked")
+			replyOut = acpInternal()
+		}
+	}()
 	ctx := r.Context()
 	version := r.Header.Get("API-Version")
 	if version == "" {
@@ -583,33 +524,20 @@ func (s *ACPSurface) dispatch(g *ag.Gateway, r *http.Request, who ag.Principal) 
 	if e != nil {
 		return acpInternal()
 	}
-	if prior != nil {
+	if prior != nil && asObject(prior)["status"] != "released" {
 		return replay(prior)
 	}
-	n, e := s.Store.Incr(ctx, key+":claim", s.IdempotencyTTL)
+	ctx, request, e := claimACP(ctx, s.Store, key, object{"processing": true, "requestHash": requestHash, "at": instant(s.Now).UnixMilli()})
 	if e != nil {
 		return acpInternal()
 	}
-	prior, e = s.Store.Get(ctx, key)
-	if e != nil {
-		return acpInternal()
-	}
-	if n != 1 || prior != nil {
-		return replay(prior)
-	}
-	marker := object{"processing": true, "requestHash": requestHash, "at": instant(s.Now).UnixMilli(), "owner": rand.Text()}
-	if s.Store.Set(ctx, key, marker, s.IdempotencyTTL) != nil {
-		return acpInternal()
-	}
-	defer func() {
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if current, e := s.Store.Get(clean, key); e == nil && asObject(current)["owner"] == marker["owner"] {
-			if s.Store.Delete(clean, key) == nil {
-				_ = s.Store.Delete(clean, key+":claim")
-			}
+	if request == nil {
+		if current, err := s.Store.Get(ctx, key); err == nil && current != nil && asObject(current)["status"] != "released" {
+			return replay(current)
 		}
-	}()
+		return acpBusy()
+	}
+	defer request.release()
 	var reply acpReply
 	row := object{"requestHash": requestHash}
 	if action == "create" {
@@ -622,42 +550,29 @@ func (s *ACPSurface) dispatch(g *ag.Gateway, r *http.Request, who ag.Principal) 
 		if rec == nil || rec.PrincipalID != who.ID {
 			return missing
 		}
-		lock := "acp:mutation:" + id
-		lease := object{"active": true, "owner": rand.Text()}
-		current, e := s.Store.Get(ctx, lock)
-		if e != nil {
+		work, lock, err := claimACP(ctx, s.Store, "acp:mutation:"+id, object{"active": true})
+		if err != nil {
 			return acpInternal()
 		}
-		claimed := false
-		if current == nil {
-			claimed, e = s.Store.Add(ctx, lock, lease, s.SessionTTL)
-		} else if asObject(current)["active"] == false {
-			claimed, e = s.Store.CompareAndSet(ctx, lock, current, lease, s.SessionTTL)
-		}
-		if e != nil {
-			return acpInternal()
-		}
-		if !claimed {
+		if lock == nil {
 			return acpError(409, "payment_in_progress", "Another operation on this checkout is in progress")
 		}
-		defer func() {
-			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_, _ = s.Store.CompareAndSet(clean, lock, lease, object{"active": false, "owner": lease["owner"]}, time.Second)
-		}()
-		rec, e = s.Load(ctx, id)
+		defer lock.release()
+		rec, e = s.Load(work, id)
 		if e != nil {
 			return acpInternal()
 		}
 		if rec == nil || rec.PrincipalID != who.ID {
 			return missing
 		}
-		reply = s.mutate(ctx, g, who, rec, action, body)
+		reply = s.mutate(work, g, who, rec, action, body)
 		row["revision"] = rec.Revision
 	}
 	if reply.cache {
 		row["status"], row["body"], row["headers"], row["createdAt"] = reply.status, reply.body, reply.headers, instant(s.Now).UnixMilli()
-		if s.Store.Set(ctx, key, row, s.IdempotencyTTL) != nil {
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if request.commit(save, row, s.IdempotencyTTL) != nil {
 			return acpInternal()
 		}
 	}
@@ -668,11 +583,11 @@ func (s *ACPSurface) dispatch(g *ag.Gateway, r *http.Request, who ag.Principal) 
 func MountACP(g *ag.Gateway, options ACPSurface) (*ACPSurface, error) {
 	s := &options
 	host := s.Merchant
-	if s.Store == nil || s.Engine == nil || host == nil || host.Name == "" || host.LineItems == nil || host.Totals == nil || host.Handlers == nil || host.RedeemToken == nil || host.CreateOrder == nil {
+	if s.Store == nil || s.Engine == nil || host == nil || host.Name == "" || host.LineItems == nil || host.Totals == nil && host.TotalsWithFulfillment == nil || host.Handlers == nil || host.RedeemToken == nil || host.CreateOrder == nil {
 		return nil, errors.New("ACP requires a store, engine and merchant callbacks")
 	}
-	if _, e := NewMoneyFormat(host.Currency, 2, ""); e != nil {
-		return nil, e
+	if f, e := commerceFormat(host.Currency); e != nil || f.Code != host.Currency {
+		return nil, errors.New("ACP needs a supported ISO 4217 currency")
 	}
 	if s.RequireAP2 && s.Engine.AP2 == nil {
 		return nil, errors.New("configure an AP2 verifier on the payment engine")

@@ -129,6 +129,8 @@ def exercise(c):
     for redirects in [[], ["http://app.example"], [REDIRECT + "#oops"], [REDIRECT] * 6]:
         assert register(c, redirects, 400)["error"] == "invalid_redirect_uri"
     register(c, ["http://127.0.0.1:8808/cb", "http://[::1]/cb", "http://localhost/cb"])
+    for oversized in ({"client_name": "n"*201}, {"padding": "n"*65536}):
+        send(c, "/api/oauth/register", expected=400, body={"redirect_uris":[REDIRECT], **oversized})
     client = register(c)
     authorize(c, client, expected=400, fields={"code_challenge_method": "plain"})
     authorize(c, client, expected=400, fields={"redirect_uri": REDIRECT+"/other"})
@@ -157,6 +159,14 @@ def exercise(c):
     refresh = tokens["refresh_token"]
     redeem(c, client, refresh=refresh, removed="alice", error="invalid_grant")
     assert verify(c, tokens) is None
+    # A wrong client revokes the family. Correcting the target must still work.
+    other = register(c)
+    for fields, error in (({"client_id": other}, "invalid_grant"), ({"resource": AGENT}, "invalid_target")):
+        grant = redeem(c, client, authorize(c, client, fields={"resource": MCP}))
+        redeem(c, client, refresh=grant["refresh_token"], fields=fields, error=error)
+        if error == "invalid_target":
+            corrected = redeem(c, client, refresh=grant["refresh_token"], fields={"resource": MCP})
+            assert verify(c, corrected) and corrected["refresh_token"] != grant["refresh_token"]
     for opts in ({"consent":"once"}, {"refreshMs":0}):
         code = authorize(c, client, **opts)
         assert verify(c, redeem(c, client, code, **opts))
@@ -175,7 +185,15 @@ def exercise(c):
     authorize(c, doc_id, expected=401)
     authorize(c, "https://other.example/meta", expected=401, cimd=True)
     code = authorize(c, doc_id, cimd=True)
-    assert verify(c, redeem(c, doc_id, code, cimd=True))
+    tokens = redeem(c, doc_id, code, cimd=True)
+    assert verify(c, tokens)
+    slot = int.from_bytes(sha256(doc_id.encode()).digest()[:4], "big") % 1000
+    c("delete", key="oauth:" + digest(ISSUER) + ":metadata:" + str(slot))
+    unavailable = send(c, "/api/oauth/token", form=form(doc_id, refresh=tokens["refresh_token"]),
+                       cimd=True, metadataOffline=True, expected=503)
+    assert contents(unavailable)["error"] == "temporarily_unavailable"
+    assert verify(c, tokens)
+    assert verify(c, redeem(c, doc_id, refresh=tokens["refresh_token"], cimd=True))
     authorize(c, doc_id, expected=401)
     # A still-live registration is never overwritten when its slot comes round.
     next_id = register(c)

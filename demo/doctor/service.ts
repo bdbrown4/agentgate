@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
-import { probePublishedSite } from '../../src/doctor.ts';
-import { publicHttpsRequest, PublicDestinationError } from '../../src/public-https.ts';
+import { probePublishedSite } from '../../sdks/typescript/src/doctor.ts';
+import { publicHttpsRequest, PublicDestinationError } from '../../sdks/typescript/src/public-https.ts';
 
 type Transport = Parameters<typeof probePublishedSite>[1];
 type Report = Awaited<ReturnType<typeof probePublishedSite>>;

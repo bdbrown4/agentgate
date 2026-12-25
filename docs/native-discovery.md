@@ -91,7 +91,8 @@ func publicPages() (*gateway.Gateway, func(http.ResponseWriter, *http.Request) b
     page := gateway.Page{Absolute: true, MarkdownURL: "/bread.md"}
     h := http.Header{"Vary": {"Accept-Language"}}
     if err := g.DiscoveryHeaders(h, page); err != nil { return nil, nil, nil, err }
-    head := g.HeadTags(page)
+    head, err := g.HeadTags(page)
+    if err != nil { return nil, nil, nil, err }
     notice, err := g.AgentNotice(gateway.NoticeOptions{Page: page})
     if err != nil { return nil, nil, nil, err }
     // Insert these values in the host's layout.
@@ -110,7 +111,7 @@ func publicPages() (*gateway.Gateway, func(http.ResponseWriter, *http.Request) b
 }
 ```
 
-Pass `w.Header()` to `DiscoveryHeaders` before writing the response. When `read(w, r)` returns true, return immediately. Otherwise continue through your normal middleware. Use `counts.Record(r, status, gateway.CountOptions{})` with the response's actual status. For requests that carry SSE, ensure any wrapping response writer supports streaming and flushing.
+For a custom renderer, call `links, err := g.DiscoveryLinks(page)` and check `err` before using the links. `HeadTags` and `AgentNotice` also return errors for invalid destinations. Pass `w.Header()` to `DiscoveryHeaders` before writing the response. When `read(w, r)` returns true, return immediately. Otherwise continue through your normal middleware. Use `counts.Record(r, status, gateway.CountOptions{})` with the response's actual status. For requests that carry SSE, ensure any wrapping response writer supports streaming and flushing.
 
 ### Rust and Axum
 
@@ -119,7 +120,7 @@ use agentgate_connect::gateway::{
     AgentGateway, AgentCounter, CounterOptions, GatewayResult, Guides,
     NoticeOptions, Options, Page, PublicDocumentHandler, PublicDocumentOptions,
 };
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue};
 use std::sync::Arc;
 
 fn public_pages() -> GatewayResult<(Arc<AgentGateway>, PublicDocumentHandler, AgentCounter)> {
@@ -136,9 +137,9 @@ fn public_pages() -> GatewayResult<(Arc<AgentGateway>, PublicDocumentHandler, Ag
         absolute: true, markdown_url: Some("/bread.md".into()), ..Default::default()
     };
     let mut headers = HeaderMap::new();
-    headers.insert("vary", "Accept-Language".parse().unwrap());
+    headers.insert("vary", HeaderValue::from_static("Accept-Language"));
     g.discovery_headers(&mut headers, &page)?;
-    let head = g.head_tags(&page);
+    let head = g.head_tags(&page)?;
     let notice = g.agent_notice(&page, &NoticeOptions::default())?;
     let endpoint = g.absolute("/mcp");
     assert!(head.contains("/bread.md") && notice.contains("/agents.md"));
@@ -157,7 +158,9 @@ fn public_pages() -> GatewayResult<(Arc<AgentGateway>, PublicDocumentHandler, Ag
 }
 ```
 
-Configure tools before wrapping the gateway in `Arc`. The document handler borrows the request. `read.handle(&request).await` returns `None` for a non-match, so a host can still pass ownership to `g.handle(request).await`. For a document that the reader handled, call `counts.record(&mut request, response.status().as_u16(), None, false)`. If the inner service consumes the original, keep a request with just the original method and URI in the outside middleware and count once there.
+Configure tools before wrapping the gateway in `Arc`. For a custom renderer, use `let links = g.discovery_links(&page)?;` for typed links or `let value = g.link_header(&page)?;` for the serialized header. Use `discovery_headers` to merge with existing headers. Propagate errors before serving the page.
+
+The document handler borrows the request. `read.handle(&request).await` returns `None` for a non-match, so a host can still pass ownership to `g.handle(request).await`. For a document that the reader handled, call `counts.record(&mut request, response.status().as_u16(), None, false)`. If the inner service consumes the original, keep a request with just the original method and URI in the outside middleware and count once there.
 
 ## Decide what the visitor can discover
 
@@ -200,7 +203,7 @@ Snapshot the description once with Python `build_public_description`, .NET `Buil
 
 Pass a page with a dedicated Markdown URL to generate the page-specific head and header entries. The guides use `service-doc` and the page's Markdown uses `alternate`. Without a page, the head helper retains the original guide alternates. For a page without a Markdown twin, pass an explicit empty page or empty link map to request page mode.
 
-The helpers accept root-relative public paths or absolute HTTP(S) URLs for individual rewrites. They resolve against the site's origin. They do not prepend the gateway mount to a rewrite. For example, use `/tools` when a reverse proxy exposes `/api/mcp` there. Skip disabled surfaces. Pass existing headers to preserve unrelated preload links and existing Vary values. For the same relation and destination, the host's existing parameters win. A quoted title may contain commas.
+The helpers accept root-relative public paths or absolute HTTP(S) URLs for individual rewrites. They resolve against the site's origin. They do not prepend the gateway mount to a rewrite. For example, use `/tools` when a reverse proxy exposes `/api/mcp` there. A rewrite like `//other.example/tools` is ambiguous and rejected. Treat a validation error as a configuration problem. An empty list can be valid when all relevant surfaces are disabled. Pass existing headers to preserve unrelated preload links and existing Vary values. For the same relation and destination, the host's existing parameters win. A quoted title may contain commas.
 
 In the page handler, use the Markdown negotiation helper or test the preference before rendering. GET and HEAD use the same renderer. Return no body on HEAD. HTML wins a tie, including `*/*`, and `q=0` declines a representation. If the page serves both representations, add `Accept` to `Vary` on both. An unconditional `/bread.md` response is useful for readers that follow links without changing their Accept header. The built-in token estimate divides UTF-8 bytes by four and rounds up. Supply your own tokenizer to report a model-specific count.
 

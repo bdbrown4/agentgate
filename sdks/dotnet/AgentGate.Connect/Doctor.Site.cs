@@ -34,7 +34,7 @@ public sealed partial class Doctor
     }
 
     private static IEnumerable<JsonObject> CatalogCards(JsonObject? catalog) =>
-        (catalog?["entries"] as JsonArray)?.OfType<JsonObject>().Where(e =>
+        (catalog?["entries"] as JsonArray)?.Take(64).OfType<JsonObject>().Where(e =>
             string.Equals(Text(e["type"])?.Split(';', 2)[0].Trim(),
                 "application/mcp-server-card+json", StringComparison.OrdinalIgnoreCase)).Take(8) ?? [];
 
@@ -194,26 +194,30 @@ public sealed partial class Doctor
         return text;
     }
 
-    private static bool HasRemote(JsonObject? card, Uri? target) =>
+    private static bool HasRemote(JsonObject? card, Uri? target, Uri? source = null) =>
         target != null && card?["remotes"] is JsonArray remotes &&
         remotes.OfType<JsonObject>().Any(m => Text(m["type"]) == "streamable-http" &&
-            Resolve(null, Text(m["url"])) == target);
+            Resolve(source, Text(m["url"])) == target);
 
     private static async Task Domain(DoctorReport r, Site site, Page alias, bool enabled, CancellationToken token)
     {
-        bool matched = false, fallback = HasRemote(alias.Document(), site.Endpoint);
-        if (enabled && (await site.Get(Catalog, token, anonymous: true)).Document()?["entries"] is JsonArray entries)
+        bool matched = false, fallback = HasRemote(alias.Document(), site.Endpoint, alias.Final);
+        var rootCatalog = enabled ? await site.Get(Catalog, token, anonymous: true) : null;
+        if (rootCatalog?.Document()?["entries"] is JsonArray entries)
         {
             var targets = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var e in entries.OfType<JsonObject>())
+            foreach (var e in entries.Take(64).OfType<JsonObject>())
             {
                 if (Text(e["type"]) != "application/mcp-server-card+json") continue;
                 if (e.ContainsKey("data"))
                 {
-                    if (!e.ContainsKey("url")) matched |= HasRemote(e["data"] as JsonObject, site.Endpoint);
+                    if (!e.ContainsKey("url")) matched |= HasRemote(e["data"] as JsonObject, site.Endpoint, rootCatalog.Final);
                 }
-                else if (Text(e["url"]) is string path && targets.Count < 8 && targets.Add(path))
-                    matched |= HasRemote((await site.Get(path, token, anonymous: true)).Document(), site.Endpoint);
+                else if (Resolve(rootCatalog.Final, Text(e["url"])) is Uri path && targets.Count < 8 && targets.Add(path.AbsoluteUri))
+                {
+                    var page = await site.Get(path.AbsoluteUri, token, anonymous: true);
+                    matched |= HasRemote(page.Document(), site.Endpoint, page.Final);
+                }
             }
         }
         r.Add("domain-root.mcp", matched || fallback && !enabled ? "pass" : fallback ? "warn" : "fail");
@@ -227,7 +231,7 @@ public sealed partial class Doctor
         r.Add("home.reachable", "pass");
         r.Add("home.status", Status(home.Status == 200), "HTTP " + home.Status);
         r.Add("home.content-type", Status(home.Media.Contains("html", StringComparison.Ordinal), "warn"));
-        var doc = new Markup(home);
+        var doc = await Markup.ReadAsync(home, token);
         var disabled = opts.Disable ?? [];
         async Task Compare(string path, string label)
         {
@@ -273,7 +277,7 @@ public sealed partial class Doctor
                 _ when path == "/agents" => p.Media is "text/html" or "application/xhtml+xml",
                 _ => p.Media is "text/plain" or "text/markdown"
             };
-            InspectDocument(r, opts, p, label, link != null);
+            await InspectDocument(r, opts, p, label, link != null, token);
             Discovery(label, link, p);
             if (area == "guides" && p.Status == 200) guide = p;
             if (area == "llmsTxt" && valid) llms = p.Body;
@@ -282,20 +286,22 @@ public sealed partial class Doctor
         var markdown = await FrontDoor(r, site, doc, opts, home, token);
         var catalogLink = doc.Find("ai-catalog", Catalog);
         JsonObject? catalog = null;
+        Uri? catalogAddress = null;
         if (disabled.Contains("aiCatalog")) r.Add("discovery.ai-catalog", "skip", "Surface disabled");
         else
         {
             var page = await site.Get(catalogLink ?? Catalog, token);
             Discovery("ai-catalog", catalogLink, page);
             catalog = page.Document();
-            InspectDocument(r, opts, page, "ai-catalog", catalogLink != null);
+            catalogAddress = page.Final;
+            await InspectDocument(r, opts, page, "ai-catalog", catalogLink != null, token);
             if (page.Status == 200 || catalogLink != null)
             {
                 await Compare(catalogLink ?? Catalog, "ai-catalog");
                 r.Add("catalog.entries", Status(catalog?["entries"] is JsonArray { Count: > 0 }));
             }
         }
-        var (cards, advertisedProfile) = await CheckEntries(r, opts, site, Resolve(site.Base, catalogLink ?? Catalog), catalog, Compare, token);
+        var (cards, advertisedProfile) = await CheckEntries(r, opts, site, catalogAddress, catalog, Compare, token);
         if (opts.FrontDoor && !disabled.Contains("ucp") && new[] { "aiCatalog", "llmsTxt", "guides", "mcp", "a2a" }.Any(k => !disabled.Contains(k)))
         {
             var advertised = advertisedProfile || doc.Find("ucp", Ucp) != null;
@@ -314,17 +320,21 @@ public sealed partial class Doctor
         var direct = doc.Find("mcp", "/mcp");
         string? cardUrl = null, remote = null;
         JsonNode? versions = null;
-        var preferred = Resolve(site.Base, direct);
+        var declared = doc.DeclaredMcp(direct) ? direct : null;
+        var preferred = Resolve(site.Base, declared);
         // A local package can precede the HTTP server in a catalog.
         foreach (var entry in CatalogCards(catalog))
         {
             var card = entry["data"] as JsonObject;
+            var cardBase = catalogAddress;
             if (Text(entry["url"]) is { Length: > 0 } path)
             {
                 cardUrl = path;
-                card = cards.GetValueOrDefault(path)?.Document();
+                var document = cards.GetValueOrDefault(path);
+                card = document?.Document();
+                cardBase = document?.Final;
             }
-            var candidate = Remote(card, site.Base, direct);
+            var candidate = Remote(card, cardBase ?? site.Base, declared);
             if (Resolve(site.Base, candidate.Url) is not Uri address) continue;
             var local = Same(site.Base, address);
             if (address == preferred || remote == null || (local && !Same(site.Base, new Uri(remote))))
@@ -333,15 +343,21 @@ public sealed partial class Doctor
         }
         var catalogRemote = Resolve(site.Base, remote);
         var aliasPage = await site.Get(Alias, token, anonymous: true);
-        var alias = Remote(aliasPage.Document(), site.Base, direct);
+        var alias = Remote(aliasPage.Document(), aliasPage.Final ?? site.Base, declared);
         if (remote == null && cardUrl == null) (remote, versions) = alias;
         var toolLink = doc.Find("", CardPath);
         var toolPage = await site.Get(toolLink ?? CardPath, token);
         Discovery("mcp.tool-card", toolLink, toolPage);
-        InspectDocument(r, opts, toolPage, "mcp.tool-card", toolLink != null);
+        await InspectDocument(r, opts, toolPage, "mcp.tool-card", toolLink != null, token);
         var toolCard = toolPage.Document();
-        var toolRemote = Remote(toolCard, site.Base, direct ?? remote).Url;
-        site.Endpoint = Resolve(site.Base, direct ?? remote ?? toolRemote ?? "/mcp");
+        var toolRemote = Remote(toolCard, toolPage.Final ?? site.Base, declared ?? remote ?? direct).Url;
+        // Prefer a local declaration or the catalog's transport over a plain
+        // /docs/mcp link. Never let an unrelated site's link mask a local one.
+        var selected = new[] { declared, catalogRemote?.AbsoluteUri, direct, remote, toolRemote }
+            .Select(value => Resolve(site.Base, value)).OfType<Uri>()
+            .OrderBy(value => Same(site.Base, value) ? 0 : 1).FirstOrDefault();
+        if (selected?.AbsoluteUri != direct) direct = null;
+        site.Endpoint = selected ?? Resolve(home.Final ?? site.Base, "mcp");
         List<string> signals = [];
         foreach (var src in new[] { "head-metadata", "http-header" })
             if (doc.Links.Any(l => l.Rel == "mcp" && l.Source == src && Resolve(site.Base, l.Href) == site.Endpoint))
@@ -355,6 +371,11 @@ public sealed partial class Doctor
         if (site.Endpoint != null && (Same(site.Base, site.Endpoint) || opts.AllowCrossOrigin))
         {
             var probe = await site.Get(site.Endpoint.AbsoluteUri, token);
+            if (selected == null && probe.Status is 0 or 404 && site.Endpoint.AbsolutePath != "/mcp")
+            {
+                site.Endpoint = new Uri(site.Base, "/mcp");
+                probe = await site.Get(site.Endpoint.AbsoluteUri, token);
+            }
             Discovery("mcp.endpoint", direct, probe, via);
             missing = direct == null && via == null && probe.Status is 0 or >= 400;
         }
@@ -410,7 +431,7 @@ public sealed partial class Doctor
                     && HasRemote(reg, site.Endpoint)));
             }
         }
-        var html = View(doc.Body, site.Endpoint, doc.Links.Any(l => l.Source == "body-link" && l.Href == direct));
+        var html = View(doc.Body, site.Endpoint, doc.Links.Any(l => l.Visible && l.Source == "body-link" && l.Href == direct));
         if (home.Status != 200) signals.Clear();
         if (home.Status != 200 || !home.Media.Contains("html", StringComparison.Ordinal)) html = "unavailable";
         var md = opts.FrontDoor ? View(markdown, site.Endpoint, markdown: true) : "skip";

@@ -1,10 +1,10 @@
 # Connect existing MCP servers and A2A agents
 
-Since AgentGate 3.1, `createFederatedGateway` adds selected remote tools and
+In TypeScript, `createFederatedGateway` adds selected remote tools and
 skills to the gateway your clients already use. For discovery alone,
 `aiCatalog.entries` can link to an external card so the client connects
 directly. Federation routes calls through your application and applies its
-access rules.
+access rules. For Python, Go, .NET and Rust, see [Native federation](native-federation.md).
 
 Use the [release review guide](release-review.md) to compare selected operations
 before startup and record which imports succeeded, failed or stayed disabled.
@@ -63,11 +63,10 @@ validated arguments to the inventory server’s `lookup` tool. AgentGate
 imports the selected tool schemas. It leaves upstream resources, prompts
 and unselected tools out of the local registry.
 
-**Review hints when upgrading.** An upstream server cannot decide which
-tools your clients should treat as read-only or destructive. Earlier versions
-copied the upstream MCP annotations. They are now omitted by default. Set
-`tools.<name>.annotations` in your own configuration after reviewing the
-operation. The local hints appear in MCP discovery and the tool card.
+**Publish your own hints.** Review each selected operation and set
+`tools.<name>.annotations` locally. AgentGate discards upstream hints.
+You can set `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+`openWorldHint`. The local hints appear in MCP discovery and the tool card.
 WebMCP receives the local read-only hint. Hints grant no permissions.
 
 AgentGate limits imported titles and skill names to 256 UTF-16 code units
@@ -82,14 +81,14 @@ message, set the following field on the A2A **message**.
 { "metadata": { "agentgate.skill": "planner__pickup" } }
 ```
 
-AgentGate removes the selector before forwarding. A new message without a
-selector goes to the local `onMessage`. An unknown selector fails. Use a
-unique namespace per source within each protocol. The double underscore
-separates the namespace from the upstream name.
+AgentGate removes the selector and `metadata.owner` before forwarding.
+A new message without a selector goes to the local `onMessage`. An unknown
+selector fails. Use a unique namespace per source within each protocol.
+The double underscore separates the namespace from the upstream name.
 
 ## Control outbound connections
 
-In 3.2, set `controls` in the second argument to `createFederatedGateway`.
+Set `controls` in the second argument to `createFederatedGateway`.
 Keep the policy and its live switch on the server. For example, use these
 controls with the two services above.
 
@@ -117,7 +116,9 @@ function controlsFor(readSwitch: () => Promise<boolean>): FederationControls {
   custom fetch functions and loopback mode. It requests uncompressed replies.
   This policy applies to AgentGate federation traffic only. Enforce independent
   network policy at the hosting layer if you need to restrict other code.
-  Omitting the list preserves the 3.1 transport, including service bindings.
+  Omitting the list uses the default Fetch transport or your own `fetch`
+  callback. In that mode, your network or service binding must enforce any
+  public-address requirement.
 - **Emergency stop.** Supply a boolean or a function reading an operator-only
   switch. Only a literal `true` allows the next exchange. False, exceptions
   or an unavailable switch stop new requests. At startup, an off switch
@@ -143,9 +144,11 @@ function controlsFor(readSwitch: () => Promise<boolean>): FederationControls {
 
 ## Access and credentials
 
-- Declare `public: true` or nonempty `scopes` for **each MCP tool** and
-  **each A2A source**. Scoped imports require a local identity source.
-  Local A2A scopes also apply. Scoped remote skills stay off the public card.
+- Choose exactly one policy for **each MCP tool** and **each A2A source**.
+  Use `public: true` or a nonempty `scopes` list. Combining both fails
+  federation setup. Scoped imports need a local identity source. Gateway
+  A2A scopes also apply to messages, reads and cancellations. The agent
+  card omits skills from scoped sources.
 - Imported MCP tools use the gateway’s quotas, hooks, audits and approval
   checks. For example, `reserve: { scopes: ['stock:write'], requiresApproval: true }`
   needs a configured [approval service](approver-integration.md). Match
@@ -153,31 +156,148 @@ function controlsFor(readSwitch: () => Promise<boolean>): FederationControls {
 - Use a source’s `headers` callback for service credentials. It runs for each
   outbound request, including discovery. Caller credentials and cookies stay
   local. Tool arguments, message parts and other message metadata can reach
-  the selected service. Only send data that service should receive.
+  the selected service. Give that service identity only the permissions
+  needed by the selected operations. Keep tenant-specific access checks at
+  the service or in a local handler. Treat returned content as remote data.
 
 ## Protocols and tasks
 
-| Upstream | Connection |
+Each source chooses its own upstream protocol. A local client's choice of
+revision does not change this configuration.
+
+| Upstream | Configuration and behavior |
 | --- | --- |
-| MCP Streamable HTTP | `protocolVersion` defaults to `2025-11-25` with initialization. Select `2026-07-28` for `server/discover`. Each legacy call gets a fresh connection. |
-| A2A JSON-RPC | `version` defaults to `0.3`. Select `1.0` independently of the caller’s version. Discovery reads `/.well-known/agent-card.json` or a same-origin `cardUrl`. |
+| MCP Streamable HTTP | The default `protocolVersion: '2025-11-25'` starts with `initialize`. Discovery and each tool call have separate sessions. Set `protocolVersion: '2026-07-28'` for `server/discover` and per-request metadata. |
+| A2A JSON-RPC | The default `version: '0.3'` uses `message/send`. Set `version: '1.0'` for `SendMessage`. Discovery reads `/.well-known/agent-card.json` or a same-origin `cardUrl`. The configured RPC URL stays fixed. |
 
-Use the returned task ID for status checks and cancellation. Send the local
-task or context ID to continue a conversation. Each mapping lasts 24 hours
-from its last write. The gateway checks the original caller and tenant for
-authenticated requests. Keep IDs private, especially for anonymous users
-whose ID grants access. Use shared [state](multi-instance.md) across
-replicas or restarts.
+MCP discovery follows up to 20 `tools/list` pages. Missing selections,
+duplicate selected tools and repeated cursors fail discovery. When a
+legacy server issues a session ID, the gateway attempts a separate,
+time-limited DELETE after use, including on interruption. Cleanup is
+best effort and does not determine whether a tool succeeded.
 
-Delegation returns a message or task. This release does not relay upstream
-event streams or recursively import linked agents.
+### MCP parameter headers
+
+A selected **2026-07-28** upstream tool can request an extra header for
+a named input. For example, consider this part of its `inputSchema`.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "region": { "type": "string", "x-mcp-header": "Region" }
+  }
+}
+```
+
+A call with `{"region":"east"}` carries both the original JSON argument
+and `Mcp-Param-Region: east` to that MCP server. An absent optional value
+adds no header. AgentGate builds the protocol headers from the selected
+tool and its arguments. The caller's HTTP headers and any `Mcp-Param-*`
+values in a service header callback cannot override them. Legacy MCP
+calls send the ordinary JSON arguments without the extra mapping.
+
+- Use a unique HTTP token for each suffix. `Region` and `region` conflict.
+  The annotation must sit on a named property, possibly under other
+  named `properties`. A root annotation, array item, definition or
+  conditional branch cannot select one argument reliably. An unsupported
+  binding fails discovery of that tool.
+- The leaf type must be `string`, `integer` or `boolean`. Integers must
+  be in the safe range −9,007,199,254,740,991 through 9,007,199,254,740,991.
+  Booleans serialize as `true` or `false`. Wrong value types fail the
+  call before sending the tool request.
+- Printable ASCII goes through unchanged unless padded with spaces or
+  already enclosed in `=?base64?` and `?=`. Those strings and other
+  Unicode text use UTF-8, standard padded Base64 and the same delimiters.
+  For example, `é` becomes `=?base64?w6k=?=`.
+
+Review these annotations like any other outbound data mapping. An HTTP
+proxy may record headers. Keep private customer data and credentials out
+of annotated arguments.
+
+### Resume and cancel a task
+
+Send `message.metadata["agentgate.skill"]` once to choose a skill.
+A delegated response is a message or task. It can include an opaque
+`agf-context-…` conversation handle and an `agf-task-…` task ID. Keep
+the handles private and pass them back unchanged. Do not construct IDs,
+send raw upstream IDs or use the reserved prefixes for local tasks.
+
+| Goal | A2A 0.3 | A2A 1.0 | Parameter |
+| --- | --- | --- | --- |
+| Read the task | `tasks/get` | `GetTask` | `params.id` |
+| Continue an active task | `message/send` | `SendMessage` | `params.message.taskId` |
+| Continue the conversation | `message/send` | `SendMessage` | `params.message.contextId` |
+| Request cancellation | `tasks/cancel` | `CancelTask` | `params.id` |
+
+Keep the same caller, tenant and source. If you repeat the selector or
+supply both IDs, they must refer to the same conversation. The gateway
+rechecks current scopes, owner, tenant, skill and the complete configured
+endpoint, including its path. A missing binding, removed route or changed
+owner returns `-32001`. Stale delegated task IDs cannot fall through to
+local handlers after a restart with federation disabled. For anonymous
+work, possession of an opaque ID can grant access to another anonymous
+request. Require sign-in for personal data.
+
+Before a continuation, the gateway checks the task through the same read
+path as a status lookup. Budget for a possible extra upstream request.
+A stored task in `completed`, `failed`, `canceled` or `rejected` is final.
+Even for a stored result, delegated access must still pass the read check.
+An authorized read returns the stored final task. Continuing it returns
+`-32004`. Canceling it returns `-32002` without sending a cancel operation.
+An unavailable upstream during the check can return `-32603`.
+
+Use an explicit cancellation request and check the returned state. Closing
+a stream alone leaves accepted tasks running. Local handlers should observe
+`ctx.signal`. A cancellation on another worker may reach shared state
+before the running handler sees it. Coordinate long-running jobs through
+your own job system and check state before performing side effects.
+Cancellation cannot undo completed work. Local A2A streaming is available
+for local handlers. Federation delegates a request and returns its result
+without relaying the peer's event stream or importing linked agents.
+
+### Share two kinds of state
+
+Use the same public origin, base path, source configuration and identity
+rules on every replica. Keep both kinds of state in a private namespace
+for this deployment.
+
+1. The gateway's `state` holds bindings from local handles to remote
+   task or context IDs. A binding expires 24 hours after its last write.
+2. The A2A `store` holds task snapshots and ownership. The default memory
+   store is process-local. Set a retention period that fits your data.
+   Retaining a snapshot beyond the binding lifetime cannot restore
+   delegated access.
+
+For example, given a shared [state adapter](multi-instance.md) called
+`state` that supports atomic `add` and `compareAndSet`, include both
+options in the **first** argument of `createFederatedGateway`.
+
+```ts
+import { createStateTaskStore, type StateStore } from '@bdbrown4/agentgate';
+
+function sharedTaskOptions(state: StateStore) {
+  return {
+    state,
+    a2a: { store: createStateTaskStore(state, { ttlSeconds: 86_400 }) },
+  };
+}
+```
+
+Merge the `store` field with your existing A2A handlers and scopes. Sharing
+only the task store leaves other workers without the mapping. Sharing only
+bindings leaves them without local task history or final snapshots.
 
 ## Startup and failure handling
 
 Build once at startup. Use fixed HTTPS endpoints. For local HTTP tests,
-set `allowLoopback: true` on each loopback source. Redirects are refused.
+omit `allowedOrigins` and set `allowLoopback: true` on each loopback
+source. Keep this test configuration separate from production. The built-in
+transport refuses redirects.
 The default deadline is 10 seconds per HTTP exchange and responses are
 limited to 4 MiB. Set `timeoutMs` per source to adjust the deadline.
+The TypeScript MCP discovery sequence also has a total deadline of
+30 seconds by default, replaced by the source's `timeoutMs` when set.
 
 Discovery lists tools and reads cards without executing business actions.
 An unavailable source, missing selection or name collision rejects setup.
@@ -185,5 +305,7 @@ To refresh a changed schema, build a replacement gateway and switch traffic
 after discovery succeeds. Calls have no automatic retries. Check the
 upstream outcome of a timed-out write before submitting it again.
 
-See the [loopback interoperability tests](../test/federation-interop.test.ts)
-for examples covering both protocol versions, approvals and task routing.
+See the [loopback interoperability tests](../sdks/typescript/test/federation-interop.test.ts)
+and [mixed-language tests](../connect/federation-conformance.py) for
+examples covering both protocol versions, parameter headers, approvals,
+task routing and cross-worker handoffs.

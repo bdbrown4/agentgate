@@ -74,7 +74,7 @@ def process(client,req):
     return result,json.loads(result["body"])
 
 
-def challenge(client,req):
+def challenge(client,req,*,expected_query=None):
     result,body=process(client,req)
     if req["path"]=="/api/mcp":
         assert result["status"]==200 and body["error"]["code"]==-32042,(client.name,body)
@@ -99,11 +99,16 @@ def challenge(client,req):
     assert ("agAccount" in terms)==req["auth"] and "alice" not in compact(terms)
     assert c.get("header")== (AUTH if req["auth"] and req["path"]!="/api/mcp" else None)
     if req["path"]=="/api/mcp":
-        assert terms["tool"]=="paid_report" and "arguments" in terms
+        args=json.loads(req["body"])["params"]["arguments"]
+        canonical=json.dumps(args,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+        assert terms["tool"]=="paid_report" and "arguments" not in terms
+        assert terms["argumentsHash"]==encode(sha256(canonical).digest())
     elif req.get("custom"):
         assert terms["edition"]==req["custom"]
     else:
-        assert terms["path"]=="/api/report" and terms["query"]=="?"+req["path"].split("?")[1]
+        if expected_query is None:
+            expected_query="?"+req["path"].split("?",1)[1]
+        assert terms["path"]=="/api/report" and terms["query"]==expected_query,(client.name,terms["query"],expected_query)
         if req["body"]:
             assert terms["bodyHash"]==encode(sha256(req["body"].encode()).digest()) and "body" not in terms
     token=client("mpp",action="authorize",value=raw)
@@ -193,7 +198,8 @@ def check(client):
             assert a["deliveries"]==a["verifies"]==0 and (a["status"]==402 if fn is paid else b["error"]["code"]==-32043)
             if fn is paid:
                 a,b=process(client,dict(sent,clock=NOW+310000))
-                assert a["status"]==402 and b["error"]=="expired"
+                assert a["status"]==201 and b==reply and a["verifies"]==a["deliveries"]==0
+                assert a["headers"]["payment-receipt"]==first["headers"]["payment-receipt"]
         for failure in ["failed","refund-review","throws","rebuild"]:
             ch,t=challenge(client,fn(failure))
             req=fn(failure,t)
@@ -209,6 +215,12 @@ def check(client):
                 assert r["deliveries"]==1 and "report" in r["body"]
             else:
                 assert r["deliveries"]==0 and "refund review" in r["body"].lower()
+                if fn is rpc:
+                    assert b["error"]["data"]["receipt"] and "challenge" not in b["error"]["data"]
+    large="q"*64000
+    ch,t=challenge(client,rpc(large))
+    assert len(ch["request"])<512
+    assert process(client,rpc(large,t))[1]["result"]["data"]["arg"]==large
     for kwargs in [dict(verb="POST",body=compact(dict(data="a"))),dict(custom="one")]:
         ch,t=challenge(client,paid("custom",**kwargs))
         altered=dict(kwargs)
@@ -222,6 +234,12 @@ def check(client):
 def shared(clients):
     for i,client in enumerate(clients):
         other=clients[(i+1)%len(clients)]
+        # Preserve encoded octets and order. All SDKs sign the same UTF-8 URL query.
+        for suffix, expected in [("?q=O'Reilly&x=%2B", "?q=O%27Reilly&x=%2B"), ("?", "")]:
+            path = "/api/report"+suffix
+            _, token = challenge(client,dict(paid(),path=path),expected_query=expected)
+            first,_ = process(other,dict(paid(token=token),path=path))
+            assert first["status"]==201 and first["deliveries"]==1, (client.name,other.name,suffix,first)
         for fn in (paid,rpc):
             ch,t=challenge(client,fn("transfer",owner="alice"))
             first,a=process(other,fn("transfer",t,owner="alice"))

@@ -69,6 +69,7 @@ type fedSource struct {
 	scopes, skills          []string
 	public                  bool
 	tools                   map[string]FederatedTool
+	parameters              map[string][]mcpParam
 	controls                FederationControls
 	client                  *http.Client
 	recorder                *FederationInventory
@@ -163,7 +164,7 @@ func fedPrepare(o Options, f FederationOptions) ([]*fedSource, error) {
 		if allowed != nil {
 			s.client = publicnet.Client(0)
 		} else if src.Transport == nil {
-			s.client.Transport = &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: 65536, IdleConnTimeout: 30 * time.Second}
+			s.client.Transport = &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: 65536, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 100}
 		}
 		return s, nil
 	}
@@ -335,7 +336,7 @@ func NewFederatedGateway(ctx context.Context, o Options, f FederationOptions) (*
 	if len(routes) > 0 {
 		mountFederatedAgents(&o.A2A, routes, f.Store)
 	}
-	g, err := New(o)
+	g, err := newGateway(o, len(routes) > 0)
 	if err != nil {
 		return nil, err
 	}

@@ -3,17 +3,21 @@ package doctor
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/bdbrown4/agentgate/sdks/go/internal/publicnet"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bdbrown4/agentgate/sdks/go/internal/publicnet"
+	"golang.org/x/net/html/charset"
 )
 
 type site struct {
@@ -28,7 +32,9 @@ type site struct {
 }
 
 func resolve(base, ref string) string {
-	if ref == "" || len(ref) > 4096 || strings.ContainsAny(ref, "?#\\") || strings.IndexFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+	// Operator-supplied start URLs cannot contain query strings or
+	// fragments. Published links and redirects may need a query to work.
+	if ref == "" || len(ref) > 4096 || strings.Contains(ref, "\\") || base == "" && strings.ContainsAny(ref, "?#") || strings.IndexFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return ""
 	}
 	u, e := url.Parse(ref)
@@ -45,6 +51,7 @@ func resolve(base, ref string) string {
 	if u.User != nil || u.Opaque != "" || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.Contains(u.Host, "%") {
 		return ""
 	}
+	u.Fragment, u.RawFragment = "", ""
 	u.Host = strings.ToLower(u.Host)
 	if u.Port() == "443" && u.Scheme == "https" || u.Port() == "80" && u.Scheme == "http" {
 		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
@@ -73,6 +80,7 @@ func newSite(ctx context.Context, target string, o SiteOptions, credentials http
 }
 
 type page struct {
+	address string // final URL after permitted redirects
 	status  int
 	headers http.Header
 	media   string
@@ -162,13 +170,28 @@ func (s *site) fetchOne(target, method string, headers http.Header, anonymous, r
 		return page{}, errProtocol
 	}
 	media, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
-	p := page{res.StatusCode, res.Header, strings.ToLower(strings.TrimSpace(media)), nil}
+	p := page{address: target, status: res.StatusCode, headers: res.Header, media: strings.ToLower(strings.TrimSpace(media))}
 	inspectHTML := method == "GET" && strings.Contains(p.media, "html") && p.status >= 400
 	if method == "HEAD" || (p.status != 200 && !inspectHTML) {
 		return p, nil
 	}
 	limit := s.options.MaxResponseBytes
-	data := io.LimitReader(res.Body, int64(limit)+1)
+	// Some servers send gzip even in response to an identity request.
+	// Bound both the wire and decompressed bodies, including event streams.
+	wire := &io.LimitedReader{R: res.Body, N: int64(limit) + 1}
+	var data io.Reader = wire
+	switch strings.ToLower(strings.TrimSpace(strings.Join(res.Header.Values("Content-Encoding"), ","))) {
+	case "", "identity":
+	case "gzip":
+		zipped, e := gzip.NewReader(wire)
+		if e != nil {
+			return page{}, errProtocol
+		}
+		defer zipped.Close()
+		data = io.LimitReader(zipped, int64(limit)+1)
+	default:
+		return page{}, errProtocol
+	}
 	if id > 0 && p.media == "text/event-stream" {
 		p.body, err = event(data, id, limit)
 		if err != nil {
@@ -179,6 +202,19 @@ func (s *site) fetchOne(target, method string, headers http.Header, anonymous, r
 		if err != nil {
 			return page{}, errTransport
 		}
+	}
+	if len(p.body) > limit || wire.N <= 0 {
+		return page{}, errProtocol
+	}
+	if p.media == "text/html" || p.media == "application/xhtml+xml" {
+		_, params, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if enc, _ := charset.Lookup(params["charset"]); enc != nil {
+			p.body, err = io.ReadAll(io.LimitReader(enc.NewDecoder().Reader(bytes.NewReader(p.body)), int64(limit)+1))
+			if err != nil {
+				return page{}, errProtocol
+			}
+		}
+		p.body = bytes.ToValidUTF8(p.body, []byte("\ufffd"))
 	}
 	if len(p.body) > limit || !utf8.Valid(p.body) {
 		return page{}, errProtocol
@@ -196,6 +232,7 @@ func event(r io.Reader, id int, limits ...int) ([]byte, error) {
 	reader := bufio.NewReader(r)
 	var line, data []byte
 	prevCR := false
+	messageEvent := true
 	for size := 1; size <= limit; size++ {
 		b, err := reader.ReadByte()
 		if err != nil {
@@ -213,8 +250,10 @@ func event(r io.Reader, id int, limits ...int) ([]byte, error) {
 			line = append(line, b)
 			continue
 		}
-		if len(line) == 0 && len(data) > 0 {
-			if len(bytes.TrimSpace(data)) == 0 {
+		if len(line) == 0 {
+			process := messageEvent
+			messageEvent = true
+			if !process || len(bytes.TrimSpace(data)) == 0 {
 				data = nil
 				continue
 			}
@@ -231,7 +270,12 @@ func event(r io.Reader, id int, limits ...int) ([]byte, error) {
 			}
 			data = nil
 		}
-		if bytes.HasPrefix(line, []byte("data:")) {
+		if bytes.HasPrefix(line, []byte("event:")) {
+			kind := bytes.TrimPrefix(line[6:], []byte(" "))
+			messageEvent = len(kind) == 0 || bytes.Equal(kind, []byte("message"))
+		} else if bytes.Equal(line, []byte("event")) {
+			messageEvent = true
+		} else if bytes.HasPrefix(line, []byte("data:")) {
 			data = append(data, bytes.TrimPrefix(line[5:], []byte(" "))...)
 			data = append(data, '\n')
 		}
@@ -275,7 +319,7 @@ func (s *site) send(envelope object, version string) (object, error) {
 		s.denied = p.status
 		return nil, errProtocol
 	}
-	if method == "server/discover" && slices.Contains([]int{400, 404, 405, 406, 415, 422}, p.status) {
+	if method == "server/discover" && p.status >= 400 {
 		return nil, errLegacy
 	}
 	if id == 0 && p.status >= 200 && p.status < 300 {
@@ -296,9 +340,15 @@ func (s *site) send(envelope object, version string) (object, error) {
 		return nil, errProtocol
 	}
 	if method == "initialize" {
-		s.session = p.headers.Get("Mcp-Session-Id")
-		if len(s.session) > 2048 || len(p.headers.Values("Mcp-Session-Id")) > 1 || strings.IndexFunc(s.session, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
-			return nil, errProtocol
+		// The next RPC starts at the configured endpoint. A redirected peer
+		// must never supply a session ID for a different origin.
+		ids := p.headers.Values("Mcp-Session-Id")
+		if len(ids) > 0 {
+			if len(ids) != 1 || origin(p.address) != origin(s.endpoint) || len(ids[0]) == 0 || len(ids[0]) > 2048 ||
+				strings.IndexFunc(ids[0], func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
+				return nil, errProtocol
+			}
+			s.session = ids[0]
 		}
 	}
 	return result, nil

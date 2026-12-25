@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -103,7 +102,9 @@ func ucpPublic(v any, card bool, depth int) bool {
 			}
 			return unicode.ToLower(r)
 		}, k)
-		if slices.Contains(privateUCP, key) || key == "number" && (card || obj(v)["type"] == "card") || ucpURLField.MatchString(k) && !ucpHTTPS(val, "") ||
+		// The top-level handoff is checked against the configured origin below.
+		handoff := k == "continue_url" && depth == 0
+		if slices.Contains(privateUCP, key) || key == "number" && (card || obj(v)["type"] == "card") || ucpURLField.MatchString(k) && !handoff && !ucpHTTPS(val, "") ||
 			!ucpPublic(val, key == "card" || key == "creditcard", depth+1) {
 			return false
 		}
@@ -120,9 +121,11 @@ func (g *UCPGateway) checkMerchant(res, schema Object, r *UCPRequest, allowed ma
 			return nil, errMerchant
 		}
 	}
-	if link := str(v["continue_url"]); link != "" {
-		uri, e := url.Parse(link)
-		if e != nil {
+	if link := str(v["continue_url"]); has(v, "continue_url") {
+		// ucpSite limits HTTP to loopback. This exception applies only to
+		// a top-level continuation on that exact configured origin.
+		uri := ucpURL(link)
+		if uri == nil {
 			return nil, errMerchant
 		}
 		dest := origin(uri.Scheme + "://" + uri.Host)

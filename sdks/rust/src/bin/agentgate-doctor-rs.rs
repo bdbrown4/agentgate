@@ -12,6 +12,8 @@ mod local;
 mod migration;
 #[path = "commands/registry.rs"]
 mod registry;
+#[path = "commands/server.rs"]
+mod server;
 #[path = "commands/starter.rs"]
 mod starter;
 use agentgate_connect::doctor::{Doctor, OptionsError, Report, SiteOptions, StdioOptions};
@@ -21,6 +23,7 @@ use std::{path::PathBuf, process::ExitCode};
 /// Inspect website discovery or a trusted MCP executable. Local cases can have side effects.
 #[derive(Parser)]
 #[command(
+    name = "agentgate-doctor-rs",
     version,
     after_help = r#"AgentGate Connect commands
   init [dir] [--guided]   Create agentgate.config.json without overwriting an existing file.
@@ -158,7 +161,12 @@ async fn main() -> ExitCode {
             println!("agentgate-doctor-rs {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Some("help") | None if first.is_some() || command.is_none() => {
+        None if command.is_none() => {
+            use clap::CommandFactory;
+            eprintln!("{}", Args::command().render_usage());
+            return ExitCode::from(2);
+        }
+        Some("help") => {
             use clap::CommandFactory;
             let _ = Args::command().print_help();
             return ExitCode::SUCCESS;

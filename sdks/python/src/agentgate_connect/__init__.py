@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._version import __version__ as __version__
 from .state import StateStore, MemoryStore, SQLiteStore, PostgresStore, RedisStore
 from .gateway import AgentGateway, Principal, CallContext, ToolCallDecision, ConfigurationError, InputIssue, MCP_VERSIONS
 from .a2a import A2ARequestError, MemoryTaskStore

@@ -5,11 +5,11 @@ integrations. This page records the clients and revisions we test. See the
 [payment matrix](payments.md#capability-matrix) for ACP, AP2 and MPP, and
 [feature maturity](support.md) for API stability and upgrade commitments.
 
-## AgentGate Connect preview
+## AgentGate Connect
 
 Each SDK can host its own public HTTP gateway and run its own Doctor. The
 [SDK reference](language-reference.md) maps the TypeScript entry points to
-the Python, .NET, Go and Rust APIs. The four new 0.1.0 packages are previews.
+the Python, .NET, Go and Rust APIs. The first Connect release for each is **1.0.0**, tested alongside TypeScript **4.0.0**.
 The language versions, application interfaces and release schedules differ.
 The following comparisons use the same checkout and local fixtures.
 
@@ -52,9 +52,9 @@ default. Both paths share the public cache policy and carry no tool names.
 The hyphenated `/.well-known/mcp-server-card.json` remains a separate
 caller-specific tool card with `private, no-store` caching.
 
-The [catalog tests](../test/ai-catalog.test.ts) check mounted paths and
-custom card URLs. The [adapter tests](../test/adapters.test.ts) cover GET
-and HEAD, and the [cache tests](../test/card-cache.test.ts) cover requests
+The [catalog tests](../sdks/typescript/test/ai-catalog.test.ts) check mounted paths and
+custom card URLs. The [adapter tests](../sdks/typescript/test/adapters.test.ts) cover GET
+and HEAD, and the [cache tests](../sdks/typescript/test/card-cache.test.ts) cover requests
 with and without credentials. For a gateway under a prefix, route the
 domain-root catalog and slash alias explicitly if you want clients to find
 them from a bare domain. Check for existing routes at those paths before
@@ -63,13 +63,13 @@ include `mcp-connection-alias` in their document allowlist.
 
 ## AgentGate 3.2 federation
 
-The [controls tests](../test/federation-controls.test.ts) exercise live
-disablement, local operation and exchange events. The [HTTPS tests](../test/federation-https.test.ts)
+The [controls tests](../sdks/typescript/test/federation-controls.test.ts) exercise live
+disablement, local operation and exchange events. The [HTTPS tests](../sdks/typescript/test/federation-https.test.ts)
 use simulated sockets to check transport setup, abort handling and streaming.
 The optional origin list selects the Node HTTPS transport. Deployments
 using custom service bindings can use monitoring and the switch separately.
 
-The [federation tests](../test/federation-interop.test.ts) use independent
+The [federation tests](../sdks/typescript/test/federation-interop.test.ts) use independent
 HTTP servers for inventory and pickup. They exercise MCP `2025-11-25` and
 `2026-07-28`, A2A 0.3 and 1.0, and local and delegated tasks sharing a
 gateway. The outbound adapters support named MCP tools and A2A JSON-RPC
@@ -78,7 +78,7 @@ for streaming limits, access rules and deployment requirements.
 
 ## AgentGate 3.0 compact results
 
-The [official client tests](../test/compact-client.test.ts) exercise the
+The [official client tests](../sdks/typescript/test/compact-client.test.ts) exercise the
 v1 and v2 MCP clients over loopback Streamable HTTP with protocol versions
 `2025-11-25` and `2026-07-28`. Both clients read the generated schemas and
 instructions, request full and compact replies and check the JSON using
@@ -89,25 +89,25 @@ the text copy of each compact result.
 
 | Protocol | Version | Served | Verified with | Status |
 |---|---|---|---|---|
-| MCP | `2025-11-25` | yes | official `@modelcontextprotocol/sdk` 1.32.2 | [Full and compact results](../test/compact-client.test.ts), [public catalog and authenticated quote](../test/independent-clients.test.ts) |
-| MCP | `2025-06-18` | yes | HTTP fixtures | [Legacy handshake](../test/mcp-v2-client.test.ts) and [end-to-end tests](../test/e2e.test.ts) |
+| MCP | `2025-11-25` | yes | official `@modelcontextprotocol/sdk` 1.32.2 | [Full and compact results](../sdks/typescript/test/compact-client.test.ts), [public catalog and authenticated quote](../sdks/typescript/test/independent-clients.test.ts) |
+| MCP | `2025-06-18` | yes | HTTP fixtures | [Legacy handshake](../sdks/typescript/test/mcp-v2-client.test.ts) and [end-to-end tests](../sdks/typescript/test/e2e.test.ts) |
 | MCP | `2025-03-26`, `2024-11-05` | yes | - | served for backward compatibility; no independent client run |
-| MCP | `2026-07-28` (newest) | yes | official `@modelcontextprotocol/client` 2.5.0 (the v2 line; dev dependency) | verified: `server/discover`, `tools/list`, `tools/call` and a multi-step MRTR approval journey, plus header/`_meta` negative cases and a v1 client on the same gateway (`test/mcp-v2-client.test.ts`) |
-| A2A | `1.0` with `A2A-Version: 1.x` | yes | official `@a2a-js/sdk` 1.3.0 client | Card negotiation, `SendMessage`, `SendStreamingMessage` and `GetTask` in [client tests](../test/independent-clients.test.ts) |
+| MCP | `2026-07-28` (newest) | yes | official `@modelcontextprotocol/client` 2.5.0 (the v2 line; dev dependency) | verified: `server/discover`, `tools/list`, `tools/call` and a multi-step MRTR approval journey, plus header/`_meta` negative cases and a v1 client on the same gateway (`sdks/typescript/test/mcp-v2-client.test.ts`) |
+| A2A | `1.0` with `A2A-Version: 1.x` | yes | official `@a2a-js/sdk` 1.3.0 client | Card negotiation, `SendMessage`, `SendStreamingMessage` and `GetTask` in [client tests](../sdks/typescript/test/independent-clients.test.ts) |
 | A2A | `0.3.0` (legacy card at `/.well-known/agent.json`) | yes | official `@a2a-js/sdk` 1.3.0 (legacy compat client) | verified: `message/send` and `tasks/get` |
 | WebMCP | proposal (`document.modelContext`) | script served | a real browser with the proposal API provided by the page | verified: tools register and execute through `/mcp` |
-| AI Catalog | `0.9` by default | yes | [Document tests](../test/ai-catalog.test.ts) | Generated entries and service links. Check that your intended client follows them. |
+| AI Catalog | `0.9` by default | yes | [Document tests](../sdks/typescript/test/ai-catalog.test.ts) | Generated entries and service links. Check that your intended client follows them. |
 
 ## How the journeys were driven
 
 The independent client runs use the following tools. The matrix identifies
 revisions covered only by local fixtures or served for compatibility.
 
-- MCP: `Client` + `StreamableHTTPClientTransport` (`test/independent-clients.test.ts`),
+- MCP: `Client` + `StreamableHTTPClientTransport` (`sdks/typescript/test/independent-clients.test.ts`),
   and the v2 client `@modelcontextprotocol/client` 2.5.0 against `2026-07-28`
-  (`test/mcp-v2-client.test.ts`).
+  (`sdks/typescript/test/mcp-v2-client.test.ts`).
 - A2A: `ClientFactory` + `JsonRpcTransportFactory` with `legacyCompat: { enabled: true }`
-  (`test/independent-clients.test.ts`).
+  (`sdks/typescript/test/independent-clients.test.ts`).
 - WebMCP: a page loading `/webmcp.js` in a real browser, with a stand-in
   `document.modelContext` supplied by the test page,
   tool execution went through the HTTP MCP endpoint and returned real results.

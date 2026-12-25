@@ -8,8 +8,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { createUcpGateway, ucpCatalogPlatform, UCP_VERSION } from '../src/ucp/index.ts';
-import { profile as platformProfile } from '../src/ucp/profiles.ts';
+import { createUcpGateway, ucpCatalogPlatform, UCP_VERSION } from '../sdks/typescript/src/ucp/index.ts';
+import { profile as platformProfile } from '../sdks/typescript/src/ucp/profiles.ts';
 
 const revision = '2026-08-25';
 assert.equal(UCP_VERSION, revision, 'Review the schema snapshot when the SDK revision changes');

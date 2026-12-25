@@ -65,14 +65,123 @@ def request(name=None, args=None, *, member=True):
     return dict(method="POST",path="/mcp",headers={**HEADERS,**headers}, body=json.dumps(rpc))
 
 
+def check_request_schema(p, server, call):
+    """Judge the request on the wire, including denials before any HTTP dispatch."""
+    def rejected(result):
+        assert isinstance(result, dict) and not server.events, (p.name, result, server.events)
+        assert "error" in result or result.get("result", {}).get("isError"), (p.name, result)
+
+    def post(operation):
+        return {"openapi": "3.1.1", "paths": {"/orders": {"post": {"operationId": "place", **operation}}}}
+
+    def payload(schema, media="application/json"):
+        return {"requestBody": {"required": True, "content": {media: {"schema": schema}}}}
+
+    # A string containing JSON is a string, even when the schema omits type.
+    doc = post(payload({"properties": {"title": {"type": "string"}}}))
+    text = '{"title":"tea"}'
+    reply = call(doc, name="place", args={"body": text})
+    assert len(server.events) == 1 and json.loads(server.events[0][2]) == text, (p.name, reply, server.events)
+
+    for doc in [
+        {"swagger": "2.0", "paths": {}},
+        post({"parameters": [{"in": "formData", "name": "file"}]}),
+        post({"parameters": [{"$ref": "#/components/parameters/missing"}]}),
+        post({"requestBody": {"$ref": "#/components/requestBodies/missing"}}),
+        *(post(payload({}, media)) for media in ("text/plain", "multipart/form-data", "application/x-www-form-urlencoded")),
+    ]:
+        assert call(doc) == "invalid", (p.name, doc)
+
+    reserved = ("Host", "Content-Length", "Transfer-Encoding", "Connection")
+    doc = post({
+        "parameters": [{"$ref": "#/components/parameters/%7Btenant%7D"},
+                       {"in": "query", "name": "never", "schema": {"$ref": "#/components/schemas/Denied"}},
+                       *({"in": "header", "name": name} for name in reserved)],
+        "requestBody": {"$ref": "#/components/requestBodies/Order%20info"},
+    })
+    media = "application/merge-patch+json"
+    doc["components"] = {
+        "parameters": {"{tenant}": {"in": "query", "name": "tenant", "required": True,
+                                    "schema": {"$ref": "#/components/schemas/Any"}}},
+        "requestBodies": {"Order info": payload({"$ref": "#/components/schemas/Row"}, media)["requestBody"]},
+        "schemas": {
+            "Any": True, "Denied": False,
+            "Amount": {"type": "integer", "minimum": 1, "maximum": 10},
+            "Row": {"type": "object", "required": ["id", "amount"], "properties": {
+                "id": {"type": "integer", "readOnly": True},
+                "amount": {"$ref": "#/components/schemas/Amount", "minimum": 3, "maximum": 30},
+            }},
+        },
+    }
+    tools = call(doc, sensitive=True)
+    assert isinstance(tools, dict) and "place" in tools, (p.name, tools)
+    schema = tools["place"]["inputSchema"]
+    assert set(schema["required"]) == {"tenant", "body"}, (p.name, schema)
+    assert set(schema["properties"]) == {"tenant", "never", "body"}, (p.name, schema)
+    row = schema["properties"]["body"]
+    assert "id" not in row["properties"] and row["required"] == ["amount"], (p.name, row)
+
+    args = {"tenant": "store", "body": {"amount": 5}}
+    reply = call(doc, name="place", args=args)
+    assert len(server.events) == 1, (p.name, reply)
+    method, path, data, headers = server.events[0]
+    assert (method, path, json.loads(data)) == ("POST", "/api/orders?tenant=store", args["body"]), (p.name, server.events)
+    assert headers["content-type"].split(";")[0] == media, (p.name, headers)
+    assert headers["host"] == f"127.0.0.1:{server.server_port}", (p.name, headers)
+    for override in ({"never": "x"}, {"body": {"amount": 5, "id": 2}}, {"body": {"amount": 5, "id": None}},
+                     {"body": {"amount": 11}}, {"body": {"amount": 2}}):
+        rejected(call(doc, name="place", args={**args, **override}))
+
+    # The property and its required entry can be on opposite sides of a
+    # schema reference, including inside an array of requests.
+    nested = post(payload({"type": "array", "items": {
+        "$ref": "#/components/schemas/Entry", "required": ["id", "name"],
+    }}))
+    nested["components"] = {"schemas": {"Entry": {
+        "type": "object", "properties": {"id": {"readOnly": True}, "name": {"type": "string"}},
+    }}}
+    rows = [{"name": "Tea"}]
+    reply = call(nested, name="place", args={"body": rows})
+    assert len(server.events) == 1 and json.loads(server.events[0][2]) == rows, (p.name, reply, server.events)
+    for row in ({"name": "Tea", "id": 3}, {}):
+        rejected(call(nested, name="place", args={"body": [row]}))
+
+    legacy = post(payload({"$ref": "#/components/schemas/Amount", "minimum": 3, "maximum": 30}))
+    legacy.update(openapi="3.0.3", components={"schemas": {"Amount": doc["components"]["schemas"]["Amount"]}})
+    reply = call(legacy, name="place", args={"body": 2})
+    assert len(server.events) == 1 and json.loads(server.events[0][2]) == 2, (p.name, reply, server.events)
+    rejected(call(legacy, name="place", args={"body": 11}))
+
+    # Runtimes with exact integers may preserve the digits. Others must reject
+    # before issuing a request. No runtime may silently choose a different ID.
+    for key, location in (("id", "path"), ("cursor", "query"), ("X-ID", "header")):
+        value = 123456789012345678
+        path = "/items/{id}" if location == "path" else "/items"
+        param = {"name": key, "in": location, "required": True, "schema": {"type": "integer"}}
+        doc = {"openapi": "3.1.1", "paths": {path: {"get": {"operationId": "find", "parameters": [param]}}}}
+        reply = call(doc, name="find", args={key: value}, allow_parse_rejection=True)
+        if not server.events:
+            rejected(reply)
+            continue
+        assert len(server.events) == 1, (p.name, reply, server.events)
+        _, target, _, headers = server.events[0]
+        actual = headers["x-id"] if location == "header" else target
+        expected = {"header": str(value), "query": f"/api/items?cursor={value}", "path": f"/api/items/{value}"}
+        assert actual == expected[location], (p.name, key, actual)
+
+
 def exercise(p, server):
     p("open",store="memory",namespace="openapi")
-    def call(doc=API, *, name=None,args=None,member=True,**settings):
+    def call(doc=API, *, name=None,args=None,member=True,allow_parse_rejection=False,**settings):
         server.events.clear()
         r = p("openapi",doc=doc,endpoint=f"http://127.0.0.1:{server.server_port}/api/",
               **request(name, args, member=member), **settings)
         if r.get("invalid"):
             return "invalid"
+        if allow_parse_rejection and r["status"] == 400:
+            data = json.loads(r["body"])
+            assert data.get("error", {}).get("code") == -32700, (p.name, data)
+            return data
         assert r["status"] == 200, (p.name,r)
         data = json.loads(r["body"])
         if name:
@@ -127,6 +236,7 @@ def exercise(p, server):
         doc={"openapi":"3.0.3","paths":{"/":{"get":{"parameters":[dict(name="extra",**{"in":"query"},**param)]}}}}
         assert call(doc)=="invalid",(p.name,param)
     assert call({"paths":{"/a":{"get":{"operationId":"same"},"post":{"operationId":"same"}}}})=="invalid"
+    check_request_schema(p, server, call)
     variants=[]
     for version in ("3.0.0","3.1.1"):
         doc=copy.deepcopy(API)

@@ -1,12 +1,15 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // OpenAPIOperation is supplied to host policy callbacks at import time.
@@ -43,11 +48,41 @@ type apiPath struct {
 	methods Object
 }
 
+func apiPointer(doc Object, ref string) (any, error) {
+	invalid := fmt.Errorf("unresolved local OpenAPI reference %.256q", ref)
+	pointer, err := url.PathUnescape(strings.TrimPrefix(ref, "#"))
+	if !strings.HasPrefix(ref, "#") || err != nil || !utf8.ValidString(pointer) || !strings.HasPrefix(pointer, "/") || badPointer.MatchString(pointer) {
+		return nil, invalid
+	}
+	var target any = doc
+	for raw := range strings.SplitSeq(pointer[1:], "/") {
+		key := strings.ReplaceAll(strings.ReplaceAll(raw, "~1", "/"), "~0", "~")
+		if a, ok := target.([]any); ok {
+			i, e := strconv.Atoi(key)
+			if e != nil || i < 0 || i >= len(a) || strconv.Itoa(i) != key {
+				return nil, invalid
+			}
+			target = a[i]
+		} else {
+			var ok bool
+			target, ok = obj(target)[key]
+			if !ok {
+				return nil, invalid
+			}
+		}
+	}
+	if _, boolean := target.(bool); !boolean && obj(target) == nil {
+		return nil, invalid
+	}
+	return target, nil
+}
+
 func inlineAPI(v any, doc Object) (any, error) {
 	left := 100000
 	resolving := make(map[string]bool)
-	var visit func(any, int) (any, error)
-	visit = func(v any, depth int) (any, error) {
+	modern := strings.HasPrefix(str(doc["openapi"]), "3.1")
+	var visit func(any, int, bool, bool) (any, error)
+	visit = func(v any, depth int, schema, names bool) (any, error) {
 		left--
 		if depth > 64 || left < 0 {
 			return nil, errors.New("OpenAPI reference expansion exceeds the import limit")
@@ -56,7 +91,7 @@ func inlineAPI(v any, doc Object) (any, error) {
 		case []any:
 			out := make([]any, len(value))
 			for i, x := range value {
-				val, e := visit(x, depth+1)
+				val, e := visit(x, depth+1, schema, false)
 				if e != nil {
 					return nil, e
 				}
@@ -64,44 +99,48 @@ func inlineAPI(v any, doc Object) (any, error) {
 			}
 			return out, nil
 		case Object:
-			ref := str(value["$ref"])
-			if strings.HasPrefix(ref, "#/") {
+			if ref, present := value["$ref"].(string); !names && present {
 				if resolving[ref] {
 					return Object{}, nil
 				}
-				var target any = doc
-				for raw := range strings.SplitSeq(ref[2:], "/") {
-					key := strings.ReplaceAll(strings.ReplaceAll(raw, "~1", "/"), "~0", "~")
-					if a, ok := target.([]any); ok {
-						i, e := strconv.Atoi(key)
-						if e != nil || i < 0 || i >= len(a) {
-							return value, nil
-						}
-						target = a[i]
-					} else {
-						var exists bool
-						target, exists = obj(target)[key]
-						if !exists {
-							return value, nil
-						}
-					}
-				}
-				if obj(target) == nil {
-					return nil, errors.New("unsupported parameter reference")
-				}
-				merged := maps.Clone(obj(target))
-				for k, x := range value {
-					if k != "$ref" {
-						merged[k] = x
-					}
+				target, err := apiPointer(doc, ref)
+				if err != nil {
+					return nil, err
 				}
 				resolving[ref] = true
-				defer delete(resolving, ref)
-				return visit(merged, depth+1)
+				base, err := visit(target, depth+1, schema, false)
+				delete(resolving, ref)
+				if err != nil || !modern || len(value) == 1 {
+					return base, err
+				}
+				// A Reference Object may override its annotations. In a 3.1
+				// Schema Object the constraints next to $ref apply as well.
+				if !schema {
+					for _, key := range []string{"summary", "description"} {
+						if annotation, ok := value[key].(string); ok && obj(base) != nil {
+							obj(base)[key] = annotation
+						}
+					}
+					return base, nil
+				}
+				siblings := maps.Clone(value)
+				delete(siblings, "$ref")
+				other, err := visit(siblings, depth+1, true, false)
+				if err != nil {
+					return nil, err
+				}
+				return Object{"allOf": []any{base, other}}, nil
+			} else if !names && has(value, "$ref") {
+				return nil, errors.New("expected a local OpenAPI reference")
 			}
 			out := Object{}
 			for key, x := range value {
-				val, e := visit(x, depth+1)
+				if !names && slices.Contains([]string{"example", "examples", "enum", "default", "const"}, key) {
+					out[key] = x
+					continue
+				}
+				collection := !names && slices.Contains([]string{"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"}, key)
+				val, e := visit(x, depth+1, schema || key == "schema", collection)
 				if e != nil {
 					return nil, e
 				}
@@ -112,7 +151,7 @@ func inlineAPI(v any, doc Object) (any, error) {
 			return v, nil
 		}
 	}
-	return visit(v, 0)
+	return visit(v, 0, false, false)
 }
 
 func normalizeAPI(v any, legacy bool) error {
@@ -176,11 +215,24 @@ func apiParameters(doc, item, operation Object, includeSensitive bool) ([]Object
 			param := obj(data)
 			name, ok := param["name"].(string)
 			loc := str(param["in"])
-			if !ok || loc == "cookie" {
+			if !ok || name == "" || !slices.Contains([]string{"path", "query", "header", "cookie"}, loc) {
+				return nil, errors.New("expected a named OpenAPI parameter in path, query, header or cookie")
+			}
+			if loc == "cookie" {
 				continue
 			}
 			if loc == "header" {
+				if !httpguts.ValidHeaderFieldName(name) {
+					return nil, errors.New("invalid OpenAPI header name")
+				}
 				name = strings.ToLower(name)
+				// Opting in to credential parameters never gives a caller
+				// control of the HTTP authority, framing or body encoding.
+				switch name {
+				case "host", "content-length", "transfer-encoding", "connection", "content-type",
+					"content-encoding", "upgrade", "trailer", "te":
+					continue
+				}
 				if !includeSensitive && slices.Contains([]string{"authorization", "cookie", "proxy-authorization", "set-cookie"}, name) {
 					continue
 				}
@@ -218,40 +270,186 @@ func checkAPIParameter(p Object) error {
 	return nil
 }
 
-func apiSchema(parameters []Object, doc, op Object, legacy bool) (Object, bool, error) {
+func apiReadOnly(schema Object) bool {
+	if schema["readOnly"] == true {
+		return true
+	}
+	for _, child := range list(schema["allOf"]) {
+		if apiReadOnly(obj(child)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Record read-only fields separately from the advertised input schema so even
+// an open schema cannot forward a caller-supplied, server-assigned value.
+type apiWriteMask struct {
+	blocked           map[string]bool
+	properties        map[string]*apiWriteMask
+	items, additional *apiWriteMask
+}
+
+func (m *apiWriteMask) accepts(v any) bool {
+	if m == nil {
+		return true
+	}
+	switch data := v.(type) {
+	case Object:
+		for name, value := range data {
+			if m.blocked[name] {
+				return false
+			}
+			child, known := m.properties[name]
+			if !known {
+				child = m.additional
+			}
+			if !child.accepts(value) {
+				return false
+			}
+		}
+	case []any:
+		if m.items != nil {
+			for _, value := range data {
+				if !m.items.accepts(value) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// Apply removals to required lists across allOf, where a declaration and
+// requirement can differ. Union the read-only rules of alternative branches.
+func (m *apiWriteMask) project(schema Object) {
+	if schema == nil {
+		return
+	}
+	var group []Object
+	var collect func(Object)
+	collect = func(s Object) {
+		group = append(group, s)
+		for _, part := range list(s["allOf"]) {
+			collect(obj(part))
+		}
+	}
+	collect(schema)
+	remove := map[string]bool{}
+	for _, s := range group {
+		for name, prop := range obj(s["properties"]) {
+			if apiReadOnly(obj(prop)) {
+				remove[name] = true
+			}
+		}
+	}
+	for _, s := range group {
+		props := obj(s["properties"])
+		for name, prop := range props {
+			if remove[name] {
+				if m.blocked == nil {
+					m.blocked = make(map[string]bool)
+				}
+				m.blocked[name] = true
+				delete(props, name)
+			} else {
+				if m.properties == nil {
+					m.properties = make(map[string]*apiWriteMask)
+				}
+				if m.properties[name] == nil {
+					m.properties[name] = new(apiWriteMask)
+				}
+				m.properties[name].project(obj(prop))
+			}
+		}
+		if required, ok := s["required"].([]any); ok && len(remove) > 0 {
+			required = slices.DeleteFunc(required, func(v any) bool { name, ok := v.(string); return ok && remove[name] })
+			if len(required) == 0 {
+				delete(s, "required")
+			} else {
+				s["required"] = required
+			}
+		}
+		if child := obj(s["items"]); child != nil {
+			if m.items == nil {
+				m.items = new(apiWriteMask)
+			}
+			m.items.project(child)
+		}
+		if child := obj(s["additionalProperties"]); child != nil {
+			if m.additional == nil {
+				m.additional = new(apiWriteMask)
+			}
+			m.additional.project(child)
+		}
+		for _, key := range []string{"oneOf", "anyOf"} {
+			for _, part := range list(s[key]) {
+				m.project(obj(part))
+			}
+		}
+	}
+}
+
+type apiBody struct {
+	mediaType string
+	mask      apiWriteMask
+}
+
+func apiSchema(parameters []Object, doc, op Object, legacy bool) (Object, *apiBody, error) {
 	required := []string{}
 	properties := Object{}
 	for _, p := range parameters {
 		if err := checkAPIParameter(p); err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		field := str(p["name"])
-		s := obj(p["schema"])
-		if s == nil {
-			s = Object{"type": "string"}
+		if flag, ok := p["schema"].(bool); ok {
+			properties[field] = flag
+		} else {
+			s := obj(p["schema"])
+			if s == nil {
+				s = Object{"type": "string"}
+			}
+			if str(p["description"]) != "" {
+				s["description"] = p["description"]
+			}
+			properties[field] = s
 		}
-		if str(p["description"]) != "" {
-			s["description"] = p["description"]
-		}
-		properties[field] = s
 		if p["required"] == true || p["in"] == "path" {
 			required = append(required, field)
 		}
 	}
 	body, err := inlineAPI(op["requestBody"], doc)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	media := obj(obj(body)["content"])
-	if len(media) > 0 {
-		part := obj(media["application/json"])
-		if part == nil {
-			part = obj(media[slices.Sorted(maps.Keys(media))[0]])
+	var spec *apiBody
+	if body != nil {
+		contentType := ""
+		for _, raw := range slices.Sorted(maps.Keys(media)) {
+			kind, _, err := mime.ParseMediaType(raw)
+			if err != nil || obj(media[raw]) == nil || strings.Contains(kind, "*") {
+				continue
+			}
+			if kind == "application/json" {
+				contentType = raw
+				break
+			}
+			if contentType == "" && strings.HasPrefix(kind, "application/") && strings.HasSuffix(kind, "+json") {
+				contentType = raw
+			}
 		}
+		if contentType == "" {
+			return nil, nil, errors.New("OpenAPI request bodies require application/json or application/*+json")
+		}
+		spec = &apiBody{mediaType: contentType}
+		part := obj(media[contentType])
 		if part["schema"] == nil {
 			properties["body"] = Object{"type": "object"}
 		} else {
 			properties["body"] = part["schema"]
+			spec.mask.project(obj(part["schema"]))
 		}
 		if obj(body)["required"] == true {
 			required = append(required, "body")
@@ -261,7 +459,7 @@ func apiSchema(parameters []Object, doc, op Object, legacy bool) (Object, bool, 
 	if len(required) > 0 {
 		schema["required"] = required
 	}
-	return schema, len(media) > 0, normalizeAPI(schema, legacy)
+	return schema, spec, normalizeAPI(schema, legacy)
 }
 
 func apiSegments(path string) ([]string, error) {
@@ -316,7 +514,10 @@ func apiScalar(v any) (string, error) {
 	if _, ok := v.(bool); ok {
 		return strconv.FormatBool(v.(bool)), nil
 	}
-	if _, ok := numeric(v); ok {
+	if n, ok := numeric(v); ok {
+		if math.Abs(n) >= 1<<53 {
+			return "", errors.New("OpenAPI parameters outside the safe integer range must use strings")
+		}
 		return StableStringify(v)
 	}
 	return "", errors.New("unsupported parameter value")
@@ -377,8 +578,11 @@ func apiRequest(op OpenAPIOperation, routes []apiPath, params []Object, args Obj
 	return path, headers, nil
 }
 
-func apiHandler(o OpenAPIOptions, op OpenAPIOperation, routes []apiPath, params []Object, body bool) Handler {
+func apiHandler(o OpenAPIOptions, op OpenAPIOperation, routes []apiPath, params []Object, body *apiBody) Handler {
 	return func(c *Call, args Object) (Object, error) {
+		if body != nil && !body.mask.accepts(args["body"]) {
+			return nil, errors.New("OpenAPI request contains a read-only property")
+		}
 		path, headers, err := apiRequest(op, routes, params, args)
 		if err != nil {
 			return nil, err
@@ -404,19 +608,13 @@ func apiHandler(o OpenAPIOptions, op OpenAPIOperation, routes []apiPath, params 
 			headers.Set(header, credential)
 		}
 		var data io.Reader
-		if v, ok := args["body"]; ok && body {
-			if headers.Get("Content-Type") == "" {
-				headers.Set("Content-Type", "application/json")
+		if v, ok := args["body"]; ok && body != nil {
+			headers.Set("Content-Type", body.mediaType)
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
 			}
-			s, ok := v.(string)
-			if !ok {
-				raw, err := json.Marshal(v)
-				if err != nil {
-					return nil, err
-				}
-				s = string(raw)
-			}
-			data = strings.NewReader(s)
+			data = bytes.NewReader(raw)
 		}
 		req, err := http.NewRequestWithContext(c.Context, strings.ToUpper(op.Method), o.BaseURL+path, data)
 		if err != nil {
@@ -425,7 +623,7 @@ func apiHandler(o OpenAPIOptions, op OpenAPIOperation, routes []apiPath, params 
 		req.Header = headers
 		transport := o.Transport
 		if transport == nil {
-			transport = http.DefaultTransport
+			transport = directTransport
 		}
 		res, err := transport.RoundTrip(req)
 		if err != nil {
@@ -469,6 +667,9 @@ func ImportOpenAPITools(input any, o OpenAPIOptions) ([]Tool, error) {
 		return nil, errors.New("expected OpenAPI object")
 	}
 	v := str(doc["openapi"])
+	if doc["swagger"] == "2.0" {
+		return nil, errors.New("Swagger 2.0 is not supported. Convert the document to OpenAPI 3 first")
+	}
 	legacy := v == "3.0" || strings.HasPrefix(v, "3.0.")
 	if a := list(doc["servers"]); o.BaseURL == "" && len(a) != 0 {
 		o.BaseURL = str(obj(a[0])["url"])
@@ -501,7 +702,7 @@ func ImportOpenAPITools(input any, o OpenAPIOptions) ([]Tool, error) {
 			key := source.OperationID
 			if o.Name != nil {
 				key = o.Name(source)
-			} else if !has(op, "operationId") {
+			} else if strings.TrimSpace(key) == "" {
 				key = method + "_" + source.Path
 			}
 			key = strings.Trim(openAPISlug.ReplaceAllString(key, "_"), "_")
@@ -524,10 +725,10 @@ func ImportOpenAPITools(input any, o OpenAPIOptions) ([]Tool, error) {
 				return nil, err
 			}
 			description, ok := op["summary"].(string)
-			if !ok {
+			if !ok || strings.TrimSpace(description) == "" {
 				description, ok = op["description"].(string)
 			}
-			if !ok {
+			if !ok || strings.TrimSpace(description) == "" {
 				description = strings.ToUpper(method) + " " + source.Path
 			}
 			t := Tool{Name: key, Description: cleanMetadata(description, 2048), InputSchema: schema, Handle: apiHandler(o, source, routes, params, body)}

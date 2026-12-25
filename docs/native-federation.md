@@ -6,9 +6,9 @@ The application operator declares the destinations, the selections and the local
 
 ## Start with an offline review
 
-Each preview below produces a private plan and builds a local gateway with the remote switch **off**. The code runs without contacting the example hosts. The plan should list `mcp:bakery` and `a2a:help`. After construction the runtime summary should report `disabled`, two configured sources and zero imports. This is a useful first deployment when the upstreams are still being provisioned.
+Each example below produces a private plan and builds a local gateway with the remote switch **off**. The code runs without contacting the example hosts. The plan should list `mcp:bakery` and `a2a:help`. After construction the runtime summary should report `disabled`, two configured sources and zero imports. This is a useful first deployment when the upstreams are still being provisioned.
 
-Both selections are public in these examples. Only use them for operations that anonymous callers may access. For a private tool, remove `public`, set a nonempty `scopes` list on the local policy and configure an [identity source](https://bdbrown4.github.io/agentgate/docs/native-identity/) on the gateway. A scoped A2A source applies its scopes to all selected skills on that peer. You can also require a gateway-wide sign-in.
+Both selections are public in these examples. Only use them for operations that anonymous callers may access. For a private tool, remove `public`, set a nonempty `scopes` list on the local policy and configure an [identity source](https://bdbrown4.github.io/agentgate/docs/native-identity/) on the gateway. Choose exactly one public or scoped policy for each imported MCP tool and each A2A source. A scoped A2A source applies its scopes to all selected skills on that peer and keeps them off the public card. The gateway can also require sign-in and A2A scopes across peers.
 
 ### Python
 
@@ -157,20 +157,105 @@ Build inside the application runtime before handing the router to Axum. The clon
 
 ## Enable one source at a time
 
-1. Replace the example origins and paths with reviewed HTTPS endpoints. Remove any unready source. The allowlist accepts origins only, including an explicit port if needed. Paths, credentials, fragments and wildcards are invalid there. The source URL includes its path. An A2A card override must stay on the same origin as the agent.
+1. Replace the example origins and paths with reviewed HTTPS endpoints. Remove any unready source. The allowlist accepts origins only, including an explicit port if needed. An explicitly empty list blocks every source. Omitting the list leaves public-address restrictions to your network or transport. Paths, credentials, fragments and wildcards are invalid there. The source URL includes its path. An A2A card override must stay on the same origin as the agent.
 2. Confirm the peer's wire version. MCP defaults to `2025-11-25` with initialization and session handling. Select `2026-07-28` to use discovery and per-request metadata. A2A uses `0.3` by default and also accepts `1.0`. These settings control the upstream leg independently of the local client's version.
 3. Choose the service identity for each peer. If the peer requires it, attach a host-side headers callback to the source. It runs for each exchange. Keep private values in the service's secret manager. Browser cookies, caller authorization, the incoming MCP session and protocol headers stay on the local leg. Protocol headers, the request ID and any session on the remote leg belong to the gateway.
 4. Set a bounded timeout in milliseconds. The default is 10 seconds per exchange. The restricted transport checks public addresses at connection time. Redirects are refused and upstream responses are bounded at 4 MiB. A host-supplied transport is trusted application code and cannot be combined with the restricted origin list. Keep loopback HTTP confined to isolated tests.
 5. Switch on discovery and build a new gateway. Failure to import a selected operation aborts the composition. A disabled startup returns a gateway with only the local operations. Changing a live switch to true cannot create imports that were skipped at startup. Rebuild to change destinations or selections.
 6. Inspect the private snapshot and a caller's `tools/list`. The local tool is `bakery__menu`. The host must set any reviewed `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` explicitly. The gateway discards remote hints. Hints describe expected behavior to the client. Local scopes and approvals control execution.
 
-To stop new calls quickly, replace the fixed toggle with a host callback. Python accepts a callable in `controls.enabled`, Go and .NET use `Controls.Check` and Rust uses `controls.check`. The SDK consults it before an exchange and again after resolving credentials. Treat an unavailable switch as a denial. A switch cannot undo work already accepted upstream.
+To stop new calls quickly, replace the fixed toggle with a host callback. Python accepts a callable in `controls.enabled`, Go and .NET use `Controls.Check` and Rust uses `controls.check`. The SDK consults it before an exchange and again after resolving credentials. Treat an unavailable switch as a denial. A switch cannot undo work already accepted upstream. Previously imported tools can remain visible until the gateway is rebuilt.
+
+## Review MCP parameter headers
+
+For a `2026-07-28` MCP source, a property like
+`{"type":"string","x-mcp-header":"Region"}` under `properties.region`
+asks the gateway to copy `region` to an extra HTTP header. A value of
+`east` produces `Mcp-Param-Region: east` and stays in the JSON arguments.
+Optional values absent from the call add no header. The legacy
+`2025-11-25` connection uses the JSON arguments alone.
+
+Review these headers when choosing tools. Header logs may have a different
+audience from HTTP bodies. Use only non-sensitive fields. The SDK derives
+`Mcp-Param-*` from the selected schema and arguments. Incoming headers
+and service header callbacks cannot override that mapping.
+
+- Choose distinct HTTP token suffixes, compared case-insensitively.
+  `Region` and `region` conflict. Use named `properties` chains ending
+  in `string`, `integer` or `boolean`. Placing a binding on the root,
+  inside an array, under a definition or in a schema branch fails discovery.
+- Keep integers within ±9,007,199,254,740,991. Boolean values are lower-case.
+  Printable ASCII passes through unless padded with spaces or already
+  wrapped in `=?base64?…?=`. Those cases and non-ASCII text use standard
+  padded Base64 over UTF-8. The [header example](federation.md#mcp-parameter-headers)
+  shows the schema location and wire values.
+
+MCP discovery reads at most 20 pages of tools. Each legacy invocation uses
+its own session. If the peer issues a session ID, the gateway attempts
+bounded cleanup after use. A session close is independent of the business
+result. Check a timed-out write with the upstream before repeating it.
 
 ## Resume a remote task
 
-Address the first message with the local skill ID `help__plan` in the `agentgate.skill` metadata field. A subsequent request can carry the local task or context handle returned by the gateway. Keep those handles opaque. The gateway maps them back to remote IDs and checks the original caller, skill, access and destination again. A different caller should see an unknown task. A raw peer ID is invalid input.
+Send the first `message/send` or `SendMessage` with
+`message.metadata["agentgate.skill"]` set to `help__plan`. The gateway
+removes the selector and `owner` metadata before forwarding. Message parts
+and other metadata can reach the service. A2A delegation returns a message
+or a task. The local streaming interface does not relay a peer's event
+stream.
 
-For multiple workers give each process the same canonical public origin and base path, compatible identity rules, the same source configuration and a shared task and binding store. Python uses the gateway's `state` for bindings. Go and .NET use `FederationOptions.Store` and Rust uses `FederationOptions.store`. Set the A2A task store separately. Bindings expire after 24 hours. Local memory alone loses the mapping at restart. Keep storage private and isolate independent deployments with separate namespaces.
+1. Record the returned `agf-task-…` task ID and `agf-context-…` context ID
+   when present. Keep them opaque and private. For anonymous work, another
+   anonymous caller holding the handle may be able to resume it. Require
+   sign-in for sensitive requests.
+2. Read the task with `tasks/get` or `GetTask` and `params.id`. To continue
+   an active task, pass `message.taskId` with the next message. To resume
+   the conversation, use `message.contextId`. A repeated selector and
+   supplied IDs must agree. The gateway checks the task before sending a
+   continuation, which can add a read to the peer.
+3. Use `tasks/cancel` or `CancelTask` with `params.id` to request
+   cancellation. Inspect the returned state. A dropped stream leaves
+   accepted work running. A cancellation cannot reverse an upstream action.
+
+Task reads and cancellations require the current gateway A2A scopes.
+Delegated lookups also check the binding, owner, tenant, selected skill,
+source scopes and complete endpoint including the path. A binding mismatch
+returns `-32001` before sending the task request. Removing a source or
+starting without federation cannot turn an old delegated ID into a local
+task.
+
+Stored `completed`, `failed`, `canceled` and `rejected` tasks are final.
+Access checks still apply to the cached result. For an authorized caller,
+a read returns that result, continuation returns `-32004` and cancellation
+returns `-32002`. The gateway can perform a read to confirm access, including
+on a cancellation request. It does not send a cancel for a stored final
+task. Expect `-32603` if the delegated read fails in transit.
+
+### Configure storage on each worker
+
+Share **both** the federation bindings and the A2A task snapshots across
+replicas. The following fields accept the same underlying store. Use the
+same public origin, base path, source URLs, identity rules and private
+storage namespace on all workers in a deployment.
+
+| SDK | Binding store | A2A snapshot configuration | Local handler cancellation |
+| --- | --- | --- | --- |
+| Python | Gateway `state` | `a2a={"store": StateTaskStore(store)}` | `ctx.canceled` event |
+| Go | `FederationOptions.Store` | `AgentOptions.Store` with `gateway.StateTaskStore{Store: store}` | `call.Context.Done()` |
+| .NET | `FederationOptions.Store` | `AgentOptions.Store` with `new StateTaskStore(store)` | `call.Cancellation` |
+| Rust | `FederationOptions.store` | `AgentOptions.store` with `Some(Arc::new(StateTaskStore { store, ttl: None }))` | `call.cancellation` |
+
+Each binding expires 24 hours after its last write. Snapshot retention
+is configured separately. A longer-lived snapshot cannot restore an
+expired binding. Process-local memory loses state when a worker restarts.
+Use an adapter with atomic insertion and compare-and-set for shared
+updates. Separate independent deployments into different namespaces.
+
+A successful local cancellation commits the canceled snapshot before
+signaling active handlers in that worker. Handlers must cooperate with
+cancellation. For jobs running in another process, monitor durable job
+state and check it before side effects. A shared task store alone cannot
+interrupt another process's running code.
 
 ## Review change before rollout
 

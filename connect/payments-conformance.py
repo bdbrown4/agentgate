@@ -77,6 +77,25 @@ def exact(c):
     return len(values)
 
 
+def validate_limits(c):
+    usd = dict(currency="USD", decimals=2)
+    good = [[], [usd], LIMITS, [dict(usd, perOperation=0, perWindow=0, windowSeconds=60)]]
+    bad = [[usd, usd], [dict(currency="USD")], [dict(decimals=2)]]
+    for params in (
+        dict(currency="usd"), dict(decimals=19), dict(decimals=True), dict(per_window=1),
+        dict(perwindow=1), dict(perOperation=None), dict(perWindow=None), dict(perWindow=-1),
+        dict(perWindow=2**53), dict(perOperation=0.2), dict(windowSeconds=None),
+        dict(windowSeconds=0), dict(windowSeconds=-1), dict(windowSeconds=9_000_000_001),
+        dict(perOperation="10"),
+    ):
+        bad.append([dict(usd, **params)])
+    for cases, expected in [(good,"valid"), (bad,"invalid")]:
+        for limits in cases:
+            got = c("money", action="validateLimits", limits=limits)
+            assert got == expected, (c.name, limits, got, expected)
+    return len(good)+len(bad)
+
+
 def hold(ident, n=250, principal="alice"):
     return dict(id=ident,operationId="order:"+ident,amount=money(n),principalId=principal)
 
@@ -187,8 +206,10 @@ def engine(c):
     for after in (False, True):
         case([p,p,p], ["storage-error","paid","already-paid"], 1,250, fault="terms",afterWrite=after)
         for point in ("reference", "outcome"):
-            case([p,p,recover,p], ["needs-reconcile","needs-reconcile","succeeded","already-paid"],
+            case([p,p,recover,p], ["paid","already-paid","succeeded","already-paid"],
                  1,250,fault=point,afterWrite=after)
+            case([p,p,recover,p], ["needs-reconcile","needs-reconcile","succeeded","already-paid"],
+                 1,250,fault=point,afterWrite=after,persistFault=True)
     case([p,pay(key="2"),pay(key="3",n=200)],["paid","declined","paid"],2,450)
     r=case([p,pay(caller="bob",n=100)],["paid","paid"],2,350)
     assert r[0]["receipt"]["operationId"]!=r[1]["receipt"]["operationId"]
@@ -274,7 +295,10 @@ def interop(clients):
     # Consent can be issued, approved and consumed by distinct processes.
     pending=run(clients[0],[p],approvals=True)["steps"][0]
     assert pending["result"]=="needs-approval",pending
-    clients[-1]("approval",action="decide",id=pending["approvalId"],decision="approve",reviewer="admin")
+    clients[-1]("approval",action="decide",id=pending["approvalId"],decision="approve",reviewer="alice")
+    refused=run(clients[len(clients)//2],[p],approvals=True)
+    assert refused["captures"]==0 and not refused["dispatches"] and refused["steps"][0]["result"]=="needs-approval",refused
+    clients[-1]("approval",action="decide",id=refused["steps"][0]["approvalId"],decision="approve",reviewer="admin")
     done=run(clients[len(clients)//2],[p],approvals=True)
     assert done["captures"]==1 and done["steps"][0]["result"]=="paid",done
     clients[0]("clear")
@@ -290,7 +314,7 @@ def interop(clients):
             first("clear")
             # After dispatch only the same sandbox provider can confirm
             # the outcome. Other workers must never try a new payment.
-            out=run(first,[p],fault="outcome",afterWrite=after)
+            out=run(first,[p],fault="outcome",afterWrite=after,persistFault=True)
             assert out["captures"]==1 and out["steps"][0]["result"]=="needs-reconcile",out
             other=run(peer,[p])
             assert other["steps"][0]["result"]=="needs-reconcile" and not other["dispatches"]
@@ -307,6 +331,7 @@ if __name__ == "__main__":
         for c in clients:
             c("open",store="memory",namespace="sandbox")
             n=exact(c)
+            print("PASS",c.name,validate_limits(c),"spend limit configurations",flush=True)
             budget([c])
             print("PASS", c.name, engine(c), "dispatch and surface checks",flush=True)
             print("PASS",c.name,n,"money, identity and terms vectors, budget transitions",flush=True)

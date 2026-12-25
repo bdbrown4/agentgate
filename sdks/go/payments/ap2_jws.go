@@ -142,33 +142,80 @@ func (a *AP2Verifier) checkedJWS(compact string, keys []object, expiry, binding 
 		if e != nil {
 			return nil, invalidProof
 		}
-		if expiry && claims["exp"] == nil {
-			return nil, invalidProof
-		}
-		now := float64(instant(a.Now).Unix())
-		for _, name := range []string{"exp", "nbf", "iat"} {
-			if n, has := claims[name]; has {
-				t, ok := n.(float64)
-				if !ok {
-					return nil, invalidProof
-				}
-				if name == "exp" && t+a.skew < now {
-					return nil, &AP2Error{"expired", "the mandate has expired"}
-				}
-				if name != "exp" && t > now+a.skew {
-					return nil, invalidProof
-				}
-			}
+		if err := a.checkTimes(claims, expiry); err != nil {
+			return nil, err
 		}
 		return claims, nil
 	}
 	return nil, invalidProof
 }
 
+func (a *AP2Verifier) checkTimes(claims object, expiry bool) error {
+	if expiry && claims["exp"] == nil {
+		return invalidProof
+	}
+	now := float64(instant(a.Now).Unix())
+	for _, name := range []string{"exp", "nbf", "iat"} {
+		if n, has := claims[name]; has {
+			t, ok := n.(float64)
+			if !ok {
+				return invalidProof
+			}
+			if name == "exp" && t+a.skew < now {
+				return &AP2Error{"expired", "the mandate has expired"}
+			}
+			if name != "exp" && t > now+a.skew {
+				return invalidProof
+			}
+		}
+	}
+	return nil
+}
+
+// Only omissions of array elements in these two allowlists can safely
+// narrow a mandate. Object properties and whole constraints never qualify.
+type disclosurePath uint8
+
+const (
+	otherField disclosurePath = iota
+	mandateRoot
+	constraintsArray
+	constraintEntry
+	itemsArray
+	itemEntry
+	alternativesArray
+)
+
+func (path disclosurePath) field(name string) disclosurePath {
+	switch {
+	case path == mandateRoot && name == "constraints":
+		return constraintsArray
+	case path == constraintEntry && name == "allowed":
+		return alternativesArray
+	case path == constraintEntry && name == "items":
+		return itemsArray
+	case path == itemEntry && name == "acceptable_items":
+		return alternativesArray
+	default:
+		return otherField
+	}
+}
+
+func (path disclosurePath) element() disclosurePath {
+	switch path {
+	case constraintsArray:
+		return constraintEntry
+	case itemsArray:
+		return itemEntry
+	default:
+		return otherField
+	}
+}
+
 type sdExpander struct {
-	parts   map[string][]any
-	seen    map[string]bool
-	missing bool
+	parts                  map[string][]any
+	seen                   map[string]bool
+	missing, unsafeMissing bool
 }
 
 func (d *sdExpander) take(k any, n int) ([]any, error) {
@@ -191,7 +238,7 @@ func (d *sdExpander) take(k any, n int) ([]any, error) {
 	delete(d.parts, s)
 	return v, nil
 }
-func (d *sdExpander) expand(v any, depth int) (any, error) {
+func (d *sdExpander) expand(v any, depth int, path disclosurePath) (any, error) {
 	if depth > 48 {
 		return nil, invalidProof
 	}
@@ -208,11 +255,14 @@ func (d *sdExpander) expand(v any, depth int) (any, error) {
 					return nil, e
 				}
 				if p == nil {
+					if path != alternativesArray {
+						d.unsafeMissing = true
+					}
 					continue
 				}
 				x = p[1]
 			}
-			item, e := d.expand(x, depth+1)
+			item, e := d.expand(x, depth+1, path.element())
 			if e != nil {
 				return nil, e
 			}
@@ -228,7 +278,7 @@ func (d *sdExpander) expand(v any, depth int) (any, error) {
 			if k == "_sd" || k == "_sd_alg" {
 				continue
 			}
-			z, e := d.expand(x, depth+1)
+			z, e := d.expand(x, depth+1, path.field(k))
 			if e != nil {
 				return nil, e
 			}
@@ -245,6 +295,7 @@ func (d *sdExpander) expand(v any, depth int) (any, error) {
 					return nil, e
 				}
 				if t == nil {
+					d.unsafeMissing = true
 					continue
 				}
 				key, ok := t[1].(string)
@@ -252,7 +303,7 @@ func (d *sdExpander) expand(v any, depth int) (any, error) {
 				if !ok || duplicate || key == "..." || key == "_sd" || key == "_sd_alg" || key == "__proto__" {
 					return nil, invalidProof
 				}
-				out[key], e = d.expand(t[2], depth+1)
+				out[key], e = d.expand(t[2], depth+1, path.field(key))
 				if e != nil {
 					return nil, e
 				}
@@ -265,9 +316,9 @@ func (d *sdExpander) expand(v any, depth int) (any, error) {
 }
 
 type ap2Data struct {
-	claims        object
-	missing       bool
-	binding, hash string
+	claims                      object
+	missing, unsafeMissing      bool
+	binding, hash, issuerDigest string
 }
 
 func (a *AP2Verifier) presentation(text string, keys []object) (*ap2Data, error) {
@@ -305,7 +356,7 @@ func (a *AP2Verifier) presentation(text string, keys []object) (*ap2Data, error)
 		}
 		d.parts[hash] = entry
 	}
-	expanded, e := d.expand(claims, 0)
+	expanded, e := d.expand(claims, 0, mandateRoot)
 	if e != nil || len(d.parts) != 0 {
 		return nil, invalidProof
 	}
@@ -313,5 +364,9 @@ func (a *AP2Verifier) presentation(text string, keys []object) (*ap2Data, error)
 	if binding != "" && strings.Count(binding, ".") != 2 {
 		return nil, invalidProof
 	}
-	return &ap2Data{asObject(expanded), d.missing, binding, ap2Hash(strings.TrimSuffix(text, binding))}, nil
+	full := asObject(expanded)
+	if err := a.checkTimes(full, true); err != nil {
+		return nil, err
+	}
+	return &ap2Data{claims: full, missing: d.missing, unsafeMissing: d.unsafeMissing, binding: binding, hash: ap2Hash(strings.TrimSuffix(text, binding)), issuerDigest: ap2Hash(parts[0])}, nil
 }

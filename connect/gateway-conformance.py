@@ -157,7 +157,7 @@ def serve(language, extra=None, command=None):
                 except OSError:
                     time.sleep(.08)
             else:
-                raise TimeoutError("The preview did not start")
+                raise TimeoutError("The gateway did not start")
             yield app
         finally:
             if proc.poll() is None:

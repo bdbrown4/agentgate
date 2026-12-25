@@ -1,11 +1,11 @@
 using System.Globalization;
-using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 
 namespace AgentGate.Connect.Payments;
 
 /// <summary>Structured merchant-role AP2 refusal.</summary>
-public sealed class Ap2Exception(string code,string reason):ArgumentException(reason)
+public sealed class Ap2Exception(string code, string reason, Exception? cause = null) : ArgumentException(reason, cause)
 {
     /// <summary>Programmatic reason for this refusal.</summary>
     public string Code{get;}=code;
@@ -22,7 +22,8 @@ public interface IMandateVerifier
     ValueTask<string> VerifyPaymentMandateAsync(JsonObject mandate,string checkoutHash,JsonObject payee,Money amount,CancellationToken token);
 }
 
-/// <summary>AP2 v0.2 merchant role. Trust comes from host-owned issuer keys. No network key resolution.</summary>
+/// <summary>Experimental AgentGate flat mandate profile. Uses host-owned merchant and wallet keys.
+/// No network key resolution. Nested delegate_payload and open~~closed wire layouts are unsupported.</summary>
 public sealed partial class Ap2Verifier:IPaymentConsentVerifier
 {
     /// <summary>Digest algorithm for selective disclosures and mandate references.</summary>
@@ -37,7 +38,7 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
             ["paymentClosed"] = "mandate.payment.1", ["paymentOpen"] = "mandate.payment.open.1",
         });
     private readonly JsonObject merchant;
-    private readonly JsonObject[] checkoutKeys,paymentKeys;
+    private readonly JsonObject[] checkoutKeys, paymentKeys, merchantKeys;
     private readonly JsonObject? receiptKey;
     /// <inheritdoc/>
     public string MerchantId=>(string)merchant["id"]!;
@@ -50,15 +51,19 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
     /// <summary>Optional credential provider for an additional payment check.</summary>
     public IMandateVerifier? CredentialProvider{get;init;}
 
-    /// <summary>Use public JWK sets for verification. A private key is needed to issue receipts.</summary>
-    public Ap2Verifier(JsonObject merchant,IEnumerable<JsonObject> trustedCheckoutKeys,
-        IEnumerable<JsonObject>? trustedPaymentKeys=null,JsonObject? receiptKey=null)
+    /// <summary>Use issuer JWKs for wallet consent and a separate trustedMerchantKeys
+    /// set for checkout_jwt. Without merchant keys, signed checkout verification
+    /// fails closed. A validated private key is needed to issue receipts.</summary>
+    public Ap2Verifier(JsonObject merchant, IEnumerable<JsonObject> trustedCheckoutKeys,
+        IEnumerable<JsonObject>? trustedPaymentKeys = null, JsonObject? receiptKey = null,
+        IEnumerable<JsonObject>? trustedMerchantKeys = null)
     {
         this.merchant=Copy(merchant);
         ArgumentException.ThrowIfNullOrEmpty(MerchantId);
         checkoutKeys=trustedCheckoutKeys.Select(Copy).ToArray();
         paymentKeys=trustedPaymentKeys?.Select(Copy).ToArray()??checkoutKeys;
-        this.receiptKey=receiptKey is not null?Copy(receiptKey):null;
+        merchantKeys = trustedMerchantKeys?.Select(Copy).ToArray() ?? [];
+        this.receiptKey = receiptKey is null ? null : PrepareSigner(receiptKey);
     }
     private static string? Txt(JsonNode? value)=>IdentityDocument.Text(value);
     private static JsonObject Copy(JsonObject obj)=>obj.DeepClone().AsObject();
@@ -70,19 +75,16 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
     private static void Terms(bool ok)=>Require(ok,"Inconsistent checkout terms","mismatched_terms");
     private static bool Same(JsonNode? a,JsonNode? b)=>a is JsonObject x&&b is JsonObject y&&
        (x.ContainsKey("id")?Txt(x["id"]) is {Length:>0} id&&id==Txt(y["id"]):
-        Txt(x["name"]) is {Length:>0} name&&name==Txt(y["name"]));
-    private static MoneyFormat Format(string code)
+        Txt(x["name"]) is {Length:>0} name && name == Txt(y["name"]) &&
+        Txt(x["website"]) is {Length:>0} website && website == Txt(y["website"]));
+    private static MoneyFormat Format(string code) => MoneyFormat.Iso4217(code.ToUpperInvariant());
+
+    private static long Integer(JsonNode? v, bool positive = false)
     {
-        string c=code.ToUpperInvariant();
-        return new(c,c switch{"JPY" or "KRW" or "VND" or "CLP" or "ISK"=>0,"BHD" or "KWD" or "JOD" or "OMR" or "TND"=>3,_=>2});
-    }
-    private static long Integer(JsonNode? v,bool positive=false)
-    {
-        Require(v?.GetValueKind()==JsonValueKind.Number);
-        long n=v!.Deserialize<long>();
-        Require(n is >=0 and <=Money.MaxMinor&&(!positive||n>0));
+        Require(JsonNumber.SafeInteger(v, out var n) && n >= 0 && (!positive || n > 0));
         return n;
     }
+
     /// <summary>Read a signed checkout total exactly, including currencies with zero or three decimals.</summary>
     public static Money ReadCheckoutTotal(JsonObject checkout)
     {
@@ -91,16 +93,19 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
             Terms(!checkout.ContainsKey("currency")||Txt(checkout["currency"])==c);
             return new Money(Integer(t["total"],true),Format(c));
         }
-        Terms(checkout["total_price"]?.GetValueKind()==JsonValueKind.Number);
-        var x=Money.Parse(checkout["total_price"]!.ToJsonString(),Format(Txt(checkout["currency"])??throw Invalid()));
-        Terms(x.Minor>0);
-        return x;
+        var format = Format(Txt(checkout["currency"]) ?? throw Invalid());
+        // Shift the decimal point before reading as a safe integer. This
+        // accepts 100.0 JPY and rejects every fractional minor currency unit.
+        Require(JsonNumber.Read(checkout["total_price"], out var value) && value.Sign > 0);
+        long position = value.Position + format.Decimals;
+        Terms(position >= value.Digits.Length && position <= 16);
+        return new Money(long.Parse(value.Digits.PadRight((int)position, '0'), CultureInfo.InvariantCulture), format);
     }
 
     private static string[] Basket(JsonNode? raw)
     {
         var a=raw?.AsArray()??throw Invalid();
-        Terms(a.Count>0);
+        Terms(a.Count is > 0 and <= 500);
         return a.Select(i=>
         {
             Terms(Txt(i?["id"]) is {Length:>0});
@@ -128,16 +133,33 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
         }
         Terms(total is >0 and <=Money.MaxMinor);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var payload=new JsonObject{["merchant"]=input["merchant"]!.DeepClone(),["currency"]=code,["iat"]=now,["exp"]=now+600,
+        var payload=new JsonObject{["jti"]=Guid.NewGuid().ToString(),["merchant"]=input["merchant"]!.DeepClone(),["currency"]=code,["iat"]=now,["exp"]=now+600,
            ["line_items"]=lines,["totals"]=new JsonObject{["currency"]=code,["total"]=total}};
         if(Txt(input["orderId"]) is string order)payload["order_id"]=order;
         return payload;
     }
 
-    private static DateTimeOffset When(JsonNode? n)=>DateTimeOffset.ParseExact(Txt(n)??throw Invalid(),
-       ["yyyy-MM-dd","yyyy-MM-dd'T'HH:mm:ssK","yyyy-MM-dd'T'HH:mm:ss.FFFK"],
-       CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal);
-    private void Constraints(string kind,JsonArray limits,JsonObject claims,string hash)
+    // The common profile accepts a date at UTC midnight or an instant with
+    // seconds, an explicit zone and optionally 1-3 fractional digits.
+    private static readonly Regex Instant = new(
+        @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,3})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]))?\z",
+        RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+    private static DateTimeOffset When(JsonNode? value)
+    {
+        var raw = Txt(value) ?? throw Invalid();
+        Require(raw.Length <= 29 && Instant.IsMatch(raw));
+        bool offset = raw.Length > 10 && !raw.EndsWith('Z');
+        int end = raw.Length - (offset ? 6 : raw.Length > 10 ? 1 : 0);
+        var date = DateTimeOffset.ParseExact(raw[..end],
+            ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFF"],
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        if (!offset) return date;
+        int minutes = int.Parse(raw.AsSpan(end + 1, 2), CultureInfo.InvariantCulture) * 60 +
+            int.Parse(raw.AsSpan(end + 4, 2), CultureInfo.InvariantCulture);
+        return date.AddMinutes(raw[end] == '+' ? -minutes : minutes);
+    }
+
+    private void Constraints(string kind, JsonArray limits, JsonObject claims, JsonArray? openCheckoutHashes = null)
     {
         static void Check(bool ok)=>Require(ok,"Unresolved mandate constraint","unresolved_constraint");
         foreach(var raw in limits)
@@ -156,34 +178,27 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
                     var target=claims[Txt(c["type"])=="payment.allowed_payees"?"payee":"merchant"];
                     Check(c["allowed"] is JsonArray list&&list.Any(k=>Same(k,target)));
                     break;
-                case "payment.reference":Check(Txt(c["conditional_transaction_id"])==hash);break;
+                case "payment.reference":
+                    Check(kind == "payment" && Txt(c["conditional_transaction_id"]) is { Length: > 0 } digest &&
+                        openCheckoutHashes?.Any(hash => Txt(hash) == digest) == true);
+                    break;
                 case "payment.execution_date":
-                    var t=claims.ContainsKey("execution_date")?When(claims["execution_date"]):Clock.GetUtcNow();
-                    Check(c.ContainsKey("not_before")||c.ContainsKey("not_after"));
-                    if(c.ContainsKey("not_before"))Check(t>=When(c["not_before"]));
-                    if(c.ContainsKey("not_after"))Check(t<=When(c["not_after"]));
+                    var now = Clock.GetUtcNow();
+                    var requested = claims.ContainsKey("execution_date") ? When(claims["execution_date"]) : now;
+                    Check(c.ContainsKey("not_before") || c.ContainsKey("not_after"));
+                    if (c.ContainsKey("not_before"))
+                    {
+                        var start = When(c["not_before"]);
+                        Check(now >= start && requested >= start);
+                    }
+                    if (c.ContainsKey("not_after"))
+                    {
+                        var end = When(c["not_after"]);
+                        Check(now <= end && requested <= end);
+                    }
                     break;
                 case "checkout.line_items":
-                    var pool=new Dictionary<string,long>();
-                    foreach(var row in claims["line_items"]!.AsArray())
-                    {
-                        string id=Txt(row!["id"])??throw Invalid();
-                        pool[id]=checked(pool.GetValueOrDefault(id)+(row.AsObject().ContainsKey("quantity")?Integer(row["quantity"],true):1));
-                    }
-                    Check(c["items"] is JsonArray{Count:>0});
-                    foreach(var row in c["items"]!.AsArray())
-                    {
-                        var need=row!.AsObject().ContainsKey("quantity")?Integer(row["quantity"],true):1;
-                        foreach(var item in row["acceptable_items"]!.AsArray())
-                        {
-                            var id=Txt(item!["id"])??throw Invalid();
-                            var available=pool.GetValueOrDefault(id);
-                            var take=Math.Min(available,need);
-                            pool[id]=available-take;need-=take;
-                            if(need==0)break;
-                        }
-                        Check(need==0);
-                    }
+                    Check(kind == "checkout" && CoversBasket(claims["line_items"]?.AsArray(), c["items"]?.AsArray()));
                     break;
                 default:Check(false);break;
             }
@@ -199,15 +214,20 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
             var jwt=Txt(options["checkoutJwt"])??throw Invalid();
             var hash=Digest(jwt);
             Terms(Txt(ev.Claims["checkout_jwt"])==jwt&&Txt(ev.Claims["checkout_hash"])==hash);
-            var signed=VerifySignature(jwt,checkoutKeys);
+            var signed=VerifySignature(jwt,merchantKeys);
             var view=options["expected"]!.AsObject();
             Terms(Same(signed["merchant"],merchant)&&Txt(view["merchantId"])==MerchantId&&ReadCheckoutTotal(signed)==Money.Read(view["total"]));
-            if(view.ContainsKey("revision"))Terms(signed["revision"] is not null&&signed["revision"]!.ToString()==Txt(view["revision"]));
+            if (view.ContainsKey("revision"))
+            {
+                var revision = Txt(signed["revision"]) ?? Integer(signed["revision"]).ToString(CultureInfo.InvariantCulture);
+                Terms(revision == Txt(view["revision"]));
+            }
             if(view.ContainsKey("lineItems"))Terms(Basket(signed["line_items"]).SequenceEqual(Basket(view["lineItems"])));
-            Constraints("checkout",ev.Limits,signed,hash);
+            Constraints("checkout", ev.Limits, signed);
             var receipt=new JsonObject{["status"]="Success",["reference"]=ev.Hash};
             if(Txt(signed["order_id"]) is string id)receipt["order_id"]=id;
-            return new JsonObject{["checkoutJwt"]=jwt,["checkoutHash"]=hash,["checkout"]=signed,["mode"]=ev.Mode,["receipt"]=IssueReceipt("checkout",receipt)};
+            return new JsonObject{["openCheckoutHashes"]=ev.OpenHashes,["openClaimHashes"]=ev.OpenClaimHashes,
+                ["checkoutJwt"]=jwt,["checkoutHash"]=hash,["checkout"]=signed,["mode"]=ev.Mode,["receipt"]=IssueReceipt("checkout",receipt)};
         }
         catch(Exception ex)when(ex is not (Ap2Exception or OperationCanceledException)){throw Invalid();}
     }
@@ -225,7 +245,8 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
             var p=ev.Claims["payment_amount"]!.AsObject();
             Terms(Txt(ev.Claims["transaction_id"])==hash&&Same(ev.Claims["payee"],payee)&&
                 Integer(p["amount"],true)==amount.Minor&&Txt(p["currency"])==amount.Format.Code);
-            Constraints("payment",ev.Limits,ev.Claims,hash);
+            if (ev.Claims.ContainsKey("execution_date")) Terms(When(ev.Claims["execution_date"]) <= Clock.GetUtcNow());
+            Constraints("payment", ev.Limits, ev.Claims, options["openCheckoutHashes"]?.AsArray());
             string authority="local-crypto",reference=ev.Hash;
             if(CredentialProvider is not null)
             {
@@ -235,7 +256,7 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
                 authority=CredentialProvider.Name;
             }
             var receipt=IssueReceipt("payment",new JsonObject{["status"]="Success",["reference"]=ev.Hash,["payment_id"]=reference});
-            return new JsonObject{["checkoutHash"]=hash,["payee"]=Copy(payee),["amount"]=amount.ToJson(),["verifiedBy"]=authority,
+            return new JsonObject{["openClaimHashes"]=ev.OpenClaimHashes,["checkoutHash"]=hash,["payee"]=Copy(payee),["amount"]=amount.ToJson(),["verifiedBy"]=authority,
                 ["mode"]=ev.Mode,["reference"]=reference,["receipt"]=receipt};
         }
         catch(Exception ex)when(ex is not (Ap2Exception or OperationCanceledException)){throw Invalid();}
@@ -248,8 +269,12 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
             ["expected"]=new JsonObject{["merchantId"]=MerchantId,["total"]=total.ToJson(),["lineItems"]=items.DeepClone()}});
         var hash=Txt(checkout["checkoutHash"]);
         var payment=await VerifyPaymentMandateAsync(Txt(mandates["payment"])??throw Invalid(),new JsonObject{
-            ["checkoutHash"]=hash,["openMandates"]=mandates["openPayment"]?.DeepClone(),["payee"]=Copy(merchant),["amount"]=total.ToJson()},token);
-        return new JsonObject{["checkoutReceipt"]=Txt(checkout["receipt"]),["paymentReceipt"]=Txt(payment["receipt"]),["checkoutHash"]=hash};
+            ["checkoutHash"]=hash,["openCheckoutHashes"]=checkout["openCheckoutHashes"]!.DeepClone(),
+            ["openMandates"]=mandates["openPayment"]?.DeepClone(),["payee"]=Copy(merchant),["amount"]=total.ToJson()},token);
+        var claims = new JsonArray();
+        foreach (var proof in new[] { checkout, payment })
+            foreach (var digest in proof["openClaimHashes"]!.AsArray()) claims.Add(Txt(digest));
+        return new JsonObject{["openClaimHashes"]=claims,["checkoutReceipt"]=Txt(checkout["receipt"]),["paymentReceipt"]=Txt(payment["receipt"]),["checkoutHash"]=hash};
     }
 
     private static void ReceiptFields(string kind,JsonObject doc,string? mandateHash=null)
@@ -267,7 +292,7 @@ public sealed partial class Ap2Verifier:IPaymentConsentVerifier
         foreach(string k in new[]{"status","reference","error","error_description","order_id","payment_id","psp_confirmation_id"})
             if(claims[k] is JsonNode value)payload[k]=value.DeepClone();
         try{return Sign(payload,receiptKey??throw Invalid());}
-        catch(Exception ex)when(ex is not OperationCanceledException){throw Invalid("Receipt signing unavailable","invalid_receipt");}
+        catch(Exception ex)when(ex is not OperationCanceledException){throw new Ap2Exception("invalid_receipt","Receipt signing unavailable",ex);}
     }
 
     /// <summary>Verify the configured issuer, signed timestamp, status, purpose and optional mandate reference.</summary>

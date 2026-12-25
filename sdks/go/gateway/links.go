@@ -141,6 +141,9 @@ func (g *Gateway) pageURL(raw string, absolute bool) (string, error) {
 		u.Path = "/"
 	}
 	if path && !absolute {
+		if strings.HasPrefix(u.EscapedPath(), "//") {
+			return "", errors.New("ambiguous relative discovery URL")
+		}
 		u.Scheme = ""
 		u.Host = ""
 	}
@@ -217,12 +220,18 @@ func (g *Gateway) pageLinks(page Page, head bool) ([]Link, error) {
 	}
 	return out, nil
 }
-func (g *Gateway) DiscoveryLinks(page Page) []Link {
-	entries, _ := g.pageLinks(page, false)
-	return entries
+
+// DiscoveryLinks returns an error instead of silently dropping invalid rewrites.
+func (g *Gateway) DiscoveryLinks(page Page) ([]Link, error) {
+	return g.pageLinks(page, false)
 }
-func (g *Gateway) HeadTags(page Page) string {
-	entries, _ := g.pageLinks(page, true)
+
+// HeadTags validates the whole page before emitting any HTML.
+func (g *Gateway) HeadTags(page Page) (string, error) {
+	entries, err := g.pageLinks(page, true)
+	if err != nil {
+		return "", err
+	}
 	var tags []string
 	for _, l := range entries {
 		line := `<link rel="` + l.Rel + `"`
@@ -234,7 +243,7 @@ func (g *Gateway) HeadTags(page Page) string {
 		}
 		tags = append(tags, line+` href="`+EscapeHTML(l.Href)+`">`)
 	}
-	return strings.Join(tags, "\n")
+	return strings.Join(tags, "\n"), nil
 }
 
 // DiscoveryHeaders validates all rewrites before modifying either header.
@@ -321,7 +330,7 @@ func MarkdownHeaders(text string, existing http.Header, count func(string) int) 
 
 // NegotiateMarkdown declines unrelated requests. Return nil text to let the host continue.
 func NegotiateMarkdown(w http.ResponseWriter, r *http.Request, render func(*http.Request) (*string, error), count func(string) int) (bool, error) {
-	if render == nil || r.Method != "GET" && r.Method != "HEAD" || !PrefersMarkdown(r.Header.Get("Accept")) {
+	if render == nil || r.Method != "GET" && r.Method != "HEAD" || !PrefersMarkdown(strings.Join(r.Header.Values("Accept"), ",")) {
 		return false, nil
 	}
 	text, err := render(r)

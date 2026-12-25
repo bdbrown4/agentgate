@@ -14,6 +14,7 @@ import httpx
 from ._protocol import DoctorReport
 from ._site import inspect_site
 from ._transport import Http, absolute, origin
+from ._version import __version__
 from .doctor import Doctor
 
 _HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
@@ -229,7 +230,7 @@ async def _collect(site, *, profile, timeout_ms=5000, endpoint=None, headers=Non
     if not report.ok:
         raise BaselineError("Doctor checks failed. Run Doctor to review the findings.", "blocked")
     server = h.info.get("serverInfo", h.info.get("_meta", {}).get("io.modelcontextprotocol/serverInfo", {}))
-    value = {"kind": "agentgate-baseline", "schemaVersion": 1, "normalizationVersion": 1, "agentgate": "0.1.0",
+    value = {"kind": "agentgate-baseline", "schemaVersion": 1, "normalizationVersion": 1, "agentgate": __version__,
              "siteUrl": site, "endpoint": h.url, "profile": profile, "auth": auth,
              "serverName": server.get("name"), "serverVersion": server.get("version"), "registryVersion": None,
              "protocolVersion": h.version, "instructions": _text_hash(h.info, "instructions"),

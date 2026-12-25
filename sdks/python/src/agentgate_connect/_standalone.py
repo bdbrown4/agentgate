@@ -22,67 +22,81 @@ SOURCE = "namespace url tokenEnv timeoutMs allowLoopback"
 HINTS = "readOnlyHint destructiveHint idempotentHint openWorldHint"
 
 
-def require(ok):
+class ConnectError(ValueError):
+    """A diagnostic safe to print. Never include a path, document or credential."""
+
+
+def require(ok, message="Invalid Connect declaration"):
     if not ok:
-        raise ValueError("Invalid Connect declaration")
+        raise ConnectError(message)
 
 
 def obj(value, keys=None):
-    require(isinstance(value, dict) and (keys is None or value.keys() <= set(keys.split())))
+    require(isinstance(value, dict), "Expected a configuration object")
+    require(keys is None or value.keys() <= set(keys.split()), "Unknown field in configuration")
     return value
 
 
 def text(value, maximum=128, pattern=None):
     require(isinstance(value, str) and value and len(value.encode("utf-16-le")) <= 2*maximum
             and value == value.strip() and not re.search(r"[\x00-\x1f\x7f]", value)
-            and (not pattern or re.fullmatch(pattern, value)))
+            and (not pattern or re.fullmatch(pattern, value)), "Expected a valid nonempty text field")
     return value
 
 
 def positive(n, ceiling):
-    require(type(n) in (int, float) and 0 < n <= ceiling and n == int(n))
+    require(type(n) in (int, float) and 0 < n <= ceiling and n == int(n), "Expected a positive integer within range")
     return int(n)
 
 
 def array(value):
-    require(isinstance(value, list) and len(value) <= 64)
+    require(isinstance(value, list) and len(value) <= 64, "Expected a list of at most 64 entries")
     return value
 
 
 def read(path: Path):
-    info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_size <= 1 << 20 and not path.is_symlink())
-    with path.open("rb") as f:
-        data = f.read((1 << 20) + 1)
-    require(len(data) <= 1 << 20)
-    return obj(strict_json(data))
+    try:
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= 1 << 20 and not path.is_symlink())
+        with path.open("rb") as f:
+            data = f.read((1 << 20) + 1)
+        require(len(data) <= 1 << 20)
+        return obj(strict_json(data))
+    except OSError:
+        raise ConnectError("Cannot read configuration or adjacent document") from None
+    except ValueError:
+        raise ConnectError("Expected a local JSON object of at most 1 MiB") from None
 
 
 def scopes(value):
     values = [text(item, 96, r"[a-zA-Z0-9][a-zA-Z0-9._:-]*") for item in array(value)]
-    require(values and len(set(values)) == len(values))
+    require(values and len(set(values)) == len(values), "Use a nonempty list of unique scopes")
     return values
 
 
 def address(raw, *, site=False):
-    require(not re.search(r"[?#\\\s]", text(raw, 2048)))
-    uri, origin = endpoint(raw, True)
+    require(not re.search(r"[?#\\\s]", text(raw, 2048)), "Use an absolute URL without credentials, query or fragment")
+    try:
+        uri, origin = endpoint(raw, True)
+    except ValueError:
+        raise ConnectError("Use an absolute HTTPS or loopback HTTP URL") from None
     parsed = urlsplit(uri)
     local = parsed.hostname in ("127.0.0.1", "::1")
     if site:
-        require(parsed.path == "/" and (parsed.scheme == "https" or local or parsed.hostname == "localhost"))
+        require(parsed.path == "/" and (parsed.scheme == "https" or local or parsed.hostname == "localhost"),
+                "Use a site origin without a path")
         return origin
     if parsed.scheme == "http":
-        require(local)
+        require(local, "Use a literal loopback IP address for HTTP sources")
     else:
         name = parsed.hostname
-        require(name.rstrip(".") != "localhost")
+        require(name.rstrip(".") != "localhost", "Expected a public HTTPS address")
         try:
             ipaddress.ip_address(name)
         except ValueError:
-            require(not re.fullmatch(r"[0-9.]+", name))
+            require(not re.fullmatch(r"[0-9.]+", name), "Expected a public HTTPS address")
         else:
-            require(public_address(name))
+            require(public_address(name), "Expected a public HTTPS address")
     return uri
 
 
@@ -111,8 +125,10 @@ def local_listener(host, port):
     """Allow the one bound local port while publishing the configured site origin."""
     if host not in ("127.0.0.1", "::1"):
         return {}
-    authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-    return dict(allowed_hosts=[authority], origins=[f"http://{authority}" if port != 80 else f"http://{authority[:-3]}"])
+    names = [f"[{host}]" if ":" in host else host, "localhost"]
+    authorities = [f"{name}:{port}" for name in names]
+    return dict(allowed_hosts=authorities + (names if port == 80 else []),
+                origins=[f"http://{name}" for name in (names if port == 80 else authorities)])
 
 
 class Standalone:
@@ -125,7 +141,8 @@ class Standalone:
         self._namespaces = set()
         self._secrets = set()
         root = obj(read(path), "version site clients rateLimit instructions mcp a2a openapi")
-        require(positive(root["version"], 1) == 1)
+        require(type(root.get("version")) in (int, float) and root["version"] == 1,
+                "Expected Connect configuration version 1")
         site = obj(root["site"], "name url description")
         url = address(site["url"], site=True)
         self.port = urlsplit(url).port or 3000
@@ -133,53 +150,59 @@ class Standalone:
         for entry in array(root.get("clients", [])):
             client = obj(entry, "name keyEnv scopes")
             name = text(client["name"])
-            require(all(c["name"] != name for c in self._clients))
+            require(all(c["name"] != name for c in self._clients), "Duplicate client name")
             self._clients.append(dict(name=name, key=self._secret(client["keyEnv"]), scopes=scopes(client["scopes"])))
-        limit = obj(root.get("rateLimit", {}), "max windowMs")
+        limit = obj(root.get("rateLimit", {}), "max windowMs trustProxy")
+        trust_proxy = limit.get("trustProxy", False)
+        require(type(trust_proxy) is bool, "Expected a boolean trustProxy setting")
         maximum = positive(limit.get("max", 120), 1_000_000)
         window = positive(limit.get("windowMs", 60000), 86_400_000)
         servers, agents, self._tools = [], [], []
         for entry in array(root.get("mcp", [])):
             raw = obj(self._adjacent(entry) if isinstance(entry, str) else entry, SOURCE + " tools protocolVersion")
             version = raw.get("protocolVersion", "2025-11-25")
-            require(version in ("2025-11-25", "2026-07-28"))
+            require(version in ("2025-11-25", "2026-07-28"), "Unsupported MCP revision")
             servers.append(dict(self._source(raw), protocolVersion=version, tools=self._tools_policy(raw["tools"])))
         for entry in array(root.get("a2a", [])):
             raw = obj(entry, SOURCE + " skills cardUrl version public scopes")
             skills = [text(item) for item in array(raw["skills"])]
-            require(skills and len(set(skills)) == len(skills))
+            require(skills and len(set(skills)) == len(skills), "Use a nonempty list of unique skills")
             card = text(raw.get("cardUrl", "/.well-known/agent-card.json"), 512, r"/(?!/)[a-zA-Z0-9._/-]+")
             revision = raw.get("version", "0.3")
-            require(revision in ("0.3", "1.0"))
+            require(revision in ("0.3", "1.0"), "Unsupported A2A revision")
             agents.append(dict(self._source(raw), cardUrl=card, skills=skills, version=revision, **self._access(raw)))
         for entry in array(root.get("openapi", [])):
             raw = obj(entry, SOURCE + " document operations")
             self._tools.extend(api_tools(self._adjacent(raw["document"]), self._source(raw),
                                          self._tools_policy(raw["operations"])))
-        require(self._namespaces)
+        require(self._namespaces, "Configure at least one source")
         self._settings = dict(name=text(site["name"]), url=url, keys=self._clients,
                               description=text(site["description"], 1024) if "description" in site else "",
                               instructions=text(root["instructions"], 4096) if "instructions" in root else "",
                               guides=dict(agents=True, agentsMarkdown=True, llmsTxt=True, tokens=True),
                               surfaces=dict(mcp=bool(servers or self._tools), a2a=bool(agents)),
-                              web_mcp=dict(credentials="omit"), rate_limit=RateLimiter(maximum, window))
+                              web_mcp=dict(credentials="omit"),
+                              rate_limit=RateLimiter(maximum, window, trust_proxy=trust_proxy))
         self._federation = dict(mcp=servers, a2a=agents)
         plan_federation(self._settings, self._federation, dict(deployment="connect"))
 
     def _secret(self, name):
-        text(name, pattern=r"AGENTGATE_[A-Z][A-Z0-9_]{0,95}")
+        require(isinstance(name, str) and re.fullmatch(r"AGENTGATE_[A-Z][A-Z0-9_]{0,95}", name),
+                "Use an AGENTGATE_ environment variable")
         value = "offline-configuration-validation-" + name if self._offline else os.environ.get(name)
-        require(value and re.fullmatch(r"[A-Za-z0-9._~+/-]{32,2048}={0,2}", value) and value not in self._secrets)
+        require(value and re.fullmatch(r"[A-Za-z0-9._~+/-]{32,2048}={0,2}", value),
+                f"Missing or invalid credential in {name}")
+        require(value not in self._secrets, "Use a different credential for each client and source")
         self._secrets.add(value)
         return value
 
     def _source(self, cfg):
         name = text(cfg["namespace"], 48, r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
-        require("__" not in name and name not in self._namespaces)
+        require("__" not in name and name not in self._namespaces, "Use unique namespaces without double underscores")
         self._namespaces.add(name)
         url = address(cfg["url"])
         local = urlsplit(url).scheme == "http"
-        require(cfg.get("allowLoopback", False) is local)
+        require(cfg.get("allowLoopback", False) is local, "Set allowLoopback to true only for loopback HTTP sources")
         result = dict(namespace=name, url=url, allowLoopback=local, _pinPublic=not local,
                       timeoutMs=positive(cfg.get("timeoutMs", 10000), 60000))
         if "tokenEnv" in cfg:
@@ -193,20 +216,21 @@ class Standalone:
     def _access(self, policy):
         if policy.get("public") is True and "scopes" not in policy:
             return {"public": True}
-        require("public" not in policy)
+        require("public" not in policy and "scopes" in policy, "Choose public: true or a nonempty scopes list")
         required = scopes(policy["scopes"])
-        require(any(set(required) <= set(c["scopes"]) for c in self._clients))
+        require(any(set(required) <= set(c["scopes"]) for c in self._clients),
+                "Configure a client with every scope required by the selected tool or skill")
         return {"scopes": required}
 
     def _tools_policy(self, tools):
-        require(1 <= len(obj(tools)) <= 128)
+        require(1 <= len(obj(tools)) <= 128, "Select 1 to 128 tools per source")
         result = {}
         for name, policy in tools.items():
             text(name, 78, "[a-zA-Z0-9][a-zA-Z0-9_.-]*")
             rule = self._access(obj(policy, "public scopes annotations"))
             if "annotations" in policy:
                 hints = obj(policy["annotations"], HINTS)
-                require(all(type(v) is bool for v in hints.values()))
+                require(all(type(v) is bool for v in hints.values()), "Expected boolean tool hints")
                 rule["annotations"] = dict(hints)
             result[name] = rule
         return result

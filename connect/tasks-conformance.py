@@ -32,7 +32,9 @@ def replies(c):
 
 
 def rpc(c, method, params, event=None, who="alice", error=None, modern=False, **extra):
-    headers = {"authorization":"Bearer "+who,"content-type":"application/json"}
+    headers = {"content-type":"application/json"}
+    if who is not None:
+        headers["authorization"] = "Bearer " + who
     if modern:
         headers["a2a-version"] = "1.0"
     result = c("tasks", method="POST", path="/a2a", headers=headers, event=event,
@@ -60,9 +62,12 @@ def exercise(peers, i):
     assert b("get", key="a2a:task:" + key)["metadata"] == dict(channel="cart", owner=owner)
     for verb in ["tasks/get", "tasks/cancel"]:
         rpc(b, verb, dict(id=key), who="bob", error=-32001)
+        rpc(b, verb, dict(id=key), who=None, allowAnonymous=True, error=-32001)
+        rpc(b, verb, dict(id=key), scopes=["other"], error=-32001)
     follow = dict(message=dict(message, taskId=key))
     rpc(b, "message/send", follow, task, who="bob", error=-32001)
-    result = rpc(b, "tasks/get", dict(id=key, historyLength=1))
+    rpc(b, "message/send", follow, task, who=None, allowAnonymous=True, error=-32001)
+    result = rpc(b, "tasks/get", dict(id=key, historyLength=1), scopes=["talk"])
     assert result["history"] == task["history"][-1:]
     assert "history" not in rpc(c, "tasks/get", dict(id=key, historyLength=0))
     assert len(rpc(d, "tasks/get", dict(id=key))["history"]) == 2

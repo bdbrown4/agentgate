@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   agentDiscoveryHeaders, agentHeadTags, escapeHtml, markdownHeaders, markdownPage, type AgentGateway,
-} from '../../src/index.ts';
+} from '../../sdks/typescript/src/index.ts';
 import { hostedProducts, money } from '../showcase/catalog.ts';
 
 const shop = 'https://bdbrown4.github.io/agentgate/demo/';

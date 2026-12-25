@@ -13,6 +13,6 @@ with ExitStack() as stack:
     for language in languages:
         app = stack.enter_context(gateway["serve"](language))
         _, loader = app.request("/webmcp.mjs", media="text/javascript")
-        assert loader.splitlines() == (root / "dist/webmcp.js").read_text(encoding="utf-8").splitlines(), language
+        assert loader.splitlines() == (root / "sdks/typescript/dist/webmcp.js").read_text(encoding="utf-8").splitlines(), language
         sites.append(language + "=" + app.base)
     subprocess.run(["node", "connect/browser-conformance.mjs", *sites], timeout=150, check=True, cwd=root)

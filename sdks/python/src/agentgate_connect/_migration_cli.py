@@ -4,6 +4,7 @@ import os
 import sys
 from collections import Counter
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .operations import migrate_operations
@@ -54,6 +55,8 @@ def _parse(args):
 @asynccontextmanager
 async def _open(kind, location):
     if kind == "sqlite":
+        if not Path(location).is_file():
+            raise ValueError("Expected an existing SQLite database")
         store = SQLiteStore(location)
         try:
             yield store
@@ -81,13 +84,17 @@ async def run(args):
     apply = options.get("--apply", False)
     try:
         async with _open(options["--store"], location) as store:
+            def report_bad_row(key):
+                print(f"operations-migrate: skipped invalid journal record {ascii(key)}", file=sys.stderr)
             result = await migrate_operations(store, options["--to"], apply=apply,
-                                              prefix=options.get("--prefix", "operations:"))
+                                              prefix=options.get("--prefix", "operations:"), on_skip=report_bad_row)
     except ImportError:
         print("operations-migrate: install agentgate-connect[storage] for Redis or PostgreSQL.", file=sys.stderr)
         return 1
-    except Exception:
-        print("operations-migrate: check the selected store, access and connection settings.", file=sys.stderr)
+    except Exception as exc:
+        # Driver messages may contain credentials. Report the failure class only.
+        print(f"operations-migrate: could not finish reading or writing the selected "
+              f"{options['--store']} journal ({type(exc).__name__}).", file=sys.stderr)
         return 1
     if blocked := result["blocked"]:
         counts = Counter(r["state"] for r in blocked)

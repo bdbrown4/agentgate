@@ -171,9 +171,14 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
                 "access-control-allow-headers": ", ".join(allowed), "cache-control": "no-store",
                 "vary": "Access-Control-Request-Method, Access-Control-Request-Headers"})
         else:
+            from .rate_limit import RateLimiter
+            client = request.scope.get("client") if render is None else None
+            if render is None and isinstance(gateway.rate_limit, RateLimiter):
+                ip = gateway.rate_limit.client_address(request)
+                client = (ip, 0) if ip else None
             clean = Request(dict(type="http", http_version="1.1", method="GET", scheme=site.scheme, path=path,
                 raw_path=path.encode(), query_string=b"", server=(site.hostname, site.port or (443 if site.scheme == 'https' else 80)),
-                client=request.scope.get("client") if render is None else None,
+                                 client=client,
                 headers=[(k.encode(), request.headers[k].encode("latin-1")) for k in allowed if request.headers.get(k)]))
             result = await invoke(render or gateway.handle, clean)
             vary = ",".join(result.headers.getlist("vary"))
@@ -181,7 +186,14 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
                     or {f.strip().lower() for f in vary.split(",")} & {"authorization", "x-api-key", "cookie"}):
                 return deny()
             if request.method == "HEAD":
-                result = Response(status_code=result.status_code, headers=dict(result.headers))
+                head = Response(status_code=result.status_code, background=result.background)
+                head.raw_headers = list(result.raw_headers)
+                result = head
+            else:
+                from copy import copy
+                result = copy(result)
+                result.raw_headers = list(result.raw_headers)
+                vars(result).pop("_headers", None)
             if key == "a2a-card":
                 result.headers["vary"] = merge_vary(vary, "Accept", "A2A-Version")
         h = result.headers

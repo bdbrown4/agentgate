@@ -43,7 +43,7 @@ fn ask(label: &str, fallback: &str) -> Result<String, ()> {
         s.to_string()
     })
 }
-fn create(dir: &Path, path: &Path, guided: bool) -> Result<(), ()> {
+fn create(dir: &Path, path: &Path, guided: bool) -> Result<ExitCode, ()> {
     let mut name = "My Company".to_owned();
     let mut url = "https://example.com".to_owned();
     let mut description = "What we do, in one line.".to_owned();
@@ -85,17 +85,19 @@ fn create(dir: &Path, path: &Path, guided: bool) -> Result<(), ()> {
     let doc = json!({"version":1,"site":{"name":name,"url":url,"description":description},
         "auth":auth,"starterTool":tool,"catalog":catalog,"a2aSkill":skill});
     std::fs::create_dir_all(dir).map_err(|_| ())?;
-    PortableStarter::write(path, &doc).map_err(|_| {
+    if PortableStarter::write(path, &doc).is_err() {
         if path.exists() {
             eprintln!("agentgate.config.json already exists, not overwriting.");
+            return Ok(ExitCode::FAILURE);
         }
-    })?;
+        return Err(());
+    }
     println!("Created {}", path.display());
     if auth == "required" {
         println!("Set AGENT_API_KEY before running check.");
     }
     println!("Run agentgate-doctor-rs check in that directory.");
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 const MODERN: &str = "2026-07-28";
@@ -192,10 +194,6 @@ impl Simulation {
 }
 
 async fn simulate(starter: PortableStarter) -> Result<(), ()> {
-    if starter.protected() {
-        eprintln!("Simulation is anonymous. Use a public starter for this command.");
-        return Err(());
-    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| ())?;
@@ -204,6 +202,7 @@ async fn simulate(starter: PortableStarter) -> Result<(), ()> {
     let session = Simulation {
         base: format!("http://{endpoint}"),
         client: Client::builder()
+            .user_agent(concat!("agentgate/", env!("CARGO_PKG_VERSION")))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
@@ -225,7 +224,7 @@ async fn simulate(starter: PortableStarter) -> Result<(), ()> {
     result
 }
 
-async fn run(args: Args) -> Result<(), ()> {
+async fn run(args: Args) -> Result<ExitCode, ()> {
     if args.command != "serve" && (args.host.is_some() || args.port.is_some())
         || args.command != "init" && args.guided
         || args.port == Some(0)
@@ -238,7 +237,11 @@ async fn run(args: Args) -> Result<(), ()> {
     }
     let starter = PortableStarter::load(&path, env::var("AGENT_API_KEY").ok()).map_err(|_| ())?;
     if args.command == "simulate" {
-        return simulate(starter).await;
+        if starter.protected() {
+            eprintln!("Simulation is anonymous. Use a public starter for this command.");
+            return Ok(ExitCode::FAILURE);
+        }
+        return simulate(starter).await.map(|_| ExitCode::SUCCESS);
     }
     let (summary, issues) = starter.report();
     let endpoint = SocketAddr::new(
@@ -252,21 +255,27 @@ async fn run(args: Args) -> Result<(), ()> {
     if args.command == "check" {
         if issues.is_empty() {
             println!("No problems found.");
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         for problem in issues {
             println!("{problem}");
         }
-        return Err(());
+        return Ok(ExitCode::FAILURE);
     }
-    super::connect::serve(gateway, endpoint).await
+    Ok(match super::server::serve(gateway, endpoint).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            eprintln!("agentgate serve: {reason}");
+            ExitCode::FAILURE
+        }
+    })
 }
 
 pub(super) async fn main() -> ExitCode {
     match Args::try_parse() {
         Ok(a) => {
-            if run(a).await.is_ok() {
-                return ExitCode::SUCCESS;
+            if let Ok(code) = run(a).await {
+                return code;
             }
         }
         Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {

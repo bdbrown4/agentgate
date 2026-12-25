@@ -14,9 +14,11 @@ METHODS = {"mcp.tools", "mcp.resources", "mcp.prompts", "mcp.jsonSchema", "payme
 
 def binding_check(markdown, language):
     agent = AGENTS[language]
-    paths = {"max_body_bytes" if language in {"python", "rust"} else "MaxBodyBytes"}
+    paths = set()
     for line in markdown.splitlines():
-        if not line.startswith("| `"):
+        # Host limits are constructor fields in native SDKs. Fetch adapters
+        # configure their own limits outside TypeScript's GatewayOptions.
+        if not line.startswith(("| `", "| Host limits |")):
             continue
         ts, *hosts = line[1:-1].split("|")
         setting = ts.strip().strip("`")

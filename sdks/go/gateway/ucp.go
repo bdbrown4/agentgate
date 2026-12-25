@@ -95,22 +95,29 @@ type UCPGateway struct {
 	mcp                       *Gateway
 }
 
-func ucpHTTPS(value any, ns string) bool {
-	raw := str(value)
+func ucpURL(raw string) *url.URL {
 	if raw == "" || strings.IndexFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\\' }) >= 0 {
-		return false
+		return nil
 	}
 	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return false
+	if e != nil || u.Hostname() == "" || u.User != nil {
+		return nil
 	}
 	if _, e = url.PathUnescape(raw); e != nil {
-		return false
+		return nil
 	}
 	if p := u.Port(); p != "" {
 		if _, e = strconv.ParseUint(p, 10, 16); e != nil {
-			return false
+			return nil
 		}
+	}
+	return u
+}
+
+func ucpHTTPS(value any, ns string) bool {
+	u := ucpURL(str(value))
+	if u == nil || u.Scheme != "https" {
+		return false
 	}
 	if ns == "" {
 		return true
@@ -415,7 +422,14 @@ func (g *UCPGateway) tool(op ucpOperation, call *Call, args Object) Object {
 	return data
 }
 
-func (g *UCPGateway) execute(ctx context.Context, op ucpOperation, env Object, r *http.Request, transport, platform, key, id string, raw []byte, body Object) (Object, error) {
+func (g *UCPGateway) execute(ctx context.Context, op ucpOperation, env Object, r *http.Request, transport, platform, key, id string, raw []byte, body Object) (result Object, err error) {
+	// REST and MCP must both return a masked UCP error even when an
+	// application callback panics. Never expose the recovered value.
+	defer func() {
+		if recover() != nil {
+			result, err = nil, errMerchant
+		}
+	}()
 	allowed := map[string]bool{}
 	for _, hs := range obj(env["payment_handlers"]) {
 		for _, h := range list(hs) {
@@ -481,9 +495,7 @@ func ucpRead(w http.ResponseWriter, r *http.Request, body bool) ([]byte, Object,
 		return nil, Object{}, nil
 	}
 	controller := http.NewResponseController(w)
-	if controller.SetReadDeadline(time.Now().Add(10*time.Second)) == nil {
-		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
-	}
+	armed := controller.SetReadDeadline(time.Now().Add(10*time.Second)) == nil
 	data, e := io.ReadAll(io.LimitReader(r.Body, ucpLimit+1))
 	if e != nil {
 		if t, ok := e.(interface{ Timeout() bool }); ok && t.Timeout() {
@@ -496,6 +508,11 @@ func ucpRead(w http.ResponseWriter, r *http.Request, body bool) ([]byte, Object,
 	}
 	if size >= 0 && size != int64(len(data)) || r.Context().Err() != nil || !body && len(data) > 0 {
 		return nil, nil, badUCP()
+	}
+	// On an incomplete read, keep the deadline in place. Otherwise net/http
+	// can block draining the remaining body before sending the error.
+	if armed {
+		_ = controller.SetReadDeadline(time.Time{})
 	}
 	if !body {
 		return data, Object{}, nil

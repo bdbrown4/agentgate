@@ -4,7 +4,7 @@
  */
 import { createServer } from 'node:http';
 
-import { nodeHandler, toWebRequest, writeWebResponse } from '../../src/adapters/node.ts';
+import { nodeHandler, toWebRequest, writeWebResponse } from '../../sdks/typescript/src/adapters/node.ts';
 import { createConsoleApp, type ConsoleApp } from './console.ts';
 
 const GATEWAY_PREFIXES = ['/mcp', '/llms.txt', '/health', '/agent', '/approvals', '/.well-known'];

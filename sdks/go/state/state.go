@@ -31,6 +31,31 @@ type Store interface {
 	Clear(context.Context) error
 }
 
+// BatchReader is an optional store acceleration. Missing and expired keys are
+// omitted. Results need not be a transactionally consistent snapshot.
+type BatchReader interface {
+	GetMany(context.Context, []string) (map[string]any, error)
+}
+
+// GetMany reads a group of keys. Existing custom stores continue to work
+// without implementing BatchReader.
+func GetMany(ctx context.Context, store Store, keys []string) (map[string]any, error) {
+	if batch, ok := store.(BatchReader); ok {
+		return batch.GetMany(ctx, keys)
+	}
+	out := make(map[string]any, len(keys))
+	for _, key := range keys {
+		v, err := store.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if v != nil {
+			out[key] = v
+		}
+	}
+	return out, nil
+}
+
 func millis(ttl time.Duration) (int64, error) {
 	if ttl < 0 {
 		return 0, errors.New("negative state TTL")
@@ -144,6 +169,32 @@ func (s *MemoryStore) Get(ctx context.Context, key string) (any, error) {
 		return decode(item.raw)
 	}
 	return nil, nil
+}
+
+func (s *MemoryStore) GetMany(ctx context.Context, keys []string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw := make(map[string]string, len(keys))
+	s.mu.Lock()
+	for _, key := range keys {
+		if item := s.live(key); item != nil {
+			raw[key] = item.raw
+		}
+	}
+	s.mu.Unlock()
+	out := make(map[string]any, len(raw))
+	for key, data := range raw {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		v, err := decode(data)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = v
+	}
+	return out, nil
 }
 
 func (s *MemoryStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {

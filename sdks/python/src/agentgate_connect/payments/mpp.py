@@ -62,7 +62,7 @@ def mac(message,key):
 
 
 def sha(value):
-    return _b64(hashlib.sha256(value.encode()).digest())
+    return _b64(hashlib.sha256(value if isinstance(value,bytes) else value.encode()).digest())
 
 
 def serialize_challenge(challenge: dict) -> str:
@@ -117,16 +117,23 @@ def encode_receipt(receipt: dict) -> str:
 
 
 class MppMethod(Protocol):
+    """Raise MppError('verification_failed') only for a definite refusal.
+
+    Other failures are ambiguous. Advertise idempotent=True only if re-sending
+    the same proof with the same challenge ID can never incur a second charge.
+    """
     def capabilities(self) -> dict: ...
     def verify(self,challenge:dict,payload:dict): ...
 
 
 class SandboxMppMethod:
     """Simulated bearer proofs. Never use this method for settlement."""
+    idempotent = True
+
     def __init__(self,secret=None):
-        if not secret and os.environ.get("NODE_ENV")=="production":
-            raise ValueError("SandboxMppMethod needs an explicit secret in production")
-        self._secret=secret or "mpp-sandbox-secret"
+        if os.getenv("AGENTGATE_ALLOW_SANDBOX") != "1" or (not secret and os.getenv("NODE_ENV")=="production"):
+            raise ValueError("Simulated payments require AGENTGATE_ALLOW_SANDBOX=1 and a private secret in production")
+        self._secret=secret or os.urandom(32).hex()
 
     def capabilities(self):
         return dict(name="sandbox",versions=["1"],simulated=True)
@@ -143,6 +150,8 @@ class Mpp:
     """Challenge issuer and shared-store coordinator for one payment realm."""
     def __init__(self,store: StateStore,*,realm:str,challenge_key:str,methods:list[MppMethod],default_method:str,
                  intent="charge",ttl_seconds=300,lease_seconds=30,now=now_ms):
+        if "|" in realm:
+            raise ValueError("An MPP realm cannot contain |")
         if (not realm or _CTRL.search(realm) or not challenge_key or
             any(not math.isfinite(n) or n<=0 for n in (ttl_seconds,lease_seconds)) or
             not all(callable(getattr(store,k,None)) for k in ("add","compare_and_set"))):
@@ -151,7 +160,7 @@ class Mpp:
         self.realm,self._key=realm,challenge_key
         self.default_method,self.intent=default_method,intent
         self.now,self.ttl_seconds,self.lease_ms=now,ttl_seconds,lease_seconds*1000
-        self._retention=ttl_seconds+60
+        self._retention=max(ttl_seconds+60,lease_seconds*2+60)
         self._methods={}
         for method in methods:
             self._methods.setdefault(method.capabilities()["name"],method)
@@ -198,26 +207,99 @@ class Mpp:
         key=c["id"]
         _check(_equal(key,self._id(c)) and c["realm"]==self.realm and c["intent"]==self.intent,"invalid_challenge")
         _check(c["request"]==_b64(jcs(request).encode()),"request_mismatch")
-        _check(datetime.fromisoformat(c["expires"]).timestamp()*1000>=self.now(),"expired")
+        expired=datetime.fromisoformat(c["expires"]).timestamp()*1000 < self.now()
         verifier=self.method(c["method"])
         proof=sha(jcs(cred["payload"]))
         used="mpp:used:"+key
-        if not await self.store.add(used,proof,self._retention):
-            owner=await self.store.get(used)
-            _check(not isinstance(owner,str) or _equal(owner,proof),"verification_failed")
-            return await self._recover(c,proof)
-        if await self.outcome(key) or await self.store.get("mpp:accepted:"+key):
-            return await self._recover(c,proof)
-        await self.store.set("mpp:payload:"+key,proof,self._retention)
+        idempotent=(getattr(verifier,"idempotent",False) is True or
+                    verifier.capabilities().get("idempotent") is True)
+        try:
+            if await self.outcome(key) or await self.store.get("mpp:accepted:"+key):
+                return await self._recover(c,proof)
+            prior=await self.store.get(used)
+            if isinstance(prior,str):
+                _check(_equal(prior,proof),"verification_failed")
+                if expired or not idempotent:
+                    return await self._recover(c,proof)
+                retry="mpp:retry:"+key
+                if not await self.store.compare_and_set(retry,proof,False,self._retention):
+                    return await self._recover(c,proof)
+                # An ambiguous retry must never replace the original evidence.
+                _check(_equal(await self.store.get("mpp:payload:"+key),proof),"in_progress")
+                if await self.outcome(key) or await self.store.get("mpp:accepted:"+key):
+                    return await self._recover(c,proof)
+            else:
+                _check(not expired,"expired")
+                if not await self._prepare(key,prior,proof):
+                    return await self._recover(c,proof)
+        except MppError:
+            raise
+        except Exception:
+            raise MppError("in_progress") from None
+
         try:
             approved=await invoke(verifier.verify,dict(c),cred["payload"])
             ref=approved["reference"]
-        except Exception:
-            await self.store.delete(used)
-            raise MppError("verification_failed") from None
+            _check(isinstance(ref,str) and ref.strip(),"in_progress")
+        except Exception as exc:
+            if isinstance(exc,MppError) and exc.code=="verification_failed" and not exc.receipt:
+                try:
+                    released=dict(status="released",owner=str(uuid4()))
+                    if await self.store.compare_and_set("mpp:payload:"+key,proof,released,self._retention):
+                        await self.store.compare_and_set(used,proof,{"status":"released"},self._retention)
+                except Exception:
+                    pass
+                raise
+            try:
+                if idempotent:
+                    await self.store.set("mpp:retry:"+key,proof,self._retention)
+            except Exception:
+                pass
+            raise MppError("in_progress",getattr(exc,"receipt",None) if isinstance(exc,MppError) else None) from None
         receipt=dict(status="success",method=c["method"],timestamp=stamp(self.now()),reference=ref)
-        await self.store.set("mpp:accepted:"+key,receipt,self._retention)
-        return await self._begin(c,receipt) or await self._recover(c,proof)
+        # The provider has accepted. Never unwind the evidence or issue another
+        # challenge, even when the store has lost the reply to a committed write.
+        for delay in (0,.01,.04,.1):
+            if delay: await asyncio.sleep(delay)
+            try:
+                await self.store.set("mpp:accepted:"+key,receipt,self._retention)
+                return await self._begin(c,receipt) or await self._recover(c,proof)
+            except MppError:
+                raise
+            except Exception:
+                continue
+        raise MppError("in_progress",receipt)
+
+    async def _prepare(self,key,prior,proof):
+        """Reserve a short pre-provider lease. Only its owner may start verification."""
+        if prior is not None and prior!={"status":"released"}:
+            return False
+        used="mpp:used:"+key
+        lease=dict(proof=proof,owner=str(uuid4()),status="preparing")
+        try:
+            won=(await self.store.add(used,lease,10) if prior is None
+                 else await self.store.compare_and_set(used,prior,lease,10))
+            if not won: return False
+            if await self.outcome(key) or await self.store.get("mpp:accepted:"+key):
+                await self.store.compare_and_set(used,lease,{"status":"released"},1)
+                return False
+            payload="mpp:payload:"+key
+            old=await self.store.get(payload)
+            if old is not None and old!=proof and not (isinstance(old,dict) and old.get("status")=="released"):
+                raise MppError("verification_failed")
+            if await self.store.get(used)!=lease or not await self._mark(payload,old,proof):
+                raise MppError("in_progress")
+            try:
+                return await self.store.compare_and_set(used,lease,proof,self._retention)
+            except Exception:
+                # Re-read evidence alone cannot prove which worker committed it.
+                raise MppError("in_progress") from None
+        except BaseException:
+            try:
+                await self.store.compare_and_set(used,lease,{"status":"released"},1)
+            except Exception:
+                pass
+            raise
 
     async def _begin(self,c,receipt):
         key=c["id"]
@@ -246,7 +328,8 @@ class Mpp:
         if status=="refund-review":raise MppError("verification_failed",receipt)
         v=dict(challenge=c,receipt=receipt,recovered=True)
         if status is None or status=="delivered":return v
-        token=await self._claim(key,prior)
+        try: token=await self._claim(key,prior)
+        except Exception: raise MppError("in_progress",receipt) from None
         if not token:raise MppError("in_progress",receipt)
         return dict(v,claim=token)
 
@@ -263,10 +346,13 @@ class Mpp:
         mine=dict(token=str(uuid4()),at=self.now())
         if not await self._mark(index,held,mine):return None
         row=dict(receipt=prior["receipt"],delivered={},status="pending",claim=mine)
-        if await self.store.compare_and_set("mpp:outcome:"+key,prior,row,self._retention):
-            return mine["token"]
-        if held:
-            await self.store.compare_and_set(index,mine,held,self._retention)
+        try:
+            if await self.store.compare_and_set("mpp:outcome:"+key,prior,row,self._retention):
+                return mine["token"]
+        except Exception:
+            if await self.outcome(key)==row:
+                return mine["token"]
+        await self.store.compare_and_set(index,mine,held or original or dict(token="",at=0),self._retention)
         return None
 
     async def _mark(self,key,expected,value):
@@ -283,11 +369,22 @@ class Mpp:
 
     async def renew(self,verification):
         ident=verification["challenge"]["id"]
-        if not self._owns(verification,await self.outcome(ident)):return False
+        row=await self.outcome(ident)
+        if not self._owns(verification,row):return False
         key="mpp:claim:"+ident
         held=await self.store.get(key)
         if held and held["token"]!=verification["claim"]:return False
-        return await self._mark(key,held,dict(token=verification["claim"],at=self.now()))
+        if not await self._mark(key,held,dict(token=verification["claim"],at=self.now())):return False
+        # Refresh only unchanged evidence. A late heartbeat must never put
+        # a completed outcome back into the pending state.
+        if not await self.store.compare_and_set("mpp:outcome:"+ident,row,row,self._retention):
+            return False
+        for name in ("used","payload","accepted"):
+            key="mpp:"+name+":"+ident
+            value=await self.store.get(key)
+            if value is not None:
+                await self.store.compare_and_set(key,value,value,self._retention)
+        return True
 
     async def _finish(self,v,status,data):
         ident=v["challenge"]["id"]

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,11 +23,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bdbrown4/agentgate/sdks/go/internal/release"
+	"golang.org/x/net/idna"
 )
 
 type Object = map[string]any
 
 const Current = "2026-07-28"
+const sdkVersion = release.Version
 
 func Versions() []string {
 	return []string{Current, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
@@ -94,12 +99,14 @@ type Quota interface {
 
 type Call struct {
 	context.Context
-	Gateway             *Gateway
-	Request             *http.Request
-	Principal           Principal
-	ID                  any
-	Tool                string
-	Meta, Capabilities  Object
+	Gateway            *Gateway
+	Request            *http.Request
+	Principal          Principal
+	ID                 any
+	Tool               string
+	Meta, Capabilities Object
+	// Progress emits completed work, an optional total and a message. Use a
+	// nonpositive total when the amount of work is unknown.
 	Progress            func(float64, float64, string)
 	AcceptedOutputModes []string
 }
@@ -117,18 +124,20 @@ type Options struct {
 	Origins, AllowedHosts                            []string
 	AllowPrivateNetwork                              bool
 	MaxBodyBytes                                     int64
-	Disabled                                         []string
-	Guides                                           Guides
-	WebMCP                                           WebMCP
-	CatalogEntries                                   []Object
-	CatalogVersion                                   string
-	A2A                                              AgentOptions
-	RateLimit                                        Quota
-	Approvals                                        ApprovalService
-	Validate                                         Validator
-	Before                                           Handler
-	After                                            func(*Call, Object, Object) (Object, error)
-	OnEvent                                          func(Object)
+	// Session limits apply to legacy MCP. All anonymous sessions count as one principal.
+	MaxSessions, MaxSessionsPerPrincipal int
+	Disabled                             []string
+	Guides                               Guides
+	WebMCP                               WebMCP
+	CatalogEntries                       []Object
+	CatalogVersion                       string
+	A2A                                  AgentOptions
+	RateLimit                            Quota
+	Approvals                            ApprovalService
+	Validate                             Validator
+	Before                               Handler
+	After                                func(*Call, Object, Object) (Object, error)
+	OnEvent                              func(Object)
 }
 type Guides struct {
 	Agents, AgentsMarkdown, LLMSTxt, Tokens bool
@@ -183,6 +192,7 @@ type route struct {
 }
 type Gateway struct {
 	opts           Options
+	issuerBase     string
 	url            *url.URL
 	info           Object
 	versions       []string
@@ -226,9 +236,22 @@ func put(o Object, k, v string) {
 		o[k] = v
 	}
 }
+
+// responseJSON keeps byte budgets in sync with encoded JSON responses.
+// HTML embedding and signature inputs use their own encoders.
+func responseJSON(v any) []byte {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) != nil {
+		return nil
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+}
+
 func jsonResponse(w http.ResponseWriter, status int, data any) {
-	b, err := json.Marshal(data)
-	if err != nil {
+	b := responseJSON(data)
+	if b == nil {
 		b = []byte(`{"error":"internal_error"}`)
 		status = 500
 	}
@@ -244,7 +267,14 @@ func origin(raw string) *url.URL {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") || strings.ContainsAny(raw, "\\% \r\n\t") {
 		return nil
 	}
-	name := strings.ToLower(u.Hostname())
+	name := u.Hostname()
+	if strings.IndexFunc(name, func(r rune) bool { return r > 127 }) >= 0 {
+		name, err = idna.Lookup.ToASCII(name)
+		if err != nil || name == "" {
+			return nil
+		}
+	}
+	name = strings.ToLower(name)
 	if strings.Contains(name, ":") {
 		name = "[" + name + "]"
 	}
@@ -271,6 +301,10 @@ func validScopes(scopes []string) bool {
 
 // New resolves the operator's configuration and rejects impossible policies.
 func New(o Options) (*Gateway, error) {
+	return newGateway(o, false)
+}
+
+func newGateway(o Options, delegated bool) (*Gateway, error) {
 	root := origin(o.URL)
 	if root == nil || strings.TrimSpace(o.Name) == "" || !basePattern.MatchString(o.BasePath) || strings.Contains(o.BasePath+"/", "/../") || strings.Contains(o.BasePath+"/", "/./") {
 		return nil, errors.New("invalid site or base path")
@@ -278,10 +312,11 @@ func New(o Options) (*Gateway, error) {
 	if !slices.Contains([]string{"", "omit", "same-origin"}, o.WebMCP.Credentials) || !slices.Contains([]string{"", "raw", "structured"}, o.WebMCP.Result) {
 		return nil, errors.New("invalid WebMCP transport")
 	}
+	issuerBase := strings.TrimSuffix(o.URL, "/")
 	o.URL = root.String()
 	o.BasePath = strings.TrimSuffix(o.BasePath, "/")
 	if o.Version == "" {
-		o.Version = "0.1.0"
+		o.Version = sdkVersion
 	}
 	if o.CatalogVersion == "" {
 		o.CatalogVersion = "0.9"
@@ -289,6 +324,15 @@ func New(o Options) (*Gateway, error) {
 	o.Instructions = strings.TrimSpace(o.Instructions)
 	if o.Instructions == "" {
 		o.Instructions = "Agent endpoint for " + o.Name + "."
+	}
+	if o.MaxSessions < 0 || o.MaxSessionsPerPrincipal < 0 {
+		return nil, errors.New("MCP session limits must be positive or zero for defaults")
+	}
+	if o.MaxSessions == 0 {
+		o.MaxSessions = 1000
+	}
+	if o.MaxSessionsPerPrincipal == 0 {
+		o.MaxSessionsPerPrincipal = 100
 	}
 	if o.MaxBodyBytes < 0 {
 		return nil, errors.New("MaxBodyBytes must be positive or zero for the default")
@@ -306,7 +350,7 @@ func New(o Options) (*Gateway, error) {
 	o.Audience = slices.Clone(o.Audience)
 	o.AuthorizationServers = slices.Clone(o.AuthorizationServers)
 	o.A2A.Scopes = slices.Clone(o.A2A.Scopes)
-	g := &Gateway{url: root, info: Object{"name": cmp.Or(o.ServerName, "agentgate"), "version": o.Version},
+	g := &Gateway{url: root, issuerBase: issuerBase, info: Object{"name": cmp.Or(o.ServerName, "agentgate"), "version": o.Version},
 		versions: append(slices.Clone(o.ProtocolVersions), Versions()...), origins: map[string]bool{}, hosts: map[string]bool{root.Host: true},
 		skills: newEntries(), entries: map[string]*Registry[*entry]{"tools": newEntries(), "resources": newEntries(), "prompts": newEntries()}, routes: map[string]route{}}
 	for _, s := range o.Origins {
@@ -348,12 +392,19 @@ func New(o Options) (*Gateway, error) {
 	}
 	o.Keys = nil
 	g.opts = o
+	g.opts.ServerCardURL = g.Absolute(ServerCardPath)
+	if o.ServerCardURL != "" {
+		if g.opts.ServerCardURL = g.publicURL(o.ServerCardURL); g.opts.ServerCardURL == "" {
+			return nil, errors.New("invalid MCP server card URL")
+		}
+	}
 	g.identity = len(g.keys) > 0 || o.Verify != nil || len(o.Authenticators) > 0 || o.OAuth != nil
 	if !validScopes(o.A2A.Scopes) || (o.Required || len(o.A2A.Scopes) > 0) && !g.identity {
 		return nil, errors.New("invalid scopes or no identity source")
 	}
 	g.MCP = newMCP(g)
 	g.Agent = newAgent(g)
+	g.Agent.delegated = delegated
 	for _, skill := range o.A2A.Skills {
 		if err := (PluginAPI{Gateway: g, Name: "config"}).Skill(skill); err != nil {
 			return nil, err
@@ -427,7 +478,7 @@ func (g *Gateway) matchRoute(verb, path string) (route, bool) {
 	defer g.mu.Unlock()
 	for _, key := range g.routeOrder {
 		method, pattern, _ := strings.Cut(key, " ")
-		if (method == verb || method == "ANY") && (pattern == path || strings.HasSuffix(pattern, "/*") && strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))) {
+		if (verb == "" || method == verb || method == "ANY") && (pattern == path || strings.HasSuffix(pattern, "/*") && strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))) {
 			return g.routes[key], true
 		}
 	}
@@ -452,41 +503,43 @@ func (g *Gateway) MatchesPath(pathname string) bool {
 	if g.builtinDocument(raw) || path == "/health" || path == "/a2a" && g.enabled("a2a") || path == "/mcp" && g.enabled("mcp") {
 		return true
 	}
-	for _, v := range []string{"GET", "POST", "DELETE", "ANY"} {
-		if _, ok := g.matchRoute(v, path); ok {
-			return true
-		}
-	}
-	return false
+	_, matched := g.matchRoute("", path)
+	return matched
 }
 
 // Unwrap preserves streaming through http.ResponseController.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
-	head   bool
+	status    int
+	head      bool
+	priorVary string
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w *statusWriter) WriteHeader(status int) {
-	if w.status == 0 && status >= 200 {
+func (w *statusWriter) start(status int) {
+	if w.status == 0 {
+		if w.priorVary != "" {
+			vary(w.Header(), w.priorVary)
+		}
 		w.status = status
+	}
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if status >= 200 {
+		w.start(status)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 func (w *statusWriter) Write(p []byte) (int, error) {
-	if w.status == 0 {
-		w.status = 200
-	}
+	w.start(200)
 	if w.head {
 		return len(p), nil
 	}
 	return w.ResponseWriter.Write(p)
 }
 func (w *statusWriter) FlushError() error {
-	if w.status == 0 {
-		w.status = 200
-	}
+	w.start(200)
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
@@ -653,13 +706,26 @@ func credential(r *http.Request) string {
 }
 
 // RequireAuth applies this gateway's identity settings to a host-owned route.
-// On failure it sends the 401 challenge and returns nil. The host owns route quotas.
+// It answers 401 for missing/invalid credentials or 503 if verification is
+// unavailable and returns nil. The host owns route quotas.
 func (g *Gateway) RequireAuth(w http.ResponseWriter, r *http.Request) *Principal {
-	p := g.identify(r)
+	p, err := g.identify(r)
+	if err != nil {
+		identityUnavailable(w, err)
+		return nil
+	}
 	if p == nil {
 		g.unauthorized(w)
 	}
 	return p
+}
+
+func identityUnavailable(w http.ResponseWriter, err error) {
+	logFailure("identity", "verify", err)
+	w.Header().Del("WWW-Authenticate")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "1")
+	jsonResponse(w, http.StatusServiceUnavailable, Object{"error": "temporarily_unavailable"})
 }
 func (g *Gateway) unauthorized(w http.ResponseWriter) {
 	challenge := `Bearer realm="agentgate"`
@@ -669,72 +735,74 @@ func (g *Gateway) unauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", challenge)
 	jsonResponse(w, 401, Object{"error": "unauthorized", "message": "Send a bearer token in Authorization or an API key in X-Api-Key."})
 }
-func (g *Gateway) identify(r *http.Request) *Principal {
+func (g *Gateway) identify(r *http.Request) (*Principal, error) {
 	token := credential(r)
 	if token == "" {
 		if g.opts.Required {
-			return nil
+			return nil, nil
 		}
 		p := anonymous(r.Header.Get("Mcp-Session-Id"))
-		return &p
+		return &p, nil
 	}
 	d := sha256.Sum256([]byte(token))
 	for _, k := range g.keys {
 		if subtle.ConstantTimeCompare(k.digest[:], d[:]) == 1 {
 			p := k.principal
 			p.Scopes = slices.Clone(p.Scopes)
-			return &p
+			return &p, nil
 		}
 	}
 	if g.opts.OAuth != nil {
 		p, err := g.opts.OAuth.VerifyToken(r.Context(), token)
-		if err != nil {
-			return nil
-		}
-		if p != nil {
-			return p
+		if err != nil || p != nil {
+			return p, err
 		}
 	}
 	if g.opts.Verify != nil {
 		p, err := g.opts.Verify(r.Context(), token, r)
-		if err != nil {
-			return nil
-		}
-		if p != nil {
-			return p
+		if err != nil || p != nil {
+			return p, err
 		}
 	}
 	for _, identify := range g.opts.Authenticators {
 		p, err := identify(r)
-		if err != nil {
-			return nil
-		}
-		if p != nil {
-			return p
+		if err != nil || p != nil {
+			return p, err
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.started = true
 	g.mu.Unlock()
-	tracked := &statusWriter{ResponseWriter: w, head: r.Method == "HEAD"}
+	tracked := &statusWriter{ResponseWriter: w, head: r.Method == "HEAD", priorVary: strings.Join(w.Header().Values("Vary"), ",")}
 	w = tracked
 	start := time.Now()
 	defer func() {
-		if recover() != nil {
-			log.Print("agentgate: handler failed")
+		abort := false
+		if cause := recover(); cause != nil {
+			logFailure("request", r.Method, cause)
 			if tracked.status == 0 {
+				for _, name := range []string{"Expires", "Etag", "Last-Modified", "Content-Length", "Content-Type", "Content-Encoding", "Set-Cookie"} {
+					w.Header().Del(name)
+				}
+				w.Header().Set("Cache-Control", "no-store")
 				jsonResponse(w, 500, Object{"error": "internal_error"})
+			} else {
+				// A response already in flight cannot be replaced or safely terminated
+				// as a success. Record failure, then have net/http abort the stream.
+				abort = true
+				tracked.status = 500
 			}
 		}
-		if tracked.status == 0 {
-			tracked.status = 200
-		}
+		tracked.start(200)
 		if r.Method != "OPTIONS" || tracked.status != 204 {
 			g.emit(Object{"type": "request", "method": r.Method, "path": fixedPath(r.URL.Path), "status": tracked.status, "durationMs": time.Since(start).Milliseconds()})
+		}
+		if abort {
+			panic(http.ErrAbortHandler)
 		}
 	}()
 	unknown := func() { jsonResponse(w, 404, Object{"error": "not_found"}) }
@@ -754,7 +822,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(routePath, g.opts.BasePath)
 	verb := r.Method
 	h := w.Header()
-	for _, k := range []string{"Authorization", "Origin", "X-API-Key", "Mcp-Session-Id"} {
+	for _, k := range []string{"Authorization", "Origin", "X-API-Key", "Mcp-Session-Id", "Mcp-Method", "Mcp-Name", "Mcp-Protocol-Version"} {
 		if len(r.Header.Values(k)) > 1 {
 			w.WriteHeader(400)
 			return
@@ -766,7 +834,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u := origin(g.url.Scheme + "://" + r.Host)
 		if !allowed || u == nil || strings.ContainsAny(r.Host, "/?#") || !g.hosts[u.Host] {
 			h.Set("Cache-Control", "no-store")
-			h.Set("Vary", "Origin")
+			vary(h, "Origin")
 			w.WriteHeader(403)
 			return
 		}
@@ -776,13 +844,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if g.origins[raw] {
 		h.Set("Access-Control-Allow-Origin", raw)
 	}
-	h.Set("Vary", "Origin")
-	h.Set("Access-Control-Expose-Headers", "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
+	vary(h, "Origin")
+	tracked.priorVary = h.Get("Vary")
+	h.Set("Access-Control-Expose-Headers", "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset, www-authenticate, payment-receipt")
 	if g.enabled("aiCatalog") && h.Get("Link") == "" {
 		h.Set("Link", "<"+g.Absolute(CatalogPath)+`>; rel="ai-catalog"; type="`+CatalogType+`"`)
 	}
 	if verb == "OPTIONS" {
-		methods, fields := "GET, POST, DELETE, OPTIONS", "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
+		methods, fields := "GET, POST, DELETE, OPTIONS", "content-type, authorization, payment-authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
 		if g.enabled("a2a") && (path == "/a2a" || path == AgentCardPath || path == LegacyAgentPath) {
 			methods, fields = "GET, HEAD, OPTIONS", "accept, content-type, authorization, x-api-key"
 			if path == "/a2a" {
@@ -796,7 +865,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Access-Control-Allow-Methods", methods)
 		h.Set("Access-Control-Allow-Headers", fields)
 		h.Set("Access-Control-Max-Age", "86400")
-		h.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Private-Network")
+		vary(h, "Access-Control-Request-Method, Access-Control-Request-Private-Network")
 		private := r.Header.Values("Access-Control-Request-Private-Network")
 		if g.opts.AllowPrivateNetwork && g.origins[raw] && raw != "*" && r.Header.Get("Access-Control-Request-Method") != "" && len(private) == 1 && private[0] == "true" {
 			h.Set("Access-Control-Allow-Origin", raw)
@@ -805,14 +874,28 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
+	if path == "/health" && verb == "GET" {
+		jsonResponse(w, 200, Object{"ok": true, "name": g.opts.Name})
+		return
+	}
+	units := 1
 	if r.Body != nil && verb != "GET" && verb != "HEAD" {
 		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.opts.MaxBodyBytes))
 		if err != nil {
-			jsonResponse(w, 413, Object{
-				"error":   "payload_too_large",
-				"message": fmt.Sprintf("Request body exceeds %d bytes", g.opts.MaxBodyBytes),
-			})
+			var limit *http.MaxBytesError
+			var timeout net.Error
+			switch {
+			case errors.As(err, &limit):
+				jsonResponse(w, 413, Object{"error": "payload_too_large", "message": fmt.Sprintf("Request body exceeds %d bytes", g.opts.MaxBodyBytes)})
+			case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+				jsonResponse(w, 408, Object{"error": "request_timeout"})
+			default:
+				jsonResponse(w, 400, Object{"error": "invalid_request_body"})
+			}
 			return
+		}
+		if path == "/mcp" && verb == "POST" && g.opts.RateLimit != nil {
+			units = mcpBatchUnits(b)
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
 	}
@@ -825,9 +908,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path == ToolCardPath && g.builtinDocument(routePath) && (verb == "GET" || verb == "HEAD") ||
 		path == "/a2a" && g.enabled("a2a") && verb == "POST" || custom.protected
 	var caller *Principal
+	var identityErr error
 	if limiter, ok := g.opts.RateLimit.(*RateLimiter); ok {
 		var d RateDecision
-		caller, d = limiter.admit(g, r, gated)
+		caller, d, identityErr = limiter.admit(g, r, gated, units)
+		if identityErr != nil {
+			identityUnavailable(w, identityErr)
+			return
+		}
 		for k, v := range d.Headers() {
 			h[k] = v
 		}
@@ -837,9 +925,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		if gated {
-			caller = g.identify(r)
+			caller, identityErr = g.identify(r)
+			if identityErr != nil {
+				identityUnavailable(w, identityErr)
+				return
+			}
 		}
-		if g.opts.RateLimit != nil {
+		for i := 0; g.opts.RateLimit != nil && i < units; i++ {
 			headers, ok := g.opts.RateLimit.Check(r, caller, gated)
 			for k, v := range headers {
 				h[k] = v
@@ -869,8 +961,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case found:
 		custom.handle(w, r, *caller)
-	case path == "/health" && verb == "GET":
-		jsonResponse(w, 200, Object{"ok": true, "name": g.opts.Name})
 	case path == "/mcp" && g.enabled("mcp") && (verb == "GET" || verb == "POST" || verb == "DELETE"):
 		g.MCP.handle(w, r, *caller)
 	case path == "/a2a" && verb == "POST" && g.enabled("a2a"):
@@ -883,3 +973,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // HasAPIKeys reports whether the host configured static credentials without exposing them.
 func (g *Gateway) HasAPIKeys() bool { return len(g.keys) > 0 }
+
+// HasIdentity reports whether any authentication source is configured.
+func (g *Gateway) HasIdentity() bool { return g.identity }

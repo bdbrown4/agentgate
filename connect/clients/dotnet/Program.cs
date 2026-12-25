@@ -6,6 +6,7 @@ using Npgsql;
 using StackExchange.Redis;
 
 // Private SDK consumer. No ASP.NET host or network listener is started.
+Environment.SetEnvironmentVariable("AGENTGATE_ALLOW_SANDBOX", "1");
 using var consumer = new Consumer();
 while (await Console.In.ReadLineAsync() is { } line)
 {

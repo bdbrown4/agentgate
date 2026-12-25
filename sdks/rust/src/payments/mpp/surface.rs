@@ -63,7 +63,7 @@ fn problem(code: &str) -> Value {
 fn set(r: &mut Response, key: &str, value: &str) {
     if let (Ok(k), Ok(v)) = (
         HeaderName::from_bytes(key.as_bytes()),
-        HeaderValue::from_str(value),
+        HeaderValue::from_bytes(value.as_bytes()),
     ) {
         r.headers_mut().insert(k, v);
     }
@@ -81,7 +81,8 @@ fn reply(status: StatusCode, data: Value) -> Response {
 }
 fn failure(e: Failure) -> MppError {
     e.downcast::<MppError>().map(|v| *v).unwrap_or(MppError {
-        code: "verification_failed",
+        // Storage and processing errors do not establish that payment failed.
+        code: "in_progress",
         receipt: None,
     })
 }
@@ -104,6 +105,9 @@ pub struct MppTool {
     pub name: String,
     pub description: Option<String>,
     pub input_schema: Value,
+    /// How long MCP waits for delivery. Accepted work continues in the
+    /// background so a retry with the original credential can collect it.
+    pub timeout: Duration,
     deliver: ToolDelivery,
 }
 impl MppTool {
@@ -116,12 +120,13 @@ impl MppTool {
             name: name.into(),
             description: None,
             input_schema,
+            timeout: Duration::from_secs(30),
             deliver: Arc::new(move |args, info| Box::pin(deliver(args, info))),
         }
     }
 }
 
-/// A paid text or JSON resource. Use fulfillmentId for downstream idempotency.
+/// A paid resource. Use fulfillmentId for downstream idempotency.
 pub struct MppResource {
     mpp: Arc<Mpp>,
     path: String,
@@ -154,7 +159,7 @@ impl MppResource {
         }
     }
     fn label(&self) -> String {
-        format!("{} {}", self.price.minor, self.price.format.code)
+        self.price.to_string()
     }
     fn bind(&self, mut request: Value, p: &Principal) -> StoreResult<Value> {
         let f = &self.price.format;
@@ -223,12 +228,13 @@ impl MppResource {
         let heartbeat = async {
             loop {
                 sleep((self.mpp.lease() / 3).max(Duration::from_millis(10))).await;
-                if !self.mpp.renew(v).await.unwrap_or(false) {
+                if matches!(self.mpp.renew(v).await, Ok(false)) {
                     return;
                 }
             }
         };
-        // Neither future is detached. Cancelling the request drops the heartbeat.
+        // The delivery task owns the heartbeat. It stops once the delivery
+        // finishes, even if the original HTTP/MCP waiter has already gone.
         tokio::pin!(delivery);
         tokio::select! {result=&mut delivery=>result,()=heartbeat=>delivery.await}
     }
@@ -249,7 +255,7 @@ impl MppResource {
                 body["detail"] = json!(REFUND)
             }
         }
-        if error.receipt.is_none() || code == "in_progress" {
+        if error.receipt.is_none() && code != "in_progress" {
             let desc = self
                 .description
                 .clone()
@@ -258,6 +264,13 @@ impl MppResource {
                 request,
                 &json!({"description":desc,"header":alt.then_some(HEADER)}),
             )?;
+            let mut c = c;
+            if !desc.is_ascii() {
+                body["description"] = json!(desc);
+                c.as_object_mut()
+                    .expect("issued challenge")
+                    .remove("description");
+            }
             let header = serialize_challenge(&c)?;
             body["challenge"] = json!(header);
             raw = Some(header);
@@ -317,7 +330,17 @@ impl MppResource {
                 .uri
                 .query()
                 .filter(|s| !s.is_empty())
-                .map(|s| format!("?{s}"))
+                .map(|s| {
+                    // Align with URL.search for HTTP(S) special queries.
+                    const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+                        .add(b' ')
+                        .add(b'"')
+                        .add(b'#')
+                        .add(b'<')
+                        .add(b'>')
+                        .add(b'\'');
+                    format!("?{}", percent_encoding::utf8_percent_encode(s, ESCAPE))
+                })
                 .unwrap_or_default();
             let mut terms = json!({"path":path,"method":req.method.as_str(),"query":q});
             if req.method == Method::POST && !req.body.is_empty() {
@@ -358,18 +381,35 @@ impl MppResource {
                         | "connection"
                         | "transfer-encoding"
                         | "content-length" => continue,
-                        key => fields[key] = json!(v.to_str()?),
+                        key => {
+                            // HTTP headers may contain UTF-8 outside visible ASCII.
+                            // Preserve repeated end-to-end fields on initial delivery and replay.
+                            if let Ok(text) = std::str::from_utf8(v.as_bytes()) {
+                                fields[key] = match fields[key].as_str() {
+                                    Some(previous) => json!(format!("{previous}, {text}")),
+                                    None => json!(text),
+                                };
+                            }
+                        }
                     }
                 }
                 let code = response.status().as_u16();
                 let body = to_bytes(response.into_body(), 16 * 1024 * 1024).await?;
-                Ok(json!({"status":code,"headers":fields,"body":std::str::from_utf8(&body)?}))
+                Ok(match std::str::from_utf8(&body) {
+                    Ok(text) => json!({"status":code,"headers":fields,"body":text}),
+                    Err(_) => json!({"status":code,"headers":fields,"body":BASE64_STANDARD.encode(&body),"bodyEncoding":"base64"}),
+                })
             })
             .await;
         let receipt = &v["receipt"];
         let mut res = match status.as_str() {
             "delivered" => {
-                let mut out = Response::new(Body::from(field(&data, "body").to_owned()));
+                let body = field(&data, "body");
+                let mut out = Response::new(if data["bodyEncoding"] == "base64" {
+                    Body::from(BASE64_STANDARD.decode(body)?)
+                } else {
+                    Body::from(body.to_owned())
+                });
                 *out.status_mut() =
                     StatusCode::from_u16(u16::try_from(data["status"].as_u64().unwrap_or(200))?)?;
                 if let Some(map) = data["headers"].as_object() {
@@ -403,7 +443,10 @@ impl MppResource {
 
     async fn tool(&self, args: Value, call: Call) -> StoreResult<Value> {
         let t = self.mcp_tool.as_ref().ok_or_else(malformed)?;
-        let terms = self.bind(json!({"tool":t.name,"arguments":args}), &call.principal)?;
+        let terms = self.bind(
+            json!({"tool":t.name,"argumentsHash": digest(&jcs(&args))}),
+            &call.principal,
+        )?;
         let token = field(&call.meta, "org.paymentauth/credential");
         if token.is_empty() {
             let c = self.mpp.issue(
@@ -423,15 +466,29 @@ impl MppResource {
             Ok(v) => v,
             Err(e) => {
                 let error = failure(e);
-                let c = self.mpp.issue(&terms, &json!({}))?;
                 let detail = if error.receipt.is_some() && error.code == "verification_failed" {
                     json!(REFUND)
                 } else {
                     problem(error.code)["detail"].clone()
                 };
+                let mut data = json!({"error":error.code,"detail":detail});
+                if let Some(receipt) = error.receipt {
+                    data["receipt"] = receipt;
+                } else if error.code != "in_progress" {
+                    let c = self.mpp.issue(&terms, &json!({}))?;
+                    data["challenge"] = json!(serialize_challenge(&c)?);
+                    data["method"] = c["method"].clone();
+                }
+                let (code, message) = if error.code == "in_progress" {
+                    (
+                        -32603,
+                        "Payment in progress. Retry with the same credential.",
+                    )
+                } else {
+                    (-32043, "Payment verification failed")
+                };
                 return Ok(
-                    json!({"content":[],"error":{"code":-32043,"message":"Payment verification failed","data":{
-          "error":error.code,"detail":detail,"challenge":serialize_challenge(&c)?,"method":c["method"]}}}),
+                    json!({"content":[],"error":{"code":code,"message":message,"data":data}}),
                 );
             }
         };
@@ -467,7 +524,7 @@ impl MppResource {
         {
             return Err(GatewayError::internal("Invalid MPP resource"));
         }
-        let required = self.auth.unwrap_or_else(|| g.has_api_keys());
+        let required = self.auth.unwrap_or_else(|| g.has_identity());
         let surface = Arc::new(self);
         let s = surface.clone();
         g.route(
@@ -477,12 +534,17 @@ impl MppResource {
             move |_, req, p| {
                 let handler = s.clone();
                 async move {
-                    handler.http(req, p, required).await.unwrap_or_else(|_| {
-                        reply(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            json!({"error":"internal_error"}),
-                        )
-                    })
+                    // Keep verification, delivery, claim renewal and durable receipt
+                    // writes in one task, independent of the request lifetime.
+                    tokio::spawn(async move { handler.http(req, p, required).await })
+                        .await
+                        .unwrap_or_else(|_| Err("payment task failed".into()))
+                        .unwrap_or_else(|_| {
+                            reply(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                json!({"error":"internal_error"}),
+                            )
+                        })
                 }
             },
         )?;
@@ -494,13 +556,18 @@ impl MppResource {
                 .or(surface.description.as_ref())
                 .map(String::as_str)
                 .unwrap_or("A one-time paid tool (MPP).");
-            let info = json!({"name":tool.name,"description":desc,"inputSchema":tool.input_schema,"public":true});
+            let timeout_ms = u32::try_from(tool.timeout.as_millis())
+                .map_err(|_| GatewayError::internal("Invalid MPP timeout"))?;
+            let info = json!({"name":tool.name,"description":desc,"inputSchema":tool.input_schema,"public":true,"timeoutMs":timeout_ms});
             g.tool(info, move |args, call| {
                 let handler = s.clone();
                 async move {
-                    handler
-                        .tool(args, call)
+                    if required && call.principal.anonymous {
+                        return Ok(json!({"content":[],"error":{"code":-32001,"message":"Authentication required"}}));
+                    }
+                    tokio::spawn(async move { handler.tool(args, call).await })
                         .await
+                        .map_err(|_| GatewayError::internal("MPP unavailable"))?
                         .map_err(|_| GatewayError::internal("MPP unavailable"))
                 }
             })?;
@@ -519,7 +586,9 @@ mod tests {
     async fn dropping_delivery_stops_renewal_and_permits_recovery() -> StoreResult<()> {
         let store: SharedStore = Arc::new(MemoryStore::new());
         let now = Arc::new(AtomicI64::new(1000));
-        let method = Arc::new(SandboxMppMethod::new(Some("fixture"))?);
+        let method = Arc::new(SandboxMppMethod {
+            secret: "fixture".into(),
+        });
         let mut mpp = Mpp::new(
             store.clone(),
             "fixture",

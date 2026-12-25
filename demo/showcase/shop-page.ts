@@ -1,4 +1,4 @@
-import { catalogMenuJsonLd, escapeHtml as esc, serializeJsonLd, webMcpForm } from '../../src/index.ts';
+import { catalogMenuJsonLd, escapeHtml as esc, serializeJsonLd, webMcpForm } from '../../sdks/typescript/src/index.ts';
 import type { Product } from './gateway.ts';
 
 const shop = 'Mentor Kitchen Supply';

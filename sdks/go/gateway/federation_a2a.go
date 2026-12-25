@@ -96,10 +96,19 @@ func fedOwner(p Principal) any {
 }
 func (d *delegatedAgents) resolve(c *Call, id string) (Object, error) {
 	raw, err := d.store.Get(c, fedBindingKey(c, id))
+	if err != nil {
+		return nil, fedFailed()
+	}
 	v := obj(raw)
 	s := d.routes[str(v["selector"])]
-	if err != nil || s == nil || v["endpoint"] != s.URL || !has(v, "owner") || v["owner"] != fedOwner(c.Principal) ||
-		str(v["tenant"]) != c.Principal.Tenant || !c.Principal.Has(s.scopes...) || !c.Principal.Has(d.local.Scopes...) {
+	if s == nil {
+		return nil, fedMissing()
+	}
+	// Older bindings may contain the operator's original URL, for example
+	// a bare origin without the normalized trailing slash.
+	endpoint, _, err := fedURL(str(v["endpoint"]), s.AllowLoopback)
+	if err != nil || endpoint != s.URL || !has(v, "owner") || v["owner"] != fedOwner(c.Principal) ||
+		!tenantMatches(v, c.Principal) || !c.Principal.Has(s.scopes...) || !c.Principal.Has(d.local.Scopes...) {
 		return nil, fedMissing()
 	}
 	return v, nil
@@ -119,7 +128,10 @@ func (d *delegatedAgents) task(cancel bool) Handler {
 			return nil, nil
 		}
 		v, err := d.resolve(c, id)
-		if err != nil || str(v["taskId"]) == "" {
+		if err != nil {
+			return nil, err
+		}
+		if str(v["taskId"]) == "" {
 			return nil, fedMissing()
 		}
 		return d.delegate(c, str(v["selector"]), v, id, nil, cancel)
@@ -153,8 +165,8 @@ func (d *delegatedAgents) message(c *Call, m Object) (Object, error) {
 	}
 	s := d.routes[selector]
 	mid, known := m["messageId"].(string)
-	if s == nil || v != nil && v["selector"] != selector || has(m, "taskId") && !task ||
-		has(m, "contextId") && (!prior || cid != v["localContext"]) || has(m, "messageId") && !known ||
+	if s == nil || v != nil && v["selector"] != selector || m["taskId"] != nil && !task ||
+		m["contextId"] != nil && (!prior || cid != v["localContext"]) || m["messageId"] != nil && !known ||
 		len(list(m["parts"])) == 0 || m["role"] != "user" {
 		return nil, &RequestError{-32602, "Invalid federated agent selection or message."}
 	}
@@ -180,7 +192,7 @@ func fedReply(v Object, modern bool, tid, cid string) (Object, error) {
 		v = fromModern(v)
 	}
 	mid, ok := v["messageId"].(string)
-	if v["role"] != "agent" && v["role"] != "user" || len(list(v["parts"])) == 0 || !ok && has(v, "messageId") {
+	if v["role"] != "agent" && v["role"] != "user" || len(list(v["parts"])) == 0 || !ok && v["messageId"] != nil {
 		return nil, fedFailed()
 	}
 	for _, part := range list(v["parts"]) {
@@ -216,7 +228,7 @@ func fedTaskReply(v Object, modern bool, tid, cid string) (Object, error) {
 	}
 	out := Object{"kind": "task", "status": summary, "id": tid}
 	put(out, "contextId", cid)
-	if has(v, "history") {
+	if v["history"] != nil {
 		history, ok := v["history"].([]any)
 		if !ok {
 			return nil, fedFailed()
@@ -230,7 +242,7 @@ func fedTaskReply(v Object, modern bool, tid, cid string) (Object, error) {
 		}
 		out["history"] = history
 	}
-	if has(v, "artifacts") {
+	if v["artifacts"] != nil {
 		artifacts, ok := v["artifacts"].([]any)
 		if !ok {
 			return nil, fedFailed()
@@ -245,7 +257,7 @@ func fedTaskReply(v Object, modern bool, tid, cid string) (Object, error) {
 			}
 			clean := Object{}
 			for _, key := range []string{"artifactId", "name", "description", "parts"} {
-				if has(a, key) {
+				if a[key] != nil {
 					clean[key] = a[key]
 				}
 			}
@@ -282,8 +294,8 @@ func (d *delegatedAgents) delegate(c *Call, selector string, b Object, tid strin
 	}
 	isMsg := msg != nil && r["kind"] == "message"
 	if modern && msg != nil {
-		isMsg = has(r, "message")
-		if isMsg == has(r, "task") {
+		isMsg = r["message"] != nil
+		if isMsg == (r["task"] != nil) {
 			return nil, fedFailed()
 		}
 		if isMsg {
@@ -293,7 +305,7 @@ func (d *delegatedAgents) delegate(c *Call, selector string, b Object, tid strin
 		}
 	}
 	remote, ok := r["contextId"].(string)
-	if !ok && has(r, "contextId") || str(b["contextId"]) != "" && remote != "" && remote != b["contextId"] {
+	if !ok && r["contextId"] != nil || str(b["contextId"]) != "" && remote != "" && remote != b["contextId"] {
 		return nil, fedFailed()
 	}
 	if remote == "" {
@@ -328,6 +340,16 @@ func (d *delegatedAgents) delegate(c *Call, selector string, b Object, tid strin
 		result, err = fedTaskReply(r, modern, tid, cid)
 		if err != nil {
 			return nil, err
+		}
+		// Only the verified local identity may own a delegated task. A
+		// second worker may have its binding but no in-memory snapshot.
+		meta := Object{}
+		if !c.Principal.Anonymous {
+			meta["owner"] = c.Principal.ID
+		}
+		put(meta, "tenant", c.Principal.Tenant)
+		if len(meta) != 0 {
+			result["metadata"] = meta
 		}
 	}
 	if cid != "" && d.store.Set(c, fedBindingKey(c, cid), clone(base), 24*time.Hour) != nil {

@@ -4,7 +4,7 @@ import {
   MemoryTaskStore,
   type A2ATask,
   type AuditEvent,
-} from '../../src/index.ts';
+} from '../../sdks/typescript/src/index.ts';
 import { ShopBrain, type InferFn, type ToolSpec } from './brain.ts';
 import { chatSystem as SHOP_PROMPT } from './prompt.ts';
 import { createCatalogLookups, createCatalogTools, createShopProducts, formatProduct, money } from './catalog.ts';
@@ -87,46 +87,50 @@ export const taskStore = new MemoryTaskStore();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const isTerminal = (task: A2ATask) => ['completed', 'canceled', 'failed', 'rejected'].includes(task.status.state);
 
-/** Advance a restock report through its steps, honoring cancellation. */
-async function runRestockReport(id: string, threshold: number): Promise<void> {
-  const steps = [
-    ['working', 'Reading the catalog...'],
-    ['working', 'Comparing stock against the threshold...'],
-    ['working', 'Drafting the report...'],
-  ] as const;
-  for (const [state, note] of steps) {
+function reportStatus(state: A2ATask['status']['state'], text: string): A2ATask['status'] {
+  return {
+    state, timestamp: new Date().toISOString(),
+    message: { kind: 'message', messageId: crypto.randomUUID(), role: 'agent', parts: [{ kind: 'text', text }] },
+  };
+}
+
+/** Produce the same status messages and artifact in both delivery modes. */
+async function* reportSteps(id: string, threshold: number, signal?: AbortSignal) {
+  for (const note of ['Reading the catalog...', 'Comparing stock against the threshold...', 'Drafting the report...']) {
     await sleep(900);
-    const task = await taskStore.get(id);
-    if (!task || task.status.state === 'canceled') return;
-    await taskStore.set({ ...task, status: { state, timestamp: new Date().toISOString(), message: { kind: 'text', text: note } } });
+    const task = taskStore.get(id);
+    if (signal?.aborted || !task || isTerminal(task)) return;
+    yield { status: reportStatus('working', note) };
   }
-  const task = await taskStore.get(id);
-  if (!task || task.status.state === 'canceled') return;
   const low = products.filter((p) => p.stock <= threshold);
-  await taskStore.set({
-    ...task,
-    status: { state: 'completed', timestamp: new Date().toISOString(), message: { kind: 'text', text: 'Report ready.' } },
+  yield {
+    status: reportStatus('completed', 'Report ready.'),
     artifacts: [{
+      artifactId: crypto.randomUUID(),
       name: 'restock-report.json',
       parts: [{ kind: 'data', data: { threshold, generatedAt: new Date().toISOString(), lowStock: low.map((p) => ({ id: p.id, name: p.name, stock: p.stock })) } }],
     }],
-  });
+  };
 }
 
-/** Follow a task in the store, yielding its state changes as they land. */
-async function* followTask(id: string): AsyncGenerator<unknown> {
-  let signature = '';
-  for (let i = 0; i < 200; i++) {
-    const task = await taskStore.get(id);
-    if (!task) return;
-    const next = `${task.status.state}:${task.status.timestamp}`;
-    if (next !== signature) {
-      const first = signature === '';
-      signature = next;
-      yield first ? task : { kind: 'status-update', taskId: id, status: task.status, final: isTerminal(task) };
-      if (isTerminal(task)) return;
+/** A background worker preserves the gateway's owner and observes cancellation. */
+async function runRestockReport(id: string, threshold: number) {
+  for await (const step of reportSteps(id, threshold)) {
+    const current = taskStore.get(id);
+    if (!current || isTerminal(current)) return;
+    if (!taskStore.compareAndSet(id, current, { ...current, ...step })) return;
+  }
+}
+
+/** The gateway commits each stream event before exposing it to the client. */
+async function* streamReport(task: A2ATask, threshold: number, signal: AbortSignal) {
+  yield task;
+  const ref = { taskId: task.id, contextId: task.contextId };
+  for await (const step of reportSteps(task.id, threshold, signal)) {
+    for (const artifact of step.artifacts ?? []) {
+      yield { kind: 'artifact-update', ...ref, artifact, append: false, lastChunk: true };
     }
-    await sleep(150);
+    yield { kind: 'status-update', ...ref, status: step.status, final: step.status.state === 'completed' };
   }
 }
 
@@ -355,7 +359,7 @@ export const createShopGateway = (url: string) => createAgentGateway(
         { id: 'catalog-lookup', name: 'Catalog lookup', description: 'Look up prices and stock by product or category keyword.', tags: ['products', 'inventory'], examples: ['Do you have olive oil?', 'Spices'] },
         { id: 'restock-report', name: 'Restock report', description: 'Stream or persist a restock report task that reads the live catalog.', tags: ['inventory', 'tasks'], examples: ['/report', '/report 20'] },
       ],
-      onMessage: async (message) => {
+      onMessage: async (message, ctx) => {
         const text = message.parts.filter((p) => p.kind === 'text').map((p) => p.text ?? '').join(' ').trim();
 
         // A long, persisted, streamable task: /report [threshold]
@@ -366,14 +370,12 @@ export const createShopGateway = (url: string) => createAgentGateway(
             kind: 'task',
             id,
             contextId: crypto.randomUUID(),
-            status: { state: 'submitted', timestamp: new Date().toISOString(), message: { kind: 'text', text: `Restock report (threshold ${threshold})` } },
+            status: reportStatus('submitted', `Restock report (threshold ${threshold})`),
             history: [message],
           };
-          await taskStore.set(task);
+          if (ctx.streaming) return streamReport(task, threshold, ctx.signal);
           void runRestockReport(id, threshold);
-          // The task itself is async-iterable: message/send gets the task
-          // snapshot (persisted, pollable), message/stream follows it live.
-          return Object.assign(task, { [Symbol.asyncIterator]: () => followTask(id) });
+          return task;
         }
 
         // No shared fallback: a client that omits contextId gets its own

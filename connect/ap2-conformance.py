@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import rsa, ec, ed25519
 from consumer import COMMANDS, sessions
 
-MERCHANT = {"id": "demo", "name": "Demo shop"}
+MERCHANT = {"id": "demo", "name": "Demo shop", "website": "https://demo.example"}
 USD = {"code":"USD","decimals":2}
 TOTAL = {"minor":725,"format":USD}
 NOW = int(time())
@@ -65,17 +65,32 @@ class Issuer:
         return closed+self.jwt({**LIVE,"nonce":nonce,"aud":aud,"sd_hash":digest(closed),**kw},"kb+jwt")
 
 
+def receipt_issuer(alg):
+    # Require coverage of the minimal-width JWK import path on every run.
+    # Use disposable keys and the standard serializer, never a committed secret.
+    for _ in range(1024):
+        signer = Issuer(alg, "receipt")
+        if alg != "RS256":
+            return signer
+        fields = signer.jwk(True)
+        widths = {"d":256, "p":128, "q":128, "dp":128, "dq":128, "qi":128}
+        if any(len(fields[k]) < (8*n + 5)//6 for k,n in widths.items()):
+            return signer
+    raise AssertionError("Cannot construct a minimal-width test JWK")
+
+
 class Example:
     def __init__(self,alg):
+        self.shop=Issuer(alg,"merchant")
         self.m=Issuer(alg,"checkout")
         self.p=Issuer(ALGS[(ALGS.index(alg)+1)%3],"payment")
         self.h=Issuer("ES256","holder")
-        self.r=Issuer(alg,"receipt")
-        self.args=dict(merchant=MERCHANT,checkoutKeys=[self.m.jwk()],paymentKeys=[self.p.jwk()],
+        self.r=receipt_issuer(alg)
+        self.args=dict(merchant=MERCHANT,merchantKeys=[self.shop.jwk()],checkoutKeys=[self.m.jwk()],paymentKeys=[self.p.jwk()],
                        receiptKey=self.r.jwk(True),receiptDer=self.r.der(),clock=NOW*1000)
         self.terms=dict(LIVE,merchant=MERCHANT,currency="USD",revision=3,line_items=LINES,order_id="o_1",
                         totals=dict(total=725,currency="USD"))
-        self.token=self.m.jwt(self.terms)
+        self.token=self.shop.jwt(self.terms)
         self.hash=digest(self.token)
         self.checkout=dict(vct="mandate.checkout.1",checkout_jwt=self.token,checkout_hash=self.hash)
         self.payment=dict(vct="mandate.payment.1",transaction_id=self.hash,payee=MERCHANT,
@@ -164,52 +179,131 @@ def check(client,x,other):
     outsourced=call("payment",x.dp,x.po,provider="yes")
     assert outsourced["verifiedBy"]=="fixture" and outsourced["reference"]=="approved"
 
+    # The shop's signed terms, the wallet consent and the delegate are
+    # independent identities. All keys here are disposable local fixtures.
+    call("checkout",x.dc,x.co,True,merchantKeys=[])
+    call("checkout",x.dc,x.co,True,merchantKeys=[x.m.jwk()])
+    call("checkout",Issuer(x.m.alg,x.m.kid).sd(x.checkout),x.co,True)
+    call("payment",Issuer(x.p.alg,x.p.kid).sd(x.payment),x.po,True)
+    call("payment",x.p.sd(dict(x.payment,execution_date="2099-01-01")),x.po,True)
+    call("payment",x.p.sd(dict(x.payment,execution_date="2001-02-29")),x.po,True)
+    call("payment",x.p.sd(dict(x.payment,execution_date="2000-02-29T01:02:03+03:00")),x.po)
+    call("payment",x.p.sd(dict(x.payment,payment_amount=dict(currency="USD",amount=725.0))),x.po)
     for kind,issuer,closed,opts,aud in (
         ("checkout",x.m,x.checkout,x.co,MERCHANT["id"]),
         ("payment",x.p,x.payment,x.po,"credential-provider"),
     ):
-        def opening(constraints,conceal=()):
-            return issuer.sd(dict(vct=f"mandate.{kind}.open.1",cnf=dict(jwk=x.h.jwk()),constraints=constraints),conceal=conceal)
+        def opening(constraints,conceal=(),**fixed):
+            values=dict(vct=f"mandate.{kind}.open.1",cnf=dict(jwk=x.h.jwk()),constraints=constraints,**fixed)
+            return issuer.sd(values,conceal=conceal)
+        def delegated(parent, signer=x.h, **kw):
+            presented=signer.sd(dict(closed,sd_hash=digest(parent),**kw))
+            return presented,x.h.bind(presented,aud)
+
         valid=[dict(type="payment.amount_range",currency="USD",min=725,max=725),
-               dict(type="payment.reference",conditional_transaction_id=x.hash),
                dict(type="payment.execution_date",not_before="2000-01-01",not_after="2099-01-01T00:00:00Z")]
         reject=[dict(valid[0],max=700),dict(valid[0],min=730),dict(valid[0],max="900"),
-                dict(valid[0],currency="JPY"),dict(valid[1],conditional_transaction_id="other"),
-                dict(valid[2],not_after="2001-01-01"),dict(valid[2],not_before="not-a-date"),dict(type="unsupported")]
+                dict(valid[0],currency="JPY"),dict(type="payment.reference",conditional_transaction_id=x.hash),
+                dict(valid[1],not_after="2001-01-01"),dict(valid[1],not_before="not-a-date"),
+                dict(valid[1],not_before="2000-01-01T10:00:00"),dict(type="unsupported")]
         allow="checkout.allowed_merchants" if kind=="checkout" else "payment.allowed_payees"
         valid.append(dict(type=allow,allowed=[MERCHANT]))
         reject.append(dict(type=allow,allowed=[dict(id="other")]))
+        reject.append(dict(type=allow,allowed=[dict(name=MERCHANT["name"], website="https://other.example")]))
+        reject.append(dict(type=allow,allowed=[dict(name=MERCHANT["name"])]))
+        reject.extend(dict(valid[1],not_after="2099-01-01"+tail) for tail in
+                      ("T00:00:00.123456Z","T00:00:00"," 00:00:00Z","T24:00:00Z","T00:00:00+24:00","T00:00:00+01:60"))
+        # Undisclosed extra alternatives may only narrow an allowlist.
+        extra={"...":digest(encode([secrets.token_hex(16),dict(id="another")]))}
+        selected=dict(name=MERCHANT["name"], website=MERCHANT["website"])
+        rule=opening([dict(type=allow,allowed=[extra,selected])])
+        call(kind,delegated(rule)[1],dict(opts,openMandates=[rule],nonce="demo"))
+        hidden_rule=opening([extra,*valid])
+        call(kind,delegated(hidden_rule)[1],dict(opts,openMandates=[hidden_rule],nonce="demo"),True)
+        call(kind,issuer.sd(dict(closed,aud=aud)),opts,True)
+        call(kind,issuer.sd(closed),dict(opts,nonce=None),True)
         if kind=="checkout":
             req=dict(quantity=2,acceptable_items=[dict(id="tea")])
-            valid.append(dict(type="checkout.line_items",items=[req]))
-            reject.extend([dict(type="checkout.line_items",items=[req,req]),dict(type="checkout.line_items",items=[])])
-        options=dict(opts,openMandates=[opening(valid)],nonce="demo")
-        child=x.h.sd(closed)
-        bound=x.h.bind(child,aud)
+            bread=dict(quantity=1,acceptable_items=[dict(id="bread")])
+            valid.append(dict(type="checkout.line_items",items=[req,bread]))
+            reject.extend(dict(type="checkout.line_items",items=items) for items in ([req],[req,req],[]))
+            narrowed=dict(req,acceptable_items=[extra,dict(id="tea")])
+            rule=opening([dict(type="checkout.line_items",items=[narrowed,bread])])
+            call(kind,delegated(rule)[1],dict(opts,openMandates=[rule],nonce="demo"))
+            # A greedy tea-first match strands the second requirement.
+            alt=dict(quantity=1,acceptable_items=[dict(id="tea"),dict(id="bread")])
+            for choices in ([alt,req],[req,alt]):
+                rule=opening([dict(type="checkout.line_items",items=choices)])
+                call(kind,delegated(rule)[1],dict(opts,openMandates=[rule],nonce="demo"))
+        else:
+            opts=dict(opts,openCheckoutHashes=verified_open_checkout)
+            valid.append(dict(type="payment.reference",conditional_transaction_id=verified_open_checkout[0]))
+            for fixed in (dict(payee=dict(MERCHANT,id="another")), dict(payment_amount=dict(amount=1,currency="USD")),
+                          dict(execution_date="2001-01-10"),dict(payment_instrument="fixed"),dict(pisp="fixed")):
+                only=opening([],**fixed)
+                call(kind,delegated(only)[1],dict(opts,openMandates=[only],nonce="demo"),True)
+        parent=opening(valid)
+        options=dict(opts,openMandates=[parent],nonce="demo")
+        child,bound=delegated(parent)
         d=call(kind,bound,options)
         assert d["mode"]=="delegated"
+        if kind=="checkout":
+            verified_open_checkout=d["openCheckoutHashes"]
+            assert verified_open_checkout==[digest(parent)]
         receipt(d["receipt"],kind,digest(child))
+        # A second delegation is signed by the first holder. Its own
+        # delegate must sign both the final presentation and its binding.
+        last=Issuer("ES256","final")
+        sub=dict(vct=f"mandate.{kind}.open.1",cnf=dict(jwk=last.jwk()),constraints=[],
+                 sd_hash=digest(parent))
+        second=x.h.sd(sub)
+        def chain(leaf,signer=last):
+            return last.bind(signer.sd(dict(closed,sd_hash=digest(leaf))),aud)
+        multi=dict(options,openMandates=[parent,second])
+        call(kind,chain(second),multi)
+        call(kind,chain(second,x.h),multi,True)
+        changed=issuer.sd(sub)
+        call(kind,chain(changed),dict(options,openMandates=[parent,changed]),True)
         call(kind,child,options,True)
         call(kind,bound,opts,True)
         call(kind,bound,dict(options,nonce="other"),True)
+        call(kind,bound,dict(options,nonce=None),True)
+        call(kind,delegated(parent,issuer)[1],options,True)
+        call(kind,x.h.bind(x.h.sd(closed),aud),options,True)
         call(kind,x.h.bind(child,"other"),options,True)
         call(kind,x.h.bind(child,aud,exp=NOW-5),options,True)
         call(kind,x.h.bind(child,aud,sd_hash="other"),options,True)
-        call(kind,bound,dict(options,openMandates=[opening(valid,["constraints"])]),True)
+        hidden=opening(valid,["constraints"])
+        call(kind,delegated(hidden)[1],dict(options,openMandates=[hidden]),True)
+        call(kind,bound,dict(options,openMandates=[opening(valid)]),True)
         for bad in reject:
-            call(kind,bound,dict(options,openMandates=[opening([bad])]),True)
+            # Sign an internally consistent chain for every rejected constraint.
+            denied=opening([bad])
+            call(kind,delegated(denied)[1],dict(options,openMandates=[denied]),True)
         holder=issuer.sd(dict(closed,cnf=dict(jwk=x.h.jwk())))
         call(kind,x.h.bind(holder,aud),dict(opts,nonce="demo"))
         call(kind,holder,opts,True)
+        call(kind,issuer.sd(dict(closed,cnf=dict(jwk=x.h.jwk())),conceal=["cnf"]),opts,True)
+        call(kind,issuer.sd(dict(closed,aud="other")),opts,True)
+        call(kind,issuer.sd(dict(closed,nbf=NOW+1)),opts,True)
+        if kind=="payment":
+            past=opening([dict(type="payment.execution_date",not_after="2001-01-01")])
+            call(kind,delegated(past,execution_date="2000-01-01")[1],dict(options,openMandates=[past]),True)
     for value,amount in ((dict(total_price=0.29,currency="USD"),29),(dict(total_price=1.002,currency="KWD"),1002),
-                         (dict(totals=dict(total=45,currency="JPY")),45)):
+                         (dict(totals=dict(total=45,currency="JPY")),45),
+                         (dict(total_price=100.0,currency="JPY"),100),
+                         (dict(totals=dict(total=725.0,currency="USD")),725),
+                         (dict(total_price=1.2345,currency="CLF"),12345),
+                         (dict(total_price=1.234,currency="IQD"),1234)):
         assert call("read",value)["minor"]==amount
-    for bad in (dict(total_price=0.001,currency="USD"),dict(total_price=0.1,currency="JPY"),{},
+    for bad in (dict(total_price=1,currency="ZZZ"),dict(total_price=0.001,currency="USD"),dict(total_price=0.1,currency="JPY"),{},
                 dict(currency="USD",totals=dict(total=5,currency="EUR")),dict(totals=dict(total=-5,currency="USD"))):
         call("read",bad,refuse=True)
     op=x.operation("checkout")
     payload=call("payload",dict(merchant=MERCHANT,items=op["items"],orderId="host"))
     assert payload["totals"]==x.terms["totals"] and payload["order_id"]=="host" and payload["exp"]-payload["iat"]==600
+    another=call("payload",dict(merchant=MERCHANT,items=op["items"],orderId="host"))
+    assert payload["jti"] and payload["jti"] != another["jti"]
     for bad in (dict(currency="EUR"),dict(items=[]),dict(items=[dict(op["items"][0],quantity=0)])):
         call("payload",{**dict(merchant=MERCHANT,items=op["items"]),**bad},refuse=True)
     other_basket=dict(op,items=[dict(id="other",quantity=1,unit=TOTAL)])
@@ -217,6 +311,29 @@ def check(client,x,other):
     assert call("engine",op)==dict(result="paid",captures=1)
     assert call("engine",op)==dict(result="already-paid",captures=0)
     assert call("engine",x.operation("different"))==dict(result="declined",captures=0)
+    # A fresh signed checkout and a distinct payment issuer cannot spend an
+    # open mandate twice, even if its optional disclosures are reordered.
+    client("clear")
+    def grant(kind, signer):
+        return signer.sd(dict(vct=f"mandate.{kind}.open.1",cnf=dict(jwk=x.h.jwk()),constraints=[]))
+    def spend(key, checkout, payment):
+        op=x.operation(key)
+        ticket=x.shop.jwt(dict(x.terms,jti=key))
+        cd=x.h.sd(dict(x.checkout,checkout_jwt=ticket,checkout_hash=digest(ticket),sd_hash=digest(checkout)))
+        pd=x.h.sd(dict(x.payment,transaction_id=digest(ticket),sd_hash=digest(payment)))
+        op["mandates"]=dict(checkoutJwt=ticket,checkout=x.h.bind(cd,MERCHANT["id"]),
+                            payment=x.h.bind(pd,"credential-provider"),
+                            openCheckout=[checkout],openPayment=[payment])
+        return call("engine",op)
+    def reordered(presentation):
+        token,*disclosures=presentation.removesuffix("~").split("~")
+        return "~".join([token,*reversed(disclosures),""])
+    order,charge=grant("checkout",x.m),grant("payment",x.p)
+    assert spend("first",order,charge)==dict(result="paid",captures=1)
+    fresh_order,fresh_charge=grant("checkout",x.m),grant("payment",x.p)
+    assert spend("next",reordered(order),fresh_charge)==dict(result="declined",captures=0)
+    assert spend("third",fresh_order,reordered(charge))==dict(result="declined",captures=0)
+    assert spend("last",fresh_order,fresh_charge)==dict(result="paid",captures=1)
     client("clear")
     return num
 
@@ -241,6 +358,12 @@ if __name__=="__main__":
                 key="transaction"
                 got=c("ap2",action="engine",value=x.operation(key),**x.args)
                 assert got==dict(result="already-paid" if i else "paid",captures=0 if i else 1),(c.name,got)
-                assert c("ap2",action="engine",value=x.operation(key+"-other"),**x.args)==dict(result="declined",captures=0)
+                # Each client must independently refuse a fresh operation.
+                # A replay of an existing definitive refusal may say failed.
+                alternate=x.operation(key+"-other-"+c.name)
+                other=c("ap2",action="engine",value=alternate,**x.args)
+                assert other==dict(result="declined",captures=0),(c.name,other)
+                replay=c("ap2",action="engine",value=alternate,**x.args)
+                assert replay["captures"]==0 and replay["result"] in ("failed","declined"),(c.name,replay)
             clients[0]("clear")
             print("PASS",len(clients),backend,"AP2 consent handoff",flush=True)

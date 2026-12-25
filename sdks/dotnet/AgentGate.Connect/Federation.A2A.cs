@@ -7,6 +7,7 @@ public static partial class Federation
 {
     private const string Selector="agentgate.skill", TaskPrefix="agf-task-", ContextPrefix="agf-context-";
     internal static readonly JsonObject UseLocalTask=new();
+    internal static bool IsDelegatedTask(string? id) => id?.StartsWith(TaskPrefix, StringComparison.Ordinal) == true;
     private static AgentRequestException MissingBinding()=>new(-32001,"Task or context not found.");
 
     internal sealed partial class Peer
@@ -74,6 +75,7 @@ public static partial class Federation
 
     private static AgentOptions MountAgents(AgentOptions local, Peer[] peers,IStateStore store)
     {
+        string[] scopes = [..local.Scopes ?? []];
         Dictionary<string,Peer> routes=new(StringComparer.Ordinal);
         var skills=local.Skills?.DeepClone().AsArray()??[];
         foreach(var peer in peers)
@@ -89,9 +91,10 @@ public static partial class Federation
         async ValueTask<JsonObject> Resolve(CallContext c,string id)
         {
             var row=await store.GetAsync(Key(c,id),c.Cancellation) as JsonObject;
-            if(row==null||!routes.TryGetValue(Str(row["selector"])??"",out var peer)||Str(row["endpoint"])!=peer.Url.AbsoluteUri||
+            if(row==null||!routes.TryGetValue(Str(row["selector"])??"",out var peer)||
+                Str(row["endpoint"]) is not { } endpoint || endpoint != peer.Url.AbsoluteUri && endpoint != peer.Spec.Url ||
                 !row.ContainsKey("owner")||Str(row["owner"])!=Owner(c)||Str(row["tenant"])!=c.Principal.Tenant||
-                !c.Principal.Has(((FederatedA2A)peer.Spec).Scopes??[])||!c.Principal.Has(local.Scopes??[]))
+                !c.Principal.Has(((FederatedA2A)peer.Spec).Scopes??[])||!c.Principal.Has(scopes))
                 throw MissingBinding();
             return row;
         }
@@ -138,6 +141,12 @@ public static partial class Federation
                     Check((modern||Str(raw["kind"])=="task")&&!string.IsNullOrEmpty(next)&&(task==null||next==task));
                     tid??=TaskPrefix+Guid.NewGuid();
                     task=next;result=TaskReply(raw,modern,tid,cid);
+                    if (Owner(c) is { } owner)
+                    {
+                        var meta = new JsonObject { ["owner"] = owner };
+                        if (c.Principal.Tenant != null) meta["tenant"] = c.Principal.Tenant;
+                        result["metadata"] = meta;
+                    }
                 }
                 if(cid!=null)await store.SetAsync(Key(c,cid),binding.DeepClone(),TimeSpan.FromDays(1),c.Cancellation);
                 if(tid!=null&&task!=null){
@@ -153,7 +162,7 @@ public static partial class Federation
 
         GatewayHandler TaskRoute(bool cancel)=>async (args,c)=>{
             var id=Str(args["id"])??throw MissingBinding();
-            if(!id.StartsWith(TaskPrefix,StringComparison.Ordinal))
+            if(!IsDelegatedTask(id))
             {
                 var callback=cancel?local.OnCancelTask:local.OnGetTask;
                 return callback==null?UseLocalTask:await callback(args,c);
@@ -165,7 +174,7 @@ public static partial class Federation
         async ValueTask<JsonObject> Message(JsonObject message,CallContext c)
         {
             var tid=Str(message["taskId"]);var cid=Str(message["contextId"]);
-            var task=tid?.StartsWith(TaskPrefix,StringComparison.Ordinal)==true;
+            var task=IsDelegatedTask(tid);
             var context=cid?.StartsWith(ContextPrefix,StringComparison.Ordinal)==true;
             var meta=message["metadata"]?.DeepClone() as JsonObject??new();
             if(!meta.ContainsKey(Selector)&&!task&&!context)
@@ -189,7 +198,7 @@ public static partial class Federation
             foreach(var k in new[]{"taskId","contextId"})if(prior[k]!=null)outbound[k]=Str(prior[k]);
             return await Delegate(c,key,prior,tid,outbound);
         }
-        return local with{Skills=skills,OnGetTask=TaskRoute(false),OnCancelTask=TaskRoute(true),OnMessage=Message};
+        return local with{Skills=skills,Scopes=scopes,DelegatedTasks=true,OnGetTask=TaskRoute(false),OnCancelTask=TaskRoute(true),OnMessage=Message};
     }
     internal sealed partial class Peer
     {

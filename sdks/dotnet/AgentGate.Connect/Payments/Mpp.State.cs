@@ -15,7 +15,13 @@ public sealed partial class Mpp
         string owner=Guid.NewGuid().ToString();
         var marker=new JsonObject{["token"]=owner,["at"]=Now};
         var row=new JsonObject{["status"]="pending",["delivered"]=new JsonObject(),["receipt"]=receipt.DeepClone(),["claim"]=marker.DeepClone()};
-        if(!await store.AddAsync("mpp:outcome:"+id,row,Retention,token))return null;
+        var won = false;
+        await RetryStoreAsync(async () =>
+        {
+            won = await store.AddAsync("mpp:outcome:" + id, row, Retention, token);
+            if (!won) won = S((await OutcomeAsync(id, token))?["claim"]?["token"]) == owner;
+        });
+        if (!won) return null;
         try{await store.AddAsync("mpp:claim:"+id,marker,Retention,token);}
         catch(Exception e)when(e is not OperationCanceledException){/* The durable row includes the initial lease. */}
         return new(){["challenge"]=c.DeepClone(),["receipt"]=receipt.DeepClone(),["claim"]=owner};
@@ -30,8 +36,12 @@ public sealed partial class Mpp
         var row=await OutcomeAsync(id,token);
         if(row==null&&await store.GetAsync("mpp:accepted:"+id,token) is JsonObject receipt)
         {
-            if(await BeginAsync(c,receipt,token) is JsonObject v){v["recovered"]=true;return v;}
-            row=await OutcomeAsync(id,token);
+            try
+            {
+                if(await BeginAsync(c,receipt,token) is JsonObject v){v["recovered"]=true;return v;}
+                row=await OutcomeAsync(id,token);
+            }
+            catch (Exception) { throw new MppException("in_progress", receipt); }
         }
         if(row is null)throw new MppException("in_progress");
         var saved=row["receipt"]!.DeepClone().AsObject();
@@ -39,7 +49,10 @@ public sealed partial class Mpp
         if(status=="refund-review")throw new MppException("verification_failed",saved);
         var result=new JsonObject{["challenge"]=c.DeepClone(),["receipt"]=saved,["recovered"]=true};
         if(status is "" or "delivered")return result;
-        result["claim"]=await TakeClaimAsync(id,row,token)??throw new MppException("in_progress",saved);
+        string? next;
+        try { next = await TakeClaimAsync(id, row, token); }
+        catch (Exception) { throw new MppException("in_progress", saved); }
+        result["claim"] = next ?? throw new MppException("in_progress", saved);
         return result;
     }
 
@@ -59,8 +72,17 @@ public sealed partial class Mpp
         if(!await MarkAsync(key,held,mine,token))return null;
         var next=new JsonObject{["status"]="pending",["receipt"]=row["receipt"]!.DeepClone(),
             ["claim"]=mine.DeepClone(),["delivered"]=new JsonObject()};
-        if(await store.CompareAndSetAsync("mpp:outcome:"+id,row,next,Retention,token))return owner;
-        if(held!=null)await store.CompareAndSetAsync(key,mine,held,Retention,token);
+        try
+        {
+            if (await store.CompareAndSetAsync("mpp:outcome:" + id, row, next, Retention, token)) return owner;
+        }
+        catch (Exception)
+        {
+            // A lost acknowledgment may be a successful transfer.
+            if (S((await OutcomeAsync(id, token))?["claim"]?["token"]) == owner) return owner;
+        }
+        var previous = held ?? prior ?? new JsonObject { ["token"]="", ["at"]=0L };
+        await store.CompareAndSetAsync(key, mine, previous, Retention, token);
         return null;
     }
 
@@ -70,11 +92,22 @@ public sealed partial class Mpp
     public async ValueTask<bool> RenewAsync(JsonObject v,CancellationToken token=default)
     {
         string id=S(v["challenge"]?["id"]),key="mpp:claim:"+id;
-        if(!Owns(v,await OutcomeAsync(id,token)))return false;
+        var row=await OutcomeAsync(id,token);
+        if(!Owns(v,row))return false;
         var held=await store.GetAsync(key,token);
         string claim=S(v["claim"]);
         if(held!=null&&S(held["token"])!=claim)return false;
-        return await MarkAsync(key,held,new JsonObject{["token"]=claim,["at"]=Now},token);
+        if (!await MarkAsync(key, held, new JsonObject { ["token"]=claim, ["at"]=Now }, token)) return false;
+        // Preserve proof binding and replay evidence throughout a slow delivery.
+        // A concurrent completion/takeover always wins over this TTL-only update.
+        if (!await store.CompareAndSetAsync("mpp:outcome:" + id, row, row, Retention, token)) return false;
+        foreach (var part in new[] { "used", "payload", "accepted" })
+        {
+            var stateKey = "mpp:" + part + ":" + id;
+            var record = await store.GetAsync(stateKey, token);
+            if (record != null) await store.CompareAndSetAsync(stateKey, record, record, Retention, token);
+        }
+        return true;
     }
 
     private async ValueTask<bool> FinishAsync(JsonObject v,string status,JsonObject data,CancellationToken token)

@@ -1,8 +1,8 @@
 // Data only. Each host implements its own negotiation, validation, transport and application callbacks.
 import {readFile, writeFile} from 'node:fs/promises';
-import {catalogSchemas} from '../dist/ucp/catalog.js';
-import {commerceOperations, outputSchema, privateFields} from '../dist/ucp/commerce.js';
-import {profile, UCP_VERSION} from '../dist/ucp/profiles.js';
+import {catalogSchemas} from '../sdks/typescript/dist/ucp/catalog.js';
+import {commerceOperations, outputSchema, privateFields} from '../sdks/typescript/dist/ucp/commerce.js';
+import {profile, UCP_VERSION} from '../sdks/typescript/dist/ucp/profiles.js';
 
 const stub = () => { throw new Error('Reading schemas may never run merchant code'); };
 const checkout = {create:stub, get:stub, update:stub, complete:stub, cancel:stub};

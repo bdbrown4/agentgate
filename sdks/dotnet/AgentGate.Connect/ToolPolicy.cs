@@ -3,20 +3,31 @@ using System.Text.Json.Serialization;
 namespace AgentGate.Connect;
 
 /// <summary>Effect of a matching policy rule, serialized as a lowercase name.</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<PolicyEffect>))]
+[JsonConverter(typeof(PolicyEffectConverter))]
 public enum PolicyEffect
 {
+    /// <summary>Refuse the operation, including an uninitialized policy effect.</summary>
+    [JsonStringEnumMemberName("deny")] Deny,
     /// <summary>Allow this operation subject to gateway access controls.</summary>
     [JsonStringEnumMemberName("allow")] Allow,
-    /// <summary>Refuse the operation.</summary>
-    [JsonStringEnumMemberName("deny")] Deny,
     /// <summary>Request approval.</summary>
     [JsonStringEnumMemberName("ask")] Ask
 }
 
+// Reject numeric effects even when a host uses the default JSON options.
+// An ordinal must never designate a permission.
+internal sealed class PolicyEffectConverter() : JsonStringEnumConverter<PolicyEffect>(allowIntegerValues: false);
+
 /// <summary>One policy rule. ExpiresAt is Unix time in milliseconds. Unset limits are unbounded.</summary>
-public sealed record PolicyRule(PolicyEffect Effect, string? Tool = null, bool Read = false,
-    IReadOnlyList<string>? Scopes = null, long? ExpiresAt = null, int? MaxUses = null, int? PerPrincipal = null)
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PolicyRule(
+    [property: JsonRequired, JsonPropertyName("effect")] PolicyEffect Effect,
+    [property: JsonPropertyName("tool")] string? Tool = null,
+    [property: JsonPropertyName("read")] bool Read = false,
+    [property: JsonPropertyName("scopes")] IReadOnlyList<string>? Scopes = null,
+    [property: JsonPropertyName("expiresAt")] long? ExpiresAt = null,
+    [property: JsonPropertyName("maxUses")] int? MaxUses = null,
+    [property: JsonPropertyName("perPrincipal")] int? PerPrincipal = null)
 {
     /// <summary>Require a positive read-only classification from the application.</summary>
     public static PolicyRule ReadOnly(string? tool = null) => new(PolicyEffect.Allow, tool, Read: true);

@@ -1,4 +1,5 @@
 using AgentGate.Connect;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentGate.Connect.Payments;
 sealed partial class Consumer
@@ -19,9 +20,15 @@ sealed partial class Consumer
     private async Task<object> Amounts(JsonObject c)
     {
         if(c["values"] is JsonArray a)return a.Select(Amount).ToArray();
-        var b=new SpendBudget(store,c["limits"]!.AsArray().Select(x=>new SpendLimit(
-            (string)x!["currency"]!,(int)x["decimals"]!,(long?)x["perOperation"],(long?)x["perWindow"])),
-            allowUnconfiguredCurrencies:(bool?)c["allowOther"]??false);
+        var validate = (string?)c["action"] == "validateLimits";
+        SpendBudget b;
+        try
+        {
+            var limits = c["limits"].Deserialize<SpendLimit[]>() ?? throw new JsonException();
+            b = new SpendBudget(store, limits, allowUnconfiguredCurrencies:(bool?)c["allowOther"]??false);
+        }
+        catch (Exception e) when (validate && e is JsonException or ArgumentException) { return "invalid"; }
+        if (validate) return "valid";
         try
         {
             switch((string?)c["action"])

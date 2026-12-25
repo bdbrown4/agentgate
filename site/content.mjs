@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { root, git, version, pkg, url, overview } from './ui.mjs';
+import { build, root, git, version, pkg, url, overview } from './ui.mjs';
 import { guidePages } from './guides.mjs';
 import { referencePages } from './reference.mjs';
 import { playground } from './playground.mjs';
@@ -10,7 +10,7 @@ const list = [
     ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.'],
     ['native-configuration','Gateway settings','Compare gateway options in five languages, including access defaults, address settings, shared stores and callbacks.'],
     ['native-cli','CLI and portable projects','Use one JSON starter with all five CLIs. Check policies, exercise a local tool and serve a test catalog.'],
-    ['language-reference','SDKs side by side','Look up a TypeScript API and find the Python, .NET, Go and Rust counterparts, import paths and framework conventions.']],
+    ['language-reference','SDKs side by side','Compare APIs, import paths and framework conventions across any two SDKs or all five languages.']],
   ['Frameworks',
     ['native-python','Python and ASGI','Run the Python gateway with Uvicorn, send a two-loaf MCP quote and inspect the endpoint with Python Doctor.'],
     ['native-dotnet','.NET and ASP.NET Core','Map an AgentGateway in C#, call a local MCP tool and verify the response with the .NET SDK.'],
@@ -77,7 +77,7 @@ ${overview}
 
 - [Choose your language](/docs/languages/) to find the example, runtime and first command for each SDK.
 - [Embed the TypeScript gateway](/docs/quickstart/) with the npm package.
-- Host a gateway directly in [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/) or [Rust](/docs/native-rust/) with the native previews.
+- Host a gateway directly in [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/) or [Rust](/docs/native-rust/) with the corresponding SDK.
 - [Compare the five SDKs](/docs/language-reference/) or [run a separate gateway](/docs/connect/) to connect services.
 - [Run native Doctor](/docs/native-doctor/) independently of the gateway.
 
@@ -117,7 +117,7 @@ function archive(v) {
     description:'Documentation shipped with AgentGate '+v+'.',
     markdown:`# AgentGate ${v}
 
-This archive preserves the guides in the [${ref} release](${git}/tree/${ref}). For the current quickstart and generated API, use the [latest documentation](/docs/).
+This archive preserves the guides in the [${ref} release](${git}/tree/${ref}). For the current quickstart and generated API, use the [current documentation](/docs/).
 
 ## Install this release
 
@@ -135,13 +135,13 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({'native-configuration':'Preview','native-cli':'Preview','language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-operations':'Preview','native-oauth':'Preview','native-protocols':'Preview','native-plugins':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({'native-configuration':'Supported','native-cli':'Supported','language-reference':'Supported','native-python':'Supported','native-dotnet':'Supported','native-go':'Supported','native-rust':'Supported',connect:'Supported','native-discovery':'Supported','native-openapi':'Supported','native-federation':'Supported','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Supported','native-operations':'Supported','native-oauth':'Supported','native-protocols':'Supported','native-plugins':'Supported','native-identity':'Supported','native-doctor':'Supported',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
-  const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
+  const tags=build.tags;
   const majors=new Set();
   const versions=tags.filter(v=>{
     const minor=v.split('.').slice(0,2).join('.');
-    if(majors.has(minor)||v===version||Number(v.split('.')[0])<2) return false;
+    if(majors.has(minor)||(build.released && v===version)||Number(v.split('.')[0])<2) return false;
     majors.add(minor);return true;
   }).slice(0,5);
   const refs=referencePages(root,version);

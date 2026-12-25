@@ -8,15 +8,15 @@
 
 import { performance } from 'node:perf_hooks';
 import { writeFileSync, mkdirSync } from 'node:fs';
-import { MemoryStore } from '../src/state.ts';
-import { OperationJournal } from '../src/operations.ts';
-import { ToolPolicy } from '../src/policy.ts';
-import { money, moneyFormat } from '../src/payments/money.ts';
-import { SpendBudget } from '../src/payments/budget.ts';
-import { PaymentsEngine } from '../src/payments/engine.ts';
-import { SandboxMethod } from '../src/payments/sandbox.ts';
-import type { PaymentReceipt } from '../src/payments/contracts.ts';
-import type { Principal } from '../src/types.ts';
+import { MemoryStore } from '../sdks/typescript/src/state.ts';
+import { OperationJournal } from '../sdks/typescript/src/operations.ts';
+import { ToolPolicy } from '../sdks/typescript/src/policy.ts';
+import { money, moneyFormat } from '../sdks/typescript/src/payments/money.ts';
+import { SpendBudget } from '../sdks/typescript/src/payments/budget.ts';
+import { PaymentsEngine } from '../sdks/typescript/src/payments/engine.ts';
+import { SandboxMethod } from '../sdks/typescript/src/payments/sandbox.ts';
+import type { PaymentReceipt } from '../sdks/typescript/src/payments/contracts.ts';
+import type { Principal } from '../sdks/typescript/src/types.ts';
 
 const USD = moneyFormat('USD', 2);
 const N = Number(process.argv[2] ?? 200);

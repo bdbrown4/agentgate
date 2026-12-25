@@ -28,6 +28,16 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
                 .collect(),
         ));
     }
+    if c["action"] == "validateLimits" {
+        let checked = serde_json::from_value(c["limits"].clone())
+            .ok()
+            .and_then(|limits| SpendBudget::try_new(store.clone(), limits).ok());
+        return Ok(json!(if checked.is_some() {
+            "valid"
+        } else {
+            "invalid"
+        }));
+    }
     let mut b = SpendBudget::new(store.clone(), serde_json::from_value(c["limits"].clone())?);
     b.allow_unconfigured_currencies = c["allowOther"] == true;
     let op = text(c, "action");

@@ -14,16 +14,16 @@ sealed partial class Consumer
     }
     private async Task<object> TestAp2(JsonObject c)
     {
-        var a=new Ap2Verifier(c["merchant"]!.AsObject(),c["checkoutKeys"]!.AsArray().OfType<JsonObject>(),c["paymentKeys"]!.AsArray().OfType<JsonObject>(),
-            c["receiptKey"]?.AsObject())
-        {
-            Clock=new AcpClock((long)c["clock"]!),ClockSkewSeconds=0,
-            CredentialProvider=c.ContainsKey("provider")?new FixtureProvider(c):null
-        };
-        var opts=c["options"]?.AsObject()??new JsonObject();
-        var value=c["value"]!;
         try
         {
+            var a=new Ap2Verifier(c["merchant"]!.AsObject(),c["checkoutKeys"]!.AsArray().OfType<JsonObject>(),c["paymentKeys"]!.AsArray().OfType<JsonObject>(),
+                c["receiptKey"]?.AsObject(),c["merchantKeys"]?.AsArray().OfType<JsonObject>())
+            {
+                Clock=new AcpClock((long)c["clock"]!),ClockSkewSeconds=0,
+                CredentialProvider=c.ContainsKey("provider")?new FixtureProvider(c):null
+            };
+            var opts=c["options"]?.AsObject()??new JsonObject();
+            var value=c["value"]!;
             switch((string)c["action"]!)
             {
                 case "read":return Ap2Verifier.ReadCheckoutTotal(value.AsObject()).ToJson();

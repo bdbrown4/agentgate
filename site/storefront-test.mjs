@@ -9,12 +9,20 @@ const html = read('demo/index.html');
 const markdown = read('demo/catalog.md');
 const demo = url('demo/');
 const resolve = path => new URL(path, demo).href;
+
+test('the playground loads the SDK bundled with this storefront build', () => {
+  const script = new URL('./out/assets/playground.js', import.meta.url);
+  const [, destination] = readFileSync(script, 'utf8').match(/import\('([^']+\/index\.js)'\)/) ?? [];
+  assert.ok(destination);
+  assert.equal(new URL(destination, script).href, new URL('./out/demo/sdks/typescript/src/index.js', import.meta.url).href);
+  assert.match(readFileSync(new URL(destination, script), 'utf8'), /createAgentGateway/);
+});
 const attrs = tag => Object.fromEntries([...tag.matchAll(/\s([\w-]+)=["']([^"']*)["']/g)].map(([, k, v]) => [k, v]));
 
 test('local Doctor instructions are available without bundling the CLI into the browser demo', () => {
   assert.match(read('doctor/index.md'), /doctor --stdio -- node/);
   assert.match(read('doctor/index.html'), /check-a-local-stdio-server/);
-  const modules = readdirSync(new URL('./out/demo/src/', import.meta.url));
+  const modules = readdirSync(new URL('./out/demo/sdks/typescript/src/', import.meta.url));
   const localOnly = new Set(['cli.js', 'starter.js', 'connect', 'doctor-cases.js']);
   assert.deepEqual(modules.filter(file => localOnly.has(file) || file.startsWith('doctor-stdio')), []);
   assert.match(read('doctor/index.html'), /--allow-tools/);

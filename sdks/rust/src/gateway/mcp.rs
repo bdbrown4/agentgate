@@ -51,10 +51,28 @@ fn session_not_found() -> Response {
     json_response(404, error(&Value::Null, -32001, "Session not found"))
 }
 
+/// Bound stateful MCP sessions across the gateway and per caller.
+/// Anonymous callers share one allocation, not one per session identifier.
+#[derive(Clone, Copy)]
+pub struct McpSessionLimits {
+    pub total: usize,
+    pub per_principal: usize,
+}
+impl Default for McpSessionLimits {
+    fn default() -> Self {
+        Self {
+            total: 1000,
+            per_principal: 100,
+        }
+    }
+}
+
 struct Session {
     owner: String,
+    tenant: Option<String>,
+    anonymous: bool,
     version: String,
-    created: Instant,
+    last_used: Instant,
     streams: Vec<mpsc::Sender<String>>,
 }
 type Key = (String, String, String);
@@ -79,17 +97,31 @@ impl Drop for Guard<'_> {
     }
 }
 impl McpRuntime {
-    fn start(&self, p: &Principal, version: String) -> Option<String> {
+    fn start(&self, p: &Principal, version: String, limits: McpSessionLimits) -> Option<String> {
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.retain(|_, s| {
+        let calls = self.active.lock().unwrap();
+        let busy: HashSet<_> = calls.keys().map(|(_, sid, _)| sid.as_str()).collect();
+        sessions.retain(|sid, s| {
             s.streams.retain(|tx| !tx.is_closed());
-            !s.streams.is_empty() || s.created.elapsed() < Duration::from_secs(3600)
+            !s.streams.is_empty()
+                || busy.contains(sid.as_str())
+                || s.last_used.elapsed() < Duration::from_secs(3600)
         });
-        if sessions.len() >= 1000 {
+        let own = |s: &Session| {
+            if p.anonymous {
+                s.anonymous
+            } else {
+                !s.anonymous && s.owner == p.id && s.tenant == p.tenant
+            }
+        };
+        if sessions.len() >= limits.total
+            || sessions.values().filter(|s| own(s)).count() >= limits.per_principal
+        {
+            // Never evict another principal or an active stream or call.
             let idle = sessions
                 .iter()
-                .filter(|(_, s)| s.streams.is_empty())
-                .min_by_key(|(_, s)| s.created)?
+                .filter(|(sid, s)| own(s) && s.streams.is_empty() && !busy.contains(sid.as_str()))
+                .min_by_key(|(_, s)| s.last_used)?
                 .0
                 .clone();
             sessions.remove(&idle);
@@ -104,8 +136,10 @@ impl McpRuntime {
             sid.clone(),
             Session {
                 owner,
+                tenant: p.tenant.clone(),
+                anonymous: p.anonymous,
                 version,
-                created: Instant::now(),
+                last_used: Instant::now(),
                 streams: vec![],
             },
         );
@@ -115,15 +149,22 @@ impl McpRuntime {
         self.sessions
             .lock()
             .unwrap()
-            .get(sid)
-            .filter(|s| s.owner == p.id)
-            .map(|s| s.version.clone())
+            .get_mut(sid)
+            .filter(|s| s.owner == p.id && s.tenant == p.tenant && s.anonymous == p.anonymous)
+            .map(|s| {
+                s.last_used = Instant::now();
+                s.version.clone()
+            })
     }
     pub fn ids(&self) -> Vec<String> {
         self.sessions.lock().unwrap().keys().cloned().collect()
     }
     pub fn close(&self, sid: &str) -> bool {
         self.sessions.lock().unwrap().remove(sid).is_some()
+    }
+    /// End outstanding notification streams at graceful shutdown.
+    pub fn close_all(&self) {
+        self.sessions.lock().unwrap().clear();
     }
     pub fn send(&self, sid: &str, value: &Value) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
@@ -164,13 +205,17 @@ impl McpRuntime {
             }
         }
         let mut sessions = self.sessions.lock().unwrap();
-        let Some(session) = sessions.get_mut(sid).filter(|s| s.owner == p.id) else {
+        let Some(session) = sessions
+            .get_mut(sid)
+            .filter(|s| s.owner == p.id && s.tenant == p.tenant && s.anonymous == p.anonymous)
+        else {
             return session_not_found();
         };
         if req.method == Method::DELETE {
             sessions.remove(sid);
             return empty(204);
         }
+        session.last_used = Instant::now();
         session.streams.retain(|tx| !tx.is_closed());
         if session.streams.len() >= 5 {
             return json_response(
@@ -411,7 +456,10 @@ impl AgentGateway {
                     .iter()
                     .find(|s| *s == str_field(params, "protocolVersion"))
                     .unwrap_or(&self.versions[0]);
-                let Some(new_id) = self.mcp.start(p, selected.clone()) else {
+                let Some(new_id) =
+                    self.mcp
+                        .start(p, selected.clone(), self.opts.mcp_session_limits)
+                else {
                     return Some(error(&rid, -32000, "Maximum active sessions reached"));
                 };
                 set(headers, "mcp-session-id", &new_id);
@@ -525,10 +573,22 @@ impl AgentGateway {
                                 &format!("Invalid arguments for {name}: {}", e.message),
                             ));
                         }
-                        Ok(Err(e)) if self.opts.expose_errors => {
-                            return Some(error(&rid, -32603, &e.message));
+                        Ok(Err(e)) => {
+                            self.diagnostic("input parser", name, &e.message);
+                            return Some(error(
+                                &rid,
+                                -32603,
+                                if self.opts.expose_errors {
+                                    &e.message
+                                } else {
+                                    "Internal error"
+                                },
+                            ));
                         }
-                        _ => return Some(error(&rid, -32603, "Internal error")),
+                        Err(_) => {
+                            self.diagnostic("input parser", name, "handler panicked");
+                            return Some(error(&rid, -32603, "Internal error"));
+                        }
                     };
                     call.tool = name.into();
                     let notice = if let Some(service) = &self.opts.approvals {
@@ -551,6 +611,10 @@ impl AgentGateway {
                     } else {
                         None
                     };
+                    let mut audit = CancellationAudit::new(
+                        self,
+                        json!({"type":"tool_call","tool":name,"agent":p.name,"ok":false}),
+                    );
                     // Start the execution deadline after admission and approval.
                     let run = async {
                         if let Some(value) = notice {
@@ -558,7 +622,7 @@ impl AgentGateway {
                         }
                         let budget = Duration::from_millis(entry.timeout);
                         call.deadline = Instant::now().checked_add(budget);
-                        call.progress = progress;
+                        call.progress = progress.as_ref().map(mpsc::Sender::downgrade);
                         match tokio::time::timeout(
                             budget,
                             self.evaluate(&entry, args, call, compact),
@@ -577,10 +641,17 @@ impl AgentGateway {
                         _=token.cancelled()=>return None,
                         reply=AssertUnwindSafe(run).catch_unwind()=>match reply{
                             Ok(Ok(value))=>value,
-                            Ok(Err(e))if self.opts.expose_errors=>failure(&e.message),
-                            _=>failure("Tool failed")
+                            Ok(Err(e))=>{
+                                self.diagnostic("tool",name,&e.message);
+                                failure(if self.opts.expose_errors {&e.message}else{"Tool failed"})
+                            }
+                            Err(_)=>{
+                                self.diagnostic("tool",name,"handler panicked");
+                                failure("Tool failed")
+                            }
                         }
                     };
+                    audit.finish();
                     self.emit(json!({"type":"tool_call","tool":name,"agent":p.name,"ok":value["isError"]!=true&&value.get("error").is_none()}));
                     if let Some(err) = value.get("error") {
                         return Some(json!({"jsonrpc":"2.0","id":rid,"error":err}));
@@ -595,9 +666,36 @@ impl AgentGateway {
                     }
                     value
                 } else {
-                    match (entry.run)(args, call).await {
-                        Ok(v) => v,
-                        Err(e) => {
+                    if kind == "prompts" {
+                        if !args.is_object() {
+                            return Some(error(&rid, -32602, "Prompt arguments must be an object"));
+                        }
+                        if let Some(missing) = entry.info["arguments"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|item| {
+                                item["required"] == true
+                                    && !args[str_field(item, "name")].is_string()
+                            })
+                        {
+                            return Some(error(
+                                &rid,
+                                -32602,
+                                &format!(
+                                    "Missing required argument for {name}: {}",
+                                    str_field(missing, "name")
+                                ),
+                            ));
+                        }
+                    }
+                    match AssertUnwindSafe(async { (entry.run)(args, call).await })
+                        .catch_unwind()
+                        .await
+                    {
+                        Ok(Ok(v)) => v,
+                        Ok(Err(e)) => {
+                            self.diagnostic(kind, name, &e.message);
                             return Some(error(
                                 &rid,
                                 -32603,
@@ -607,6 +705,10 @@ impl AgentGateway {
                                     "Internal error"
                                 },
                             ));
+                        }
+                        Err(_) => {
+                            self.diagnostic(kind, name, "handler panicked");
+                            return Some(error(&rid, -32603, "Internal error"));
                         }
                     }
                 }
@@ -663,6 +765,7 @@ impl AgentGateway {
             return Ok(retired());
         }
         let hook_failure = |err: GatewayError| {
+            self.diagnostic("tool hook", &entry.key, &err.message);
             failure(if self.opts.expose_errors {
                 &err.message
             } else {
@@ -680,7 +783,28 @@ impl AgentGateway {
             return Ok(retired());
         }
         if value.is_null() {
-            value = (entry.run)(args.clone(), call.clone()).await?
+            let run = entry.run.clone();
+            let (input, context) = (args.clone(), call.clone());
+            let cancellation = call.cancellation.clone();
+            // The waiter can be dropped at any time. Keep the tool alive only
+            // long enough for cancellation-aware cleanup, then drop its future.
+            value = tokio::spawn(async move {
+                if cancellation.is_cancelled() {
+                    return Err(GatewayError::internal("Tool cancelled"));
+                }
+                let work = run(input, context);
+                tokio::pin!(work);
+                tokio::select! {
+                    biased;
+                    _=cancellation.cancelled()=>{
+                        let _=tokio::time::timeout(Duration::from_millis(250),work).await;
+                        Err(GatewayError::internal("Tool cancelled"))
+                    }
+                    result=&mut work=>result,
+                }
+            })
+            .await
+            .map_err(|_| GatewayError::internal("Tool handler panicked"))??;
         }
         if let Some(run) = &self.opts.after {
             let next = match run(json!({"arguments":args,"result":value}), call).await {

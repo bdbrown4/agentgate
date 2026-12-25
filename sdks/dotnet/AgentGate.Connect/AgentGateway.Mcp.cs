@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace AgentGate.Connect;
 
@@ -12,8 +14,12 @@ public sealed partial class AgentGateway
     private const string ProtocolKey = "io.modelcontextprotocol/protocolVersion",
         CapabilitiesKey = "io.modelcontextprotocol/clientCapabilities", ServerInfoKey = "io.modelcontextprotocol/serverInfo";
     private readonly object sessionLock = new();
-    private sealed record Session(string Owner, string Version, DateTime Created)
+    private long sessionSequence;
+    private sealed record Session(string Owner, string? Group, string Version)
     {
+        internal int Requests;
+        internal DateTime LastUsed;
+        internal long Sequence;
         internal readonly List<Channel<string>> Streams = [];
     }
     private readonly Dictionary<string, Session> sessions = [];
@@ -78,11 +84,21 @@ public sealed partial class AgentGateway
         var key = Guid.NewGuid().ToString();
         lock (sessionLock)
         {
-            var cutoff = DateTime.UtcNow.AddHours(-1);
-            foreach (var item in sessions.Where(s => s.Value.Streams.Count == 0).OrderBy(s => s.Value.Created).ToList())
-                if (item.Value.Created < cutoff || sessions.Count >= 1000) sessions.Remove(item.Key);
-            if (sessions.Count >= 1000) return null;
-            sessions[key] = new(p.Anonymous ? Principal.Guest(key).Id : p.Id, protocol, DateTime.UtcNow);
+            var now = DateTime.UtcNow;
+            var cutoff = now.AddHours(-1);
+            foreach (var item in sessions.Where(s => s.Value.Requests == 0 && s.Value.LastUsed < cutoff).ToArray())
+                sessions.Remove(item.Key);
+            var group = p.Anonymous ? null : p.Id;
+            if (sessions.Count >= options.MaxSessions ||
+                sessions.Values.Count(s => s.Group == group) >= options.MaxSessionsPerPrincipal)
+            {
+                var idle = sessions.Where(s => s.Value.Group == group && s.Value.Requests == 0)
+                    .OrderBy(s => s.Value.Sequence).FirstOrDefault();
+                if (idle.Key == null) return null;
+                sessions.Remove(idle.Key);
+            }
+            sessions[key] = new(p.Anonymous ? Principal.Guest(key).Id : p.Id, group, protocol)
+                { LastUsed = now, Sequence = ++sessionSequence };
         }
         return key;
     }
@@ -122,6 +138,11 @@ public sealed partial class AgentGateway
             c.Response.StatusCode = 204;
             return;
         }
+        var stopping = c.RequestServices?.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? default;
+        using var shutdown = stopping.Register(() =>
+        {
+            foreach (string id in SessionIds()) Close(id);
+        });
         var queue = Channel.CreateBounded<string>(64);
         lock (sessionLock)
         {
@@ -161,14 +182,35 @@ public sealed partial class AgentGateway
         {
             sessions.TryGetValue(sid, out session);
             if (session?.Owner != p.Id) session = null;
+            if (session != null)
+            {
+                session.Requests++;
+                session.LastUsed = DateTime.UtcNow;
+                session.Sequence = ++sessionSequence;
+            }
         }
+        try { await DispatchMcpAsync(c, p, sid, version, session); }
+        finally
+        {
+            if (session != null) lock (sessionLock)
+            {
+                session.Requests--;
+                session.LastUsed = DateTime.UtcNow;
+                session.Sequence = ++sessionSequence;
+            }
+        }
+    }
+
+    private async Task DispatchMcpAsync(HttpContext c, Principal p, string sid, string version, Session? session)
+    {
+        var h = c.Request.Headers;
         if (c.Request.Method != "POST")
         {
             await ChannelAsync(c, p, sid, session, string.CompareOrdinal(version, Current) >= 0);
             return;
         }
         JsonNode? raw;
-        try { raw = await JsonNode.ParseAsync(c.Request.Body, cancellationToken: c.RequestAborted); }
+        try { raw = await ReadJsonAsync(c.Request.Body, c.RequestAborted); }
         catch (JsonException) { await JsonAsync(c, RpcError(null, -32700, "Parse error"), 400); return; }
         var body = raw as JsonObject;
         var id = Id(body);
@@ -221,6 +263,22 @@ public sealed partial class AgentGateway
             return;
         }
         var stream = sse.Q > rpc.Q || sse.Q == rpc.Q && sse.Explicit && meta.ContainsKey("progressToken");
+        async Task<JsonObject?> Handle(JsonObject? request, bool negotiated, bool progress)
+        {
+            try
+            {
+                var result = await HandleRpcAsync(c, p, sid, request, negotiated, progress);
+                if (result != null && Str(request?["method"]) is "tools/call" or "resources/read" or "prompts/get")
+                    _ = result.ToJsonString();
+                return result;
+            }
+            catch (OperationCanceledException) when (c.RequestAborted.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (!c.Response.HasStarted)
+            {
+                LogFailure(Logger(c), "MCP request", ex);
+                return RpcError(Id(request), -32603, options.ExposeErrors ? ex.Message : "Internal error");
+            }
+        }
         JsonNode? response;
         if (raw is JsonArray batch)
         {
@@ -231,11 +289,12 @@ public sealed partial class AgentGateway
             {
                 var replies = new JsonArray();
                 foreach (var item in batch)
-                    if (await HandleRpcAsync(c, p, sid, item as JsonObject, false, false) is { } value) replies.Add(value);
+                    if (await Handle(item as JsonObject, false, false) is { } value) replies.Add(value);
                 response = replies.Count == 0 ? null : replies;
             }
         }
-        else response = await HandleRpcAsync(c, p, sid, body, modern, stream && meta.ContainsKey("progressToken"));
+        else response = await Handle(body, modern, stream && meta.ContainsKey("progressToken"));
+        c.RequestAborted.ThrowIfCancellationRequested();
         if (response == null) { if (!c.Response.HasStarted) c.Response.StatusCode = 202; }
         else if (stream && response is JsonArray list)
             foreach (var reply in list) await FrameAsync(c, reply!);
@@ -322,8 +381,17 @@ public sealed partial class AgentGateway
             modern ? meta[CapabilitiesKey] as JsonObject : null);
         if (kind != "tools")
         {
+            if (kind == "prompts" && item.Info["arguments"] is JsonArray declared)
+                foreach (var arg in declared.OfType<JsonObject>())
+                    if (Bool(arg["required"]) && Str(arg["name"]) is string field && args[field] == null)
+                        return RpcError(id, -32602, $"Missing required argument for {name}: {field}");
             try { return Reply(Copy(await item.Handler(args, call))); }
-            catch (Exception ex) { return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error"); }
+            catch (OperationCanceledException) when (c.RequestAborted.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                LogFailure(Logger(c), name, ex);
+                return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error");
+            }
         }
         if (parameters["arguments"] is { } nonObject && nonObject is not JsonObject)
         {
@@ -343,25 +411,43 @@ public sealed partial class AgentGateway
             args.Remove("responseMode");
         }
         var callKey = (p.Id, modern ? "" : sid, id?.ToJsonString() ?? "null");
-        using var scopeToken = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted);
+        using var timeout = new CancellationTokenSource();
+        using var scopeToken = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted, timeout.Token);
+        var cancellation = scopeToken.Token;
         lock (callLock)
         {
             if (!activeCalls.TryGetValue(callKey, out var group)) activeCalls[callKey] = group = [];
             group.Add(scopeToken);
         }
+        // The final frame and progress callbacks share ASP.NET's single-writer
+        // response. Close admission before draining the last in-flight write.
+        // A retained callback must never touch a recycled HttpContext.
+        var writer = progress ? new SemaphoreSlim(1, 1) : null;
+        var accepting = progress;
+        var progressToken = meta["progressToken"]?.DeepClone();
         async Task Report(double value, double? total, string? message)
         {
-            if (!progress || scopeToken.IsCancellationRequested) return;
-            JsonObject data = new() { ["progressToken"] = meta["progressToken"]?.DeepClone(), ["progress"] = value };
-            if (total.HasValue) data["total"] = total;
-            if (message != null) data["message"] = message;
-            await FrameAsync(c, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/progress", ["params"] = data });
+            if (writer == null || !Volatile.Read(ref accepting) || cancellation.IsCancellationRequested) return;
+            await writer.WaitAsync();
+            try
+            {
+                if (!Volatile.Read(ref accepting) || cancellation.IsCancellationRequested) return;
+                JsonObject data = new() { ["progressToken"] = progressToken?.DeepClone(), ["progress"] = value };
+                if (total.HasValue) data["total"] = total;
+                if (message != null) data["message"] = message;
+                await FrameAsync(c, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/progress", ["params"] = data });
+            }
+            finally { writer.Release(); }
         }
         JsonObject final;
-        var timedOut = false;
+        var cancelled = false;
         try
         {
-            call = call with { Cancellation = scopeToken.Token, Progress = Report, TimeoutElapsed = () => Volatile.Read(ref timedOut) };
+            call = call with
+            {
+                Http = RequestSnapshot(c, cancellation), Cancellation = cancellation, Progress = Report,
+                TimeoutElapsed = () => timeout.IsCancellationRequested
+            };
             string? issue = null;
             try
             {
@@ -397,24 +483,38 @@ public sealed partial class AgentGateway
             }
             // The execution budget starts at the before hook. Approval delivery has
             // its own cancellation and must not turn a pending decision into a timeout.
-            final = notice ?? await ExecuteAsync(item, args, call, compact)
-                .WaitAsync(TimeSpan.FromMilliseconds(item.Timeout), scopeToken.Token);
-            if (scopeToken.IsCancellationRequested) return null;
+            if (notice != null) final = Copy(notice);
+            else
+            {
+                timeout.CancelAfter(item.Timeout);
+                var worker = Task.Run(() => ExecuteAsync(item, args, call, compact), cancellation);
+                final = await worker.WaitAsync(cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                timeout.CancelAfter(Timeout.Infinite);
+            }
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !c.RequestAborted.IsCancellationRequested)
         {
-            Volatile.Write(ref timedOut, true);
-            await scopeToken.CancelAsync();
             final = Failed($"Tool timed out after {item.Timeout}ms");
         }
         catch (OperationCanceledException) when (scopeToken.IsCancellationRequested) { return null; }
         catch (Exception ex)
         {
-            Trace.TraceError("Gateway tool failed: {0}", ex.GetType().Name);
+            LogFailure(Logger(c), name, ex);
             final = Failed(options.ExposeErrors ? ex.Message : "Tool failed");
         }
         finally
         {
+            Volatile.Write(ref accepting, false);
+            if (writer != null)
+            {
+                await writer.WaitAsync();
+                writer.Release();
+            }
+            cancelled = cancellation.IsCancellationRequested && (!timeout.IsCancellationRequested || c.RequestAborted.IsCancellationRequested);
+            if (cancelled)
+                Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
+                    ["ok"] = false, ["cancelled"] = true });
             lock (callLock)
             {
                 var group = activeCalls[callKey];
@@ -422,6 +522,7 @@ public sealed partial class AgentGateway
                 if (group.Count == 0) activeCalls.Remove(callKey);
             }
         }
+        if (cancelled) return null;
         Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
             ["ok"] = !Bool(final["isError"]) && final["error"] == null });
         if (final["error"] != null)
@@ -442,7 +543,7 @@ public sealed partial class AgentGateway
         if (Retired()) return RpcError(call.RequestId, -32602, $"Unknown tool: {call.Tool}");
         JsonObject HookFailure(Exception ex)
         {
-            Trace.TraceError("AgentGate hook failed: {0}", ex.GetType().Name);
+            LogFailure(Logger(call.Http), "hook for " + call.Tool, ex);
             return Failed(options.ExposeErrors ? ex.Message : "Hook failed");
         }
         JsonObject? early;
@@ -457,7 +558,7 @@ public sealed partial class AgentGateway
         call.Cancellation.ThrowIfCancellationRequested();
         var wire = Copy(reply);
         if (!new[] { "content", "error", "isError", "structuredContent" }.Any(wire.ContainsKey))
-            wire = new() { ["content"] = TextContent(wire.ToJsonString()), ["structuredContent"] = wire };
+            wire = new() { ["content"] = TextContent(TextJson(wire)), ["structuredContent"] = wire };
         if (entry.Info["outputSchema"] is not JsonObject schema || Bool(wire["isError"]) || wire["error"] != null)
             return wire;
         var validate = options.Validator ?? GatewaySchema.Validate;
@@ -478,7 +579,7 @@ public sealed partial class AgentGateway
             var projected = entry.Project!(data);
             if (validate(schema["anyOf"]![1]!.AsObject(), projected, true) is { } issue) return Invalid(issue);
             wire["structuredContent"] = projected;
-            wire["content"] = TextContent(projected!.ToJsonString());
+            wire["content"] = TextContent(TextJson(projected!));
         }
         return wire;
     }

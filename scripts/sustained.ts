@@ -11,8 +11,8 @@
 import { createClient } from 'redis';
 import { performance } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
-import { createAgentGateway } from '../src/gateway.ts';
-import { createRedisStore } from '../src/state/redis.ts';
+import { createAgentGateway } from '../sdks/typescript/src/gateway.ts';
+import { createRedisStore } from '../sdks/typescript/src/state/redis.ts';
 
 const WARMUP_S = Number(process.env.WARMUP_S ?? 300);
 const MEASURE_S = Number(process.env.MEASURE_S ?? 1800);

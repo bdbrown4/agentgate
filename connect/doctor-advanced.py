@@ -41,6 +41,8 @@ class Peer(common["Peer"]):
             body["entries"].extend(s.entries)
         if self.command == "POST" and isinstance(body, dict) and "result" in body:
             data = body["result"]
+            if "Mcp-Session-Id" in headers and s.session_override is not None:
+                headers["Mcp-Session-Id"] = s.session_override
             if "supportedVersions" in data:
                 data["serverInfo"] = {"name": s.identity, "version": "1.2.3"}
                 data["instructions"] = "No real inventory changes."
@@ -80,6 +82,7 @@ def serve():
         server.entries, server.extra, server.identity = [], {}, "bakery"
         server.tools = [deepcopy(common["TOOL"])]
         server.redirect = False
+        server.session_override = None
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -290,6 +293,15 @@ def check_transport(runner, peer):
     assert peer.posts and all(r[2] == "private-test-marker" for r in peer.posts)
     assert not any(r[2] for r in peer.requests if r[1] == PROFILE)
     peer.extra = {}
+    # Reject malformed sessions before a notification or list request could
+    # propagate the value. An empty header differs from an absent header.
+    peer.mode = "legacy"
+    for value in ("", "private-invalid session"):
+        peer.session_override = value
+        peer.events.clear()
+        runner.run(peer.base, "--expect-tools", "lookup", status=1)
+        assert [method for verb, method in peer.events if verb == "POST"] == ["server/discover", "initialize"], peer.events
+    peer.session_override = None
     with serve() as other:
         peer.mode = "foreign"
         peer.foreign = other.base

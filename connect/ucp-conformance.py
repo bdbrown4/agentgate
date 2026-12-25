@@ -122,7 +122,8 @@ def cases():
                          dict(services={"dev.ucp.shopping":[dict(PLATFORM["ucp"]["services"]["dev.ucp.shopping"][0],
                                                   schema="https://another.example/data")]})]:
         yield "pins",dict(platforms={PROFILE:dict(ucp=dict(PLATFORM["ucp"],**profile_patch))}),[rest(),tool()],None
-    for raw in ['[]','{"query":"x","\\u0071uery":"x"}','null','{"query":"x","signals":{"a":0,"a":2}}',
+    for raw in ['{"query":"\\ud800"}','{"query":"x","signals":{"\\udfff":true}}',
+                '{"query":"x","signals":{"count":'+('9'*309)+'}}','[]','{"query":"x","\\u0071uery":"x"}','null','{"query":"x","signals":{"a":0,"a":2}}',
                 '{"query":"abc","context":{"q":1e900}}','{"query":'+("["*48+"0"+"]"*48)+"}",'{"query": x}',"\ufeff{}"]:
         yield "wire",{},[rest(body=raw)],400
     yield "limit",{},[rest(body="x"*262145)],413
@@ -145,6 +146,13 @@ def cases():
                      preferences=names),200) for names in [[],["size"],["kind"],["other","kind","size"]]]]:
         name={"search":"search_catalog","lookup":"lookup_catalog","product":"get_product"}[path]
         yield "catalog",{},[rest("catalog/"+path,body),tool(name,dict(catalog=body))],status
+    foreign=dict(OTHER,variants=[dict(OTHER["variants"][0],currency="CAD")])
+    for products in [[PRODUCT,foreign],[foreign,PRODUCT]]:
+        for currency in ["USD","CAD"]:
+            limits=dict(filters={"price":{"max":1200}},context={"currency":currency})
+            yield "currency "+currency,dict(products=products),[
+                rest(body=limits),tool("search_catalog",dict(catalog=limits)),
+                rest("catalog/lookup",dict(limits,ids=["loaf","roll"]))],200
     for products in [[PRODUCT,PRODUCT],[dict(OTHER,id=" unit")],[dict(OTHER,url="http://invalid.example")],
                      [dict(OTHER,variants=[])],[dict(OTHER,variants=[dict(OTHER["variants"][0],amount=1.01)])],
                      [dict(OTHER,variants=[dict(OTHER["variants"][0],available=0)])],
@@ -312,6 +320,12 @@ def variants():
                             if name=="checkout input":assert result["events"][0]["body"]==PAYMENT
                             if name=="replay redaction":assert "redacted" not in json.dumps(result["replies"])
                             if name=="catalog":assert '"cost"' not in json.dumps(result) and '"secret"' not in json.dumps(result)
+                            if name.startswith("currency "):
+                                target="roll" if name.endswith("CAD") else "loaf"
+                                for r in result["replies"]:
+                                    wire=r["body"]
+                                    snapshot=wire.get("result",{}).get("structuredContent",wire)
+                                    assert [v["id"] for v in snapshot["products"]]==[target],(name,snapshot)
             for p in peers:print("PASS",p.name,i+1,"UCP merchant and catalog scenarios",flush=True)
         except BaseException:
             import traceback

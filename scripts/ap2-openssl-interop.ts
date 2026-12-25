@@ -12,7 +12,7 @@ import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ecKey, signJwt } from '../test/fixtures/ap2.ts';
+import { ecKey, signJwt } from '../sdks/typescript/test/fixtures/ap2.ts';
 
 const key = ecKey('interop');
 const jwt = signJwt({ iss: 'https://fixture.example', sub: 'interop', iat: 1_780_000_000 }, key);

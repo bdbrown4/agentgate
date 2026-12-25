@@ -7,6 +7,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../AgentGate.Connect/AgentGate.Connect.csproj" />
+    <ProjectReference Condition="'$(UsePackedConnect)' != 'true'" Include="../AgentGate.Connect/AgentGate.Connect.csproj" />
+    <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[1.0.0]" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>
 </Project>

@@ -2,7 +2,7 @@
 
 A store already serves `GET /menu/{id}`. The goal is to let an assistant call `lookup` while keeping the rest of the API private. Each example builds a public gateway in the application process, imports one operation and exports its MCP connection card as a local registry manifest. No example contacts the upstream or submits a listing.
 
-Use [TypeScript OpenAPI import](https://bdbrown4.github.io/agentgate/docs/openapi/) for the npm version. The four native packages are previews. This guide assumes you have installed the matching library and explains the separate CLI where needed.
+Use [TypeScript OpenAPI import](https://bdbrown4.github.io/agentgate/docs/openapi/) for the npm version. This guide assumes you have installed the matching library and explains the separate CLI where needed.
 
 ## Choose the boundary
 
@@ -16,7 +16,7 @@ There are three distinct addresses.
 
 Replace the example origins with origins you control before serving requests. Keep the full path table in the document, including operations you exclude. For example, a literal `/menu/summary` has precedence over `/menu/{id}`. Even when the filter excludes the summary, the importer needs to know that path exists. It rejects `id=summary` on `lookup` before resolving a service credential.
 
-Each adapter accepts an already parsed document. Keep the source under review with your application. If you accept YAML, choose a parser with safe data loading enabled and pass the parsed mapping or the language's parser callback. The SDK never downloads an external reference. The example uses the same local version `1.0.0` in all four cards. This is the version of your published server contract.
+Each adapter accepts a parsed OpenAPI 3.0 or 3.1 document. Convert Swagger 2.0 before importing. Keep the source under review with your application. If you accept YAML, choose a parser with safe data loading enabled and pass the parsed mapping or the language's parser callback. The SDK never downloads an external reference. The example uses the same local version `1.0.0` in all four cards. This is the version of your published server contract.
 
 ## Python
 
@@ -49,7 +49,9 @@ manifest = build_registry_manifest(build_mcp_server_card(gateway, connection=Tru
 assert manifest["remotes"][0]["url"] == "https://store.example.org/agents-api/mcp"
 ```
 
-Use `parse_document` with a string, `name` for a custom operation name and `require_approval` for an approval rule. `headers` accepts a dictionary or an operation callback. `upstream_auth` can be a fixed value or a sync or async callable. `auth_header` defaults to `authorization`. To call a local test double, supply an `httpx` async transport.
+Use `parse_document` with a string, `name` for a custom operation name and `require_approval` for an approval rule. `headers` accepts a dictionary or an operation callback. `upstream_auth` accepts a fixed value or a callback. Both callbacks can be synchronous or asynchronous. `auth_header` defaults to `authorization`. For a local test double, supply an `httpx.AsyncBaseTransport` as `transport`.
+
+Call `await gateway.aclose()` during application shutdown to release the shared HTTP pool for registered tools. If you use the imported tools directly, call `await tool.aclose()` after the last call to any tool from the same import. They share that pool.
 
 ## .NET
 
@@ -165,15 +167,80 @@ fn build() -> Result<(AgentGateway, Value), Box<dyn std::error::Error>> {
 
 Use `openapi::import_text` with a parser for a raw string. Supply `upstream_auth` as a function returning a boxed async result. A custom `reqwest::Client` must disable redirects and avoid ambient credentials. Each handler observes cancellation through the call token. A Rust JSON map can enumerate paths in a different order from a JavaScript object.
 
+`OpenApiOptions.transport` accepts an `OperationTransport` when a host needs to own the entire exchange. It receives a prepared `reqwest::Request` **with credentials attached** and returns a gateway result. Keep this hook private and avoid logging request headers.
+
 ## What reaches the HTTP service
 
-1. The adapter considers GET, POST, PUT, PATCH and DELETE. The filter sees the lowercase method, original path and operation ID. The default name comes from the operation ID or the method and path. Normalized names have a 64-character limit. A collision stops the import.
-2. A definition on an operation overrides its path-level default with the same name and location, following the [OpenAPI Operation Object](https://spec.openapis.org/oas/v3.1.1.html#operation-object). Imported arguments occupy one flat object. Avoid reusing a name in multiple locations and keep `body` for the payload.
-3. Path segments must be unencoded scalar values. Queries accept scalars and exploded form arrays. For instance `tag=["rye","tea cake"]` becomes `tag=rye&tag=tea+cake`. Cookies are excluded. Host header values take precedence, with case-insensitive matching. A credential callback can obtain a fresh service token at call time.
-4. A declared JSON request body is read from `body`. The default client returns the upstream response as a text content block. HTTP errors include status and response text. Review upstream error bodies for information that a caller should never see. If needed, wrap the service with a purpose-built handler.
-5. OpenAPI 3.0 nullable values and boolean exclusive bounds become JSON Schema constraints. Examples and literal enum values remain unchanged. Local references expand to a depth of 64 and at most 100,000 visits per expansion. Cyclic references stop at an empty schema. Validate recursive data in the application if deeper constraints matter.
+The importer reads GET, POST, PUT, PATCH and DELETE operations. The filter
+receives the lowercase method, original path and optional operation ID.
+A tool takes its name from the operation ID or the method and path.
+Normalization limits names to 64 characters. A collision fails import.
 
-The filter only selects candidates. Register a public policy or explicit scopes on each imported operation. Scopes win when both callbacks match. Mount an [approval gate](https://bdbrown4.github.io/agentgate/docs/native-identity/) before registering any operation marked for approval. Choose a scoped server credential and fixed base URL, keep transport hooks trusted and turn off sensitive header parameters unless the operation genuinely requires them. An upstream account has its own privileges independent of the requesting agent.
+### Map arguments to HTTP
+
+| Input | Supported mapping | Example |
+| --- | --- | --- |
+| Path | Required, unencoded scalar in one segment | `id: "rye"` selects `/menu/rye`. |
+| Query | Scalar or exploded `form` array of scalars | `tag: ["rye", "tea cake"]` sends two `tag` values. |
+| Header | Scalar in a declared header with a valid name | A host-supplied `X-Region` overrides `x-region` from the call. |
+| Body | A JSON value under `body`, required only if declared required | `body: {"count": 2}` sends an object. A JSON string stays a string. |
+
+An operation can override a [path-level parameter](https://spec.openapis.org/oas/v3.1.1.html#operation-object)
+with the same name and location. Header names compare case-insensitively.
+Every parameter shares a flat argument object. Avoid duplicate names across
+locations and reserve `body` for a declared payload. For identifiers that
+exceed the JavaScript safe integer range, use strings throughout the API,
+including the schema, so every client preserves the digits.
+
+The importer prefers a declared `application/json` body, then a concrete
+`+json` type such as `application/merge-patch+json`. It sends that media
+type and preserves an explicit JSON null when the schema permits it.
+Write a custom handler for object parameters, compound paths,
+`allowReserved: true`, nonstandard serialization, or bodies with only
+wildcard, multipart, form or non-JSON media types. Avoid GET bodies in
+portable APIs. The [TypeScript importer](openapi.md#argument-mapping)
+uses Fetch and omits GET payloads.
+
+### Check the generated input schema
+
+- A local `$ref` can point to a parameter, request body or schema. Supply
+  a self-contained document. External and unresolved targets fail import.
+  Expansion is limited to 64 levels and 100,000 visits per expansion.
+  A recursive schema edge becomes `{}`. Validate deeper data in the
+  application when those constraints matter.
+- In 3.0, `nullable: true` on an explicitly typed field adds the null type.
+  A boolean exclusive bound set to `true` needs its matching numeric bound.
+  Schema references use the target alone. In 3.1, sibling schema constraints
+  apply alongside the target. A 3.1 `$ref` to a 1–10 range with an adjacent
+  minimum of 3 admits 3–10. The 3.0 version admits 1–10.
+- A `readOnly: true` property drops out of the input properties and
+  the request body's required fields. Setting it in a request, even to
+  `null`, fails before the HTTP call, including when the object allows
+  extra properties.
+  Check [the shared cases](../connect/openapi-conformance.py) for nested
+  bodies, boolean schemas and request media types.
+
+### Choose the caller and service permissions
+
+1. Register an explicit public policy or scopes on each imported operation.
+   Scopes take precedence. Configure the [approval gate](native-identity.md)
+   before registering an operation that requires approval.
+2. Pin a reviewed base URL. The imported tool runs with your service
+   credential, which may see more data than the caller. For per-account
+   records, enforce the account boundary at the service or in a typed handler.
+   Use a custom transport only when it enforces the intended destinations,
+   time and size limits, redirect policy and credential isolation.
+3. Caller authorization and cookies stay at the gateway. `in: cookie`
+   parameters are ignored. Sensitive header parameters such as
+   `Authorization` and `Cookie` need an explicit opt-in. The opt-in
+   applies only to declared arguments. Transport headers such as `Host`,
+   `Content-Length`, `Transfer-Encoding` and `Content-Type` stay under
+   application control. The host header callback overrides parameters and
+   the service credential wins over either source.
+4. The default handler returns text content. HTTP errors can include the
+   status and response text. Review success and error bodies for fields
+   the caller must never receive. A narrow handler can return just the
+   fields you intend to publish.
 
 ## Verify the listing locally
 

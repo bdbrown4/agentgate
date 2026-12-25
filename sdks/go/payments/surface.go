@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -15,7 +17,15 @@ import (
 	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 )
 
+// PriceError is safe to display to a shopper (e.g. an unavailable item).
+// Other errors from a merchant's resolver become a generic server error.
+type PriceError string
+
+func (e PriceError) Error() string { return string(e) }
+
 type PriceResolver interface {
+	// Price returns the exact total for quantity, in minor units. This
+	// simple surface requires Price(item, 1) * quantity, without discounts.
 	Price(ctx context.Context, item string, quantity int) (Money, error)
 	Revision(context.Context) (string, error)
 }
@@ -30,7 +40,7 @@ func CatalogPrice(items map[string]Money, revision string) PriceResolver {
 func (s staticPrice) Price(ctx context.Context, item string, n int) (Money, error) {
 	unit, ok := s.items[item]
 	if !ok {
-		return Money{}, fmt.Errorf("Unknown item '%s'", item)
+		return Money{}, PriceError("Unknown item")
 	}
 	if n < 0 || unit.Minor < 0 || n > 0 && unit.Minor > MaxMinor/int64(n) {
 		return Money{}, errors.New("invalid price")
@@ -52,9 +62,14 @@ type Quote struct {
 	Revision string `json:"revision"`
 }
 
-func (s *PaymentsSurface) Quote(ctx context.Context, item string, n int) (Quote, error) {
+func (s *PaymentsSurface) Quote(ctx context.Context, item string, n int) (quote Quote, err error) {
+	defer func() {
+		if recover() != nil {
+			quote, err = Quote{}, errors.New("price resolver panicked")
+		}
+	}()
 	if n < 1 || n > 1000 {
-		return Quote{}, errors.New("quantity must be an integer 1-1000")
+		return Quote{}, PriceError("quantity must be an integer 1-1000")
 	}
 	unit, e := s.Price.Price(ctx, item, 1)
 	if e != nil {
@@ -70,8 +85,8 @@ func (s *PaymentsSurface) Quote(ctx context.Context, item string, n int) (Quote,
 	if _, e = AssertMoney(total, true, nil); e != nil {
 		return Quote{}, e
 	}
-	if total.Format != unit.Format || total.Minor != unit.Minor*int64(n) {
-		return Quote{}, errors.New("price resolver returned a total that is not unit x quantity (no rounding allowed)")
+	if total.Format != unit.Format || unit.Minor > MaxMinor/int64(n) || total.Minor != unit.Minor*int64(n) {
+		return Quote{}, PriceError("price resolver returned a total that is not unit x quantity (no rounding allowed)")
 	}
 	rev, e := s.Price.Revision(ctx)
 	return Quote{Unit: unit, Total: total, Revision: rev}, e
@@ -84,6 +99,16 @@ func jsonResponse(w http.ResponseWriter, status int, v any) {
 }
 func bad(w http.ResponseWriter, status int, reason string) {
 	jsonResponse(w, status, object{"error": reason})
+}
+
+func priceProblem(w http.ResponseWriter, err error) {
+	var problem PriceError
+	if errors.As(err, &problem) {
+		bad(w, 400, problem.Error())
+		return
+	}
+	log.Print("agentgate: payment price resolver failed")
+	bad(w, 500, "Internal error")
 }
 func visibleReceipt(r object) object { v := maps.Clone(r); delete(v, "principalId"); return v }
 func publicOutcome(v object) object {
@@ -108,7 +133,7 @@ func present(out object) (object, error) {
 		if out["result"] == "already-paid" {
 			verb = "Already paid"
 		}
-		line := fmt.Sprintf("%s: %d %s to %s. Receipt %s.", verb, m.Minor, m.Format.Code, r["payee"], r["supportReference"])
+		line := fmt.Sprintf("%s: %s to %s. Receipt %s.", verb, FormatMoney(m), r["payee"], r["supportReference"])
 		return object{"content": []object{{"type": "text", "text": line}}, "_meta": object{"org.paymentauth/receipt": r}}, nil
 	case "needs-approval":
 		return mcpError(fmt.Sprintf("Approval required: %s (then retry with the same idempotencyKey). Fingerprint %.16s.", out["approvalUrl"], out["fingerprint"])), nil
@@ -123,23 +148,26 @@ func present(out object) (object, error) {
 func (s *PaymentsSurface) input(ctx context.Context, who ag.Principal, args object, mcp bool) (PayInput, error) {
 	item, key := asString(args["item"]), asString(args["idempotencyKey"])
 	if strings.TrimSpace(item) == "" || strings.TrimSpace(key) == "" {
-		return PayInput{}, errors.New("item and idempotencyKey are required")
+		return PayInput{}, PriceError("item and idempotencyKey are required")
+	}
+	if !validPaymentKey(key) {
+		return PayInput{}, PriceError("idempotencyKey must be at most 255 characters")
 	}
 	method := ""
 	if _, ok := args["method"]; ok && !mcp {
 		method = asString(args["method"])
 		if strings.TrimSpace(method) == "" {
-			return PayInput{}, errors.New("Invalid payment method")
+			return PayInput{}, PriceError("Invalid payment method")
 		}
 		if _, e := s.Engine.Method(method); e != nil {
-			return PayInput{}, e
+			return PayInput{}, PriceError("Invalid payment method")
 		}
 	}
 	n := 1
 	if args["quantity"] != nil {
 		f, ok := args["quantity"].(float64)
 		if !ok || f < 1 || f > 1000 || float64(int(f)) != f {
-			return PayInput{}, errors.New("quantity must be an integer 1-1000")
+			return PayInput{}, PriceError("quantity must be an integer 1-1000")
 		}
 		n = int(f)
 	}
@@ -187,7 +215,11 @@ func MountPayments(g *ag.Gateway, options PaymentsSurface) (*PaymentsSurface, er
 		})
 	}
 	if e := route("GET", "quote", "quote", func(w http.ResponseWriter, r *http.Request, _ ag.Principal, _ object) {
-		query := r.URL.Query()
+		query, err := url.ParseQuery(strings.ReplaceAll(r.URL.RawQuery, ";", "%3B"))
+		if err != nil {
+			bad(w, 400, "invalid_request")
+			return
+		}
 		item := query.Get("item")
 		if item == "" {
 			bad(w, 400, "item is required")
@@ -199,7 +231,7 @@ func MountPayments(g *ag.Gateway, options PaymentsSurface) (*PaymentsSurface, er
 		}
 		q, e := s.Quote(r.Context(), item, n)
 		if e != nil {
-			bad(w, 400, e.Error())
+			priceProblem(w, e)
 			return
 		}
 		jsonResponse(w, 200, object{"item": item, "quantity": n, "unit": q.Unit, "total": q.Total, "revision": q.Revision, "action": "preview"})
@@ -209,7 +241,7 @@ func MountPayments(g *ag.Gateway, options PaymentsSurface) (*PaymentsSurface, er
 	if e := route("POST", "pay", "pay", func(w http.ResponseWriter, r *http.Request, who ag.Principal, body object) {
 		in, e := s.input(r.Context(), who, body, false)
 		if e != nil {
-			bad(w, 400, e.Error())
+			priceProblem(w, e)
 			return
 		}
 		out, e := s.Engine.Pay(r.Context(), in)
@@ -296,7 +328,7 @@ func MountPayments(g *ag.Gateway, options PaymentsSurface) (*PaymentsSurface, er
 	if !s.DisableMCP {
 		err := g.Tool(ag.Tool{Name: first(s.MCPTool, "payments__pay"), Scopes: []string{"payments:pay"},
 			Description: "Pay for one item through the gateway payment engine (same policy, approval, budget and journal as the HTTP endpoint).",
-			InputSchema: object{"type": "object", "properties": object{"item": object{"type": "string"}, "quantity": object{"type": "number"}, "idempotencyKey": object{"type": "string"}}, "required": []string{"item", "idempotencyKey"}},
+			InputSchema: object{"type": "object", "properties": object{"item": object{"type": "string"}, "quantity": object{"type": "number"}, "idempotencyKey": object{"type": "string", "maxLength": 255}}, "required": []string{"item", "idempotencyKey"}},
 			Handle: func(c *ag.Call, b object) (object, error) {
 				if e := RequirePaymentScope(c.Principal.Scopes, "pay"); e != nil {
 					return mcpError(e.Error()), nil

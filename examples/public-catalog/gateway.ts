@@ -4,7 +4,7 @@
  *
  *   createAgentGateway({ ... })  ->  /mcp, /a2a, /llms.txt, /.well-known/*
  */
-import { createAgentGateway } from '../../src/index.ts';
+import { createAgentGateway } from '../../sdks/typescript/src/index.ts';
 
 const products = [
   { id: 'salt', name: 'Kosher Salt', price: 4.99, image: '/catalog/salt.jpg' },

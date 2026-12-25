@@ -60,10 +60,59 @@ pub(super) async fn start(sources: &Peers) -> bool {
     outcome == "allowed"
 }
 
+// Some upstreams truncate text between UTF-16 code units. Salvage those
+// replies without touching escaped backslashes, valid pairs, object keys,
+// invalid syntax or any bytes outside JSON strings.
+fn repair_surrogates(data: &[u8]) -> Option<Vec<u8>> {
+    fn unit(b: &[u8]) -> Option<u16> {
+        let hex = b.strip_prefix(b"\\u")?.get(..4)?;
+        if !hex.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    }
+    let mut repaired = data.to_vec();
+    let (mut pos, mut inside, mut changed, mut any) = (0, false, false, false);
+    while pos < data.len() {
+        if data[pos] == b'"' {
+            if inside && changed && data[pos + 1..].trim_ascii_start().first() == Some(&b':') {
+                return None;
+            }
+            inside = !inside;
+            changed = false;
+            pos += 1;
+        } else if inside && data[pos] == b'\\' {
+            if let Some(code) = unit(&data[pos..]) {
+                if (0xd800..=0xdbff).contains(&code)
+                    && unit(&data[pos + 6..])
+                        .is_some_and(|second| (0xdc00..=0xdfff).contains(&second))
+                {
+                    pos += 12;
+                    continue;
+                }
+                if (0xd800..=0xdfff).contains(&code) {
+                    repaired[pos + 2..pos + 6].copy_from_slice(b"fffd");
+                    changed = true;
+                    any = true;
+                }
+                pos += 6;
+            } else {
+                pos += 2;
+            }
+        } else {
+            pos += 1;
+        }
+    }
+    any.then_some(repaired)
+}
+
 fn read_json(data: &[u8], id: Option<&str>, sse: bool) -> GatewayResult<Option<Value>> {
-    let mut doc: Value =
-        serde_json::from_slice(data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data))
-            .map_err(|_| invalid())?;
+    let bytes = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data);
+    let mut doc: Value = match serde_json::from_slice(bytes) {
+        Ok(value) => value,
+        Err(_) => serde_json::from_slice(&repair_surrogates(bytes).ok_or_else(invalid)?)
+            .map_err(|_| invalid())?,
+    };
     if let Some(expected) = id {
         if sse && doc["id"] != expected {
             return Ok(None);
@@ -82,6 +131,7 @@ fn read_json(data: &[u8], id: Option<&str>, sse: bool) -> GatewayResult<Option<V
 #[derive(Default)]
 struct Frames {
     line: Vec<u8>,
+    skip: bool,
     data: Vec<u8>,
     cr: bool,
 }
@@ -98,13 +148,19 @@ impl Frames {
                 continue;
             }
             std::str::from_utf8(&self.line).map_err(|_| invalid())?;
-            if self.line.is_empty() && !self.data.is_empty() {
-                if self.data.len() > 1
+            if self.line.is_empty() {
+                if !self.skip
+                    && self.data.len() > 1
                     && let Some(doc) = read_json(&self.data, id, true)?
                 {
                     return Ok(Some(doc));
                 }
-                self.data.clear()
+                self.data.clear();
+                self.skip = false;
+            } else if let Some(kind) = self.line.strip_prefix(b"event:") {
+                self.skip = !matches!(kind.trim_ascii(), b"" | b"message");
+            } else if self.line == b"event" {
+                self.skip = false;
             } else if let Some(text) = self.line.strip_prefix(b"data:") {
                 self.data
                     .extend_from_slice(text.strip_prefix(b" ").unwrap_or(text));
@@ -129,18 +185,21 @@ async fn read(mut res: reqwest::Response, id: Option<&str>) -> GatewayResult {
         (sse || mime == "application/json" || mime.ends_with("+json"))
             && res.content_length().is_none_or(|n| n <= MAX_BYTES as u64),
     )?;
-    let mut size = 0;
+    let mut reader = crate::http_body::Reader::new(res.headers(), MAX_BYTES).ok_or_else(invalid)?;
     let mut data = vec![];
     let mut frames = Frames::default();
-    while let Some(part) = res.chunk().await.map_err(|_| invalid())? {
-        size += part.len();
-        check(size <= MAX_BYTES)?;
+    loop {
+        let chunk = res.chunk().await.map_err(|_| invalid())?;
+        let part = reader.feed(chunk.as_deref()).ok_or_else(invalid)?;
         if sse {
             if let Some(value) = frames.feed(&part, id)? {
                 return Ok(value);
             }
         } else {
             data.extend_from_slice(&part)
+        }
+        if chunk.is_none() {
+            break;
         }
     }
     if sse {
@@ -201,6 +260,14 @@ impl Peer {
             ] {
                 supplied.remove(key);
             }
+            let reserved = supplied
+                .keys()
+                .filter(|k| k.as_str().starts_with("mcp-param-"))
+                .cloned()
+                .collect::<Vec<_>>();
+            for key in reserved {
+                supplied.remove(key);
+            }
             *req.headers_mut() = supplied;
         }
         let mut id = None;
@@ -221,6 +288,9 @@ impl Peer {
             set(req.headers_mut(), "accept", "application/json")
         }
         req.headers_mut().extend(headers.clone());
+        req.headers_mut()
+            .entry("user-agent")
+            .or_insert(HeaderValue::from_static(crate::http_body::USER_AGENT));
         self.authorize().await?;
         let response = if let Some(send) = &self.source.transport {
             send(req).await?
@@ -238,7 +308,10 @@ impl Peer {
             };
             client.execute(req).await.map_err(|_| invalid())?
         };
-        check(response.status().is_success())?;
+        check(
+            response.status().is_success()
+                || op == "close" && matches!(response.status().as_u16(), 404 | 405),
+        )?;
         let headers = response.headers().clone();
         let result = if matches!(op, "notifications/initialized" | "close") {
             Value::Null
@@ -284,5 +357,94 @@ impl Peer {
             "Federation request failed for {}",
             self.namespace
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_utf16_is_repaired_only_in_string_values() {
+        let raw = br#"{"jsonrpc":"2.0","id":"request","result":{"body":"\ud83d\ude01 \ud83d <\udc00> \\udc00","parts":[{"text":"test\ud83d"}]}}"#;
+        let reply = read_json(raw, Some("request"), false).unwrap().unwrap();
+        assert_eq!(reply["body"], "😁 � <�> \\udc00");
+        assert_eq!(reply["parts"][0]["text"], "test�");
+        for malformed in [
+            br#"{"\ud83d":"name"}"#.as_slice(),
+            br#"{"id":"\ud83d\uxxxx"}"#,
+            br#"{broken:"\ud83d"}"#,
+        ] {
+            assert!(read_json(malformed, None, false).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_session_close_reports_real_failures_and_respects_service_identity() {
+        for (code, outcome, custom) in [
+            (404, "ok", false),
+            (405, "ok", true),
+            (403, "failed", false),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let endpoint = Url::parse("https://peer.example/mcp").unwrap();
+            let mut source = FederationSource::default();
+            if custom {
+                source.headers = Some(Arc::new(|| {
+                    Box::pin(async {
+                        let mut fields = HeaderMap::new();
+                        fields.insert("user-agent", HeaderValue::from_static("example/1"));
+                        fields.insert("mcp-param-region", HeaderValue::from_static("service"));
+                        Ok(fields)
+                    })
+                }))
+            }
+            source.transport = Some(Arc::new(move |r| {
+                Box::pin(async move {
+                    assert_eq!(r.method(), "DELETE");
+                    assert_eq!(
+                        r.headers()["user-agent"],
+                        if custom {
+                            "example/1"
+                        } else {
+                            crate::http_body::USER_AGENT
+                        }
+                    );
+                    assert!(!r.headers().contains_key("mcp-param-region"));
+                    Ok(axum::http::Response::builder()
+                        .status(code)
+                        .body(String::new())
+                        .unwrap()
+                        .into())
+                })
+            }));
+            let peer = Peer {
+                source,
+                controls: FederationControls {
+                    on_event: Some(Arc::new(move |e| {
+                        let _ = tx.send(e);
+                    })),
+                    ..Default::default()
+                },
+                namespace: "demo".into(),
+                url: endpoint,
+                card: None,
+                protocol: "mcp",
+                version: "2026-07-28".into(),
+                scopes: vec![],
+                limit: Duration::from_secs(2),
+                record: None,
+            };
+            let result = peer
+                .exchange("close", Value::Null, &HeaderMap::new(), None)
+                .await;
+            assert_eq!(result.is_ok(), outcome == "ok");
+            let event = timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(event["operation"], "close");
+            assert_eq!(event["outcome"], outcome);
+        }
     }
 }

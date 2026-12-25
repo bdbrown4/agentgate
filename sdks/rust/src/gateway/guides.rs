@@ -336,6 +336,7 @@ pub fn render_agents_page(d: &Value) -> String {
     let name = esc(str_field(d, "name"));
     let description = d["description"]
         .as_str()
+        .filter(|s| !s.trim().is_empty())
         .map(esc)
         .unwrap_or_else(|| format!("Agent guide for {name}."));
     let intro = if str_field(d, "description").is_empty() {

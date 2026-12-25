@@ -78,7 +78,7 @@ func (s *site) checkEntries(r *Report, catalog object, path string) (map[string]
 	base := resolve(s.base, path)
 	for i, raw := range arr(catalog["entries"]) {
 		if i >= 64 {
-			r.add("catalog.limit", "fail", "Expected at most 64 entries")
+			r.add("catalog.limit", "warn", "Checked the first 64 entries only")
 			break
 		}
 		v := obj(raw)

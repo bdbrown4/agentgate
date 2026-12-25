@@ -27,7 +27,7 @@ owner until explicitly shared.
   newer one is the default.
 - Published from a tagged commit with a green `npm test && npm run
   typecheck && npm run build`, a CHANGELOG entry, and the packed artifact
-  inspected (`npm pack --dry-run`).
+  inspected (`npm pack --workspace sdks/typescript --dry-run`).
 - Deprecations are announced one minor release ahead and removed at the next
   major.
 

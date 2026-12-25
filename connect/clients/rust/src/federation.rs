@@ -1,6 +1,6 @@
 use super::*;
 use agentgate_connect::gateway::{
-    AgentOptions, ApiKey, GatewayError, Options, StateTaskStore,
+    AgentOptions, ApiKey, GatewayError, Options, Principal, StateTaskStore,
     approval::{ApprovalGate, ApprovalOptions},
     federation::*,
     handler,
@@ -60,7 +60,25 @@ pub async fn run(s: &SharedStore, c: &Value) -> StoreResult<Value> {
                 name: None,
                 scopes: vec!["talk".into()],
             },
-        ]
+        ];
+        if let Some(tenant) = c["tenant"].as_str() {
+            // Keep Alice's synthetic static-key identity constant. Only the
+            // tenant changes, so this test cannot pass on the owner id alone.
+            let tenant = tenant.to_owned();
+            opts.keys.retain(|key| key.key != "alice");
+            opts.verify = Some(Arc::new(move |token, _| {
+                let tenant = tenant.clone();
+                Box::pin(async move {
+                    Ok((token == "alice").then(|| Principal {
+                        id: "key:2bd806c9".into(),
+                        name: "key-2bd806c9".into(),
+                        scopes: vec!["read".into(), "talk".into()],
+                        anonymous: false,
+                        tenant: Some(tenant),
+                    }))
+                })
+            }));
+        }
     }
     if c["approval"].is_array() {
         opts.approvals = Some(Arc::new(ApprovalGate::new(

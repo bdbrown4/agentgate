@@ -8,17 +8,17 @@
 // a MemoryStore. No network, no real money. The sandbox provider labels
 // its receipts as simulated - they are not settlement.
 
-import { createAgentGateway } from '../src/gateway.ts';
-import { MemoryStore } from '../src/state.ts';
-import { OperationJournal } from '../src/operations.ts';
-import { ToolPolicy } from '../src/policy.ts';
-import { money, moneyFormat, formatMoney } from '../src/payments/money.ts';
-import { SpendBudget } from '../src/payments/budget.ts';
-import { PaymentsEngine } from '../src/payments/engine.ts';
-import { SandboxMethod } from '../src/payments/sandbox.ts';
-import { mountPayments, catalogPrice } from '../src/payments/surface.ts';
-import { SandboxMppMethod, Mpp, mountMpp, parseChallenge, encodeCredential, serializeChallenge } from '../src/payments/mpp.ts';
-import type { PaymentReceipt } from '../src/payments/contracts.ts';
+import { createAgentGateway } from '../sdks/typescript/src/gateway.ts';
+import { MemoryStore } from '../sdks/typescript/src/state.ts';
+import { OperationJournal } from '../sdks/typescript/src/operations.ts';
+import { ToolPolicy } from '../sdks/typescript/src/policy.ts';
+import { money, moneyFormat, formatMoney } from '../sdks/typescript/src/payments/money.ts';
+import { SpendBudget } from '../sdks/typescript/src/payments/budget.ts';
+import { PaymentsEngine } from '../sdks/typescript/src/payments/engine.ts';
+import { SandboxMethod } from '../sdks/typescript/src/payments/sandbox.ts';
+import { mountPayments, catalogPrice } from '../sdks/typescript/src/payments/surface.ts';
+import { SandboxMppMethod, Mpp, mountMpp, parseChallenge, encodeCredential, serializeChallenge } from '../sdks/typescript/src/payments/mpp.ts';
+import type { PaymentReceipt } from '../sdks/typescript/src/payments/contracts.ts';
 
 const USD = moneyFormat('USD', 2);
 const flow = process.argv[2] ?? 'all';

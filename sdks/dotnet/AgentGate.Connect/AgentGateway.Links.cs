@@ -93,6 +93,8 @@ public sealed partial class AgentGateway
         if (raw.Any(char.IsControl) || !path && !raw.StartsWith("https://",StringComparison.OrdinalIgnoreCase) &&
             !raw.StartsWith("http://",StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Invalid discovery URL.");
         var u = new Uri(ResolvePublic(raw));
+        if (path && u.AbsolutePath.StartsWith("//", StringComparison.Ordinal))
+            throw new ArgumentException("Invalid discovery path after URL normalization.");
         return path && !absolute ? u.PathAndQuery + u.Fragment : u.AbsoluteUri;
     }
 
@@ -119,6 +121,7 @@ public sealed partial class AgentGateway
         string? documentationUrl = null, DiscoveryPage? page = null, bool head = false)
     {
         if (page == null && (markdownUrl != null || documentationUrl != null)) page = new(markdownUrl);
+        else if (page is { MarkdownUrl: null } && markdownUrl != null) page = page with { MarkdownUrl = markdownUrl };
         var targets = DiscoveryTargets(absolute, page);
         var items = new List<DiscoveryLink>();
         bool legacy = head && page == null;

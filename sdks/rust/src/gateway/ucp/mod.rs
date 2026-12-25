@@ -354,16 +354,24 @@ impl UcpGateway {
             });
             operations.push(op.clone());
             let shared = engine.clone();
-            mcp.tool(op.descriptor(),move|args,call|{
-    let (engine,op)=(shared.clone(),op.clone());
-    async move{
-     Ok(match engine.tool(&op,args,call).await{
-      Ok(data)=>data,
-      Err(e) if e.status==200=>e.data(),
-      Err(e)=>json!({"content":[],"error":{"code":if e.status>=500{-32603}else{-32602},"message":e.message,"data":e.data()}})
-     })
-    }
-   })?;
+            mcp.tool(op.descriptor(), move |args, call| {
+                let (engine, op) = (shared.clone(), op.clone());
+                async move {
+                    let reply = AssertUnwindSafe(engine.tool(&op, args, call))
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| Err(UcpError::internal()));
+                    Ok(match reply {
+                        Ok(data) => data,
+                        Err(e) if e.status == 200 => e.data(),
+                        Err(e) => json!({
+                            "content": [],
+                            "error": {"code": if e.status >= 500 { -32603 } else { -32602 },
+                                      "message": e.message, "data": e.data()}
+                        }),
+                    })
+                }
+            })?;
         }
         if operations.is_empty() {
             return Err(config());

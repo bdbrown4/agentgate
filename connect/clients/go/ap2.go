@@ -28,6 +28,9 @@ func (c *consumer) ap2(ctx context.Context, r obj) (any, error) {
 	clock := int64(integer(r["clock"]))
 	zero := time.Duration(0)
 	opt := p.AP2Options{Merchant: r["merchant"].(obj), ClockSkew: &zero, Now: func() time.Time { return time.UnixMilli(clock) }}
+	if e := parseAs(r["merchantKeys"], &opt.TrustedMerchantKeys); e != nil {
+		return nil, e
+	}
 	if e := parseAs(r["checkoutKeys"], &opt.TrustedCheckoutKeys); e != nil {
 		return nil, e
 	}

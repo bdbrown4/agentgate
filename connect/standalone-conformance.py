@@ -42,7 +42,7 @@ def loopback(credentials):
         def respond(self, data, status=200, media="application/json"):
             body = data if isinstance(data, bytes) else encoded(data)
             self.send_response(status)
-            self.send_header("Connection", "close")
+            # Exercise implicit HTTP/1.0 close, including a subsequent request.
             self.send_header("Content-Type", media)
             self.send_header("Content-Length", str(len(body)))
             if status == 302:
@@ -149,7 +149,7 @@ def declarations(upstream, number):
                                                    "content": {"application/json": {"schema": schema}}}}},
         "/other": {"delete": {"operationId": "unselected"}}}}
     config = dict(version=1, site=site, clients=[client], mcp=["peer.json"], a2a=[agent], openapi=[api],
-                  rateLimit=dict(max=500, windowMs=60000), instructions="Check availability first.")
+                  rateLimit=dict(max=500, windowMs=60000, trustProxy=False), instructions="Check availability first.")
     return config, mcp, doc
 
 
@@ -163,7 +163,7 @@ def invalid_configs(config, mcp):
         dict(config, version=0), dict(config, version=True), dict(config, extra=True),
         dict(version=1, site=config["site"]), dict(config, mcp=["../peer.json"]),
         dict(config, site=dict(config["site"], url="https://app.example/app")),
-        dict(config, rateLimit={"trustProxy": True}), dict(config, rateLimit={"windowMs": 0}),
+        dict(config, rateLimit={"trustProxy": "yes"}), dict(config, rateLimit={"windowMs": 0}),
         dict(config, clients=[first, first]), dict(config, clients=[dict(first, scopes=["read", "read"])]),
         dict(config, a2a=[dict(agent, cardUrl="//other.example")]),
         dict(config, a2a=[dict(agent, version="unknown")]), dict(config, a2a=[dict(agent, skills=[])]),

@@ -16,12 +16,23 @@ public static class GatewaySchema
         "minProperties maxProperties propertyNames patternProperties unevaluatedProperties additionalItems prefixItems " +
         "contains minContains maxContains unevaluatedItems multipleOf $dynamicRef $recursiveRef").Split(' ');
 
-    private static bool Number(JsonNode? value, out double result)
+    private static bool Number(JsonNode? value, out JsonNumber result) => JsonNumber.Read(value, out result);
+
+    internal static bool Uuid(string? value) => value?.Length == 36 &&
+        Regex.IsMatch(value, @"\A[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z", RegexOptions.NonBacktracking);
+
+    // Build a bounded diagnostic only on failure. Passing the parent's key
+    // by reference avoids copying a large key for every successful array item.
+    private sealed record FieldPath(FieldPath? Parent = null, string? Key = null, int Index = 0)
     {
-        result = 0;
-        return value?.GetValueKind() == JsonValueKind.Number &&
-            double.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out result) &&
-            double.IsFinite(result);
+        public override string ToString()
+        {
+            if (Parent == null) return "$";
+            var prior = Parent.ToString();
+            if (prior.Length > 512) return prior;
+            return Key == null ? $"{prior}[{Index}]" :
+                prior + "." + DisplayText.Limit(Key, 96) + (Key.Length > 96 ? "…" : "");
+        }
     }
 
     private static bool ValidEscapes(string text, char prefix)
@@ -65,7 +76,7 @@ public static class GatewaySchema
                 return !text.Contains('%') && IPAddress.TryParse(text, out var ip) && (fmt == "ipv6"
                     ? ip.AddressFamily == AddressFamily.InterNetworkV6 && !text.StartsWith('[')
                     : ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() == text);
-            case "uuid": return text.Length == 36 && Guid.TryParseExact(text, "D", out _);
+            case "uuid": return Uuid(text);
             case "uri":
             case "uri-reference":
             case "url":
@@ -125,7 +136,7 @@ public static class GatewaySchema
             else if (item is JsonObject map)
                 foreach (var p in map) ChargeTree(p.Value, depth + 1);
         }
-        string? Visit(JsonNode? contract, JsonNode? value, int depth, string path)
+        string? Visit(JsonNode? contract, JsonNode? value, int depth, FieldPath path)
         {
             Charge(depth);
             if (contract is JsonValue b && b.TryGetValue<bool>(out var allowed)) return allowed ? null : path + ": not allowed";
@@ -141,7 +152,7 @@ public static class GatewaySchema
                     {
                         "null" => value == null, "string" => Str(value) != null, "boolean" => value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
                         "object" => value is JsonObject, "array" => value is JsonArray,
-                        "integer" => numeric && Math.Truncate(number) == number, "number" => numeric,
+                        "integer" => numeric && number.Integer, "number" => numeric,
                         _ => throw new InvalidDataException("invalid schema type")
                     };
                 if (!matches) return path + ": expected " + string.Join(" or ", kinds);
@@ -151,7 +162,7 @@ public static class GatewaySchema
             {
                 if (!s.ContainsKey(key)) continue;
                 if (!Number(s[key], out var bound)) throw new InvalidDataException("invalid exclusive limit");
-                if (numeric && (key == "exclusiveMinimum" ? number <= bound : number >= bound)) return path + ": " + key;
+                if (numeric && (key == "exclusiveMinimum" ? number.CompareTo(bound) <= 0 : number.CompareTo(bound) >= 0)) return path + ": " + key;
             }
             if (s.ContainsKey("$ref"))
             {
@@ -192,16 +203,32 @@ public static class GatewaySchema
                 {
                     if (!s.ContainsKey(key)) continue;
                     if (!Number(s[key], out var limit)) throw new InvalidDataException("invalid limit");
-                    if (key == "minimum" && number < limit || key == "maximum" && number > limit)
+                    if (key == "minimum" && number.CompareTo(limit) < 0 || key == "maximum" && number.CompareTo(limit) > 0)
                         return path + ": " + key;
                 }
-            bool Outside(string suffix, int size) => Number(s["min" + suffix], out var min) && size < min ||
-                Number(s["max" + suffix], out var max) && size > max;
+            long Bound(string key, long fallback)
+            {
+                if (!s.TryGetPropertyValue(key, out var bound)) return fallback;
+                if (!JsonNumber.SafeInteger(bound, out long limit) || limit < 0)
+                    throw new InvalidDataException("invalid " + key);
+                return limit;
+            }
+            bool Outside(string suffix, int size)
+            {
+                var min = Bound("min" + suffix, 0);
+                var max = Bound("max" + suffix, long.MaxValue);
+                return size < min || size > max;
+            }
             if (value is JsonObject map)
             {
+                if (s.ContainsKey("required") && s["required"] is not JsonArray)
+                    throw new InvalidDataException("invalid required");
                 if (s["required"] is JsonArray required)
                     foreach (var key in required)
-                        if (!map.ContainsKey(Str(key)!)) return path + "." + Str(key) + ": required";
+                    {
+                        if (Str(key) is not string name) throw new InvalidDataException("invalid required");
+                        if (!map.ContainsKey(name)) return new FieldPath(path, name) + ": required";
+                    }
                 var props = s["properties"] as JsonObject;
                 foreach (var (key, child) in map)
                 {
@@ -209,9 +236,9 @@ public static class GatewaySchema
                     if (props?.ContainsKey(key) != true)
                     {
                         if (!s.TryGetPropertyValue("additionalProperties", out sub) || Bool(sub)) continue;
-                        if (sub?.GetValueKind() is JsonValueKind.False) return path + "." + key + ": not allowed";
+                        if (sub?.GetValueKind() is JsonValueKind.False) return new FieldPath(path, key) + ": not allowed";
                     }
-                    if (Visit(sub, child, depth + 1, path + "." + key) is { } error) return error;
+                    if (Visit(sub, child, depth + 1, new(path, key)) is { } error) return error;
                 }
             }
             if (value is JsonArray list)
@@ -224,11 +251,11 @@ public static class GatewaySchema
                 for (var i = 0; unique && i < list.Count; i++)
                 {
                     ChargeTree(list[i], depth + 1);
-                    if (!distinct.Add(Doctor.Canonical(list[i], "data"))) return path + ": duplicate items";
+                    if (!distinct.Add(Doctor.Canonical(list[i], "data", exactNumbers: true))) return path + ": duplicate items";
                 }
                 if (s.ContainsKey("items"))
                     for (var i = 0; i < list.Count; i++)
-                        if (Visit(s["items"], list[i], depth + 1, $"{path}[{i}]") is { } error) return error;
+                        if (Visit(s["items"], list[i], depth + 1, new(path, Index: i)) is { } error) return error;
             }
             if (Str(value) is { } text)
             {
@@ -257,7 +284,7 @@ public static class GatewaySchema
             }
             return null;
         }
-        try { return Visit(schema, data, 0, "$"); }
+        try { return Visit(schema, data, 0, new()); }
         catch (InvalidDataException ex) { return ex.Message; }
         catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException or NotSupportedException
             or InvalidOperationException or FormatException) { return "invalid schema"; }

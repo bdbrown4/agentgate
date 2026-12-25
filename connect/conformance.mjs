@@ -26,7 +26,7 @@ const node = process.execPath;
 const installedGateway = process.argv.includes('--installed');
 const ts = [node, resolve(root, installedGateway
   ? join(process.env.AGENTGATE_TEST_INSTALL ?? 'connect/artifacts/installed', 'node_modules/@bdbrown4/agentgate/bin/agentgate.js')
-  : 'bin/agentgate.js'), 'connect'];
+  : 'sdks/typescript/bin/agentgate.js'), 'connect'];
 const target = process.env.CARGO_TARGET_DIR || resolve(root, 'sdks/rust/target');
 const entries = new Map([
   ['typescript', [node, '--experimental-strip-types', 'connect/examples/bakery.ts']],

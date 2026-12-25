@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using Microsoft.AspNetCore.Http;
 
 namespace AgentGate.Connect;
@@ -42,13 +43,15 @@ public sealed class RateLimiter : IQuota
     private RateDecision Result(long count, long reset) => new(count <= limit, limit, Math.Max(0, limit - count), reset);
 
     /// <summary>Spend one request in a local window.</summary>
-    public RateDecision Check(string key)
+    public RateDecision Check(string key) => Check(key, 1);
+
+    private RateDecision Check(string key, int units)
     {
         lock (sync)
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (!local.TryGetValue(key, out var b) || b.Reset <= now) b = (0, now + window, ++sequence);
-            b.Count++;
+            b.Count += units;
             local[key] = b;
             if (local.Count > 10000)
             {
@@ -61,7 +64,28 @@ public sealed class RateLimiter : IQuota
     }
 
     /// <summary>Atomically spend a quota across workers within an aligned window.</summary>
-    public async ValueTask<RateDecision> CheckSharedAsync(string key, CancellationToken cancel = default)
+    public ValueTask<RateDecision> CheckSharedAsync(string key, CancellationToken cancel = default) =>
+        ChargeAsync(key, 1, cancel);
+
+    private async Task<long> SpendAsync(string id, int units, TimeSpan ttl, CancellationToken token)
+    {
+        if (units == 1) return await store!.IncrAsync(id, ttl, token);
+        // Reserve a whole batch before dispatch. Single requests retain the
+        // atomic increment fast path and share the same counter and window.
+        for (var step = 0; step < 64; step++)
+        {
+            token.ThrowIfCancellationRequested();
+            var prior = await store!.GetAsync(id, token);
+            var next = checked(((long?)prior ?? 0) + units);
+            if (prior == null
+                ? await store.AddAsync(id, next, ttl, token)
+                : await store.CompareAndSetAsync(id, prior, next, token: token))
+                return next;
+        }
+        return limit + 1L;
+    }
+
+    private async ValueTask<RateDecision> ChargeAsync(string key, int units, CancellationToken cancel)
     {
         if (store != null)
         {
@@ -72,25 +96,34 @@ public sealed class RateLimiter : IQuota
             try
             {
                 var id = "rate:" + key + ":" + start.ToString(CultureInfo.InvariantCulture);
-                return Result(await store.IncrAsync(id, ttl, cancel), reset);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                deadline.CancelAfter(TimeSpan.FromMilliseconds(500));
+                var token = deadline.Token;
+                var spend = Task.Run(() => SpendAsync(id, units, ttl, token), token);
+                return Result(await spend.WaitAsync(token), reset);
             }
             catch (Exception) when (!cancel.IsCancellationRequested) { }
         }
-        return Check(key);
+        return Check(key, units);
     }
 
-    private string Address(HttpContext c)
+    internal IPAddress? ClientAddress(HttpContext c)
     {
-        var h = c.Request.Headers;
-        string? ip = null;
+        var address = c.Connection.RemoteIpAddress;
         if (trustProxy)
         {
-            ip = h["X-Forwarded-For"].ToString().Split(',', StringSplitOptions.TrimEntries |
+            var h = c.Request.Headers;
+            var raw = h["X-Forwarded-For"].ToString().Split(',', StringSplitOptions.TrimEntries |
                 StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? h["X-Real-IP"].ToString().Trim();
+            if (IPAddress.TryParse(raw, out var ip)) address = ip;
+            else if (IPEndPoint.TryParse(raw, out var endpoint)) address = endpoint.Address;
         }
-        if (string.IsNullOrEmpty(ip)) ip = c.Connection.RemoteIpAddress?.ToString();
-        return string.IsNullOrEmpty(ip) ? "unattributed" : "ip:" + ip;
+        if (address?.IsIPv4MappedToIPv6 == true) return address.MapToIPv4();
+        return address;
     }
+
+    private string Address(HttpContext c) =>
+        ClientAddress(c) is { } ip ? "ip:" + ip : "unattributed";
 
     private static string Bucket(Principal? p, string address) =>
         p is { Anonymous: false, Id.Length: > 0 } ? "principal:" + AgentGateway.Digest(p.Id) : "failed:" + address;
@@ -104,14 +137,14 @@ public sealed class RateLimiter : IQuota
     }
 
     internal async ValueTask<(Principal? Caller, RateDecision Decision)> Admit(
-        HttpContext c, bool gated, bool known, Func<HttpContext, ValueTask<Principal?>> identify)
+        HttpContext c, bool gated, bool known, Func<HttpContext, ValueTask<Principal?>> identify, int units)
     {
         var token = AgentGateway.Credential(c);
         var address = Address(c);
         if (!gated || token.Length == 0 || known)
         {
             var key = known ? "key:" + AgentGateway.Digest(token)[..16] : address;
-            var quota = await CheckSharedAsync(key, c.RequestAborted);
+            var quota = await ChargeAsync(key, units, c.RequestAborted);
             return (quota.Ok && gated ? await identify(c) : null, quota);
         }
 
@@ -127,13 +160,14 @@ public sealed class RateLimiter : IQuota
         {
             Principal? caller;
             try { caller = await identify(c); }
+            catch (IdentityProviderUnavailableException) { throw; }
             catch (Exception) when (!c.RequestAborted.IsCancellationRequested)
             {
-                var failed = await CheckSharedAsync("failed:" + address, c.RequestAborted);
+                var failed = await ChargeAsync("failed:" + address, units, c.RequestAborted);
                 if (failed.Ok) throw;
                 return (null, failed);
             }
-            return (caller, await CheckSharedAsync(Bucket(caller, address), c.RequestAborted));
+            return (caller, await ChargeAsync(Bucket(caller, address), units, c.RequestAborted));
         }
         finally { lock (sync) { if (--checking[address] == 0) checking.Remove(address); } }
     }

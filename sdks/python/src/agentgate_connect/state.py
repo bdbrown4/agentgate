@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from typing import Any, Callable, Protocol
@@ -35,6 +36,16 @@ class StateStore(Protocol):
 
 def _encode(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), allow_nan=False, ensure_ascii=False)
+
+
+def _migration_value(raw):
+    # Legacy journals can contain duplicate fields. Never guess which state won.
+    def distinct(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate journal field")
+        return result
+    return json.loads(raw, object_pairs_hook=distinct) if raw is not None else None
 
 
 def _matches(raw: str, expected: Any) -> bool:
@@ -122,6 +133,10 @@ class MemoryStore:
         self.prune()
         self._arm()
 
+    async def get_many(self, keys):
+        with self._lock:
+            return [json.loads(item.data) if (item := self._read(key)) else None for key in keys]
+
     async def get(self, key):
         with self._lock:
             value = self._read(key)
@@ -188,6 +203,7 @@ class _SqlStore:
         self.table = _table(table)
         self._ready = False
         self._gate = asyncio.Lock()
+        self._writes = 0
 
     async def _query(self, query, *args):
         raise NotImplementedError()
@@ -196,10 +212,34 @@ class _SqlStore:
         if not self._ready:
             async with self._gate:
                 if not self._ready:
-                    await self._query(f"CREATE TABLE IF NOT EXISTS {self.table} "
-                                      "(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)")
+                    async def existing():
+                        return not self._sqlite and (await self._query("SELECT to_regclass($1)", self.table))[0][0]
+                    if not await existing():
+                        try:
+                            await self._query(f"CREATE TABLE IF NOT EXISTS {self.table} "
+                                              "(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)")
+                        except Exception as exc:
+                            if getattr(exc, "sqlstate", None) not in {"23505", "42P07", "42710"} or not await existing():
+                                raise
                     self._ready = True
+        if sql.startswith("INSERT"):
+            self._writes += 1
+            if self._writes % 64 == 0:
+                lock = "" if self._sqlite else " FOR UPDATE SKIP LOCKED"
+                await self._query(f"DELETE FROM {self.table} WHERE expires_at <= $1 AND key IN "
+                                  f"(SELECT key FROM {self.table} WHERE expires_at <= $1 LIMIT 128{lock})", _now())
         return await self._query(sql, *values)
+
+    async def get_many(self, keys):
+        found = {}
+        now = _now()
+        for offset in range(0, len(keys), 256):
+            part = keys[offset:offset+256]
+            marks = ",".join(f"${i+2}" for i in range(len(part)))
+            rows = await self._run(f"SELECT key,value FROM {self.table} WHERE (expires_at IS NULL "
+                                   f"OR expires_at > $1) AND key IN ({marks})", now, *part)
+            found.update((k, json.loads(v)) for k,v in rows)
+        return [found.get(key) for key in keys]
 
     async def _raw(self, key):
         rows = await self._run(f"SELECT value,expires_at FROM {self.table} WHERE key=$1", key)
@@ -211,6 +251,9 @@ class _SqlStore:
             await self._run(f"DELETE FROM {self.table} WHERE key=$1 AND expires_at=$2", key, expires)
             return None
         return data
+
+    async def _migration_read(self, key):
+        return _migration_value(await self._raw(key))
 
     async def get(self, key):
         raw = await self._raw(key)
@@ -291,6 +334,7 @@ class SQLiteStore(_SqlStore):
         super().__init__(table)
         if sqlite3.sqlite_version_info < (3, 35):
             raise RuntimeError("SQLite 3.35 or newer is required for atomic RETURNING")
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agentgate-sqlite")
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
         self._lock = threading.Lock()
 
@@ -301,13 +345,18 @@ class SQLiteStore(_SqlStore):
     async def _query(self, query, *args):
         # SQLite numbers positional markers with ?N. $N means a named
         # parameter and can bind out of order in UPDATE and UPSERT.
-        return await asyncio.to_thread(self._execute, query.replace("$", "?"), args)
+        if self._worker is None:
+            raise RuntimeError("SQLite store is closed")
+        return await asyncio.get_running_loop().run_in_executor(self._worker, self._execute, query.replace("$", "?"), args)
 
     async def close(self):
         def close_db():
             with self._lock:
                 self._db.close()
-        await asyncio.to_thread(close_db)
+        if self._worker is not None:
+            await asyncio.get_running_loop().run_in_executor(self._worker, close_db)
+            self._worker.shutdown(wait=False)
+            self._worker = None
 
     async def __aenter__(self):
         return self
@@ -339,6 +388,15 @@ class RedisStore:
         if not prefix:
             raise ValueError("Provide a nonempty Redis namespace")
         self.client, self.prefix = client, prefix
+
+    async def get_many(self, keys):
+        if not keys:
+            return []
+        values = await self.client.mget([self.prefix + key for key in keys])
+        return [None if raw is None else json.loads(raw) for raw in values]
+
+    async def _migration_read(self, key):
+        return _migration_value(await self.client.get(self.prefix + key))
 
     async def get(self, key):
         raw = await self.client.get(self.prefix + key)

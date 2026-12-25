@@ -4,19 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.0.0] - 2026-12-25
+
+The TypeScript SDK moves to **4.0.0**. The npm package name and import
+paths stay the same. The major version covers
+behavior changes for existing applications, especially account identity,
+storage, approvals, payment validation and tool lifecycles. The four other
+SDKs start at **1.0.0** and have independent release schedules.
 
 ### Added
 
-- Python, .NET, Go and Rust previews can each run a public gateway, application tools and Doctor in their own runtime. Compare the [SDK APIs](docs/language-reference.md) and the [test matrix](docs/compatibility.md). Private services remain an optional deployment mode.
+- Python, .NET, Go and Rust can each run a public gateway, application tools and Doctor in their own runtime. Compare the [SDK APIs](docs/language-reference.md) and the [test matrix](docs/compatibility.md). Private services remain an optional deployment mode.
+- TypeScript A2A message handlers can check `ctx.streaming` to return either a task snapshot or an event stream. The showcase exercises persisted artifacts and owner-scoped task reads.
+- UCP creates independent JSON copies in the gateway's JavaScript realm. This keeps cart fingerprints and checkout approvals consistent in hosts that provide their own cloning functions.
 - The [portable starter](docs/native-cli.md) gives all five CLIs the same JSON project. The TypeScript CLI keeps its existing starter by default.
+- Each SDK lives under `sdks/<language>`. The private workspace root runs builds and tests. Use `npm pack --workspace sdks/typescript` to create the TypeScript archive.
+- TypeScript Doctor accepts `--bearer-env NAME` for authenticated checks. Unknown options are usage errors. Stdio processes receive a minimal environment. Forward a required locale explicitly with `--env LANG`.
 
 ### Upgrade notes
 
+- Read the [4.0 migration guide](docs/migration.md#typescript-40-upgrade) before moving traffic. Stop all 3.12.x writers, including background jobs, before starting new workers on a shared journal or payment store. The claim formats cannot safely run together.
 - [Upgrade approval workers together](docs/migration.md#upgrading-shared-approval-workers) when sharing persistent state. Each pending approval now has an independent deadline. A withdrawal or expiry can no longer free the slot occupied by a newer request.
+- Custom approval stores need atomic `take`, `add` and `compareAndSet`. The gateway enforces `approvals.pendingLimit` at the configured positive integer, default 10.
+- Introspection identities include their provider namespace. User tokens require a stable `sub` or `username`. Review [ownership mappings](docs/migration.md#identity-and-access) and the form-encoded HTTP Basic credentials sent to the provider.
+- [Payment upgrades](docs/payments.md#upgrade-an-existing-integration) require outstanding MPP challenges to expire, including charges in a network-specific asset. Reconcile uncertain delivery before retrying.
+- MPP `auth: true` requires an authenticated principal even on an open gateway. Without an identity source the buyer receives HTTP 401. Set `auth: false` only for deliberately anonymous resources.
+- MPP removes `Set-Cookie` and credential headers from delivered responses. Establish browser sessions outside `deliver()`. Verify body, query and payment-header binding across workers.
+- ACP merchant pricing must preserve every requested item ID and quantity, including separate duplicate lines. The totals callback receives the validated fulfillment selections. Check the [checkout examples](docs/native-checkout.md) before changing a merchant adapter.
+- The general payment price resolver returns the exact total for each quantity. Use `InvalidQuote` for customer-readable pricing errors. [Spending limits](docs/native-payments.md#configure-spending-limits) reject unknown or null cap fields.
+- An MCP timeout now returns at the deadline even if application code ignores cancellation. Observe the abort signal and make writes idempotent. An error response does not prove the handler stopped.
+- An input validator that throws now returns JSON-RPC `-32603` with the original ID over HTTP 200. Check the RPC result on JSON and event streams.
+- `agentgate simulate` exits unsuccessfully when a simulated tool returns an error. Check automation that previously accepted that result.
+- Recheck OpenAPI imports for supported parameter serialization and media types. Convert Swagger 2.0 documents before import. Set final upstream URLs directly.
 
 ### Fixed
 
+- A2A task reads and cancellations recheck current scopes, tenant and owner across restarts and delegated handoffs. Unavailable private tasks return the missing-task response.
+- Shared quota windows account for legacy MCP batch entries. The liveness route skips the rate store. TypeScript SQL stores sweep expired rows in bounded batches and SQLite waits for a concurrent writer during setup.
+- OAuth checks a refresh request's resource before rotating its token. Introspection separates the subject, username and client identity namespaces.
+- Doctors reject ambiguous or cross-origin MCP session IDs. The documentation build distinguishes unreleased sources from tagged TypeScript packages.
 - The native public gateways match the TypeScript Node adapter’s default 1 MiB request limit and JSON response for an oversized body. See [gateway settings](docs/native-configuration.md) for per-host configuration.
 - Recovery distinguishes evidence writes before and after a payment is dispatched. An interrupted, undispatched attempt can be retried under the same key. A possible provider commit requires reconciliation. Whole JSON quantities such as `2.0` and `2e0` select the same basket as `2`.
 - The Python ASGI gateway observes client disconnects during MCP tool execution. Python and Rust preserve the ability to reconcile an interrupted dispatch.
@@ -32,8 +58,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Experimental ACP checks the current scope on retries and binds each
   idempotency key to its principal, action and checkout. Mutations share a
-  session lock across workers. Merchant pricing receives only item IDs
-  and quantities. Sandbox tokens honor the checkout they were issued for.
+  session lease across workers. Completion reads `payment_data.instrument.credential.token`,
+  accepts the legacy `payment_data.token` alias and retains the buyer.
+  Sandbox tokens honor the checkout they were issued for.
   Use a store with atomic add and compare-and-set for shared checkouts.
 
 - Payment HTTP and MCP receipts keep ownership metadata private. Quotes

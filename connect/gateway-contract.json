@@ -477,21 +477,31 @@
     ],
     "securitySchemes": {
       "apiKey": {
-        "type": "apiKey",
-        "name": "X-API-Key",
-        "in": "header"
+        "apiKeySecurityScheme": {
+          "name": "X-API-Key",
+          "location": "header"
+        }
       },
       "bearer": {
-        "type": "http",
-        "scheme": "bearer"
+        "httpAuthSecurityScheme": {
+          "scheme": "bearer"
+        }
       }
     },
     "securityRequirements": [
       {
-        "apiKey": []
+        "schemes": {
+          "apiKey": {
+            "list": []
+          }
+        }
       },
       {
-        "bearer": []
+        "schemes": {
+          "bearer": {
+            "list": []
+          }
+        }
       }
     ]
   },

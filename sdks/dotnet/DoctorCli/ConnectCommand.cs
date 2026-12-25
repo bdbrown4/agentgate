@@ -10,6 +10,7 @@ internal static class ConnectCommand
 {
     internal static async Task<int> Run(string[] args)
     {
+        var phase = "Invalid options. Provide a configuration file and use --help for allowed options.";
         try
         {
             string? file=null;
@@ -43,23 +44,35 @@ internal static class ConnectCommand
             }
             bool offline=flags.Contains("--validate"), check=flags.Contains("--check");
             if(file==null||offline&&check)throw new ArgumentException();
+            phase = "Invalid Connect declaration. Check site, selected contracts, access policies and upstream versions.";
             var plan=new ConnectPlan(file,offline);
             if(offline)
             {
                 Console.WriteLine("Connect configuration valid. Credentials and upstreams were not checked.");
                 return 0;
             }
+            phase = "Upstream discovery failed. Check selected tools, service credentials and upstream addresses.";
             var gateway=await plan.CreateGatewayAsync(listener:new(host,port??plan.Port));
             if(check)
             {
                 Console.WriteLine("Connect discovery passed. No business tools or API operations called.");
                 return 0;
             }
+            phase = "Unable to start the listener. Check --host, --port and whether the port is in use.";
             return await Serve(gateway,host,port??plan.Port);
         }
-        catch
+        catch (Exception error)
         {
-            Console.Error.WriteLine("agentgate connect: check configuration, selected contracts, service credentials, addresses and listen port.");
+            // Only emit known safe diagnostics. A peer or file can supply secrets
+            // or arbitrary text in other exceptions.
+            var reason = error switch
+            {
+                ConnectConfigurationException known => known.Message,
+                System.Text.Json.JsonException => "Invalid JSON. Check encoding, duplicate fields and syntax.",
+                UnauthorizedAccessException => "Access denied. Check local file and listener permissions.",
+                _ => phase
+            };
+            Console.Error.WriteLine("agentgate connect: " + reason);
             return 1;
         }
     }

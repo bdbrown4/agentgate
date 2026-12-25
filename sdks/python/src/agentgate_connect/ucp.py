@@ -207,7 +207,6 @@ class UcpGateway:
         _require(catalog is None or callable(catalog))
         _require(set(mcp_auth or {})<= {"verify","keys","authenticators","required"})
         self._mcp=AgentGateway(name="UCP shopping",url=self.site,base_path="/ucp",
-                    server_info=dict(name="agentgate",version="0.1.0"),
                     surfaces=dict(aiCatalog=False,a2a=False,llmsTxt=False),
                     instructions=f"Use the pinned UCP version {UCP_VERSION}. See {self.site}/.well-known/ucp.",
                     validator=lambda schema,v:"Invalid UCP arguments" if validate_json_schema(schema,v) else None,
@@ -262,8 +261,10 @@ class UcpGateway:
         if op["capability"].startswith("catalog."):
             data=await run_catalog(self._catalog,op,body)
         else:
-            request=UcpRequest(op["name"],platform,transport,req.method,str(req.url),dict(req.headers),raw,body,ident,key)
-            data=await run_commerce(self._commerce,self._callbacks,self._handoff,op,request,allowed)
+            headers={name: ("; " if name=="cookie" else ", ").join(req.headers.getlist(name))
+                     for name in set(req.headers)}
+            request=UcpRequest(op["name"],platform,transport,req.method,str(req.url),headers,raw,body,ident,key)
+            data=await run_commerce(self._commerce,self._callbacks,self._handoff,op,request,allowed,self._mcp)
         return dict(data,ucp=env)
 
     async def __call__(self,scope,receive,send):
@@ -284,7 +285,7 @@ class UcpGateway:
         if (req.url.scheme+"://"+req.url.netloc.lower()!=self.site or len(h.getlist("host"))>1
                 or h.get("host",req.url.netloc).lower()!=urlsplit(self.site).netloc):
             return _reply({"error":"forbidden"},403)
-        path=req.scope.get("raw_path",req.url.path.encode()).decode("latin1")
+        path=(req.scope.get("raw_path") or req.url.path.encode()).decode("latin1")
         if path=="/.well-known/ucp":
             if req.method not in ("GET","HEAD"):
                 return _reply({"error":"method_not_allowed"},405,"GET, HEAD")

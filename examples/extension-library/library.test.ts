@@ -9,7 +9,7 @@ const call = async (gateway: ReturnType<typeof createLibraryGateway>, name: stri
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   }));
   const body = await res.json() as any;
-  return { status: res.status, text: body.result?.content?.[0]?.text ?? body.error?.message, isError: body.result?.isError, structured: body.result?.structuredContent };
+  return { status: res.status, text: body.result?.content?.[0]?.text ?? body.error?.message, code: body.error?.code, isError: body.result?.isError };
 };
 
 test('a library card is the identity and the plugin tool lives in its namespace', async () => {
@@ -22,8 +22,8 @@ test('a library card is the identity and the plugin tool lives in its namespace'
   assert.match((await call(gateway, 'loans__renew', { bookId: 'b-7' }, 'LIB-1001')).text, /out of renewals/);
 
   const anonymous = await call(gateway, 'loans__renew', { bookId: 'b-7' });
-  assert.equal(anonymous.isError, true);
-  assert.match(anonymous.text, /loans:write/);
+  assert.equal(anonymous.code, -32602);
+  assert.equal(anonymous.text, 'Unknown tool: loans__renew');
   const badCard = await call(gateway, 'loans__renew', { bookId: 'b-7' }, 'LIB-9999');
   assert.equal(badCard.status, 401, 'an unknown card is refused, not downgraded to anonymous');
 });
@@ -31,8 +31,8 @@ test('a library card is the identity and the plugin tool lives in its namespace'
 test('a scoped tool refuses a card without the scope', async () => {
   const gateway = createLibraryGateway();
   const refused = await call(gateway, 'loans__waive_fine', { bookId: 'b-7' }, 'LIB-1001');
-  assert.equal(refused.isError, true);
-  assert.match(refused.text, /fines:waive|Approval required/);
+  assert.equal(refused.code, -32602);
+  assert.equal(refused.text, 'Unknown tool: loans__waive_fine');
 });
 
 test('the approval channel is asked, a human approves, and the retry runs', async () => {
@@ -45,14 +45,22 @@ test('the approval channel is asked, a human approves, and the retry runs', asyn
   const slip = deskSlips.at(-1)!;
   assert.equal(slip.tool, 'loans__waive_fine');
 
-  // The librarian decides on the approval page.
-  const path = new URL(slip.url).pathname;
-  const decided = await gateway.handle(new Request(`http://localhost${path}`, {
+  // The requesting librarian cannot decide the request. A signed-in
+  // supervisor opens the desk slip and submits that form's CSRF token.
+  const self = await gateway.handle(new Request(slip.url, { headers: { authorization: 'Bearer LIB-2002' } }));
+  assert.equal(self.status, 401);
+  const headers = { authorization: 'Bearer LIB-3003' };
+  const review = await gateway.handle(new Request(slip.url, { headers }));
+  assert.equal(review.status, 200);
+  const csrf = (await review.text()).match(/name="csrf" value="([^"]+)"/)?.[1];
+  assert.ok(csrf);
+  const decide = (value: string) => gateway.handle(new Request(slip.url, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: 'decision=approve',
+    headers: { ...headers, origin: new URL(slip.url).origin },
+    body: new URLSearchParams({ decision: 'approve', csrf: value }),
   }));
-  assert.equal(decided.status, 200);
+  assert.equal((await decide('')).status, 403);
+  assert.equal((await decide(csrf)).status, 200);
 
   const waived = await call(gateway, 'loans__waive_fine', { bookId: 'b-7' }, 'LIB-2002');
   assert.equal(waived.isError, undefined);

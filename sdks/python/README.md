@@ -2,7 +2,18 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway inside a Python 3.11+ ASGI application. The `agentgate-connect` distribution includes an independent Python Doctor and an optional private server built on the MCP Python SDK. All three run without a Node process.
 
-This is a **0.1.0 preview**. Pin the checkout or candidate you review. The [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/) maps the TypeScript APIs to their Python counterparts.
+**Python SDK 1.0.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+
+## Use this version
+
+Activate a virtual environment with Python 3.11 or newer. From the repository root, install the reviewed checkout and check its version.
+
+```sh
+python -m pip install ./sdks/python
+python -m agentgate_connect --version
+```
+
+Once the distribution is published on PyPI, use `python -m pip install "agentgate-connect==1.0.0"` to pin it. Import `agentgate_connect` in Python. The package also installs the `agentgate-doctor-py` command. The version reported by `agentgate_connect.__version__` identifies the SDK even when your application overrides its MCP server version.
 
 ## Serve a public gateway
 
@@ -28,7 +39,7 @@ curl -sS http://127.0.0.1:8000/mcp \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quote_cart","arguments":{"quantity":2,"sliced":true}}}'
 ```
 
-Look for `toolCalls` equal to `0` in Doctor and `result.structuredContent.totalCents` equal to `2000` in the curl response. Add `--bearer-env AGENTGATE_PREVIEW_TOKEN` in a shell with the same key to include `stock` in the inspection. Stop the application with Ctrl+C and clear the temporary variables. The [five-language guide](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) includes PowerShell setup.
+Look for `toolCalls` equal to `0` in Doctor and `result.structuredContent.totalCents` equal to `2000` in the curl response. To inspect the private inventory tool, run Doctor again with `--bearer-env AGENTGATE_PREVIEW_TOKEN` in a shell with the same key. The example keeps this variable name for compatibility. Stop the application with Ctrl+C and clear the temporary variables. The [five-language guide](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) includes PowerShell setup.
 
 ## Native Doctor
 

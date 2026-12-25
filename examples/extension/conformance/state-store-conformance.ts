@@ -11,7 +11,7 @@
 //
 // Every check is a documented line of the StateStore contract. The kit
 // collects all failures instead of stopping at the first one.
-import type { StateStore } from '../../../src/state.ts';
+import type { StateStore } from '../../../sdks/typescript/src/state.ts';
 
 export interface ConformanceResult {
   name: string;
@@ -21,7 +21,8 @@ export interface ConformanceResult {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function checkStore(name: string, store: StateStore, options: { expiry?: boolean } = {}): Promise<ConformanceResult> {
+/** Clears the supplied namespace. Always provide a disposable test store. */
+export async function checkStore(name: string, store: StateStore, options: { expiry?: boolean; approvals?: boolean } = {}): Promise<ConformanceResult> {
   const result: ConformanceResult = { name, passed: 0, failures: [] };
   const eq = (actual: unknown, expected: unknown, label: string) => {
     if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -59,8 +60,19 @@ export async function checkStore(name: string, store: StateStore, options: { exp
   await store.set('q:a', 3);
   eq(await store.list('p:'), ['p:a', 'p:b'], 'list filters by prefix, sorted');
 
+  if (options.approvals) {
+    ok(store.takeIsAtomic === true, 'approvals require atomic take');
+    ok(typeof store.add === 'function', 'approvals require atomic add');
+    ok(typeof store.compareAndSet === 'function', 'approvals require atomic compareAndSet');
+  }
+  if (store.add) {
+    const winners = await Promise.all([store.add('claim', 'first'), store.add('claim', 'second')]);
+    eq(winners.filter(Boolean).length, 1, 'concurrent add has one winner');
+    eq(await store.get('claim'), winners[0] ? 'first' : 'second', 'only the winning value is stored');
+    eq(await store.add('claim', 'late'), false, 'add cannot replace a live value');
+  }
   if (store.compareAndSet) {
-    ok(!(await store.compareAndSet('cas', undefined, 'created')), 'compareAndSet cannot create a missing key (guard creation with incr)');
+    ok(!(await store.compareAndSet('cas', undefined, 'created')), 'compareAndSet cannot create a missing key (use add)');
     await store.set('cas', 'one');
     ok(await store.compareAndSet('cas', 'one', 'two'), 'compareAndSet replaces the expected value');
     ok(!(await store.compareAndSet('cas', 'one', 'three')), 'compareAndSet refuses a stale expectation');

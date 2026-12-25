@@ -39,7 +39,11 @@ Only launch trusted programs. Only reviewed local cases execute tools.`
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
-	if len(args) == 0 || args[0] == "help" {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
+	if args[0] == "help" {
 		fmt.Println(usage)
 		return 0
 	}

@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse, Response
 
 from .schema import dumps
 from .registry import SERVER_CARD_SCHEMA_URL
-from .links import agent_head_tags, media, merge_vary, prefers_markdown, markdown_page, agent_robots_txt
+from .links import agent_head_tags, media, merge_vary, prefers_markdown, markdown_page, agent_robots_txt, _href
 from .guides import guide_markdown, guide_page
 
 CATALOG = "/.well-known/ai-catalog.json"
@@ -26,16 +26,14 @@ BUILTINS = {CATALOG, AGENT, LEGACY, TOOLS, SERVER, ALIAS, "/health", "/mcp", "/a
 
 
 def _safe_url(g, link: str) -> str:
-    target = urljoin(g.absolute("/"), link)
-    u = urlsplit(target)
-    if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or re.search(r'[\s<>"\\]', link):
+    if not isinstance(link, str) or not link or re.search(r'[\s\x00-\x1f\x7f<>"\\]', link):
         raise ValueError("Invalid discovery link")
-    return target
+    return _href(g, urljoin(g.absolute("/"), link), True)
 
 
 def mcp_server_card_url(g):
     """Resolve the advertised connection card, including an operator-supplied relative URL."""
-    return _safe_url(g, g.server_card_url) if g.server_card_url else g.absolute(SERVER)
+    return g.server_card_url
 
 
 def build_mcp_connection_card(g):
@@ -116,7 +114,7 @@ def web_mcp_script(g) -> str:
 
 
 def document(g, path, req, principal):
-    accept = req.headers.get("accept", "")
+    accept = ",".join(req.headers.getlist("accept"))
     if g.surfaces["aiCatalog"]:
         if path == CATALOG:
             return JSONResponse(build_ai_catalog(g), media_type=CATALOG_TYPE)

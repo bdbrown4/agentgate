@@ -20,7 +20,7 @@ messages. You decide which operations to expose and who can use them.
 
 Run a public gateway and inspect it with Doctor in **TypeScript, Python,
 .NET, Go or Rust**. Each language implements both in its own runtime. The
-[AgentGate Connect previews](https://bdbrown4.github.io/agentgate/docs/languages/)
+[AgentGate Connect SDKs](https://bdbrown4.github.io/agentgate/docs/languages/)
 can serve your existing application directly, with no Node.js service to deploy.
 
 [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/) ·
@@ -109,12 +109,15 @@ appears too. Doctor never calls either tool during the website check.
 | [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | [net/http](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/gateway/main.go) | `agentgate-doctor-go` |
 | [Rust](https://bdbrown4.github.io/agentgate/docs/native-rust/) | [Axum](https://github.com/bdbrown4/agentgate/blob/main/sdks/rust/examples/gateway.rs) | `agentgate-doctor-rs` |
 
-The TypeScript package has zero runtime dependencies. The four Connect
-SDKs have their own versions and dependencies. Use the source instructions
-while the preview packages await publication. The
+[All five SDKs](sdks/README.md) include a native gateway and Doctor.
+The [TypeScript workspace](sdks/typescript/README.md) builds the npm package
+`@bdbrown4/agentgate` with zero runtime dependencies. The four Connect
+SDKs each start at **1.0.0** with their own dependencies and release schedules.
+Use the [installation table](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release)
+to choose a package or run the examples from source. The
 [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/)
 maps the APIs, and the
-[compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/#agentgate-connect-preview)
+[compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/#agentgate-connect)
 shows which behaviors run against the same tests.
 
 Already running an MCP server, A2A agent or API described by OpenAPI?
@@ -463,7 +466,7 @@ means we’re evaluating a concrete use case without promising a release.
 | AI Catalog | Experimental | Discovery index at `/.well-known/ai-catalog.json`, version `0.9` by default. |
 | UCP | Experimental | [Shopping subset](https://bdbrown4.github.io/agentgate/docs/ucp/) of `2026-08-25`. Serve a catalog over REST and MCP, then opt into merchant-owned cart, checkout and order handlers. |
 | ACP | Experimental | Merchant checkout sessions, revision `2026-04-17`. |
-| AP2 | Experimental | Merchant verification of checkout and payment mandates, v0.2. |
+| AP2 | Experimental | [AgentGate’s flat merchant profile](docs/native-checkout.md#require-ap2-consent) based on AP2 v0.2. Nested delegation and concatenated credentials are unsupported. |
 | MPP | Experimental | One-time charges for HTTP resources and MCP tools. |
 
 The [adoption guide](https://bdbrown4.github.io/agentgate/docs/protocol-adoption/)
@@ -473,10 +476,13 @@ describes the integration itself. A2A remains **Supported** and WebMCP remains
 
 ## Upgrading AgentGate
 
-Review the [upgrade checklist](https://bdbrown4.github.io/agentgate/docs/migration/)
-before moving traffic. Both changes apply if you upgrade from 2.x and use
-the built-in OAuth server.
+The [upgrade checklist](docs/migration.md) covers changes by version.
+Use the guide for the version you are installing.
 
+- **TypeScript 4.0** — The npm name and imports stay the same.
+  Check principal IDs, custom stores, tool deadlines and payment settings.
+  [Stop older writers](docs/migration.md#upgrading-shared-journals) before the first
+  new worker connects to a shared journal or payment store.
 - **From 2.x** — Give each MCP tool `public: true` or a nonempty `scopes`
   list. AgentGate 3 rejects tools without an explicit access policy by default.
 - **Built-in OAuth before 3.4** — Users must grant fresh consent. Coordinate

@@ -2,19 +2,19 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { agentDiscoveryHeaders, agentHeadTags, markdownHeaders, nodeHandler, prefersMarkdown } from '../../src/index.ts';
+import { agentDiscoveryHeaders, agentHeadTags, markdownHeaders, nodeHandler, prefersMarkdown } from '../../sdks/typescript/src/index.ts';
 import { catalogMarkdown, renderShop } from './shop-page.ts';
 import { subqInfer } from './brain.ts';
 import { auditEvents, chatEnabled, chatLimit, configureChat, gateway, orders, placeOrder, products, streamChat, subscribeAudit, taskStore } from './gateway.ts';
-import { money, moneyFormat } from '../../src/payments/money.ts';
-import { PaymentsEngine } from '../../src/payments/engine.ts';
-import { SandboxMethod, type SandboxBehavior } from '../../src/payments/sandbox.ts';
-import { SpendBudget } from '../../src/payments/budget.ts';
-import { OperationJournal } from '../../src/operations.ts';
-import { ToolPolicy } from '../../src/policy.ts';
-import { MemoryStore } from '../../src/state.ts';
-import type { PaymentReceipt } from '../../src/payments/contracts.ts';
-import type { Principal } from '../../src/types.ts';
+import { money, moneyFormat } from '../../sdks/typescript/src/payments/money.ts';
+import { PaymentsEngine } from '../../sdks/typescript/src/payments/engine.ts';
+import { SandboxMethod, type SandboxBehavior } from '../../sdks/typescript/src/payments/sandbox.ts';
+import { SpendBudget } from '../../sdks/typescript/src/payments/budget.ts';
+import { OperationJournal } from '../../sdks/typescript/src/operations.ts';
+import { ToolPolicy } from '../../sdks/typescript/src/policy.ts';
+import { MemoryStore } from '../../sdks/typescript/src/state.ts';
+import type { PaymentReceipt } from '../../sdks/typescript/src/payments/contracts.ts';
+import type { Principal } from '../../sdks/typescript/src/types.ts';
 
 // Smart chat: on when the server has a SubQ key. The key stays in the
 // server's environment - it is never sent to the browser.

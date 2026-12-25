@@ -1,8 +1,9 @@
 # Gateway configuration across five SDKs
 
-Move the bakery gateway from TypeScript to another host. Keep the address
-agents already know, the names they can call and what each caller may do.
-This reference maps the application configuration for that move. For a
+Compare the same gateway settings across two application runtimes. Keep
+the address agents already know, the names they can call and what each
+caller may do. On the documentation site, use **Compare** to choose any
+pair of SDKs or leave all five columns visible. For a
 first server, use [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/).
 For the smaller JSON project used by the CLIs, use
 [CLI and portable projects](native-cli.md).
@@ -33,6 +34,8 @@ and `structuredContent`.
 | `basePath` | `base_path` | `BasePath` | `BasePath` | `base_path` |
 | `surfaces` | `surfaces` | `Disabled` | `Disabled` | `disabled` |
 | `mcp.serverInfo` | `server_info` | `ServerName`, `Version` | `ServerName`, `Version` | `server_name`, `version` |
+| `mcp.maxSessions` | `max_sessions` | `MaxSessions` | `MaxSessions` | `mcp_session_limits.total` |
+| `mcp.maxSessionsPerPrincipal` | `max_sessions_per_principal` | `MaxSessionsPerPrincipal` | `MaxSessionsPerPrincipal` | `mcp_session_limits.per_principal` |
 | `mcp.instructions` | `instructions` | `Instructions` | `Instructions` | `instructions` |
 | `mcp.allowedHosts` | `allowed_hosts` | `AllowedHosts` | `AllowedHosts` | `allowed_hosts` |
 | `mcp.serverCardUrl` | `server_card_url` | `ServerCardUrl` | `ServerCardURL` | `server_card_url` |
@@ -63,14 +66,57 @@ origin independently of the internal process address.
   gateway. Add an expected proxy host explicitly if necessary. Browser
   origins have their own setting below.
 
-The native public gateways and the TypeScript [Node adapter](../src/adapters/node.ts)
+The native public gateways and the TypeScript [Node adapter](../sdks/typescript/src/adapters/node.ts)
 accept a request body of up to **1 MiB** by default. A larger body returns
 HTTP 413 with `error: "payload_too_large"`. This is a byte limit, including
-UTF-8 encoding and whitespace. In Python and Rust use `max_body_bytes` for
-an explicit limit. In .NET and Go use `MaxBodyBytes`. Host frameworks,
+UTF-8 encoding and whitespace. Host frameworks,
 reverse proxies and individual protocols can enforce smaller limits.
 A TypeScript host using the Fetch interface directly controls how it
 receives and limits the request body.
+
+These limits belong to the host. Set the following fields on the native
+gateway when you need to override its defaults.
+
+| Setting | Python | .NET | Go | Rust |
+| --- | --- | --- | --- | --- |
+| Host limits | `max_body_bytes`, `request_body_timeout`, `sync_workers` | `MaxBodyBytes` | `MaxBodyBytes` | `max_body_bytes` |
+
+Python runs synchronous host callbacks in a bounded thread pool. Each
+gateway allows 16 concurrent callbacks by default. Set `sync_workers`
+to a positive integer that your database and downstream services can
+support. When all slots are busy, a new callback fails immediately.
+Cancelling an HTTP request leaves its worker occupied until the blocking
+function exits. Set deadlines inside that function as well.
+
+## Limit sessions and drain a process
+
+Legacy MCP sessions belong to one process. Use sticky routing. The default
+limits are 1,000 sessions per process and 100 per principal. Anonymous
+sessions share a single allowance. Opening another session can retire
+that caller’s least recently used idle session. A live stream or running
+call keeps its slot. If there is no eligible slot, the client receives
+`-32000` and no session ID. Reconnect with backoff.
+
+| SDK | Process, then per-principal options | Shutdown step |
+| --- | --- | --- |
+| TypeScript | `mcp.maxSessions`, `mcp.maxSessionsPerPrincipal` | `gateway.mcpRuntime?.closeAll()` before `server.close()` |
+| Python | `max_sessions`, `max_sessions_per_principal` | Call `gateway.mcp.close_all()` as draining begins. Await `gateway.aclose()` before releasing stores. |
+| .NET | `MaxSessions`, `MaxSessionsPerPrincipal` | ASP.NET Core streams observe `IHostApplicationLifetime.ApplicationStopping`. Preserve the host lifetime service in a custom host. |
+| Go | `MaxSessions`, `MaxSessionsPerPrincipal` | Register `server.RegisterOnShutdown(g.MCP.Shutdown)` before serving. |
+| Rust | `mcp_session_limits.total`, `mcp_session_limits.per_principal` | Call `g.mcp.close_all()` in the graceful shutdown future. |
+
+Set the upload deadline independently of tool runtime. Python’s
+`request_body_timeout` takes seconds. The Node adapters use
+`requestBodyTimeoutMs`. Both default to 30 seconds. A custom ASGI
+server needs its own header deadline. In Go set both `ReadHeaderTimeout`
+and `ReadTimeout` on your listener.
+
+Forward cancellation to the actual work. A Python async tool can wait
+on `ctx.canceled`. A Rust tool can observe the call’s cancellation token.
+The gateway stops waiting immediately and gives a cooperative handler
+roughly 250 ms for cleanup before cancelling its task. Use a `finally`
+block or a Rust drop guard for cleanup that must run when interrupted.
+Blocking calls and a payment already sent to a provider may still finish.
 
 ## Set the caller boundary
 

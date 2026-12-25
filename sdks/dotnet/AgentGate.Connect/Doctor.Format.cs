@@ -34,7 +34,7 @@ public sealed partial class DoctorReport
         }
         if (Listed.Count != 0)
         {
-            lines.Append("Tools  ").AppendJoin(", ", Listed.Take(20));
+            lines.Append("Tools  ").AppendJoin(", ", Listed.Take(20).Select(name => DisplayText.Visible(name)));
             if (Listed.Count > 20) lines.Append(" ... (see --json)");
             lines.AppendLine();
         }

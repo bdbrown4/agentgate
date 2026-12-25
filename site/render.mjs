@@ -1,6 +1,6 @@
 import { Marked } from 'marked';
 import hljs from 'highlight.js/lib/common';
-import { base, git, pkg, url, esc, icon, copy, header, footer, version } from './ui.mjs';
+import { base, build, git, pkg, url, esc, icon, copy, header, footer, version } from './ui.mjs';
 const textOnly=html=>html.replace(/<[^>]+>/g,'').replaceAll('&amp;','&').replaceAll('&#39;',"'").replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>');
 const idFor=s=>s.trim().toLowerCase().replace(/[^\p{L}\p{N}_\s-]/gu,'').replace(/\s+/g,'-')||'section';
 
@@ -44,7 +44,7 @@ export function documentPage(p,all,extras=''){
   const sidebar=[...groups].map(([group,items])=>`<section><h2>${esc(group)}</h2>${items.map(item=>`<a href="${base+item.path}" ${item===active?'aria-current="page"':''}>${esc(item.path==='docs/'?'Overview':item.title)}</a>`).join('')}</section>`).join('');
   const choices=[undefined,...new Set(all.map(a=>a.archived).filter(Boolean))].map(v=>{
     const target=p.archived===v?p:all.find(a=>p.source&&a.source===p.source&&a.archived===v)??all.find(a=>a.path===(v?'v/'+v+'/':'docs/'));
-    return `<option value="${base+target.path}" ${p.archived===v?'selected':''}>v${v||version+' · Latest'}</option>`
+    return `<option value="${base+target.path}" ${p.archived===v?'selected':''}>${v?'v'+v:esc(build.label)}</option>`
   });
   const {html,toc}=markdown(p.markdown);
   p.headings=toc.map(h=>h.title);
@@ -52,7 +52,8 @@ export function documentPage(p,all,extras=''){
   const utilities=`<div class="utilities">
     <button type="button" data-markdown="${base+p.path}index.md">${icon('copy',15)} Copy page</button>
     <a href="${base+p.path}index.md">${icon('file-code',15)} Markdown</a>${edit}</div>`;
-  const help=p.archived?`<aside class="archived">Archived guides from <b>v${current}</b>. <a href="${base}docs/">Read the latest documentation</a></aside>`:'';
+  const help=p.archived?`<aside class="archived">Archived guides from <b>v${current}</b>. <a href="${base}docs/">Read the current documentation</a></aside>`:
+    build.released?'':`<aside class="archived">These guides include <b>unreleased changes</b> for TypeScript ${version}.${build.previous?` <a href="${base}v/${build.previous}/">Read v${build.previous} guides</a>`:''}</aside>`;
   const showToc=toc.length<=22?toc:toc.filter(h=>h.depth===2);
   const nextLink=(page,back)=>page?`<a href="${base+page.path}"><small>${back?'Previous':'Next'}</small>${esc(page.title)} ${icon(back?'arrow-left':'arrow-right',15)}</a>`:'<span></span>';
   const crumb=isRef?['reference/','API reference']:p.group==='Examples'?['examples/','Examples']:['docs/','Docs'];

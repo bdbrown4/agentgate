@@ -29,6 +29,8 @@ Start the server with `node --experimental-strip-types app.ts`. Stop any other s
 
 Order matters. AgentGate reads the original Node request stream. Place its middleware before `express.json()`, form parsers and catch-all handlers that would consume the body or return HTML.
 
+Express shares the [Node adapter](/docs/node/) upload limits and disconnect signal. Set `requestBodyTimeoutMs` in the second argument to `expressMiddleware` to change the 30-second upload timeout. When stopping the app, call `gateway.mcpRuntime?.closeAll()` before waiting for the listener to close. Otherwise an idle session stream can hold the connection open.
+
 ## Put gateway routes under a prefix
 
 When an existing route uses `/health` or `/agents`, create a gateway with `basePath: '/agent'`. Replace the gateway import in the previous example with this block. Keep `app.use(expressMiddleware(gateway))` at the root.

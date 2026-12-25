@@ -7,7 +7,7 @@ import { guidePages } from './guides.mjs';
 
 const pages = guidePages(fileURLToPath(new URL('../', import.meta.url)));
 const sources = new Map();
-const src = (file) => new URL('../src/' + file + '.ts', import.meta.url).href;
+const src = (file) => new URL('../sdks/typescript/src/' + file + '.ts', import.meta.url).href;
 const moduleFor = {
   '@bdbrown4/agentgate': src('index'),
   '@bdbrown4/agentgate/markdown': src('markdown'),

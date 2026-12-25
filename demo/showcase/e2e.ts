@@ -394,13 +394,24 @@ async function main(): Promise<void> {
   });
 
   await check('A2A message/stream streams task events to the final state', async () => {
-    const res = await a2a('message/stream', { message: { role: 'user', parts: [{ kind: 'text', text: '/report 15' }] } }, undefined, { accept: 'text/event-stream' });
+    const res = await a2a('message/stream', { message: { role: 'user', parts: [{ kind: 'text', text: '/report 15' }] } }, PUBLIC, { accept: 'text/event-stream' });
     assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
     const events = await sseEvents(res);
-    assert.ok(events.some((e) => e?.result?.kind === 'task'), 'first event is the task');
+    assert.equal(events[0]?.result?.kind, 'task');
+    const id = events[0].result.id;
+    const artifact = events.find((e) => e?.result?.kind === 'artifact-update')?.result.artifact;
+    assert.equal(artifact?.parts[0].data.threshold, 15);
     const finals = events.filter((e) => e?.result?.kind === 'status-update' && e.result.final);
     assert.equal(finals.length, 1, 'one final status update');
     assert.equal(finals[0].result.status.state, 'completed');
+    assert.equal(finals[0], events.at(-1));
+    assert.equal(finals[0].result.status.message.parts[0].text, 'Report ready.');
+    const stored = (await json(await a2a('tasks/get', { id }, PUBLIC))).result;
+    assert.equal(stored.status.state, 'completed');
+    assert.deepEqual(stored.artifacts, [artifact]);
+    for (const key of [OPERATOR, undefined]) {
+      assert.equal((await json(await a2a('tasks/get', { id }, key))).error.code, -32001);
+    }
   });
 
   await check('A2A tasks/cancel cancels a working task and refuses a finished one', async () => {
@@ -483,16 +494,23 @@ async function main(): Promise<void> {
 
   // ── Rate limits (last: it trips the bucket) ────
   await check('rate limit answers 429 with retry-after after the burst', async () => {
-    let limited = 0;
-    let last: Response | undefined;
+    let limited = false;
     for (let i = 0; i < 50; i++) {
-      last = await fetch(base + '/health');
-      if (last.status === 429) limited++;
-      await last.text();
+      const res = await fetch(base + '/llms.txt');
+      await res.text();
+      if (res.status === 429) {
+        limited = true;
+        assert.ok(Number(res.headers.get('retry-after')) > 0);
+        assert.equal(res.headers.get('x-ratelimit-limit'), '40');
+        break;
+      }
+      assert.equal(res.status, 200);
     }
-    assert.ok(limited > 0, 'expected at least one 429');
-    assert.ok(last!.headers.get('retry-after'), 'retry-after header');
-    assert.ok(Number(last!.headers.get('x-ratelimit-limit')) === 40);
+    assert.ok(limited, 'expected at least one 429');
+    const health = await fetch(base + '/health');
+    await health.text();
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get('x-ratelimit-limit'), null);
   });
 }
 

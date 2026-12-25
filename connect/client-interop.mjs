@@ -17,7 +17,7 @@ async function mcp(modern, staff) {
   const Transport = modern ? StreamableHTTPClientTransport : LegacyHTTP;
   const headers = staff ? { 'x-api-key': key } : {};
   const transport = new Transport(entry, { requestInit: { headers } });
-  const app = { name: 'agentgate-connect-review', version: '0.1.0' };
+  const app = { name: 'agentgate-connect-review', version: '1.0.0' };
   const client = modern ? new Client(app, { versionNegotiation: { mode: 'auto' } }) : new Legacy(app);
   try {
     await client.connect(transport);

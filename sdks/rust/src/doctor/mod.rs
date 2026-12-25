@@ -21,6 +21,7 @@ pub(crate) fn decode_object(data: &[u8]) -> Option<serde_json::Value> {
         .filter(serde_json::Value::is_object)
 }
 
+use crate::VERSION;
 use cases::plan;
 use protocol::inspect;
 use regex::Regex;
@@ -35,7 +36,6 @@ use std::{
 use tokio::time::timeout;
 use transport::{Http, Local, resolve};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 static NAME: LazyLock<Regex> =

@@ -34,6 +34,14 @@ def examples():
                     "headers":{"vary":"*"}}, **fields)
 
 
+def check_markdown_head(result, params):
+    if params.get("method") == "HEAD" and "headers" in result:
+        assert result["body"] == ""
+        # A length on HEAD is optional, but must match the UTF-8 GET body.
+        length = result["headers"].pop("content-length", None)
+        assert length is None or length == str(len(params["body"].encode())), (params, length)
+
+
 if __name__ == "__main__":
     targets = list(dict.fromkeys(["typescript", *(sys.argv[1:] or COMMANDS)]))
     with sessions(targets) as peers:
@@ -41,12 +49,14 @@ if __name__ == "__main__":
             p("open",store="memory",namespace="links")
         for i, params in enumerate(examples()):
             expected = peers[0]("links",**params)
+            check_markdown_head(expected, params)
             if "headers" in expected and "again" in expected:
                 assert expected["headers"] == expected["again"]
             if i < 24:
                 assert "head" in expected, (i,expected)
             for p in peers[1:]:
                 result = p("links",**params)
+                check_markdown_head(result, params)
                 if result != expected:
                     diff = next(k for k in dict.fromkeys([*expected,*result]) if result.get(k) != expected.get(k))
                     raise AssertionError((p.name,i,diff,result.get(diff),expected.get(diff)))

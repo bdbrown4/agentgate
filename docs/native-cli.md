@@ -10,13 +10,13 @@ The examples below use `agentgate-doctor-py`. Replace that first word with the c
 
 | Runtime | Executable | Run directly from a source checkout |
 | --- | --- | --- |
-| TypeScript | `agentgate` | At the repository root run `npm ci` and `npm run build`, then use `node bin/agentgate.js`. |
+| TypeScript | `agentgate` | At the repository root run `npm ci` and `npm run build`, then use `node sdks/typescript/bin/agentgate.js`. |
 | Python | `agentgate-doctor-py` | In a virtual environment run `python -m pip install ./sdks/python`, then use `python -m agentgate_connect`. |
 | .NET | `agentgate-doctor-dotnet` | From the repository root use `dotnet run --project sdks/dotnet/DoctorCli --`. |
 | Go | `agentgate-doctor-go` | In `sdks/go` use `go run ./cmd/agentgate-doctor-go`. |
 | Rust | `agentgate-doctor-rs` | In `sdks/rust` use `cargo run --locked --bin agentgate-doctor-rs --`. |
 
-Use the commands from this revision for preview features. The TypeScript CLI selects the portable format **only** when you supply `--portable` on `init`, `check`, `simulate` or `serve`. Its normal TypeScript configuration path still executes a trusted module. The native CLIs default to the portable file and accept the flag for shared scripts. They never import a sibling `agentgate.config.ts`.
+Keep Doctor and the gateway on the same SDK release when validating a project. The TypeScript CLI selects the portable format **only** when you supply `--portable` on `init`, `check`, `simulate` or `serve`. Its normal TypeScript configuration path still executes a trusted module. The native CLIs default to the portable file and accept the flag for shared scripts. They never import a sibling `agentgate.config.ts`.
 
 ## Create a project
 

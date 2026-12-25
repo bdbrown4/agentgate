@@ -15,15 +15,15 @@ public sealed class SandboxAcpMerchant:AcpMerchantHost
     private readonly Dictionary<string,SandboxAcpProduct> catalog;
     private readonly long shipping;
 
-    /// <summary>Configure an isolated, two-decimal catalog. The production guard requires an explicit test secret.</summary>
+    /// <summary>Configure an isolated sandbox catalog. A test secret never enables simulated payments.</summary>
     public SandboxAcpMerchant(IReadOnlyDictionary<string,SandboxAcpProduct> catalog,string name="AgentGate Sandbox Merchant",
         string currency="USD",Money? shipping=null,string? tokenSecret=null):base(name,currency)
     {
-        if(Environment.GetEnvironmentVariable("NODE_ENV")=="production"&&string.IsNullOrEmpty(tokenSecret))
-            throw new ArgumentException("The sandbox requires an explicit secret in production");
-        var format=new MoneyFormat(currency,2);
+        if (SandboxAccess.ExplicitProduction && !SandboxAccess.OptIn)
+            throw new ArgumentException("Explicit opt-in is required for simulated checkouts.");
+        var format = MoneyFormat.Iso4217(currency);
         if(catalog.Values.Any(x=>x.Price.Format!=format)||shipping is not null&&shipping.Format!=format)
-            throw new ArgumentException("Expected one currency with two decimal places");
+            throw new ArgumentException("Expected one ISO 4217 currency and its standard precision");
         this.shipping=shipping?.Minor??0;
         this.catalog=new(catalog,StringComparer.Ordinal);
     }
@@ -62,6 +62,7 @@ public sealed class SandboxAcpMerchant:AcpMerchantHost
     }
     private void Validate(AcpTokenInput input)
     {
+        if (!SandboxAccess.Allowed) throw new InvalidOperationException("Simulated checkouts disabled.");
         if(input.HandlerId!="sandbox_token"||!tokens.TryGetValue(input.Token,out var entry)||entry.Principal!=input.PrincipalId||
             entry.Session is not null&&entry.Session!=(string?)input.Session["id"])
             throw new ArgumentException("Invalid sandbox token");
@@ -85,6 +86,7 @@ public sealed class SandboxAcpMerchant:AcpMerchantHost
     /// <inheritdoc/>
     public override ValueTask<JsonObject> CreateOrderAsync(JsonObject session,string reference,string operationId,CancellationToken token)
     {
+        if (!SandboxAccess.Allowed) throw new InvalidOperationException("Simulated checkouts disabled.");
         lock(sync)
         {
             if(orders.Values.FirstOrDefault(o=>(string?)o["checkout_session_id"]==(string?)session["id"]) is JsonObject found)

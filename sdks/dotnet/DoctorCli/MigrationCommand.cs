@@ -102,7 +102,9 @@ internal static class MigrationCommand
                 .MigrateAsync(settings["--to"], settings.ContainsKey("--apply"));
         if (settings["--store"] == "sqlite")
         {
-            var db = new SqliteConnectionStringBuilder { DataSource = settings["--file"], Pooling = false };
+            var path = Path.GetFullPath(settings["--file"]);
+            if (!File.Exists(path)) throw new FileNotFoundException();
+            var db = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, Mode = SqliteOpenMode.ReadWrite };
             return await Migrate(SqlStateStore.SQLite(() => new SqliteConnection(db.ToString())));
         }
         var url = new Uri(settings["--url"], UriKind.Absolute);
@@ -124,12 +126,30 @@ internal static class MigrationCommand
         if (args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); return 0; }
         JsonObject result;
         try { result = await Execute(Parse(args)); }
-        catch (Exception)
+        catch (Exception error)
         {
+            // URLs, connection strings and driver exception messages can contain secrets.
+            var reason = error switch
+            {
+                FileNotFoundException => "SQLite journal not found. Provide an existing database with --file.",
+                SqliteException db => $"SQLite error {db.SqliteErrorCode}. Check database format, permissions and locks.",
+                UnauthorizedAccessException => "Access denied reading or writing the journal.",
+                PostgresException db when db.SqlState.Length == 5 && db.SqlState.All(char.IsAsciiLetterOrDigit)
+                    => "PostgreSQL rejected a migration operation. SQLSTATE " + db.SqlState + ".",
+                NpgsqlException => "PostgreSQL connection or protocol failure.",
+                RedisConnectionException => "Unable to connect or authenticate to Redis.",
+                RedisException => "Redis rejected a migration operation.",
+                TimeoutException => "Timed out accessing the journal.",
+                ArgumentException or FormatException or OverflowException => "Invalid options, URL or unset environment variable.",
+                _ => "Migration could not finish. Review the journal before retrying."
+            };
             Console.Error.WriteLine(Usage);
-            Console.Error.WriteLine("operations-migrate: check the selected store, access and connection settings.");
+            Console.Error.WriteLine("operations-migrate: " + reason);
             return 1;
         }
+        if (result["malformed"] is JsonArray keys)
+            foreach (var key in keys)
+                Console.Error.WriteLine($"operations-migrate: skipped malformed journal entry {key!.ToJsonString()}.");
         if (result["blocked"] is JsonArray { Count: > 0 } blocked)
         {
             int Count(string state) => blocked.Count(row => (string?)row?["state"] == state);

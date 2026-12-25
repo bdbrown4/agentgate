@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 
 	ag "github.com/bdbrown4/agentgate/sdks/go/gateway"
@@ -75,7 +76,21 @@ func migrateStore(ctx context.Context, o map[string]string) (ag.Object, error) {
 	case "sqlite", "postgres":
 		driver, dsn := "pgx", o["--url"]
 		if o["--store"] == "sqlite" {
-			driver, dsn = "sqlite", o["--file"]
+			// Use a filesystem path, never a caller-supplied DSN. mode=rw
+			// prevents an accidental create even if the path disappears.
+			path, e := filepath.Abs(o["--file"])
+			if e != nil {
+				return nil, e
+			}
+			info, e := os.Stat(path)
+			if e != nil || !info.Mode().IsRegular() {
+				return nil, errors.New("expected an existing SQLite journal file")
+			}
+			path = filepath.ToSlash(path)
+			if !strings.HasPrefix(path, "/") {
+				path = "/" + path
+			}
+			driver, dsn = "sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw"}).String()
 		}
 		db, e := sql.Open(driver, dsn)
 		if e != nil {

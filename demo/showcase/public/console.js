@@ -309,7 +309,8 @@ $('a2aStream').addEventListener('click', async () => {
     const value = event.result;
     if (!value) { a2aEvent('a2a', `error ${event.error?.message}`); continue; }
     if (value.kind === 'task') { $('taskId').value = value.id; a2aEvent('a2a', `task ${value.id} ${value.status.state}`); }
-    else if (value.kind === 'status-update') a2aEvent('a2a', `${value.status.state} ${value.status.message?.text ?? ''}${value.final ? ' (final)' : ''}`);
+    else if (value.kind === 'status-update') a2aEvent('a2a', `${value.status.state} ${value.status.message?.parts?.[0]?.text ?? ''}${value.final ? ' (final)' : ''}`);
+    else if (value.kind === 'artifact-update') a2aEvent('a2a', `Artifact received: ${value.artifact.name}`);
     lines.push(pretty(value));
   }
   show('a2aOut', lines.join('\n\n---\n\n'), true);

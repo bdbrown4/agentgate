@@ -3,17 +3,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import copy
 import json
 import math
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 
 import httpx
 import jwt
 
-from .gateway import Principal
+from ._http_pool import HttpPool, chunks
+from .gateway import IdentityUnavailable, Principal
 from .rate_limit import credential
 
 ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA")
@@ -56,22 +58,20 @@ def _principal(body, ident, name_claim, scopes_claim):
     return Principal(ident, name, scopes)
 
 
-async def _document(url, *, transport, timeout, max_bytes, form=None, authorization=None):
+async def _document(url, *, pool, timeout, max_bytes, form=None, authorization=None):
     headers = {"accept": "application/json", "accept-encoding": "identity"}
     if authorization:
         headers["authorization"] = authorization
     async with asyncio.timeout(timeout):
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout, transport=transport,
-                                    follow_redirects=False) as client:
-            async with client.stream("POST" if form else "GET", url, headers=headers, data=form) as res:
-                res.raise_for_status()
-                if int(res.headers.get("content-length", "0")) > max_bytes:
-                    raise ValueError("Oversized identity document")
-                payload = bytearray()
-                async for chunk in res.aiter_bytes():
-                    if len(payload) + len(chunk) > max_bytes:
-                        raise ValueError("Oversized identity document")
-                    payload.extend(chunk)
+        req = httpx.Request("POST" if form else "GET", url, headers=headers, data=form)
+        res = await pool.send(req, stream=True, timeout=timeout)
+        try:
+            res.raise_for_status()
+            payload = bytearray()
+            async for chunk in chunks(res, max_bytes):
+                payload.extend(chunk)
+        finally:
+            await res.aclose()
     document = json.loads(payload)
     if not isinstance(document, dict):
         raise ValueError("Expected JSON object")
@@ -119,16 +119,21 @@ class JwtAuthenticator:
         self._cooldown = jwks_refresh_cooldown_ms / 1000
         self._max_bytes = jwks_max_bytes
         self._timeout = jwks_timeout_ms / 1000
-        self._transport = transport
+        self._pool = HttpPool(transport)
         self._inline = _keys(jwks) if jwks is not None else None
         self._url = _endpoint(jwks_uri) if self._inline is None else None
         self._cache = ()
         self._until = self._retry = self._refresh = 0.
         self._pending = None
 
+    async def aclose(self):
+        if self._pending is not None:
+            await asyncio.gather(asyncio.shield(self._pending), return_exceptions=True)
+        await self._pool.aclose()
+
     async def _read(self):
         try:
-            result = await _document(self._url, transport=self._transport, timeout=self._timeout,
+            result = await _document(self._url, pool=self._pool, timeout=self._timeout,
                                      max_bytes=self._max_bytes)
             self._cache = _keys(result)
             self._until, self._retry = time.monotonic() + self._interval, 0.
@@ -136,7 +141,9 @@ class JwtAuthenticator:
         except Exception:
             now = time.monotonic()
             self._retry = now + max(1, min(5, self._cooldown))
-            return self._cache if now < self._until else ()
+            if now < self._until:
+                return self._cache
+            raise IdentityUnavailable("JWKS unavailable") from None
         finally:
             self._pending = None
 
@@ -150,7 +157,9 @@ class JwtAuthenticator:
         if self._pending is not None:
             return await asyncio.shield(self._pending)
         if now < self._retry or fresh and now < self._refresh:
-            return self._cache if fresh else ()
+            if fresh:
+                return self._cache
+            raise IdentityUnavailable("JWKS unavailable")
         if fresh:
             self._refresh = now + self._cooldown
         self._pending = asyncio.create_task(self._read())
@@ -190,6 +199,8 @@ class JwtAuthenticator:
                         return _principal(claims, f"jwt:{self._issuer}#{claims['sub']}", *self._names)
                 except Exception:
                     continue
+        except IdentityUnavailable:
+            raise
         except Exception:
             return None
         return None
@@ -201,31 +212,47 @@ class JwtAuthenticator:
 class IntrospectionAuthenticator:
     """Verify an opaque token with an RFC 7662 provider, without caching decisions."""
     def __init__(self, *, endpoint, client_id, client_secret, audience=None, allow_any_audience=False,
-                 scopes_claim=None, name_claim=None, timeout_ms=5000, max_bytes=1 << 20, transport=None):
+                 scopes_claim=None, name_claim=None, timeout_ms=5000, max_bytes=1 << 20, transport=None, namespace=None):
         self._endpoint = _endpoint(endpoint)
         self._aud = _audience(audience, allow_any_audience)
         if not client_id or not client_secret or timeout_ms < 1 or max_bytes < 1:
             raise ValueError("Missing client credentials or invalid introspection bounds")
-        self._basic = "Basic " + base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        namespace = endpoint if namespace is None else namespace
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise ValueError("Provide a non-empty introspection namespace")
+        self._scope = base64.urlsafe_b64encode(hashlib.sha256(namespace.encode()).digest()).decode().rstrip("=")
+        # application/x-www-form-urlencoded, including the '*' and '~' rules.
+        def form(value):
+            return quote_plus(value, safe="*").replace("~", "%7E")
+        self._basic = "Basic " + base64.b64encode(f"{form(client_id)}:{form(client_secret)}".encode()).decode()
+        self._pool = HttpPool(transport)
         self._names = name_claim, scopes_claim
-        self._transport, self._timeout, self._size = transport, timeout_ms / 1000, max_bytes
+        self._timeout, self._size = timeout_ms / 1000, max_bytes
+
+    async def aclose(self):
+        await self._pool.aclose()
 
     async def verify(self, token: str) -> Principal | None:
         if not token:
             return None
         try:
-            claims = await _document(self._endpoint, transport=self._transport, authorization=self._basic,
+            claims = await _document(self._endpoint, pool=self._pool, authorization=self._basic,
                                      timeout=self._timeout, max_bytes=self._size,
                                      form={"token": token, "token_type_hint": "access_token"})
             if claims.get("active") is not True or not _matches(claims.get("aud"), self._aud):
                 return None
-            user = isinstance(claims.get("sub"), str)
-            subject = claims["sub"] if user else claims.get("client_id")
-            if not isinstance(subject, str) or not subject:
+            kind, field = (("user", "sub") if "sub" in claims else
+                           ("username", "username") if "username" in claims else ("client", "client_id"))
+            subject = claims.get(field)
+            if not isinstance(subject, str) or not subject.strip():
                 return None
-            return _principal(claims, ("introspect-user:" if user else "introspect-client:") + subject, *self._names)
+            return _principal(claims, f"introspect-{kind}:{self._scope}:{subject}", *self._names)
+        except httpx.HTTPStatusError as error:
+            if 400 <= error.response.status_code < 500 and error.response.status_code != 429:
+                return None
+            raise IdentityUnavailable("Token introspection unavailable") from None
         except Exception:
-            return None
+            raise IdentityUnavailable("Token introspection unavailable") from None
 
     async def __call__(self, request):
         return await self.verify(credential(request))

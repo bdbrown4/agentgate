@@ -12,13 +12,13 @@ public sealed partial class Doctor
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex EntryMedia = new(@"\A[a-z0-9+!#$&^_.-]+/[a-z0-9+!#$&^_.-]+\z", RegexOptions.NonBacktracking);
 
-    private static bool ValidDocument(Page p, string label)
+    private static bool ValidDocument(Page p, string label, Markup? markup = null)
     {
         if (p.Status != 200 || string.IsNullOrWhiteSpace(p.Body)) return false;
         if (label == "guides.agents")
         {
             if (p.Media != "text/html") return false;
-            var text = new Markup(p).Body.Trim();
+            var text = markup?.Body.Trim() ?? "";
             return text.Length > 0 && !Denial.IsMatch(text);
         }
         if (label is "llms-txt" or "guides.agents-md")
@@ -38,13 +38,16 @@ public sealed partial class Doctor
         };
     }
 
-    private static void InspectDocument(DoctorReport r, SiteOptions opts, Page p, string label, bool advertised)
+    private static async Task InspectDocument(DoctorReport r, SiteOptions opts, Page p, string label, bool advertised,
+        CancellationToken token)
     {
         if (!opts.FrontDoor || !advertised && p.Status != 200) return;
         var id = "front-door.document." + label;
         var count = r.Checks.Count(c => c.Id == id || c.Id.StartsWith(id + ".", StringComparison.Ordinal));
         if (count > 0) id += "." + (count + 1);
-        r.Add(id, Status(ValidDocument(p, label)), $"HTTP {p.Status}");
+        var html = label == "guides.agents" && p.Status == 200 && p.Media == "text/html"
+            ? await Markup.ReadAsync(p, token) : null;
+        r.Add(id, Status(ValidDocument(p, label, html)), $"HTTP {p.Status}");
     }
 
     private static async Task<(Dictionary<string, Page>, bool)> CheckEntries(DoctorReport r, SiteOptions opts,
@@ -76,16 +79,16 @@ public sealed partial class Doctor
             if (media == CardType)
             {
                 pages[link] = page;
-                InspectDocument(r, opts, page, "mcp.connection-card", true);
+                await InspectDocument(r, opts, page, "mcp.connection-card", true, token);
                 await compare(target, "mcp.connection-card");
             }
             else if (media == AgentType && address != new Uri(site.Base, "/.well-known/agent-card.json"))
             {
-                InspectDocument(r, opts, page, "a2a.agent-card", true);
+                await InspectDocument(r, opts, page, "a2a.agent-card", true, token);
                 await compare(target, "a2a.agent-card");
             }
         }
-        if (list.Count > 64) r.Add("catalog.limit", "fail", "Expected at most 64 entries");
+        if (list.Count > 64) r.Add("catalog.limit", "warn", "Checked only the first 64 catalog entries");
         return (pages, advertised);
     }
 }

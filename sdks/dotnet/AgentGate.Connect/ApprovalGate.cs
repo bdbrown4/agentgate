@@ -19,7 +19,7 @@ public sealed record ApprovalChannel(string Name, Func<ApprovalRequest,Cancellat
 /// <summary>Human review policy. Set a shared CSRF secret and authenticated reviewer when serving multiple workers.</summary>
 public sealed record ApprovalOptions(string Path = "/approvals", int TtlMs = 300_000, int PendingLimit = 10,
     Func<string,string>? Url = null, IReadOnlyList<string>? Require = null, Func<string,Principal,bool>? Required = null,
-    Action<ApprovalRequest>? OnRequest = null, Action<JsonObject>? OnEvent = null,
+    Func<ApprovalRequest,Task>? OnRequest = null, Action<JsonObject>? OnEvent = null,
     Func<string,JsonNode?,string>? Describe = null,
     Func<HttpContext,JsonObject,ValueTask<Principal?>>? AuthenticateApprover = null,
     bool SeparateRequester = false, bool AllowAnonymousDecisions = false,
@@ -52,8 +52,15 @@ public sealed class ApprovalGate : IApprovalService
     /// <summary>Resolve the configured review page URL.</summary>
     public string Url(string id) => options.Url?.Invoke(id) ?? (gateway?.Absolute(options.Path) ?? options.Path) + "/" + id;
     /// <summary>Check the host matcher. A tool's own approval requirement always takes precedence.</summary>
-    public bool IsRequired(string tool, Principal principal) => options.Required?.Invoke(tool,principal) ??
-        (options.Require?.Contains("*") == true || options.Require?.Contains(tool) == true);
+    public bool IsRequired(string tool, Principal principal) =>
+        options.Require?.Contains("*") == true || options.Require?.Contains(tool) == true ||
+        options.Required?.Invoke(tool, principal) == true;
+
+    private async Task NotifyAsync(ApprovalRequest request)
+    {
+        try { await options.OnRequest!(request).ConfigureAwait(false); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceError("Approval notification failed: {0}", ex.GetType().Name); }
+    }
 
     private void Event(JsonObject row, string agent, bool ok)
     {
@@ -117,6 +124,18 @@ public sealed class ApprovalGate : IApprovalService
         throw new InvalidOperationException("Could not update pending approval slots.");
     }
 
+    private async ValueTask ReleaseSlot(JsonObject row)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try { await Slots(row, false, CancellationToken.None); return; }
+            catch (Exception e)
+            {
+                System.Diagnostics.Trace.TraceError("Approval slot cleanup failed: {0}", e.GetType().Name);
+            }
+        }
+    }
+
     private async ValueTask<JsonObject?> Finish(string id, string status, Principal? who, CancellationToken token)
     {
         var row = await GetAsync(id,token);
@@ -130,9 +149,10 @@ public sealed class ApprovalGate : IApprovalService
             next["approverName"] = who.Name;
             if (who.Tenant != null) next["approverTenant"] = who.Tenant;
         }
-        if (!await store.CompareAndSetAsync("approval:" + id,row,next,token:token)) return null;
-        await Slots(row, false, CancellationToken.None);
+        token.ThrowIfCancellationRequested();
+        if (!await store.CompareAndSetAsync("approval:" + id, row, next)) return null;
         Event(row,status == "revoked" ? "revoked" : who?.Id ?? (string)row["principalName"]!,status == "granted");
+        await ReleaseSlot(row);
         return next;
     }
 
@@ -171,9 +191,10 @@ public sealed class ApprovalGate : IApprovalService
                     {
                         var superseded = Copy(row);
                         superseded["status"] = "superseded";
-                        if (!await store.CompareAndSetAsync(key,row,superseded,token:token)) continue;
-                        if (status == "pending") await Slots(row, false, CancellationToken.None);
-                        Event(row,principal.Name,false);
+                        token.ThrowIfCancellationRequested();
+                        if (!await store.CompareAndSetAsync(key, row, superseded)) continue;
+                        Event(row, principal.Name, false);
+                        if (status == "pending") await ReleaseSlot(row);
                     }
                 }
                 else if (status == "pending") return Pending(previous!);
@@ -203,29 +224,47 @@ public sealed class ApprovalGate : IApprovalService
             if (principal.Tenant != null) fresh["tenant"]=principal.Tenant;
             if (revision != null) fresh["revision"]=revision;
             if (options.Describe != null) fresh["terms"]=options.Describe(tool,args?.DeepClone());
-            if (!await Slots(fresh, true, token))
-            {
-                if (Str(await store.GetAsync(match,token)) != previous) continue;
-                throw new InvalidOperationException("Too many pending approvals.");
-            }
-            var won = false;
+            // From reservation through publication (or cleanup), complete
+            // this small transaction independently of the transport lifetime.
+            token.ThrowIfCancellationRequested();
+            bool reserved = false, won = false;
             try
             {
-                await store.SetAsync("approval:" + id,fresh,ttl,token);
-                won = previous == null ? await store.AddAsync(match,id,ttl,token)
-                    : await store.CompareAndSetAsync(match,previous,id,ttl,token);
+                try { reserved = await Slots(fresh, true, CancellationToken.None); }
+                catch
+                {
+                    // Store acknowledgment might have failed after the write.
+                    await ReleaseSlot(fresh);
+                    throw;
+                }
+                if (!reserved)
+                {
+                    if (Str(await store.GetAsync(match, token)) != previous) continue;
+                    throw new InvalidOperationException("Too many pending approvals.");
+                }
+                await store.SetAsync("approval:" + id, fresh, ttl);
+                try
+                {
+                    won = previous == null ? await store.AddAsync(match, id, ttl)
+                        : await store.CompareAndSetAsync(match, previous, id, ttl);
+                }
+                catch
+                {
+                    won = Str(await store.GetAsync(match)) == id;
+                    if (!won) throw;
+                }
             }
             finally
             {
-                if (!won)
+                if (reserved && !won)
                 {
-                    await store.DeleteAsync("approval:" + id,token);
-                    await Slots(fresh, false, CancellationToken.None);
+                    try { await store.DeleteAsync("approval:" + id); }
+                    finally { await ReleaseSlot(fresh); }
                 }
             }
             if (!won) continue;
-            try { options.OnRequest?.Invoke(new(id,Url(id),tool,principal,args,now+options.TtlMs)); }
-            catch (Exception ex) { System.Diagnostics.Trace.TraceError("Approval notification failed: {0}",ex.GetType().Name); }
+            if (options.OnRequest != null)
+                _ = NotifyAsync(new(id, Url(id), tool, principal, args, now + options.TtlMs));
             return Pending(id);
         }
         throw new InvalidOperationException("Could not create an approval request.");
@@ -239,8 +278,8 @@ public sealed class ApprovalGate : IApprovalService
         gateway.Route("GET",options.Path+"/*",Handle).Route("POST",options.Path+"/*",Handle);
     }
 
-    private string FormToken(JsonObject row) => WebEncoders.Base64UrlEncode(HMACSHA256.HashData(secret,
-        Encoding.UTF8.GetBytes($"{row["id"]}:{row["status"]}:{row["argsHash"]}")));
+    private string FormToken(JsonObject row, Principal reviewer) => WebEncoders.Base64UrlEncode(HMACSHA256.HashData(secret,
+        Encoding.UTF8.GetBytes($"{row["id"]}:{row["status"]}:{row["argsHash"]}:{reviewer.Id}")));
 
     private static Task Html(HttpContext c, string body, int status=200)
     {
@@ -261,12 +300,12 @@ public sealed class ApprovalGate : IApprovalService
 
     private static string Page(JsonObject row, string? csrf=null)
     {
-        string Escape(string key) => WebUtility.HtmlEncode(Str(row[key]) ?? "");
+        string Escape(string key) => WebUtility.HtmlEncode(DisplayText.Visible(Str(row[key]) ?? ""));
         var body = $"<h1>Approval {Escape("status")}</h1><p><strong>{Escape("tool")}</strong> wants to run as <code>{Escape("principalName")}</code>.</p>";
         if (row["terms"] != null) body += $"<p><strong>What this does</strong> {Escape("terms")}</p>";
         var evidence = row["args"]?.ToJsonString(new JsonSerializerOptions
-            { WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null";
-        body += $"<h2>Arguments</h2><pre>{WebUtility.HtmlEncode(evidence)}</pre>";
+            { MaxDepth=256,WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null";
+        body += $"<h2>Arguments</h2><pre>{WebUtility.HtmlEncode(DisplayText.Visible(evidence, formatted: true))}</pre>";
         switch (Str(row["status"]))
         {
             case "pending":
@@ -289,7 +328,7 @@ public sealed class ApprovalGate : IApprovalService
     {
         var req = c.Request;
         var token = c.RequestAborted;
-        var id = req.Path.Value![gateway!.Path(options.Path + "/").Length..].TrimEnd('/');
+        var id = RequestPath(req)[gateway!.Path(options.Path + "/").Length..].TrimEnd('/');
         var row = Regex.IsMatch(id,@"\A[a-zA-Z0-9_-]{1,128}\z") ? await GetAsync(id,token) : null;
         if (row == null) { await JsonAsync(c,new JsonObject { ["error"]="not_found" },404); return; }
         string? csrf = null;
@@ -302,15 +341,22 @@ public sealed class ApprovalGate : IApprovalService
             if (!who.Scopes.Contains("approvals:admin"))
             {
                 if (Str(row["tenant"]) is {Length: >0} tenant && tenant != who.Tenant)
-                { await Html(c,"This request belongs to another tenant.",403); return; }
+                { await JsonAsync(c,new JsonObject { ["error"]="not_found" },404); return; }
                 if (options.SeparateRequester && Str(row["principalId"]) == who.Id)
                 { await Html(c,"The requester cannot approve their own request.",403); return; }
             }
-            csrf = FormToken(row);
+            csrf = FormToken(row, who);
         }
         else if (req.Method=="POST" && !options.AllowAnonymousDecisions)
         { await Html(c,"Approval decisions need an authenticated approver.",401); return; }
         if (req.Method=="GET") { await Html(c,Page(row,csrf)); return; }
+        if (req.Headers.ContainsKey("Origin") && !gateway.SameOrigin(req.Headers.Origin.ToString()) ||
+            req.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSite) &&
+                fetchSite.ToString() is not ("none" or "same-origin"))
+        {
+            await Html(c, "This form did not come from the approval page.", 403);
+            return;
+        }
         using var reader = new StreamReader(req.Body,Encoding.UTF8,leaveOpen:true);
         var form = QueryHelpers.ParseQuery(await reader.ReadToEndAsync(token));
         form.TryGetValue("csrf",out var submitted);
@@ -371,12 +417,12 @@ public sealed class ApprovalGate : IApprovalService
         if (modern && context.ClientCapabilities?["elicitation"] is JsonObject)
         {
             var state = Guid.NewGuid().ToString();
-            var encoded = arguments.ToJsonString();
+            var encoded = TextJson(arguments);
             await store.SetAsync("mcp:mrtr:"+state,new JsonObject
             {
                 ["principal"]=who.Id, ["tool"]=name, ["args"]=encoded, ["approvalId"]=id
             },TimeSpan.FromMinutes(10),token);
-            var message = $"Approve {name}? It will run with your permissions. The human must decide at {url} - answering here alone does not authorize it. Arguments: {encoded[..Math.Min(encoded.Length,300)]}";
+            var message = $"Approve {name}? It will run with your permissions. The human must decide at {url} - answering here alone does not authorize it. Arguments: {DisplayText.Limit(DisplayText.Visible(encoded), 300)}";
             var schema = JsonNode.Parse("""
                 {"type":"object","properties":{"decision":{"type":"string","enum":["approve","deny"],"title":"Decision"}},"required":["decision"]}
                 """);

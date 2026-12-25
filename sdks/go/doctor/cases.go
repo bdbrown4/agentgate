@@ -220,7 +220,7 @@ func validSchema(v any, nested bool) bool {
 				return false
 			}
 		case "enum":
-			if len(arr(x)) == 0 {
+			if arr(x) == nil {
 				return false
 			}
 		}

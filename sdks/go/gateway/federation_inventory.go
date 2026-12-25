@@ -212,7 +212,7 @@ func (i *FederationInventory) begin(o Options, sources []*fedSource) error {
 			"gatewayScopes": gatewayScopes, "operations": ops, "lastSwitch": nil, "lastExchange": nil}
 		rows = append(rows, s.record)
 	}
-	i.report = Object{"kind": "agentgate-federation-inventory", "schemaVersion": 1, "agentgate": "0.1.0",
+	i.report = Object{"kind": "agentgate-federation-inventory", "schemaVersion": 1, "agentgate": sdkVersion,
 		"deployment": i.review.Deployment, "capturedAt": evidenceTime(), "status": "initializing", "sources": rows}
 	i.plan = clone(i.report)
 	i.plan["status"] = "planned"

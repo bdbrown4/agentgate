@@ -61,11 +61,17 @@ jobs:
           npm run build
           node connect/check-sdk-reference.mjs
           mkdir -p connect/artifacts
-          npm pack --ignore-scripts --pack-destination connect/artifacts
+          npm pack --workspace sdks/typescript --ignore-scripts --pack-destination connect/artifacts
           npm install --prefix connect/artifacts/installed --no-package-lock --offline \
             --ignore-scripts --no-fund --no-audit "$GITHUB_WORKSPACE"/connect/artifacts/*.tgz
           node connect/artifacts/installed/node_modules/@bdbrown4/agentgate/bin/agentgate.js \
             connect connect/examples/agentgate.json --validate
+      - name: Exercise TypeScript with real Redis and PostgreSQL
+        shell: bash
+        run: |
+          set -eo pipefail
+          npm run test:services | tee "$RUNNER_TEMP/storage-tests.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/storage-tests.tap"
       - name: Build Python sdist, install the wheel and check dependencies
         working-directory: sdks/python
         run: |
@@ -82,13 +88,15 @@ jobs:
         run: |
           feed="$GITHUB_WORKSPACE/connect/artifacts"
           dotnet run --project Checks -c Release
-          dotnet pack AgentGate.Connect -c Release -o "$feed" -warnaserror
+          dotnet pack AgentGate.Connect -c Release -o "$feed" -warnaserror -p:RepositoryCommit="$GITHUB_SHA"
           dotnet build Bakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet build PublicBakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet build ../../connect/clients/dotnet -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
-          dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
-          node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
-          dotnet tool install AgentGate.Connect.Doctor --version 0.1.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
+          dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:RepositoryCommit="$GITHUB_SHA" -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          python Checks/check_notices.py "$feed/AgentGate.Connect.Doctor.1.0.0.nupkg" --sdk "$feed/AgentGate.Connect.1.0.0.nupkg"
+          dotnet run --project Checks -c Release -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/1.0.0"].type!=="package") throw Error("Missing NuGet reference")'
+          dotnet tool install AgentGate.Connect.Doctor --version 1.0.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
           echo "AGENTGATE_DOCTOR_DOTNET=$RUNNER_TEMP/tools/agentgate-doctor-dotnet" >> "$GITHUB_ENV"
       - name: Verify the Go module from a temporary file proxy
         run: |
@@ -106,7 +114,7 @@ jobs:
           cargo test --locked --all-features
           cargo package --locked
           export CARGO_TARGET_DIR="$PWD/target"
-          manifest="$CARGO_TARGET_DIR/package/agentgate-connect-0.1.0/Cargo.toml"
+          manifest="$CARGO_TARGET_DIR/package/agentgate-connect-1.0.0/Cargo.toml"
           cargo test --manifest-path "$manifest" --locked
           cargo build --manifest-path "$manifest" --locked --all-features --bin agentgate-doctor-rs --example bakery --example gateway
           client="$RUNNER_TEMP/rust-client"
@@ -221,13 +229,14 @@ jobs:
       - name: Check archive members and SHA-256 for review
         run: |
           git diff --exit-code -- sdks connect
+          python connect/release-test.py
           python connect/collect.py connect/artifacts/review
-          (cd connect/artifacts/review && sha256sum --check SHA256SUMS)
-      - name: Save release candidates for owner review
+          (cd connect/artifacts/review && sha256sum --check SHA256SUMS && sha256sum SHA256SUMS)
+      - name: Save verified packages for the release workflow
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: agentgate-connect-0.1.0-${{ github.sha }}
+          name: agentgate-connect-1.0.0-${{ github.sha }}
           path: connect/artifacts/review/
           if-no-files-found: error
           retention-days: 30

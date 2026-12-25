@@ -18,6 +18,13 @@ The [TypeScript payment guide](https://bdbrown4.github.io/agentgate/docs/payment
 
 ## Run the same operation twice
 
+Run these examples in an isolated development process with
+`AGENTGATE_ALLOW_SANDBOX=1`. The adapters simulate success, so keep this
+setting out of production and shared shell profiles. For example, save
+the Python snippet as `replay.py` and run it from a POSIX shell with
+`AGENTGATE_ALLOW_SANDBOX=1 python replay.py`. For .NET, Go and Rust use
+the same prefix with `dotnet run`, `go run .` or `cargo run`.
+
 Use the native package and runtime for your application. Examples supply a test principal with one action. In a real handler take identity from authenticated request context, require the action, check the shopper's consent, load the item from your catalog, then calculate the final terms on the server. The low-level engine trusts its host. Passing client-supplied prices, grants or a principal straight through would make the caller its own authority.
 
 ### Python
@@ -152,7 +159,11 @@ async fn main() -> StoreResult<()> {
 
 ## Take the example to a gateway
 
-Register the surface before serving traffic. Use a merchant-controlled price resolver. It should return the unit price for the given item and quantity and a revision for the underlying catalog. `CatalogPrice` works for a static list. Your own resolver can enforce stock and quantity breaks. A quote alone never holds inventory. These routes do not infer tax or fulfillment from the item name.
+Register the surface before serving traffic. The general payment route asks the merchant for two values. The call with quantity `1` returns the unit price. The call with the requested quantity returns the **exact total for that quantity**. Both answers must use the same currency, scale and network. The gateway checks that `price(item, q) == price(item, 1) × q` in integer minor units and records the catalog revision.
+
+For a $10 loaf, return `1000` cents for one and `2000` for two. Returning `1000` for both calls or returning `1800` for two fails the check. Use the catalog helper for fixed unit prices. If your order needs a shipping charge, tax or discount, use a [checkout session](native-checkout.md) with merchant-calculated totals. A quote reserves no stock and makes no payment.
+
+An unavailable item can produce a customer-readable HTTP 400. For messages you intend a shopper to read, use `InvalidQuote` in TypeScript and Python, `InvalidQuoteException` in .NET or `PriceError` in Go and Rust. Keep backend exceptions separate. For a failed connection or an unavailable pricing service, return an ordinary error so the gateway can withhold the internal details.
 
 | SDK | Register on the gateway | Resolve prices |
 | --- | --- | --- |
@@ -182,7 +193,8 @@ For a sandbox payment, the JSON request is `{"item":"sliced","quantity":2,"idemp
 | `202 needs-approval` | Present the approval through the configured reviewer flow, then retry the original terms and key |
 | `403 declined` | Stop and explain the denial. Recheck policy, the spending limit and consent before any new attempt |
 | `409 needs-reconcile` | Query reconciliation with the original operation ID. Keep the order pending while evidence is missing |
-| `502` or a transport failure | Recover by the original idempotency key. Check the provider before accepting any new attempt |
+| `502` with `result: "failed"` and `definitive: true` | Tell the buyer the attempt failed. Correct the payment method and get a fresh decision before creating a new operation with a new key. The original attempt is terminal. |
+| Lost connection, timeout or `502` without a definitive result | Treat the outcome as unknown. Keep the same key and terms. Check the journal and provider before considering any new operation. |
 
 The journal coordinates workers. The processor must also deduplicate by the supplied idempotency key and support status queries. A store transaction cannot make an external capture atomic with your database. Simulate `commit-then-drop` with the sandbox to rehearse a lost confirmation. Also test a definitive failure and a provider that cannot yet locate the charge.
 
@@ -199,10 +211,26 @@ Follow the last durable state for the original key, including when a client time
 
 The [payment checks](../connect/payments-conformance.py) simulate a write that fails and a write that commits but loses its acknowledgement. They also hand the next request to an SDK in another language. For a whole-number quantity, `2`, `2.0` and `2e0` select the same purchase. Strings, booleans and fractional quantities are refused.
 
+## Configure spending limits
+
+Each entry in the limits array applies to one currency in the store namespace. Use these exact keys in JSON and Python dictionaries.
+
+```json
+[
+  { "currency": "USD", "decimals": 2, "perOperation": 2500, "perWindow": 10000, "windowSeconds": 86400 }
+]
+```
+
+This policy permits up to $25 per operation and $100 per 24-hour window across all callers sharing the budget. Windows align with the Unix epoch. A hold counts against available funds while the provider outcome is uncertain. Use separate namespaces for separate merchants.
+
+Declare `currency` and `decimals` once per currency. Both caps use integer minor units. A zero cap blocks positive amounts. Omit an unused cap entirely. The default `windowSeconds` is 86,400, with a supported range of 1 through 9,000,000,000. A duplicate currency, a misspelled field like `per_window` or an explicit `null` fails validation. The typed APIs use the conventions of their languages. In Rust use `SpendBudget::try_new` to validate before serving requests.
+
+An empty list has no spend caps. Once you configure a limit, unlisted currencies are refused unless you explicitly allow them. The [payment suite](../connect/payments-conformance.py) checks valid and rejected configurations, concurrent reservations and recovery across workers.
+
 ## Before accepting real payments
 
 1. Set the identity and policy boundary first. Register a reviewer channel if policy can ask for approval. Keep confirmation and processor credentials out of tool arguments, logs and receipts.
 2. Configure integer minor units, the currency scale and a network when relevant. Use the SDK parser for decimal text. Reject negative amounts, fractional minor units, mismatched formats and values above the interoperable safe integer limit. Recalculate line totals on the server.
-3. Replace the example store with a shared atomic store for the journal, approvals, budgets and receipts. Isolate merchants with store namespaces. Keep the same key space and configuration across workers, including during a rolling deployment.
+3. Replace the example store with a shared atomic store for the journal, approvals, budgets and receipts. Isolate merchants with store namespaces. Keep the same key space and configuration across workers. [Stop all 3.12.x journal writers](migration.md#upgrading-shared-journals) before the first new worker starts.
 4. Configure `SpendBudget` limits in the same minor units. Verify both per-operation and per-window limits, simultaneous reservations and expiry. A released reservation frees capacity. A settled one counts against the window. Set an explicit retention policy for transaction records and keep the processor's evidence independently.
 5. Implement and qualify a real adapter under your provider's agreement. Exercise duplicate delivery, account changes, worker restarts, stale quotes, partial outages and manual reconciliation before exposing it. The included simulator is a test double. The suite checks behavior against fixtures and local databases. It never authorizes a real payment.

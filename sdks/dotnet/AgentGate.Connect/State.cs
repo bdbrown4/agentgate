@@ -30,6 +30,14 @@ public interface IStateStore
     ValueTask ClearAsync(CancellationToken token = default);
 }
 
+/// <summary>Optional ordered bulk reads. Missing or expired keys return null.
+/// Each returned value is independent, including repeated keys.</summary>
+public interface IBatchStateStore : IStateStore
+{
+    /// <summary>Return one isolated value for each requested key in the same order.</summary>
+    ValueTask<JsonNode?[]> GetManyAsync(IReadOnlyList<string> keys, CancellationToken token = default);
+}
+
 internal static class StoreValues
 {
     public static long? Milliseconds(TimeSpan? duration)
@@ -40,13 +48,17 @@ internal static class StoreValues
     }
 
     public static long? Deadline(long now, TimeSpan? duration) => now + Milliseconds(duration);
-    public static string Encode(JsonNode? value) => value?.ToJsonString() ?? "null";
-    public static JsonNode? Decode(string? raw) => raw == null ? null : JsonNode.Parse(raw);
+    // State may wrap an entire already validated argument tree in more than
+    // one envelope. Leave bounded headroom above the transport depth.
+    private static readonly System.Text.Json.JsonSerializerOptions Options = new() { MaxDepth = 256 };
+    public static string Encode(JsonNode? value) => value?.ToJsonString(Options) ?? "null";
+    public static JsonNode? Decode(string? raw) => raw == null ? null :
+        JsonNode.Parse(raw, documentOptions: new() { MaxDepth = 256, AllowDuplicateProperties = false });
     public static bool Same(string raw, JsonNode? expected) => JsonNode.DeepEquals(Decode(raw), expected);
 }
 
 /// <summary>Thread-safe process-local state with a priority queue for lazy and idle cleanup.</summary>
-public sealed class MemoryStore : IStateStore, IDisposable
+public sealed class MemoryStore : IBatchStateStore, IDisposable
 {
     private sealed record Entry(string Raw, long? Until);
     private readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
@@ -109,6 +121,18 @@ public sealed class MemoryStore : IStateStore, IDisposable
     {
         token.ThrowIfCancellationRequested();
         lock (sync) return ValueTask.FromResult(StoreValues.Decode(Live(key)?.Raw));
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<JsonNode?[]> GetManyAsync(IReadOnlyList<string> keys, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var values = new string?[keys.Count];
+        lock (sync)
+        {
+            for (var i = 0; i < values.Length; i++) values[i] = Live(keys[i])?.Raw;
+        }
+        return ValueTask.FromResult(Array.ConvertAll(values, StoreValues.Decode));
     }
 
     /// <inheritdoc/>

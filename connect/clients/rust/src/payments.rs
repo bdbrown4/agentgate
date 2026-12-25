@@ -7,6 +7,8 @@ struct FaultStore {
     point: String,
     after: bool,
     fired: AtomicBool,
+    persistent: bool,
+    reconciled: Arc<AtomicBool>,
 }
 #[async_trait::async_trait]
 impl StateStore for FaultStore {
@@ -25,7 +27,13 @@ impl StateStore for FaultStore {
         } else {
             ""
         };
-        if point == self.point && !self.fired.swap(true, Ordering::SeqCst) {
+        if point == self.point
+            && if self.persistent {
+                !self.reconciled.load(Ordering::SeqCst)
+            } else {
+                !self.fired.swap(true, Ordering::SeqCst)
+            }
+        {
             if self.after {
                 self.inner.set(key, v, ttl).await?;
             }
@@ -96,12 +104,15 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         store.clone(),
         serde_json::from_value(c["limits"].clone())?,
     ));
+    let reconciled = Arc::new(AtomicBool::new(false));
     let state: SharedStore = if let Some(point) = c["fault"].as_str() {
         Arc::new(FaultStore {
             inner: store.clone(),
             point: point.into(),
             after: c["afterWrite"] == true,
             fired: AtomicBool::new(false),
+            persistent: c["persistFault"] == true && matches!(point, "reference" | "outcome"),
+            reconciled: reconciled.clone(),
         })
     } else {
         store.clone()
@@ -169,7 +180,10 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
                 }
                 r
             }
-            "reconcile" => engine.reconcile(s["id"].as_str().unwrap_or(&id)).await?,
+            "reconcile" => {
+                reconciled.store(true, Ordering::SeqCst);
+                engine.reconcile(s["id"].as_str().unwrap_or(&id)).await?
+            }
             "decide" => engine
                 .approvals
                 .as_ref()

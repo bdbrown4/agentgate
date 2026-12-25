@@ -32,7 +32,7 @@ class Session:
         runtime = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "WINDIR", "USERPROFILE", "HOME", "TMP", "TEMP", "TMPDIR", "LANG", "DOTNET_ROOT", "PATHEXT"}}
         runtime.update(PATH=str(self.folder), DOTNET_NOLOGO="1", PYTHONUTF8="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
-                       AGENTGATE_TEST_SQLITE=str(self.folder / "test.sqlite3"))
+                       AGENTGATE_ALLOW_SANDBOX="1", AGENTGATE_TEST_SQLITE=str(self.folder / "test.sqlite3"))
         if lang == "typescript" and "AGENTGATE_TEST_INSTALL" in os.environ:
             runtime["AGENTGATE_TEST_INSTALL"] = os.environ["AGENTGATE_TEST_INSTALL"]
         for key in ("AGENTGATE_TEST_POSTGRES_URL", "AGENTGATE_TEST_REDIS_URL"):

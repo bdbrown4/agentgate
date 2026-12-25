@@ -1,4 +1,4 @@
-import { createAgentGateway } from '../../src/index.ts';
+import { createAgentGateway } from '../../sdks/typescript/src/index.ts';
 import { createCatalogTools, hostedProducts } from '../showcase/catalog.ts';
 import { home } from './home.ts';
 

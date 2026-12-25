@@ -1,7 +1,7 @@
 // Local staging uses a real HTTP server with the same Fetch handler as production.
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
-import { writeWebResponse } from '../../src/adapters/node.ts';
+import { writeWebResponse } from '../../sdks/typescript/src/adapters/node.ts';
 import { createCatalogService } from './service.ts';
 
 const port = Number(process.env.PORT ?? 8791);

@@ -43,25 +43,34 @@ async fn send(source: Source, verb: String, body: bool, mut req: Request) -> Gat
             && res.content_length().is_none_or(|len| len <= LIMIT as u64),
     )?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|_| invalid())? {
-        check(bytes.len() + chunk.len() <= LIMIT)?;
-        bytes.extend_from_slice(&chunk);
+    let mut decoder = crate::http_body::Reader::new(res.headers(), LIMIT).ok_or_else(invalid)?;
+    loop {
+        let chunk = res.chunk().await.map_err(|_| invalid())?;
+        bytes.extend(decoder.feed(chunk.as_deref()).ok_or_else(invalid)?);
+        if chunk.is_none() {
+            break;
+        }
     }
     let value = decode_object(&bytes).ok_or_else(invalid)?;
     Ok(json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value}))
 }
 
 fn select(doc: &Value, name: &str) -> GatewayResult<(Vec<String>, String, bool)> {
+    let operation_error = || {
+        GatewayError::input(format!(
+            "Expected exactly one OpenAPI operation for {name}."
+        ))
+    };
     let mut found = None;
     for (path, item) in object(&doc["paths"], "")? {
         for (method, op) in object(item, "")? {
             if op.get("operationId").and_then(Value::as_str) == Some(name) {
-                check(found.is_none())?;
+                check(found.is_none()).map_err(|_| operation_error())?;
                 found = Some((path, item, method, op));
             }
         }
     }
-    let (path, item, method, op) = found.ok_or_else(invalid)?;
+    let (path, item, method, op) = found.ok_or_else(operation_error)?;
     check(
         matches!(method.as_str(), "get" | "post") && path.starts_with('/') && !path.ends_with("//"),
     )?;

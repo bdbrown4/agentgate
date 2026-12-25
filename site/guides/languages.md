@@ -10,9 +10,23 @@ Start with the application that knows your prices and access rules. It can host 
 | [Go](/docs/native-go/) | `*gateway.Gateway` as an `http.Handler` | `agentgate-doctor-go` |
 | [Rust](/docs/native-rust/) | `AgentGateway::router` with Axum and Tokio | `agentgate-doctor-rs` |
 
-The four AgentGate Connect packages are independently versioned [previews](/docs/support/). They run without Node.js, npm, a container or a call back to TypeScript. A browser still executes JavaScript for WebMCP. For an existing private process, see [Read the declaration](#read-the-declaration).
+The four AgentGate Connect packages are [versioned independently](/docs/support/). They run without Node.js, npm, a container or a call back to TypeScript. A browser still executes JavaScript for WebMCP. For an existing private process, see [Read the declaration](#read-the-declaration).
 
-Porting an application? Start with [Gateway settings](/docs/native-configuration/) or [SDKs side by side](/docs/language-reference/). The **Compare** menu pairs TypeScript with your chosen SDK throughout the page. Choose **All five SDKs** to restore every column.
+Porting an application? Start with [Gateway settings](/docs/native-configuration/) or [SDKs side by side](/docs/language-reference/). Use **Compare** to see any two SDKs throughout the page, such as Python and Rust. Choose **All five SDKs** to restore every column.
+
+## Install a release
+
+Install only the SDK you need. The TypeScript and Python installs include the Doctor command. .NET publishes a separate tool, and Go and Rust build the CLI from the same module or crate as the library.
+
+| SDK | Add the library to an application | Install or run Doctor |
+| --- | --- | --- |
+| [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) | `npm install @bdbrown4/agentgate@4.0.0` | `npx agentgate doctor --help` |
+| [PyPI](https://pypi.org/project/agentgate-connect/) | `python -m pip install agentgate-connect==1.0.0` | `agentgate-doctor-py --help` |
+| [NuGet](https://www.nuget.org/packages/AgentGate.Connect) | `dotnet add package AgentGate.Connect --version 1.0.0` | `dotnet tool install --global AgentGate.Connect.Doctor --version 1.0.0` |
+| [Go modules](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0` | `go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.0.0` |
+| [crates.io](https://crates.io/crates/agentgate-connect) | `cargo add agentgate-connect@=1.0.0` | `cargo install agentgate-connect --version 1.0.0 --locked --bin agentgate-doctor-rs` |
+
+These versions belong to the same interoperability test run. Releases are published separately. If a version is unavailable in your registry, use the matching source examples below. Review the [4.0 migration guide](/docs/migration/) before upgrading a running application, especially when workers share state.
 
 ## Try the same quote
 
@@ -40,17 +54,17 @@ Start the server in that same terminal. Then [request the quote](#request-the-qu
 
 ## TypeScript
 
-The [TypeScript SDK](/docs/quickstart/) lives at the repository root. Its [public API](https://github.com/bdbrown4/agentgate/blob/main/src/index.ts) exports [`createAgentGateway`](https://github.com/bdbrown4/agentgate/blob/main/src/gateway.ts) to serve requests and [`probeSite`](https://github.com/bdbrown4/agentgate/blob/main/src/doctor.ts) to run Doctor. The [SDK directory](https://github.com/bdbrown4/agentgate/tree/main/sdks) links to the source for all five implementations.
+The [TypeScript SDK](/docs/quickstart/) lives in [`sdks/typescript/`](https://github.com/bdbrown4/agentgate/tree/main/sdks/typescript). Its [public API](https://github.com/bdbrown4/agentgate/blob/main/sdks/typescript/src/index.ts) exports [`createAgentGateway`](https://github.com/bdbrown4/agentgate/blob/main/sdks/typescript/src/gateway.ts) to serve requests and [`probeSite`](https://github.com/bdbrown4/agentgate/blob/main/sdks/typescript/src/doctor.ts) to run Doctor. The [SDK directory](https://github.com/bdbrown4/agentgate/tree/main/sdks) links to the source for all five implementations.
 
 The npm package has zero runtime dependencies. Use the [API reference](/reference/) for exported symbols. For the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs), build the checkout with Node.js 22.6+ and npm, then select the compiled entry point.
 
 ```sh
 npm ci
 npm run build
-AGENTGATE_REFERENCE=dist/index.js node connect/gateway-reference.mjs
+AGENTGATE_REFERENCE=sdks/typescript/dist/index.js node connect/gateway-reference.mjs
 ```
 
-In PowerShell set `$env:AGENTGATE_REFERENCE = "dist/index.js"` before running `node connect/gateway-reference.mjs`. For your own project, install `@bdbrown4/agentgate` from npm.
+In PowerShell set `$env:AGENTGATE_REFERENCE = "sdks/typescript/dist/index.js"` before running `node connect/gateway-reference.mjs`. For your own project, install `@bdbrown4/agentgate` from npm.
 
 ## Python
 

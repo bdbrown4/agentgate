@@ -74,6 +74,7 @@ pub struct ApprovalCheck<'a> {
     pub independent: bool,
 }
 
+#[derive(Clone)]
 pub struct ApprovalGate {
     store: SharedStore,
     opts: ApprovalOptions,
@@ -85,6 +86,28 @@ pub(crate) fn random_token(bytes: usize) -> StoreResult<String> {
     getrandom::fill(&mut data)?;
     Ok(BASE64_URL_SAFE_NO_PAD.encode(data))
 }
+// Once a slot or decision is being committed, a disconnected HTTP client
+// cannot be allowed to interrupt the compensating release or the audit event.
+async fn shield<T: Send + 'static>(
+    work: impl Future<Output = StoreResult<T>> + Send + 'static,
+) -> StoreResult<T> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.spawn(work).await?,
+        Err(_) => work.await,
+    }
+}
+
+fn valid_argument(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n
+            .as_f64()
+            .is_some_and(|x| x.abs() <= 9_007_199_254_740_991.0),
+        Value::Array(items) => items.iter().all(valid_argument),
+        Value::Object(map) => map.values().all(valid_argument),
+        _ => true,
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -115,13 +138,15 @@ impl ApprovalGate {
         })
     }
     pub fn is_required(&self, tool: &str, p: &Principal) -> bool {
-        if let Some(ref matcher) = self.opts.required {
-            return matcher(tool, p);
-        }
         self.opts
             .require
             .iter()
             .any(|key| key == "*" || key == tool)
+            || self
+                .opts
+                .required
+                .as_ref()
+                .is_some_and(|matches| matches(tool, p))
     }
     pub fn url(&self, id: &str) -> String {
         if let Some(ref link) = self.opts.url {
@@ -224,6 +249,51 @@ impl ApprovalGate {
         }
         Err("could not update pending approval slots".into())
     }
+    async fn release_slot(&self, principal: &str, id: &str) {
+        for _ in 0..3 {
+            if self.slots(principal, id, None).await.is_ok() {
+                return;
+            }
+        }
+        eprintln!(
+            "AgentGate could not free a decided approval slot. Its original expiry still applies."
+        );
+    }
+    async fn transition(
+        &self,
+        row: Value,
+        next: Value,
+        agent: String,
+    ) -> StoreResult<Option<Value>> {
+        let gate = self.clone();
+        shield(async move {
+            let id = str_field(&row, "id");
+            let key = format!("approval:{id}");
+            let committed = match gate
+                .store
+                .compare_and_set(&key, &row, next.clone(), None)
+                .await
+            {
+                Ok(won) => won,
+                Err(err) => {
+                    if gate.store.get(&key).await?.as_ref() != Some(&next) {
+                        return Err(err);
+                    }
+                    true
+                }
+            };
+            if !committed {
+                return Ok(None);
+            }
+            gate.emit(&row, &agent, next["status"] == "granted");
+            if row["status"] == "pending" {
+                gate.release_slot(str_field(&row, "principalId"), id).await;
+            }
+            Ok(Some(next))
+        })
+        .await
+    }
+
     async fn finish(
         &self,
         id: &str,
@@ -243,14 +313,6 @@ impl ApprovalGate {
                 next["approverTenant"] = json!(tenant)
             }
         }
-        if !self
-            .store
-            .compare_and_set(&format!("approval:{id}"), &row, next.clone(), None)
-            .await?
-        {
-            return Ok(None);
-        }
-        self.slots(str_field(&row, "principalId"), id, None).await?;
         let agent = if status == "revoked" {
             "revoked"
         } else {
@@ -258,8 +320,8 @@ impl ApprovalGate {
                 .map(|p| p.id.as_str())
                 .unwrap_or_else(|| str_field(&row, "principalName"))
         };
-        self.emit(&row, agent, status == "granted");
-        Ok(Some(next))
+        let agent = agent.to_owned();
+        self.transition(row, next, agent).await
     }
     pub async fn revoke(&self, id: &str) -> StoreResult<bool> {
         Ok(self.finish(id, "revoked", None).await?.is_some())
@@ -290,6 +352,9 @@ impl ApprovalGate {
         args: &Value,
         options: ApprovalCheck<'_>,
     ) -> StoreResult<Value> {
+        if !valid_argument(args) {
+            return Err("approval arguments require safe JSON integers".into());
+        }
         let hash = hash_arguments(args);
         let index = format!("approval-match:{}:{tool}:{hash}", p.id);
         let ttl = Some(self.opts.ttl);
@@ -312,13 +377,9 @@ impl ApprovalGate {
                     if matches!(status, "pending" | "granted") {
                         let mut next = row.clone();
                         next["status"] = "superseded".into();
-                        if !self.store.compare_and_set(&key, &row, next, None).await? {
+                        if self.transition(row, next, p.name.clone()).await?.is_none() {
                             continue;
                         }
-                        if status == "pending" {
-                            self.slots(&p.id, old, None).await?;
-                        }
-                        self.emit(&row, &p.name, false)
                     }
                 } else {
                     match status {
@@ -367,57 +428,89 @@ impl ApprovalGate {
             if let Some(ref describe) = self.opts.describe {
                 fresh["terms"] = describe(tool, args).into()
             }
-            if !self.slots(&p.id, &id, Some(expires)).await? {
-                if self.store.get(&index).await? != previous {
-                    continue;
-                }
-                return Err("too many pending approvals".into());
-            }
-            let key = format!("approval:{id}");
-            let result = async {
-                self.store.set(&key, fresh, ttl).await?;
-                match previous {
-                    Some(old) => {
-                        self.store
-                            .compare_and_set(&index, &old, json!(id), ttl)
-                            .await
+            let gate = self.clone();
+            let binding = index.clone();
+            let caller = p.clone();
+            let next_id = id.clone();
+            let saved = shield(async move {
+                let id = next_id;
+                let p = caller;
+                match gate.slots(&p.id, &id, Some(expires)).await {
+                    Err(e) => {
+                        gate.release_slot(&p.id, &id).await;
+                        return Err(e);
                     }
-                    None => self.store.add(&index, json!(id), ttl).await,
+                    Ok(false) => {
+                        if gate.store.get(&binding).await? != previous {
+                            return Ok(false);
+                        }
+                        return Err("too many pending approvals".into());
+                    }
+                    Ok(true) => (),
                 }
-            }
-            .await;
-            if !matches!(result, Ok(true)) {
-                self.store.delete(&key).await?;
-                self.slots(&p.id, &id, None).await?;
-                result?;
+                let key = format!("approval:{id}");
+                let result = async {
+                    gate.store.set(&key, fresh.clone(), ttl).await?;
+                    match previous {
+                        Some(old) => {
+                            gate.store
+                                .compare_and_set(&binding, &old, json!(id), ttl)
+                                .await
+                        }
+                        None => gate.store.add(&binding, json!(id), ttl).await,
+                    }
+                }
+                .await;
+                // If a store lost its reply, never remove an already-bound
+                // review. Otherwise compensate both writes independently.
+                let committed = match result {
+                    Ok(won) => won,
+                    Err(_) => gate
+                        .store
+                        .get(&binding)
+                        .await
+                        .is_ok_and(|v| v.as_ref() == Some(&json!(id))),
+                };
+                if !committed {
+                    let cleanup = gate.store.delete(&key).await;
+                    gate.release_slot(&p.id, &id).await;
+                    result?;
+                    cleanup?;
+                    return Ok(false);
+                }
+                if let Some(ref handler) = gate.opts.on_request {
+                    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        handler(ApprovalRequest {
+                            id: id.clone(),
+                            url: gate.url(&id),
+                            tool: str_field(&fresh, "tool").to_owned(),
+                            principal: p,
+                            arguments: fresh["args"].take(),
+                            expires_at: Some(expires),
+                        })
+                    }));
+                }
+                Ok(true)
+            })
+            .await?;
+            if !saved {
                 continue;
-            }
-            if let Some(ref handler) = self.opts.on_request {
-                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    handler(ApprovalRequest {
-                        id: id.clone(),
-                        url: self.url(&id),
-                        tool: tool.into(),
-                        principal: p.clone(),
-                        arguments: args.clone(),
-                        expires_at: Some(expires),
-                    })
-                }));
             }
             return Ok(self.pending(&id));
         }
         Err("could not create an approval request".into())
     }
 
-    fn form_token(&self, row: &Value) -> String {
+    fn form_token(&self, row: &Value, approver: &str) -> String {
         let mut mac =
             Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts keys of any size");
         mac.update(
             format!(
-                "{}:{}:{}",
+                "{}:{}:{}:{}",
                 str_field(row, "id"),
                 str_field(row, "status"),
-                str_field(row, "argsHash")
+                str_field(row, "argsHash"),
+                approver
             )
             .as_bytes(),
         );
@@ -456,14 +549,14 @@ impl ApprovalGate {
                 if let Some(t) = row["tenant"].as_str().filter(|s| !s.is_empty())
                     && approver.tenant.as_deref() != Some(t)
                 {
-                    return Ok(html(403, "This request belongs to another tenant."));
+                    return Ok(missing());
                 }
                 if self.opts.separate_requester && row["principalId"] == approver.id {
                     return Ok(html(403, "The requester cannot approve their own request."));
                 }
             }
+            csrf = Some(self.form_token(&row, &approver.id));
             who = Some(approver);
-            csrf = Some(self.form_token(&row));
         } else if r.method == Method::POST && !self.opts.allow_anonymous_decisions {
             return Ok(html(
                 401,
@@ -472,6 +565,17 @@ impl ApprovalGate {
         }
         if r.method == Method::GET {
             return Ok(html(200, &render(&row, csrf.as_deref())));
+        }
+        if r.headers
+            .get_all("origin")
+            .iter()
+            .any(|v| v.as_bytes() != g.opts.url.as_bytes())
+            || r.headers
+                .get_all("sec-fetch-site")
+                .iter()
+                .any(|v| !matches!(v.as_bytes(), b"same-origin" | b"none"))
+        {
+            return Ok(html(403, "Decisions must originate on this site."));
         }
         let field = |name: &str| {
             url::form_urlencoded::parse(&r.body)
@@ -524,7 +628,22 @@ fn html(status: u16, body: &str) -> Response {
     res
 }
 fn render(row: &Value, csrf: Option<&str>) -> String {
-    use super::discovery::esc;
+    fn esc(s: &str) -> String {
+        use std::fmt::Write;
+        let mut visible = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '\u{00ad}'
+                | '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}' => write!(visible, "\\u{:04x}", ch as u32).unwrap(),
+                _ => visible.push(ch),
+            }
+        }
+        super::discovery::esc(&visible)
+    }
     let val = |key: &str| esc(str_field(row, key));
     let tag = val("status");
     let mut html = format!(

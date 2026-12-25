@@ -1,5 +1,7 @@
 """Compare installed authenticators against disposable signing keys and a loopback identity provider."""
 import argparse
+import base64
+import hashlib
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,6 +17,7 @@ ISS = "https://issuer.example"
 AUD = "https://review.example/mcp"
 STANDARD = {"iss": ISS, "sub": "u-1", "aud": ["elsewhere", AUD], "name": "Alice",
             "scope": "order:read,  product:read", "exp": int(time.time()) + 3600}
+UNAVAILABLE = {"error": "temporarily_unavailable", "status": 503}
 IDENTITY = dict(id="jwt:" + ISS + "#u-1", name="Alice", scopes=["order:read", "product:read"], anonymous=False)
 
 
@@ -87,6 +90,9 @@ def signatures(c, pairs):
     got = authenticate(c, tokens, jwks=jwks)
     for (pub, _), out in zip(pairs, got, strict=True):
         assert out == IDENTITY, (c.name, pub["alg"], out)
+    # A key label by itself must never establish the signer's identity.
+    different_signers = [pair(public["alg"], public["kid"])[1]() for public, _ in pairs]
+    assert authenticate(c, different_signers, jwks=jwks) == [None] * len(pairs)
     a, token = pairs[0]
     assert authenticate(c, [tokens[0], tokens[-1]], jwks=jwks, algorithms=["EdDSA"]) == [None, IDENTITY]
     valid = [token(header={}), token(aud="urn:shop"),
@@ -130,25 +136,41 @@ def key_rotation(c, pairs):
             rejected = authenticate(c, [first()] * 8, jwksUri=url,
                                     jwksTimeoutMs=150 if fail.get("delay") else 2000, jwksMaxBytes=45 if small else 4096)
             elapsed = time.monotonic()-start
-            assert rejected == [None]*8 and len(seen) == 1, (c.name, len(seen), rejected[:1])
+            assert rejected == [UNAVAILABLE]*8 and len(seen) == 1, (c.name, len(seen), rejected[:1])
             if fail.get("delay"):
                 assert elapsed < .6, (c.name, elapsed)
     print("PASS", c.name, "rotation, cold single-flight, bounded downloads, timeout, backoff and fresh cache fallback", flush=True)
 
 
 def introspection(c):
+    def identity(kind, subject, authority, name=None, scopes=None):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(authority.encode()).digest()).decode().rstrip("=")
+        ident = f"introspect-{kind}:{digest}:{subject}"
+        return dict(id=ident, name=name or ident, scopes=scopes or [], anonymous=False)
+
     alice = dict(active=True, sub="shared", scope="catalog", username="Alice", aud=AUD)
     app = dict(active=True, client_id="shared", aud=[AUD], permissions=["orders"])
-    responses = [alice, app, dict(alice, active=False), dict(alice, aud="wrong"),
+    responses = [alice, app, dict(app, username="Alice"), dict(app, username="Bob"),
+                 dict(alice, active=False), dict(alice, aud="wrong"),
                  dict(active=True, sub="shared"), dict(active=True, aud=AUD)]
-    with provider([{"json": e} for e in responses] + [{"status": 502}]) as (url, seen):
-        out = authenticate(c, ["opaque/one+two"]*7, endpoint=url)
-        assert out == [dict(id="introspect-user:shared", name="Alice", scopes=["catalog"], anonymous=False),
-                       dict(id="introspect-client:shared", name="introspect-client:shared",
-                            scopes=["orders"], anonymous=False)] + [None]*5, (c.name, out)
+    with provider([{"json": e} for e in responses] + [{"status": 502}, {"status": 429}, {"status": 401}]) as (url, seen):
+        out = authenticate(c, ["opaque/one+two"]*11, endpoint=url)
+        assert out == [identity("user", "shared", url, "Alice", ["catalog"]),
+                       identity("client", "shared", url, scopes=["orders"]),
+                       identity("username", "Alice", url, "Alice", ["orders"]),
+                       identity("username", "Bob", url, "Bob", ["orders"])] + [None]*4 + [
+                           UNAVAILABLE, UNAVAILABLE, None], (c.name, out)
         assert seen == [("POST", "/provider", "Basic YXBwOnNlY3JldA==",
-                        {"token": ["opaque/one+two"], "token_type_hint": ["access_token"]})] * 7
-    print("PASS", c.name, "introspection, audience policy and distinct app/user identities", flush=True)
+                        {"token": ["opaque/one+two"], "token_type_hint": ["access_token"]})] * 11
+    with provider([{"json": alice}]) as (url, seen):
+        options = dict(endpoint=url, clientId="a:b+c", clientSecret="p %:&+")
+        first = authenticate(c, ["one"], **options)
+        explicit = authenticate(c, ["two"], namespace="team-2", **options)
+        assert first != out[:1] and first == [identity("user", "shared", url, "Alice", ["catalog"])]
+        assert explicit == [identity("user", "shared", "team-2", "Alice", ["catalog"])]
+        basic = base64.b64encode(b"a%3Ab%2Bc:p+%25%3A%26%2B").decode()
+        assert [r[2] for r in seen] == ["Basic " + basic] * 2
+    print("PASS", c.name, "introspection provider isolation, username fallback, encoded credentials and service outages", flush=True)
 
 
 if __name__ == "__main__":

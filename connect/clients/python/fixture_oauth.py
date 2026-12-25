@@ -20,12 +20,17 @@ async def run(store, c):
     def refresh(grant):
         return actor == "user" and grant["subject"] == "user & <A> 🥞"
 
+    def metadata(url):
+        if c.get("metadataOffline"):
+            raise TimeoutError("fixture downtime")
+        return dict(client_id=url, redirect_uris=["https://app.example/return"])
+
     auth = OAuthServer(store=store, on_authorize=authorize if actor else None, on_refresh=refresh if actor else None,
                        code_ttl_ms=c.get("codeMs", 300000), access_token_ttl_ms=c.get("accessMs", 3600000),
                        refresh_token_ttl_ms=c.get("refreshMs", 2592000000), refresh_family_ttl_ms=c.get("familyMs"),
                        allow_wildcard_scope=c.get("wildcard", False),
                        allow_client_metadata_documents=c.get("cimd", False), client_metadata_hosts=["app.example"],
-                       fetch_metadata=lambda url: dict(client_id=url, redirect_uris=["https://app.example/return"]))
+                       fetch_metadata=metadata)
     g = AgentGateway(name="OAuth test", url=SITE, base_path="/api", state=store, required=True, keys=keys,
                      audience=c.get("resources", [SITE+"/api/mcp", SITE+"/api/a2a"]),
                      authorization_servers=["https://id.example"] if c.get("external") else (),

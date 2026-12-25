@@ -260,7 +260,7 @@ func (g *Gateway) PublicDocumentHandler(opts PublicDocumentOptions) (func(http.R
 			w.Header().Del("Access-Control-Allow-Credentials")
 			w.Header().Del("Access-Control-Allow-Private-Network")
 			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Vary", "Origin")
+			vary(w.Header(), "Origin")
 			w.WriteHeader(403)
 			return true
 		}
@@ -296,12 +296,17 @@ func (g *Gateway) PublicDocumentHandler(opts PublicDocumentOptions) (func(http.R
 				return deny()
 			}
 			for _, k := range allowed {
-				if v := r.Header.Get(k); v != "" {
-					clean.Header.Set(k, v)
+				for _, v := range r.Header.Values(k) {
+					clean.Header.Add(k, v)
 				}
 			}
 			if opts.Render == nil {
 				clean.RemoteAddr = r.RemoteAddr
+				if limiter, ok := g.opts.RateLimit.(*RateLimiter); ok {
+					// Forward only the normalized address. The renderer must not see
+					// the caller's forwarding chain or authorization headers.
+					clean.RemoteAddr = limiter.clientAddress(r)
+				}
 				g.ServeHTTP(p, clean)
 			} else {
 				opts.Render.ServeHTTP(p, clean)
@@ -345,6 +350,9 @@ func (g *Gateway) PublicDocumentHandler(opts PublicDocumentOptions) (func(http.R
 			h.Set("Vary", MergeVary(strings.Join(h.Values("Vary"), ","), "Origin"))
 		}
 		h.Set("Access-Control-Expose-Headers", MergeVary(strings.Join(h.Values("Access-Control-Expose-Headers"), ","), "Content-Signal, Link, X-Markdown-Tokens"))
+		if prior := w.Header().Values("Vary"); len(prior) > 0 {
+			vary(h, strings.Join(prior, ","))
+		}
 		for k, v := range h {
 			w.Header()[k] = v
 		}

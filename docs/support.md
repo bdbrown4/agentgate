@@ -6,20 +6,22 @@ we recommend and what qualifies a protocol for inclusion. The
 [protocol matrix](compatibility.md) names the revisions and clients tested.
 The [changelog](../CHANGELOG.md) records release changes.
 
-The 3.x version identifies the TypeScript gateway and npm CLI. The Python,
-.NET, Go and Rust Connect SDKs and their native Doctors start at 0.1.0
-preview. Each package ships separately. A new runtime does not change the
-version required by existing TypeScript applications. [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
-for source instructions, or use the [side-by-side reference](language-reference.md)
+Each SDK has its own version and release process. This checkout contains
+TypeScript **4.0.0** and AgentGate Connect **1.0.0** for Python, .NET,
+Go and Rust. Check the documentation version and read the
+[3.x to 4.0 migration guide](migration.md) before switching an existing gateway.
+[Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
+for installation and source instructions, or use the [side-by-side reference](language-reference.md)
 to find a counterpart for a particular export.
 
-The table describes the TypeScript 3.x contract. All four new gateways and
-their Doctors remain previews while they accumulate deployment experience.
-Within those packages, the optional shopping and payment integrations retain
-their experimental status. A shared test outcome is evidence about behavior.
-Package maturity also depends on operational use and upgrade history.
+The version identifies a package. The table describes individual integration
+contracts. The 1.0 gateways and Doctor engines have shared interoperability
+tests and less production history than the TypeScript implementation.
+Use the [comparison results](compatibility.md#agentgate-connect) to choose
+which application-specific checks to run. Shopping and payment integrations
+remain experimental in every language.
 
-## Maturity in 3.x
+## Feature maturity
 
 | Area | Status | What an application can rely on |
 | --- | --- | --- |
@@ -27,8 +29,8 @@ Package maturity also depends on operational use and upgrade history.
 | MCP, discovery helpers and public guides | Stable | SDK APIs and advertised contracts for the [tested revisions](compatibility.md). Draft document formats may gain fields. |
 | Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
 | TypeScript Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
-| [AgentGate Connect](connect.md) | Preview | In-process public gateways and separate private services in all five languages. Each CLI accepts Connect JSON configuration v1. The supplied Docker image uses Node. Pin and review each package separately. |
-| [Native Doctor](native-doctor.md) | Preview | Independent website and stdio checks, report schema 1, authorized functional cases, cross-origin and UCP checks, and release baselines. See the [comparison](native-doctor.md#how-this-compares-with-the-typescript-doctor) for the tested behavior. |
+| [AgentGate Connect](connect.md) | Supported | In-process public gateways and separate private services in all five languages. Each CLI accepts Connect JSON configuration v1. The supplied Docker image uses Node. Pin and review each package separately. |
+| [Native Doctor](native-doctor.md) | Supported | Independent website and stdio checks, report schema 1, authorized functional cases, cross-origin and UCP checks, and release baselines. See the [comparison](native-doctor.md#how-this-compares-with-the-typescript-doctor) for the tested behavior. |
 | [Release review](release-review.md) | Preview | Opt-in Doctor baselines, private policy reports and federation inventory. Pin the CLI and report format used for a release decision. |
 | A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |
 | [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |

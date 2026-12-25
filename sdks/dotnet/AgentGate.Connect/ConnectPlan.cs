@@ -7,6 +7,12 @@ using static AgentGate.Connect.AgentGateway;
 
 namespace AgentGate.Connect;
 
+/// <summary>A validation failure with a diagnostic safe to show in the local CLI.</summary>
+public sealed class ConnectConfigurationException : ArgumentException
+{
+    internal ConnectConfigurationException(string message) : base(message) { }
+}
+
 /// <summary>
 /// Read a version 1 Connect declaration. Configuration files are trusted local files.
 /// Peer discovery starts only with CreateGatewayAsync. No service token is read in offline mode.
@@ -27,22 +33,23 @@ public sealed partial class ConnectPlan
     /// <summary>Listen on the explicitly configured site port, or 3000.</summary>
     public int Port { get; }
 
-    internal static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition)
+    internal static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition,
+        string message = "Invalid Connect declaration. Check the configuration against the selected contracts.")
     {
-        if (!condition) throw new ArgumentException("Invalid Connect declaration");
+        if (!condition) throw new ConnectConfigurationException(message);
     }
 
     internal static JsonObject Object(JsonNode? n, string? keys=null)
     {
-        var value=n as JsonObject ?? throw new ArgumentException("Expected object");
-        if (keys!=null) Require(value.All(e=>keys.Split(' ').Contains(e.Key)));
+        var value=n as JsonObject ?? throw new ConnectConfigurationException("Expected a configuration object.");
+        if (keys!=null) Require(value.All(e=>keys.Split(' ').Contains(e.Key)), "Unknown field in configuration.");
         return value;
     }
 
     internal static IEnumerable<JsonNode?> Items(JsonObject source,string field,bool optional=false)
     {
         if(optional && !source.ContainsKey(field))return [];
-        return source[field] is JsonArray {Count:<=64} values ? values : throw new ArgumentException("Expected list");
+        return source[field] is JsonArray {Count:<=64} values ? values : throw new ConnectConfigurationException("Expected a configuration list with at most 64 entries.");
     }
 
     internal static string Text(JsonNode? node, int max=128,string? pattern=null)
@@ -56,8 +63,10 @@ public sealed partial class ConnectPlan
     internal static int Number(JsonObject o,string key,int max,int fallback=0)
     {
         if(!o.ContainsKey(key)&&fallback>0)return fallback;
+        var diagnostic = $"Expected an integer from 1 to {max} in {key}.";
+        Require(o[key]?.GetValueKind() == JsonValueKind.Number, diagnostic);
         double n=(double)o[key]!;
-        Require(n>=1 && n<=max && n==Math.Floor(n));
+        Require(n>=1 && n<=max && n==Math.Floor(n), diagnostic);
         return (int)n;
     }
 
@@ -77,7 +86,9 @@ public sealed partial class ConnectPlan
     internal static JsonObject Read(string path)
     {
         FileInfo info=new(path);
-        Require(info.Exists && (info.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Directory|FileAttributes.Device))==0 && info.Length<=Limit);
+        Require(info.Exists, "Configuration or referenced JSON file not found.");
+        Require((info.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Directory|FileAttributes.Device))==0 && info.Length<=Limit,
+            "Use a regular configuration file of at most 1 MiB.");
         using var f=info.OpenRead();
         byte[] bytes=new byte[checked((int)info.Length)];
         f.ReadExactly(bytes);
@@ -92,7 +103,9 @@ public sealed partial class ConnectPlan
     {
         var key=Text(name,128,"AGENTGATE_[A-Z][A-Z0-9_]{0,95}");
         var value=env==null?"offline-configuration-validation-"+key:env(key);
-        Require(value!=null && Regex.IsMatch(value,@"\A[A-Za-z0-9._~+/-]{32,2048}={0,2}\z") && secrets.Add(value));
+        Require(value!=null && Regex.IsMatch(value,@"\A[A-Za-z0-9._~+/-]{32,2048}={0,2}\z"),
+            $"Missing or invalid credential in {key}.");
+        Require(secrets.Add(value), "Each source and client must use a distinct credential.");
         return value;
     }
 
@@ -113,9 +126,7 @@ public sealed partial class ConnectPlan
     }
 
     private static readonly HttpClient Pinned=PublicHttps.Create();
-    private static readonly HttpClient Local=new(new SocketsHttpHandler{
-        AllowAutoRedirect=false,UseCookies=false,UseProxy=false,MaxResponseHeadersLength=64
-    }){Timeout=Timeout.InfiniteTimeSpan};
+    private static readonly HttpClient Local = OutboundHttp.Client();
 
     private sealed record Source(string Name,Uri Url,int Timeout,string? Token)
     {
@@ -134,9 +145,10 @@ public sealed partial class ConnectPlan
     private Source Peer(JsonObject value)
     {
         var name=Text(value["namespace"],48,@"[a-zA-Z0-9][a-zA-Z0-9_-]*");
-        Require(!name.Contains("__") && namespaces.Add(name));
+        Require(!name.Contains("__") && namespaces.Add(name), "Duplicate or invalid source namespace.");
         var url=Address(value["url"]);
-        Require((value.ContainsKey("allowLoopback")?(bool)value["allowLoopback"]!:false)==(url.Scheme=="http"));
+        Require((value.ContainsKey("allowLoopback")?(bool)value["allowLoopback"]!:false)==(url.Scheme=="http"),
+            "Local HTTP sources require allowLoopback. HTTPS sources must omit it or set it to false.");
         return new(name,url,Number(value,"timeoutMs",60000,10000),value.ContainsKey("tokenEnv")?Secret(value["tokenEnv"]):null);
     }
 
@@ -144,18 +156,19 @@ public sealed partial class ConnectPlan
     {
         if(value.ContainsKey("public"))
         {
-            Require(Bool(value["public"])&&!value.ContainsKey("scopes"));
+            Require(Bool(value["public"])&&!value.ContainsKey("scopes"), "Choose either public: true or explicit scopes.");
             return new(Public:true);
         }
+        Require(value.ContainsKey("scopes"), "Specify public: true or explicit scopes for each tool or agent.");
         var scopes=List(value,"scopes",true);
-        Require(clients.Any(c=>scopes.All(c.Scopes!.Contains)));
+        Require(clients.Any(c=>scopes.All(c.Scopes!.Contains)), "No configured client grants the required scopes.");
         return new(Scopes:scopes);
     }
 
     private Dictionary<string,FederatedTool> Policies(JsonNode? node)
     {
         var map=Object(node);
-        Require(map.Count is >0 and <=128);
+        Require(map.Count is >0 and <=128, "Select between 1 and 128 tools or operations.");
         Dictionary<string,FederatedTool> result=new(StringComparer.Ordinal);
         foreach(var (name,policy) in map)
         {
@@ -187,10 +200,11 @@ public sealed partial class ConnectPlan
         {
             var client=Object(item,"name keyEnv scopes");
             var name=Text(client["name"]);
-            Require(!clients.Any(c=>c.Name==name));
+            Require(!clients.Any(c=>c.Name==name), "Duplicate client name.");
             clients.Add(new(Secret(client["keyEnv"]),name,List(client,"scopes",true)));
         }
-        var rate=config.ContainsKey("rateLimit")?Object(config["rateLimit"],"max windowMs"):new JsonObject();
+        var rate=config.ContainsKey("rateLimit")?Object(config["rateLimit"],"max windowMs trustProxy"):new JsonObject();
+        Require(!rate.ContainsKey("trustProxy") || rate["trustProxy"] is JsonValue flag && flag.TryGetValue<bool>(out _));
         List<FederatedMcp> mcp=[];
         List<FederatedA2A> a2a=[];
         foreach(var entry in Items(config,"mcp",true))
@@ -216,7 +230,7 @@ public sealed partial class ConnectPlan
             var raw=Object(entry,Common+"document operations");
             Import(Adjacent(raw["document"]),Peer(raw),Policies(raw["operations"]));
         }
-        Require(namespaces.Count>0);
+        Require(namespaces.Count>0, "Configure at least one MCP, A2A or OpenAPI source.");
         secrets.Clear();
         List<string> disabled=[];
         if(mcp.Count+operations.Count==0) disabled.Add("mcp");
@@ -225,7 +239,7 @@ public sealed partial class ConnectPlan
             site.ContainsKey("description")?Text(site["description"],1024):"",
             Instructions:config.ContainsKey("instructions")?Text(config["instructions"],4096):null,
             Disabled:[..disabled],Keys:[..clients],Guides:new(true,true,true,true), WebMcp:new("omit"),
-            RateLimit:new RateLimiter(Number(rate,"max",1000000,120),Number(rate,"windowMs",86400000,60000)));
+            RateLimit:new RateLimiter(Number(rate,"max",1000000,120),Number(rate,"windowMs",86400000,60000),trustProxy:Bool(rate["trustProxy"])));
         federation=new([..mcp],[..a2a]);
         Federation.Plan(options,federation,new("connect"));
     }
@@ -234,7 +248,13 @@ public sealed partial class ConnectPlan
     {
         if(listener==null || !listener.Address.Equals(IPAddress.Loopback) && !listener.Address.Equals(IPAddress.IPv6Loopback))return o;
         var authority=listener.ToString();
-        return o with {AllowedHosts=[authority],Origins=[new Uri("http://"+authority).GetLeftPart(UriPartial.Authority)]};
+        var localhost = "localhost:" + listener.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return o with
+        {
+            AllowedHosts = [authority, localhost],
+            Origins = [new Uri("http://" + authority).GetLeftPart(UriPartial.Authority),
+                new Uri("http://" + localhost).GetLeftPart(UriPartial.Authority)]
+        };
     }
 
     /// <summary>Import all approved peers, register selected API tools and serve the negotiated guide at /.</summary>

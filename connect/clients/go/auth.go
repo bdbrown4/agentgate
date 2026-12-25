@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"github.com/bdbrown4/agentgate/sdks/go/gateway"
 	"net/http/httptest"
@@ -13,7 +14,8 @@ func (c *consumer) auth(ctx context.Context, r obj) (any, error) {
 	var err error
 	if r["endpoint"] != nil {
 		auth, err = gateway.NewIntrospectionAuthenticator(gateway.IntrospectionOptions{
-			Endpoint: str(r["endpoint"]), ClientID: "app", ClientSecret: "secret", Audience: stringsOf(r["audience"]),
+			Endpoint: str(r["endpoint"]), ClientID: cmp.Or(str(r["clientId"]), "app"), ClientSecret: cmp.Or(str(r["clientSecret"]), "secret"), Audience: stringsOf(r["audience"]),
+			Namespace: str(r["namespace"]), AllowAnyAudience: r["allowAnyAudience"] == true, NameClaim: str(r["nameClaim"]), ScopesClaim: str(r["scopesClaim"]),
 		})
 	} else {
 		o := gateway.JWTOptions{Issuer: str(r["issuer"]), Audience: stringsOf(r["audience"]), JWKSURI: str(r["jwksUri"]), AllowAnyAudience: r["allowAnyAudience"] == true,
@@ -35,7 +37,9 @@ func (c *consumer) auth(ctx context.Context, r obj) (any, error) {
 		f := func() {
 			req := httptest.NewRequestWithContext(ctx, "GET", site, nil)
 			req.Header.Set("Authorization", "Bearer "+str(k))
-			if p, _ := auth(req); p != nil {
+			if p, err := auth(req); err != nil {
+				out[i] = obj{"error": "temporarily_unavailable", "status": 503}
+			} else if p != nil {
 				out[i] = obj{"id": p.ID, "name": p.Name, "scopes": p.Scopes, "anonymous": p.Anonymous}
 			}
 		}

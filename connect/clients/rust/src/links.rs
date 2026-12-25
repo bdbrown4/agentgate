@@ -85,7 +85,7 @@ pub async fn run(_store: &SharedStore, c: &Value) -> StoreResult<Value> {
     let headers = lower(&h);
     g.discovery_headers(&mut h, &page)?;
     Ok(
-        json!({"targets":g.discovery_targets(&page)?,"head":g.head_tags(&page),"headers":headers,"again":lower(&h),
+        json!({"targets":g.discovery_targets(&page)?,"head":g.head_tags(&page)?,"headers":headers,"again":lower(&h),
               "parsed":parse_link_header(h["link"].to_str()?),"notice":notice,"robots":g.robots_txt(),"tag":g.catalog_link_tag()}),
     )
 }

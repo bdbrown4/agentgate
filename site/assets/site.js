@@ -51,14 +51,16 @@ function sdkComparisons(){
     [...(table.tHead?.rows[0]?.cells??[])].map(cell=>cell.textContent.trim()).join('|')===names.join('|'));
   if(!tables.length)return;
   const controls=[];
+  const pairs=names.flatMap((_,a)=>names.slice(a+1).map((_,offset)=>[a,a+1+offset]));
   function show(index,anchor){
     // A shorter table above the current section must not move it out of view.
     const top=anchor.getBoundingClientRect().top;
+    const pair=pairs[index-1];
     for(const [i,table] of tables.entries()){
       controls[i].selectedIndex=index;
       table.classList.toggle('sdk-pair',index!==0);
       for(const row of table.rows)for(const cell of row.cells){
-        cell.hidden=Boolean(index&&cell.cellIndex&&cell.cellIndex!==index);
+        cell.hidden=Boolean(pair&&!pair.includes(cell.cellIndex));
       }
       table.parentElement.scrollLeft=0;
     }
@@ -67,7 +69,7 @@ function sdkComparisons(){
   for(const table of tables){
     const picker=document.createElement('select');
     picker.add(new Option('All five SDKs','all'));
-    for(const name of names.slice(1))picker.add(new Option('TypeScript + '+name,name));
+    for(const [a,b] of pairs)picker.add(new Option(names[a]+' + '+names[b],a+'-'+b));
     const label=document.createElement('label');
     label.className='sdk-view';
     label.append('Compare',picker);

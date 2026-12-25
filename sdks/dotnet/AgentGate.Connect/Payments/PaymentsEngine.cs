@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace AgentGate.Connect.Payments;
@@ -49,9 +50,8 @@ public sealed class SandboxMethod(IEnumerable<string>? behaviors=null,string han
     private readonly Queue<string> pending=new(behaviors??[]);
     private readonly Dictionary<string,(DispatchInput Input,DispatchResult Result)> ledger=new();
     private readonly List<DispatchInput> calls=[];
-    private bool Blocked=>!allowInProduction && (Environment.GetEnvironmentVariable("NODE_ENV")=="production" ||
-        Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")?.Equals("Production",StringComparison.OrdinalIgnoreCase)==true ||
-        Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")?.Equals("Production",StringComparison.OrdinalIgnoreCase)==true);
+    private bool Blocked => !allowInProduction && !SandboxAccess.Allowed;
+    internal bool ExplicitlyAllowed => allowInProduction;
     /// <inheritdoc/>
     public string HandlerId=>handlerId;
     /// <inheritdoc/>
@@ -91,6 +91,13 @@ public sealed class SandboxMethod(IEnumerable<string>? behaviors=null,string han
 /// <summary>Durable payment orchestration. The host authorizes callers and resolves prices.</summary>
 public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMethod> methods)
 {
+    internal void CheckSandbox(AgentGateway gateway)
+    {
+        if (!gateway.AllowsSandbox && methods.Any(m => m.Capabilities.Simulated &&
+            m is not SandboxMethod { ExplicitlyAllowed: true }))
+            throw new InvalidOperationException("Sandbox payments require a loopback host or AGENTGATE_ALLOW_SANDBOX=1.");
+    }
+
     /// <summary>Shared, single-owner operation journal.</summary>
     public OperationJournal Journal{get;init;}=new(store);
     /// <summary>Optional archive, in addition to state-backed evidence.</summary>
@@ -110,8 +117,8 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
     {
         if(methods.Count==0)throw new InvalidOperationException("No payment method is configured on this host");
         if(string.IsNullOrEmpty(name))return methods[0];
-        return methods.FirstOrDefault(m=>m.Capabilities.Name==name)??throw new ArgumentException(
-            $"Unsupported payment method '{name}' (configured: {string.Join(", ",methods.Select(m=>m.Capabilities.Name))})");
+        return methods.FirstOrDefault(m => m.Capabilities.Name == name)
+            ?? throw new InvalidQuoteException("Invalid payment method");
     }
     private static string Terms(string id)=>"payments:engine:terms:"+id;
     private static string Outcome(string id)=>"payments:engine:outcome:"+id;
@@ -129,8 +136,8 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
     /// <summary>Trusted lookup. Verify the owner and remove principalId before returning to a caller.</summary>
     public async ValueTask<JsonObject?> ReceiptAsync(string id,CancellationToken token=default)
     {
-        if(Receipts!=null&&await Receipts.GetAsync(id,token) is {} hosted)return hosted.DeepClone().AsObject();
-        return (await store.GetAsync(Outcome(id),token))?["receipt"]?.DeepClone().AsObject();
+        if ((await store.GetAsync(Outcome(id), token))?["receipt"] is JsonObject receipt) return receipt.DeepClone().AsObject();
+        return Receipts == null ? null : (await Receipts.GetAsync(id, token))?.DeepClone().AsObject();
     }
     private JsonObject Evidence(JsonObject row,PaymentEvidence status,string merchant,Money amount,string? reference)
     {
@@ -163,6 +170,8 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
             case "pending":return null;
             case "running":return Uncertain(id,"Another worker is processing this payment");
             case "unknown":return Uncertain(id,"A previous attempt has an unknown outcome; reconcile against the provider before paying again");
+            case "cancelled" when (string?)row["cancelledFrom"] == "running":
+                return Uncertain(id, "This payment was cancelled in flight. Check the provider before paying again.");
             case "cancelled":return Declined("This payment was cancelled");
             case "failed":
             case "reconciled" when (string?)row["reconciledAs"]=="failed":
@@ -183,13 +192,116 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
         if(Txt(receipt,"status")=="failed")return Failed("The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key.");
         return new JsonObject{["result"]="already-paid",["receipt"]=receipt};
     }
-    private static string Hold(JsonObject row)=>Txt(row,"id")+":"+row["attempt"];
-    private async ValueTask Close(JsonObject row,string outcome)
+    private static string Hold(JsonObject row) => Txt(row, "id") + ":" + row["attempt"];
+
+    internal static bool ValidKey(string key) =>
+        !string.IsNullOrWhiteSpace(key) && key.EnumerateRunes().Take(256).Count() <= 255;
+
+    private static async ValueTask Persist(Func<ValueTask> write)
     {
-        if(Budget==null)return;
-        try{await Budget.ReconcileAsync(Hold(row),outcome);}
-        catch(InvalidOperationException ex)when(ex.Message=="Reservation is missing or already closed"){}
+        for (var i = 0; ; i++)
+        {
+            try { await write(); return; }
+            catch (OperationTransitionException) { throw; }
+            catch (Exception) when (i < 6) { await Task.Delay(20 << i); }
+        }
     }
+
+    private async ValueTask ReleaseHold(JsonObject row)
+    {
+        if (Budget == null) return;
+        try { await Budget.ReleaseAsync(Hold(row)); }
+        catch (InvalidOperationException ex) when (ex.Message == "Reservation is missing or already closed") { }
+    }
+
+    private ValueTask Confirm(JsonObject row, Money amount) => Budget == null ? ValueTask.CompletedTask
+        : Persist(() => Budget.ConfirmAsync(Hold(row), Txt(row, "principalId"), Txt(row, "id"), amount));
+
+    private static SortedSet<string> ConsentKeys(JsonObject? proof)
+    {
+        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        if (proof == null) return keys;
+        keys.Add("payments:ap2:consent:" + Txt(proof, "checkoutHash"));
+        if (proof["openClaimHashes"] is { } claims)
+            foreach (var value in claims.AsArray())
+            {
+                if (AgentGateway.Str(value) is not { Length: > 0 } hash)
+                    throw new ArgumentException("Invalid open mandate identity.");
+                keys.Add("payments:ap2:open:" + hash);
+            }
+        return keys;
+    }
+
+    // A consent is consumed by one operation, including a later presentation
+    // with different optional disclosures. Never free it on an ambiguous result.
+    private static bool OwnsConsent(JsonNode? marker, string id, int attempt) =>
+        (string?)marker?["operationId"] == id && ((int?)marker["attempt"] ?? 1) == attempt;
+
+    private async ValueTask<bool> ClaimConsent(JsonObject claim, JsonObject? proof, CancellationToken token)
+    {
+        var id = (string)claim["id"]!;
+        var attempt = (int)claim["attempt"]!;
+        foreach (var name in ConsentKeys(proof))
+        {
+            var marker = new JsonObject { ["operationId"] = id, ["attempt"] = attempt, ["at"] = Clock.GetUtcNow().ToUnixTimeMilliseconds() };
+            var prior = await store.GetAsync(name, token);
+            var claimed = prior == null ? await store.AddAsync(name, marker, token: token)
+                : OwnsConsent(prior, id, attempt) || ((string?)prior["status"] == "released" ||
+                    (string?)prior["operationId"] == id && ((int?)prior["attempt"] ?? 1) < attempt) &&
+                    await store.CompareAndSetAsync(name, prior, marker, token: token);
+            if (!claimed && !OwnsConsent(await store.GetAsync(name, token), id, attempt))
+            {
+                await ReleaseConsent(claim, proof);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private async ValueTask ReleaseConsent(JsonObject claim, JsonObject? proof)
+    {
+        var id = (string)claim["id"]!;
+        var attempt = (int)claim["attempt"]!;
+        foreach (var name in ConsentKeys(proof))
+        {
+            var prior = await store.GetAsync(name);
+            if (!OwnsConsent(prior, id, attempt)) continue;
+            var released = new JsonObject { ["status"] = "released", ["owner"] = Guid.NewGuid().ToString() };
+            await Persist(async () => { await store.CompareAndSetAsync(name, prior, released); });
+        }
+    }
+
+    private async ValueTask<(string Id, string Key, JsonObject? Row, bool Conflict)> LocateAsync(
+        Principal principal, string raw, CancellationToken token)
+    {
+        var scope = Arguments.HashArguments(new JsonArray("agentgate.payments.v2", principal.Id, Ap2?.MerchantId))[..16];
+        var id = "pay2:" + scope + ":" + Encode(raw);
+        var old = "pay:" + raw;
+        var legacy = await Journal.GetAsync(old, token: token);
+        var row = await Journal.GetAsync(id, token: token);
+        return (string?)legacy?["principalId"] == principal.Id ? (old, raw, legacy, row != null) : (id, id, row, false);
+    }
+
+    internal async ValueTask<(bool Dispatched, bool Definitive)> AttemptAsync(Principal principal, string raw)
+    {
+        var (_, _, row, conflict) = await LocateAsync(principal, raw, CancellationToken.None);
+        if (conflict) return (true, false);
+        return (string?)row?["status"] switch
+        {
+            null or "pending" => (false, false),
+            "failed" => (false, true),
+            "cancelled" when (string?)row?["cancelledFrom"] != "running" => (false, true),
+            "reconciled" when (string?)row?["reconciledAs"] == "failed" => (false, true),
+            _ => (true, false)
+        };
+    }
+
+    private static JsonObject Identity(JsonObject input, string fp, Money amount) => new()
+    {
+        ["action"] = Txt(input, "action"), ["merchant"] = Txt(input, "merchant"),
+        ["total"] = amount.ToTerms(), ["fingerprint"] = fp
+    };
+
     /// <summary>Compute the approval identity for this payment.</summary>
     public static string Fingerprint(JsonObject input)
     {
@@ -199,15 +311,32 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
         return PaymentRules.TermsFingerprint(terms);
     }
     /// <summary>Submit immutable, host-priced terms. A lost result requires reconciliation.</summary>
-    public async ValueTask<JsonObject> PayAsync(Principal principal,JsonObject input,CancellationToken token=default)
+    public ValueTask<JsonObject> PayAsync(Principal principal, JsonObject input, CancellationToken token = default) =>
+        PayGuardedAsync(principal, input, null, token);
+
+    internal async ValueTask<JsonObject> PayGuardedAsync(Principal principal, JsonObject input,
+        Func<CancellationToken, ValueTask>? beforeDispatch, CancellationToken token)
     {
-        var raw=Txt(input,"idempotencyKey");
-        if(string.IsNullOrWhiteSpace(raw))throw new ArgumentException("A payment needs a stable idempotency key");
-        var amount=Money.Read(input["total"]);
-        var fp=Fingerprint(input);
-        var tool=Txt(input,"tool");
-        var merchant=Txt(input,"merchant");
-        var method=(string?)input["method"];
+        var raw = Txt(input, "idempotencyKey");
+        if (!ValidKey(raw)) throw new ArgumentException("A payment needs a stable idempotency key of at most 255 characters");
+        var amount = Money.Read(input["total"]);
+        var fp = Fingerprint(input);
+        var tool = Txt(input, "tool");
+        var merchant = Txt(input, "merchant");
+        var method = (string?)input["method"];
+        var args = Identity(input, fp, amount);
+        var (id, key, existing, conflict) = await LocateAsync(principal, raw, token);
+        if (conflict)
+            return Uncertain(id, "Both a 2.0.1 and a scoped record exist for this key and owner. Reconcile against the provider before paying again.");
+        var mismatch = $"Idempotency key '{raw}' was already used with different terms";
+        if (existing != null)
+        {
+            // Reporting an existing result is independent of a policy change,
+            // an exhausted allowance or the expiry of the original mandate.
+            if (Txt(existing, "principalId") != principal.Id || Txt(existing, "tool") != tool ||
+                Txt(existing, "argsHash") != Arguments.HashArguments(args)) return Declined(mismatch);
+            if (await Replay(existing, merchant, amount, method, token) is { } replay) return replay;
+        }
         var decision=Policy?.Decide(tool,principal);
         if(decision?.Effect==PolicyEffect.Deny)return Declined($"Policy {decision.Reason}: no payment was attempted");
         if(decision?.Effect==PolicyEffect.Ask&&Approvals==null)return Declined($"Policy {decision.Reason}: a human approval is required but no approval channel is configured");
@@ -219,40 +348,23 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
             catch(ArgumentException ex){return Declined("AP2: "+ex.Message);}
             if(string.IsNullOrEmpty(Txt(proof,"checkoutHash")))return Declined("AP2: missing consent hash");
         }
-        string scope=Arguments.HashArguments(new JsonArray("agentgate.payments.v2",principal.Id,Ap2?.MerchantId))[..16];
-        var id="pay2:"+scope+":"+Encode(raw);
-        string key=id,legacy="pay:"+raw;
-        if((string?)(await Journal.GetAsync(legacy,token:token))?["principalId"]==principal.Id)
-        {
-            if(await Journal.GetAsync(id,token:token)!=null)
-                return Uncertain(legacy,"Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again");
-            id=legacy;key=raw;
-        }
-        if(proof!=null)
-        {
-            var consent="payments:ap2:consent:"+Txt(proof,"checkoutHash");
-            if(!await store.AddAsync(consent,new JsonObject{["operationId"]=id,["at"]=Clock.GetUtcNow().ToUnixTimeMilliseconds()},token:token)&&
-               (string?)(await store.GetAsync(consent,token))?["operationId"]!=id)
-                return Declined("AP2: this signed consent was already redeemed by another payment operation; present fresh mandates");
-        }
-        if(id!=legacy)await Journal.FenceLegacyIdAsync(legacy,token);
-        var args=new JsonObject{["action"]=Txt(input,"action"),["merchant"]=merchant,["total"]=amount.ToTerms(),["fingerprint"]=fp};
+        var provider = Method(method);
+        var name = provider.Capabilities.Name;
+        if (id != "pay:" + raw) await Journal.FenceLegacyIdAsync("pay:" + raw, token);
         JsonObject row;
-        try{row=(await Journal.BeginAsync(tool,args,principal,id,true,token)).Record;}
-        catch(OperationConflictException){return Declined($"Idempotency key '{raw}' was already used with different terms");}
-        if(await Replay(row,merchant,amount,method,token) is {} prior)return prior;
+        try { row = (await Journal.BeginAsync(tool, args, principal, id, provider.Idempotent, token)).Record; }
+        catch (OperationConflictException) { return Declined(mismatch); }
+        if (await Replay(row, merchant, amount, method, token) is { } prior) return prior;
         if(Approvals!=null)
         {
             var approval=await Approvals.CheckAsync(principal,tool,args,independent:true,token:token);
             if(Txt(approval,"kind")=="pending")return new JsonObject{["result"]="needs-approval",["approvalId"]=Txt(approval,"id"),["approvalUrl"]=Txt(approval,"url"),["fingerprint"]=fp};
             if(Txt(approval,"kind")!="approved")
             {
-                await Journal.FailAsync(id,"approval denied",token);
+                await Journal.FinishPaymentAsync(row, "failed", "approval denied");
                 return Declined("The payment was denied");
             }
         }
-        var provider=Method(method);
-        var name=provider.Capabilities.Name;
         token.ThrowIfCancellationRequested();
         JsonObject claim;
         try{claim=await Journal.StartAsync(id);}
@@ -261,45 +373,72 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
         if(proof!=null)terms["ap2"]=proof.DeepClone();
         try
         {
-            await store.SetAsync(Terms(id),terms,token:token);
-            if (Budget != null) await Budget.ReserveAsync(Hold(claim),principal.Id,id,amount,token:token);
+            if (!await ClaimConsent(claim, proof, token))
+            {
+                await Journal.FinishPaymentAsync(claim, "failed", "consent already redeemed by another operation");
+                return Declined("AP2: this signed consent was already redeemed by another payment operation. Present fresh mandates.");
+            }
+            await store.SetAsync(Terms(id), terms, token: token);
+            if (Budget != null) await Budget.ReserveAsync(Hold(claim), principal.Id, id, amount, token: token);
+            token.ThrowIfCancellationRequested();
+            // The ACP request and session leases may have changed during
+            // approval, consent verification or slow external storage access.
+            if (beforeDispatch != null) await beforeDispatch(token);
+            if (Policy != null && !Policy.Consume(tool, principal, decision?.Rule))
+            {
+                await ReleaseHold(claim);
+                await ReleaseConsent(claim, proof);
+                await Journal.FinishPaymentAsync(claim, "failed", "policy: the permitted use was exhausted by a concurrent call");
+                return Declined("Policy: the permitted use was exhausted by a concurrent call. Nothing was dispatched.");
+            }
+            if (!JsonNode.DeepEquals(claim, await Journal.GetAsync(id, token: token)))
+            {
+                await ReleaseConsent(claim, proof);
+                return Uncertain(id, "The operation changed before dispatch. Check its status.");
+            }
             token.ThrowIfCancellationRequested();
         }
         catch (BudgetExceededException ex)
         {
-            await Journal.FailAsync(id,"budget: "+ex.Message);
-            return Declined("Spend limit reached: "+ex.Message);
+            await ReleaseConsent(claim, proof);
+            await Journal.FinishPaymentAsync(claim, "failed", "budget: " + ex.Message);
+            return Declined("Spend limit reached: " + ex.Message);
         }
         catch
         {
-            await Journal.InterruptPaymentAsync(claim, dispatched:false);
+            try { await ReleaseConsent(claim, proof); }
+            finally { await Journal.InterruptPaymentAsync(claim, dispatched: false); }
             throw;
         }
-        if(Policy!=null&&!Policy.Consume(tool,principal,decision?.Rule))
-        {
-            await Close(row,"released");
-            await Journal.FailAsync(id,"policy: the permitted use was exhausted by a concurrent call",token);
-            return Declined("Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched");
-        }
+
+        // The client no longer owns the lifetime of the dispatch. Bound it
+        // independently and record an unknown result on any ambiguous exit.
+        var request = new DispatchInput(id, key, amount, merchant, provider.HandlerId, (string?)input["description"]);
         DispatchResult result;
-        try{result=await provider.DispatchAsync(new(id,key,amount,merchant,provider.HandlerId,(string?)input["description"]),token);}
-        catch(Exception)
+        try
         {
-            await Journal.MarkUnknownAsync(id,"dispatch threw");
-            return Uncertain(id,"The payment result is unknown; it will be reconciled, not retried blindly");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            var dispatchToken = deadline.Token;
+            result = await Task.Run(async () => await provider.DispatchAsync(request, dispatchToken), dispatchToken)
+                .WaitAsync(dispatchToken);
         }
-        // Keep recording a definitive result even after the client disconnects.
-        if(!result.Ok&&result.Definitive)
+        catch (Exception)
         {
-            await Journal.FailAsync(id,result.Reason??"declined");
-            await Close(row,"released");
-            return Failed(result.Reason??"declined");
+            await Journal.FinishPaymentAsync(claim, "unknown", "dispatch interrupted");
+            return Uncertain(id, "The payment result is unknown. Reconcile against the provider before paying again.");
         }
-        if(!result.Ok||result.Status is not ("captured" or "authorized")||string.IsNullOrEmpty(result.ProviderReference))
+        if (!result.Ok && result.Definitive)
         {
-            var reason=result.Reason??"Unverified dispatch";
-            await Journal.MarkUnknownAsync(id,reason);
-            return Uncertain(id,"Unverified result: "+reason);
+            await ReleaseHold(claim);
+            await ReleaseConsent(claim, proof);
+            await Journal.FinishPaymentAsync(claim, "failed", result.Reason ?? "declined");
+            return Failed(result.Reason ?? "declined");
+        }
+        if (!result.Ok || result.Status is not ("captured" or "authorized") || string.IsNullOrEmpty(result.ProviderReference))
+        {
+            var reason = result.Reason ?? "Unverified dispatch";
+            await Journal.FinishPaymentAsync(claim, "unknown", reason);
+            return Uncertain(id, "Unverified result: " + reason);
         }
         terms["providerReference"]=result.ProviderReference;
         var receipt=new JsonObject{["operationId"]=id,["principalId"]=principal.Id,["supportReference"]=id,["payee"]=merchant,["status"]=result.Status,
@@ -307,18 +446,32 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
             ["nextAction"]=result.Status=="captured"?"Nothing further is needed.":"The payment is authorized; capture completes it."};
         try
         {
-            await store.SetAsync(Terms(id),terms,TimeSpan.FromDays(1));
-            await Save(receipt,key,name,CancellationToken.None);
-            await Journal.SucceedAsync(id,result.ProviderReference);
+            await Persist(() => store.SetAsync(Terms(id), terms, TimeSpan.FromDays(1)));
+            await Persist(() => Save(receipt, key, name, CancellationToken.None));
+            await Confirm(claim, amount);
+            if (!await Journal.FinishPaymentAsync(claim, "succeeded", result.ProviderReference))
+                return Uncertain(id, "The payment operation changed after dispatch. Check its status.");
         }
         catch
         {
             await Journal.InterruptPaymentAsync(claim, dispatched:true);
             return Uncertain(id,"Payment evidence could not be saved. Check the provider before paying again.");
         }
-        await Close(row,"settled");
         if(Receipts!=null)await Receipts.SaveAsync(receipt.DeepClone().AsObject(),CancellationToken.None);
         return new JsonObject{["result"]="paid",["receipt"]=receipt};
+    }
+
+    private async ValueTask FinalizeAsync(string id, string result, string? reference = null, string? detail = null)
+    {
+        try
+        {
+            await Persist(async () => { await Journal.ReconcileAsync(id, result, reference, note: detail); });
+        }
+        catch (OperationTransitionException)
+        {
+            var current = await Journal.GetAsync(id);
+            if ((string?)current?["status"] != "reconciled" || (string?)current?["reconciledAs"] != result) throw;
+        }
     }
 
     /// <summary>Recover a lost response or refresh the evidence for an existing success without redispatching.</summary>
@@ -326,6 +479,16 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
     {
         var row=await Journal.GetAsync(id,token:token);
         if(row==null)return Unknown("No operation with that id");
+        // A crashed worker must not keep an operation running forever. The
+        // status-only recovery delay is twice the bounded dispatch timeout.
+        if ((Txt(row, "status") == "running" || Txt(row, "status") == "cancelled" && Txt(row, "cancelledFrom") == "running") &&
+            DateTimeOffset.TryParse(Txt(row, "updatedAt"), System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out var claimedAt) && Clock.GetUtcNow() - claimedAt >= TimeSpan.FromMinutes(2))
+        {
+            await Journal.InterruptPaymentAsync(row, dispatched: true);
+            row = await Journal.GetAsync(id, token: token);
+            if (row == null) return Unknown("No operation with that id");
+        }
         var terms=await store.GetAsync(Terms(id),token);
         JsonObject? receipt;
         if(Txt(row,"status")=="succeeded"||Txt(row,"status")=="reconciled"&&Txt(row,"reconciledAs")=="succeeded")
@@ -347,15 +510,16 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
             var proof=await Method(method).StatusAsync(key,reference,token);
             if(proof.State=="failed")
             {
-                await Journal.ReconcileAsync(id,"failed",note:proof.Detail,token:token);
-                await Close(row,"released");
+                await ReleaseHold(row);
+                await ReleaseConsent(row, terms["ap2"] as JsonObject);
+                await FinalizeAsync(id, "failed", detail: proof.Detail);
                 return new JsonObject{["result"]="failed",["note"]=proof.Detail??"The provider reports failure"};
             }
             if(proof.State is not ("authorized" or "captured" or "refunded"))return Unknown("The provider does not know yet; try again later");
             receipt=Evidence(row,proof,Txt(terms,"merchant"),Money.Read(terms["total"]),reference);
             await Save(receipt,key,method,token);
-            await Journal.ReconcileAsync(id,"succeeded",reference,token:token);
-            await Close(row,"settled");
+            await Confirm(row, Money.Read(terms["total"]));
+            await FinalizeAsync(id, "succeeded", reference);
         }
         else return Unknown($"Operation is {row["status"]}, nothing to reconcile");
         if(Receipts!=null)await Receipts.SaveAsync(receipt.DeepClone().AsObject(),token);

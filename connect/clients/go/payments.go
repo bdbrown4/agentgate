@@ -16,8 +16,8 @@ var recordFailure = errors.New("injected record failure")
 
 type faultStore struct {
 	state.Store
-	point string
-	after bool
+	point          string
+	after, persist bool
 }
 
 func (s *faultStore) Set(ctx context.Context, key string, v any, ttl time.Duration) error {
@@ -36,7 +36,9 @@ func (s *faultStore) Set(ctx context.Context, key string, v any, ttl time.Durati
 		}
 	}
 	if point != "" && point == s.point {
-		s.point = ""
+		if !s.persist || point == "terms" {
+			s.point = ""
+		}
 		if s.after {
 			if err := s.Store.Set(ctx, key, v, ttl); err != nil {
 				return err
@@ -63,7 +65,7 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 	sandbox := p.NewSandboxMethod(behaviors...)
 	store := c.store
 	if point := str(r["fault"]); point != "" {
-		store = &faultStore{store, point, r["afterWrite"] == true}
+		store = &faultStore{store, point, r["afterWrite"] == true, r["persistFault"] == true}
 	}
 	engine := p.NewPaymentsEngine(store, sandbox)
 	engine.Budget = &p.SpendBudget{Store: c.store}
@@ -131,6 +133,9 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 			}
 			out = append(out, v)
 		case "reconcile":
+			if f, ok := store.(*faultStore); ok {
+				f.point = ""
+			}
 			k := str(s["id"])
 			if k == "" {
 				k = id

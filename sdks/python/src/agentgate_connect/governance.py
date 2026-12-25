@@ -10,6 +10,7 @@ import re
 from threading import Lock
 
 from .approval import ApprovalGate
+from ._version import __version__
 from .oauth import OAuthServer
 from .rate_limit import RateLimiter
 from .schema import dumps, validate_json_schema
@@ -108,7 +109,7 @@ def build_governance_report(gateway, *, deployment: str, release: str, declarati
                            approval="required" if review else "conditional" if mode == "dynamic" else "none")
             policy[kind].append(row)
     return read_governance_report(dict(
-        schemaVersion=1, kind="agentgate-governance", source="gateway", agentgate="0.1.0", deployment=deployment,
+        schemaVersion=1, kind="agentgate-governance", source="gateway", agentgate=__version__, deployment=deployment,
         release=release, capturedAt=_timestamp(), policy=policy, declarations=list(declarations), activity=activity,
         limitations=dict(dynamicRules="unevaluated", events="best-effort", businessEffects="unverified")))
 

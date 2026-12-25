@@ -2,11 +2,11 @@
  * A custom StateStore adapter backed by one JSON file - the shape an
  * extension author implements to plug their own database in.
  *
- * Only the required methods are needed; `compareAndSet` is optional and is
- * left out here on purpose (the gateway documents a non-atomic fallback).
+ * Single process quota example only. It has no atomic add, compareAndSet
+ * or take. It cannot back approvals, OAuth or shared transactions.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
-import type { StateStore } from '../../src/state.ts';
+import type { StateStore } from '../../sdks/typescript/src/state.ts';
 
 interface Entry {
   value: unknown;

@@ -120,7 +120,13 @@ struct States {
 }
 type ReadOnlyCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Rule predicates should be pure. They execute while the policy lock is held.
+#[derive(Default)]
+struct Predicates {
+    read_only: Option<bool>,
+    now: Option<u64>,
+}
+/// Rule predicates should be pure. They run outside the state lock, with
+/// their results captured once per decision. A failed predicate denies access.
 pub struct ToolPolicy {
     states: Mutex<States>,
     pub now: Arc<dyn Fn() -> u64 + Send + Sync>,
@@ -172,12 +178,59 @@ impl ToolPolicy {
         });
         before - states.items.len()
     }
-    fn matches(&self, s: &Entry, tool: &str, p: &Principal) -> bool {
+    fn checked<T>(
+        &self,
+        tool: &str,
+        denied: T,
+        evaluate: impl FnOnce(&mut States, &Predicates) -> T,
+    ) -> T {
+        let mut checks = Predicates::default();
+        loop {
+            let mut state = self.lock();
+            if state.paused {
+                return evaluate(&mut state, &checks);
+            }
+            let relevant = state
+                .items
+                .iter()
+                .map(|e| e.rule.as_ref())
+                .filter(|r| r.wildcard() || r.tool.as_deref() == Some(tool));
+            let read = checks.read_only.is_none() && relevant.clone().any(|r| r.read);
+            let timed = checks.now.is_none() && relevant.clone().any(|r| r.expires_at.is_some());
+            if !read && !timed {
+                // Selection, counter limits and increments remain atomic.
+                return evaluate(&mut state, &checks);
+            }
+            drop(state);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if read {
+                    checks.read_only = Some(self.is_read_only.as_ref().is_some_and(|f| f(tool)));
+                }
+                if timed {
+                    checks.now = Some((self.now)());
+                }
+            }))
+            .is_err()
+            {
+                return denied;
+            }
+        }
+    }
+    fn failed_check() -> PolicyDecision {
+        PolicyDecision {
+            effect: Deny,
+            reason: "denied",
+            rule: None,
+            consumed: false,
+        }
+    }
+    fn matches(s: &Entry, tool: &str, p: &Principal, checks: &Predicates) -> bool {
         let r = &s.rule;
         (r.wildcard() || r.tool.as_deref() == Some(tool))
-            && (!r.read || self.is_read_only.as_ref().is_some_and(|f| f(tool)))
+            && (!r.read || checks.read_only == Some(true))
             && r.scopes.iter().all(|scope| p.scopes.contains(scope))
-            && r.expires_at.is_none_or(|ms| (self.now)() < ms)
+            && r.expires_at
+                .is_none_or(|ms| checks.now.is_some_and(|now| now < ms))
             && r.max_uses.is_none_or(|max| s.uses < max)
             && r.per_principal
                 .is_none_or(|max| s.counts.get(&p.id).copied().unwrap_or(0) < max)
@@ -187,6 +240,7 @@ impl ToolPolicy {
         states: &States,
         tool: &str,
         p: &Principal,
+        checks: &Predicates,
     ) -> (PolicyDecision, Option<usize>) {
         if states.paused {
             return (
@@ -203,7 +257,7 @@ impl ToolPolicy {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, s)| self.matches(s, tool, p))
+            .filter(|(_, s)| Self::matches(s, tool, p, checks))
             .min_by_key(|(_, s)| (s.rule.effect != Deny, s.rule.wildcard()));
         if let Some((i, s)) = best {
             let effect = s.rule.effect;
@@ -233,46 +287,63 @@ impl ToolPolicy {
         )
     }
     pub fn decide(&self, tool: &str, p: &Principal) -> PolicyDecision {
-        self.choose(&self.lock(), tool, p).0
+        self.checked(tool, Self::failed_check(), |states, c| {
+            self.choose(states, tool, p, c).0
+        })
     }
     pub fn authorize(&self, tool: &str, p: &Principal) -> PolicyDecision {
-        let mut states = self.lock();
-        let (mut result, index) = self.choose(&states, tool, p);
-        if result.effect == Allow
-            && let Some(index) = index
-        {
-            let s = &mut states.items[index];
-            if !self.matches(s, tool, p) {
-                return PolicyDecision {
-                    effect: Deny,
-                    reason: "denied",
-                    ..result
-                };
+        self.checked(tool, Self::failed_check(), |states, c| {
+            let (mut result, index) = self.choose(states, tool, p, c);
+            if result.effect == Allow
+                && let Some(index) = index
+            {
+                states.items[index].tick(p);
+                result.consumed = true;
             }
-            s.tick(p);
-            result.consumed = true;
-        }
-        result
+            result
+        })
     }
     pub fn consume(&self, tool: &str, p: &Principal, rule: Option<&Arc<PolicyRule>>) -> bool {
-        let mut states = self.lock();
-        if states.paused {
-            return false;
-        }
-        let Some(rule) = rule
-            .cloned()
-            .or_else(|| self.choose(&states, tool, p).0.rule)
-        else {
-            return true;
-        };
-        if let Some(state) = states
-            .items
-            .iter_mut()
-            .find(|s| Arc::ptr_eq(&s.rule, &rule) && self.matches(s, tool, p))
-        {
-            state.tick(p);
-            return true;
-        }
-        false
+        self.checked(tool, false, |states, c| {
+            if states.paused {
+                return false;
+            }
+            let Some(rule) = rule
+                .cloned()
+                .or_else(|| self.choose(states, tool, p, c).0.rule)
+            else {
+                return true;
+            };
+            if let Some(state) = states
+                .items
+                .iter_mut()
+                .find(|s| Arc::ptr_eq(&s.rule, &rule) && Self::matches(s, tool, p, c))
+            {
+                state.tick(p);
+                return true;
+            }
+            false
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[test]
+    fn callback_panic_can_never_disable_pause_or_skip_to_allow() {
+        let mut policy = ToolPolicy::new([PolicyRule::read_only(Some("lookup"))]);
+        policy.default_effect = Allow;
+        let first = AtomicBool::new(true);
+        policy.is_read_only = Some(Arc::new(move |_| {
+            assert!(!first.swap(false, Ordering::SeqCst), "fixture predicate");
+            true
+        }));
+        let user = Principal::guest("");
+        assert_eq!(policy.authorize("lookup", &user).effect, Deny);
+        policy.pause();
+        assert_eq!(policy.decide("lookup", &user).reason, "paused");
+        policy.resume();
+        assert!(policy.authorize("lookup", &user).consumed);
     }
 }

@@ -1,6 +1,6 @@
 // The whole-corpus agent gateway: MCP tools and an A2A agent that answer
 // from the ENTIRE corpus in a single Savant request - no retrieval.
-import { createAgentGateway } from '../../src/index.ts';
+import { createAgentGateway } from '../../sdks/typescript/src/index.ts';
 import { corpusSummary, type Corpus } from './corpus.ts';
 import type { SavantClient } from './savant.ts';
 

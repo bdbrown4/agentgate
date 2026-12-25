@@ -176,9 +176,10 @@ public static partial class Federation
                     if(p.Spec is FederatedMcp)await p.DiscoverToolsAsync(token);
                     else await p.DiscoverSkillsAsync(token);
                 }
-                catch
+                catch (Exception error)
                 {
                     p.Update(v=>v["status"]="failed");
+                    if (error is OutboundHttp.InvalidHeader) throw;
                     token.ThrowIfCancellationRequested();
                     throw new InvalidOperationException("Federation discovery failed for "+p.Spec.Namespace);
                 }

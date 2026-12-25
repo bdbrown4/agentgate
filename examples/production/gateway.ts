@@ -5,9 +5,9 @@
  */
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createAgentGateway, type AgentGateway } from '../../src/index.ts';
-import { createSqliteStore } from '../../src/state/sqlite.ts';
-import type { Approver, AuditEvent, Principal } from '../../src/types.ts';
+import { createAgentGateway, type AgentGateway } from '../../sdks/typescript/src/index.ts';
+import { createSqliteStore } from '../../sdks/typescript/src/state/sqlite.ts';
+import type { Approver, AuditEvent, Principal } from '../../sdks/typescript/src/types.ts';
 import { createAuditSink, type AuditRecord, type AuditSink } from './audit-sink.ts';
 import { createMetrics, count, observe, type MetricRegistry } from './metrics.ts';
 import type { OidcClaims } from './idp.ts';

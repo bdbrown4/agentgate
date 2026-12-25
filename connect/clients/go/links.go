@@ -93,5 +93,9 @@ func (c *consumer) links(ctx context.Context, r obj) (any, error) {
 	if err != nil {
 		return invalid, nil
 	}
-	return obj{"targets": targets, "head": g.HeadTags(page), "headers": headers, "again": lowerHeaders(h), "parsed": gateway.ParseLinkHeader(h.Get("Link")), "notice": notice, "robots": g.RobotsTxt(), "tag": g.CatalogLinkTag()}, nil
+	head, err := g.HeadTags(page)
+	if err != nil {
+		return invalid, nil
+	}
+	return obj{"targets": targets, "head": head, "headers": headers, "again": lowerHeaders(h), "parsed": gateway.ParseLinkHeader(h.Get("Link")), "notice": notice, "robots": g.RobotsTxt(), "tag": g.CatalogLinkTag()}, nil
 }

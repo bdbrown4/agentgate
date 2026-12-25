@@ -11,7 +11,9 @@ sealed partial class Consumer
             AccessTokenTtlMs: (long?)c["accessMs"] ?? 3600000, RefreshTokenTtlMs:(long?)c["refreshMs"] ?? 2592000000,
             RefreshFamilyTtlMs: (long?)c["familyMs"], AllowWildcardScope:(bool?)c["wildcard"] == true,
             AllowClientMetadataDocuments: (bool?)c["cimd"] == true, ClientMetadataHosts: ["app.example"],
-            FetchMetadata: (url,_) => ValueTask.FromResult<JsonObject?>(new JsonObject {
+            FetchMetadata: (url,_) => (bool?)c["metadataOffline"] == true
+                ? ValueTask.FromException<JsonObject?>(new TimeoutException("Fixture unavailable"))
+                : ValueTask.FromResult<JsonObject?>(new JsonObject {
                 ["client_id"]=url, ["redirect_uris"]=new JsonArray("https://app.example/return") }),
             OnAuthorize: mode == null ? null : (_,_) => ValueTask.FromResult<OAuthDecision>(mode switch {
                 "deny" => new(), "login" => new(Response: h=>{h.Response.StatusCode=403;return h.Response.WriteAsync("Login requested");}),

@@ -4,6 +4,7 @@ using Microsoft.IdentityModel.Tokens;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -18,10 +19,13 @@ public sealed record JwtOptions(string Issuer, string[]? Audience = null, JsonOb
     int JwksCacheMs = 600000, int JwksRefreshCooldownMs = 30000, int JwksTimeoutMs = 5000,
     int JwksMaxBytes = 1048576, HttpClient? Client = null);
 
-/// <summary>Trusted introspection provider. Injected clients must refuse redirects and ignore ambient credentials.</summary>
+/// <summary>Trusted introspection provider. Injected clients must refuse redirects and ignore ambient credentials.
+/// Send the raw client credentials. End-user tokens require sub or a stable username. The exact endpoint
+/// string identifies the provider unless Namespace specifies another unique, stable namespace.</summary>
 public sealed record IntrospectionOptions(string Endpoint, string ClientId, string ClientSecret,
     string[]? Audience = null, bool AllowAnyAudience = false, string? ScopesClaim = null,
-    string? NameClaim = null, int TimeoutMs = 5000, int MaxBytes = 1048576, HttpClient? Client = null)
+    string? NameClaim = null, int TimeoutMs = 5000, int MaxBytes = 1048576, HttpClient? Client = null,
+    string? Namespace = null)
 {
     /// <inheritdoc/>
     public override string ToString() => nameof(IntrospectionOptions);
@@ -29,11 +33,7 @@ public sealed record IntrospectionOptions(string Endpoint, string ClientId, stri
 
 internal static class IdentityDocument
 {
-    private static readonly HttpClient Http = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = false,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-    });
+    private static readonly HttpClient Http = OutboundHttp.Client();
 
     internal static void Validate(string? endpoint, int timeout, int limit)
     {
@@ -96,6 +96,10 @@ public sealed class IntrospectionAuthenticator
 {
     private readonly IntrospectionOptions options;
     private readonly string basic;
+    private readonly string provider;
+
+    private static string FormComponent(string value) =>
+        Uri.EscapeDataString(value).Replace("%20", "+").Replace("~", "%7E").Replace("%2A", "*");
 
     /// <summary>Supply client credentials and at least one accepted audience.</summary>
     public IntrospectionAuthenticator(IntrospectionOptions config)
@@ -105,14 +109,19 @@ public sealed class IntrospectionAuthenticator
             string.IsNullOrEmpty(config.ClientId) || string.IsNullOrEmpty(config.ClientSecret))
             throw new ArgumentException("Missing client credentials or audience");
         options = config with { Audience = config.Audience?.ToArray(), ClientSecret = "" };
-        basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(config.ClientId + ":" + config.ClientSecret));
+        if (config.Namespace != null && string.IsNullOrWhiteSpace(config.Namespace))
+            throw new ArgumentException("Supply a non-empty introspection namespace.");
+        provider = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.UTF8.GetBytes(config.Namespace ?? config.Endpoint)));
+        basic = Convert.ToBase64String(Encoding.ASCII.GetBytes(
+            FormComponent(config.ClientId) + ":" + FormComponent(config.ClientSecret)));
     }
 
     /// <summary>Request hook for GatewayOptions.Authenticators.</summary>
     public ValueTask<Principal?> AuthenticateAsync(HttpContext context) =>
         VerifyAsync(AgentGateway.Credential(context), context.RequestAborted);
 
-    /// <summary>Returns null on inactive tokens and provider errors.</summary>
+    /// <summary>Returns null on inactive tokens or an explicit credential rejection.</summary>
+    /// <exception cref="IdentityProviderUnavailableException">The provider timed out, throttled or failed.</exception>
     public async ValueTask<Principal?> VerifyAsync(string token, CancellationToken cancellation = default)
     {
         if (string.IsNullOrEmpty(token)) return null;
@@ -127,15 +136,24 @@ public sealed class IntrospectionAuthenticator
             var doc = await IdentityDocument.ReadAsync(request, options.Client, options.TimeoutMs, options.MaxBytes, cancellation);
             if ((bool?)doc["active"] != true || !options.AllowAnyAudience &&
                 !IdentityDocument.Audience(doc["aud"], options.Audience!)) return null;
-            var sub = IdentityDocument.Text(doc["sub"]);
-            var id = sub ?? IdentityDocument.Text(doc["client_id"]);
-            if (string.IsNullOrEmpty(id)) return null;
-            return IdentityDocument.Map(doc, (sub != null ? "introspect-user:" : "introspect-client:") + id,
-                options.NameClaim, options.ScopesClaim);
+            // Never collapse a user token with malformed identity claims into a client principal.
+            var (kind, field) = doc.ContainsKey("sub") ? ("user", "sub")
+                : doc.ContainsKey("username") ? ("username", "username") : ("client", "client_id");
+            var id = IdentityDocument.Text(doc[field]);
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            return IdentityDocument.Map(doc, $"introspect-{kind}:{provider}:{id}", options.NameClaim, options.ScopesClaim);
         }
+        catch (HttpRequestException ex) when (!cancellation.IsCancellationRequested &&
+            (ex.StatusCode == null || (int)ex.StatusCode == 429 || (int)ex.StatusCode >= 500))
+        { throw new IdentityProviderUnavailableException(); }
+        catch (Exception ex) when (!cancellation.IsCancellationRequested && ex is IOException or OperationCanceledException)
+        { throw new IdentityProviderUnavailableException(); }
         catch (Exception) when (!cancellation.IsCancellationRequested) { return null; }
     }
 }
+
+/// <summary>The configured identity provider could not respond. Retry with the same credential later.</summary>
+public sealed class IdentityProviderUnavailableException() : Exception("The identity provider is temporarily unavailable.");
 
 /// <summary>Asymmetric JWT verification and bounded key rotation using host-configured keys.</summary>
 public sealed class JwtAuthenticator
@@ -188,7 +206,8 @@ public sealed class JwtAuthenticator
             {
                 var now = Environment.TickCount64;
                 retry = now + Math.Clamp(options.JwksRefreshCooldownMs, 1000, 5000);
-                return now < until ? cached : [];
+                if (now < until) return cached;
+                throw new IdentityProviderUnavailableException();
             }
         }
         finally { lock (sync) pending = null; }
@@ -204,7 +223,8 @@ public sealed class JwtAuthenticator
             if (fresh && (kid == null || cached.Any(k => IdentityDocument.Text(k["kid"]) == kid)))
                 return Task.FromResult(cached);
             if (pending != null) return pending;
-            if (now < retry || fresh && now < refresh) return Task.FromResult(fresh ? cached : []);
+            if (now < retry || fresh && now < refresh) return fresh ? Task.FromResult(cached)
+                : Task.FromException<JsonObject[]>(new IdentityProviderUnavailableException());
             if (fresh) refresh = now + options.JwksRefreshCooldownMs;
             return pending = FetchAsync();
         }
@@ -261,6 +281,7 @@ public sealed class JwtAuthenticator
         VerifyAsync(AgentGateway.Credential(context), context.RequestAborted);
 
     /// <summary>Return an identity only after signature and claim checks succeed.</summary>
+    /// <exception cref="IdentityProviderUnavailableException">The signing key provider failed and no fresh keys are available.</exception>
     public async ValueTask<Principal?> VerifyAsync(string token, CancellationToken cancellation = default)
     {
         try
@@ -289,6 +310,7 @@ public sealed class JwtAuthenticator
                 catch (Exception) when (!cancellation.IsCancellationRequested) { }
             }
         }
+        catch (IdentityProviderUnavailableException) { throw; }
         catch (Exception) when (!cancellation.IsCancellationRequested) { }
         return null;
     }

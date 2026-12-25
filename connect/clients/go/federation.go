@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/bdbrown4/agentgate/sdks/go/gateway"
@@ -24,6 +26,19 @@ func (c *consumer) federation(ctx context.Context, r obj) (any, error) {
 	opt := gateway.Options{URL: site, Name: "Federation", Required: r["required"] == true, A2A: gateway.AgentOptions{Store: gateway.StateTaskStore{Store: c.store}}}
 	if r["noIdentity"] != true {
 		opt.Keys = []gateway.APIKey{{Key: "alice", Scopes: []string{"read", "talk"}}, {Key: "bob", Scopes: []string{"talk"}}}
+		if tenant, ok := r["tenant"].(string); ok {
+			// Keep Alice's fixture key identity and permissions stable so only
+			// the tenant changes across reads of the same delegated task.
+			opt.Keys = opt.Keys[1:]
+			opt.Verify = func(_ context.Context, token string, _ *http.Request) (*gateway.Principal, error) {
+				if token != "alice" {
+					return nil, nil
+				}
+				sum := sha256.Sum256([]byte(token))
+				short := hex.EncodeToString(sum[:4])
+				return &gateway.Principal{ID: "key:" + short, Name: "key-" + short, Scopes: []string{"read", "talk"}, Tenant: tenant}, nil
+			}
+		}
 	}
 	if r["scopes"] != nil {
 		opt.A2A.Scopes = stringsOf(r["scopes"])

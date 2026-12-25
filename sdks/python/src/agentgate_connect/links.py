@@ -1,7 +1,8 @@
 """Generate equivalent HTTP and HTML links for host pages and preserve unrelated metadata."""
 from html import escape
 import re
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
+import idna
 
 from starlette.responses import Response
 
@@ -65,6 +66,10 @@ def estimate_markdown_tokens(text):
 
 def markdown_headers(text, *, tokens=False, headers=None):
     fields = {k.lower(): v for k, v in (headers or {}).items()}
+    if hasattr(headers, "getlist"):
+        for name in ("vary", "link"):
+            if values := headers.getlist(name):
+                fields[name] = ", ".join(values)
     fields["vary"] = merge_vary(fields.get("vary", ""), "Accept")
     fields["content-type"] = "text/markdown; charset=utf-8"
     if tokens:
@@ -77,12 +82,15 @@ def markdown_headers(text, *, tokens=False, headers=None):
 
 def markdown_page(text: str, *, tokens=False, headers=None, status=200, head=False):
     fields = markdown_headers(text, tokens=tokens, headers=headers)
-    return Response(b"" if head else text, status, headers=fields)
+    response = Response(text, status, headers=fields)
+    if head:
+        response.body = b""
+    return response
 
 
 async def negotiate_markdown(request, render, **options):
     """Return None to let an ASGI host continue to the HTML page."""
-    if request.method not in ("GET", "HEAD") or not prefers_markdown(request.headers.get("accept")) or not render:
+    if request.method not in ("GET", "HEAD") or not prefers_markdown(",".join(request.headers.getlist("accept"))) or not render:
         return None
     from .gateway import invoke
     text = await invoke(render, request)
@@ -93,9 +101,23 @@ def _href(g, value, absolute):
     path = value.startswith("/") and not value.startswith("//")
     if ((not path and not re.match(r"^https?://", value, re.I)) or re.search(r'[\x00-\x20\x7f<>"\\]', value)):
         raise ValueError("Invalid discovery URL")
+    if path:
+        # Match browser URL resolution for encoded dot segments while
+        # preserving valid escapes in ordinary names, queries and fragments.
+        href = urlsplit(value)
+        value = href._replace(path=re.sub(r"(?<=/)(?:\.|%2[eE]){1,2}(?=/|$)",
+                                          lambda m: re.sub("%2[eE]", ".", m[0]), href.path)).geturl()
     u = urlsplit(urljoin(g.url, value))
-    if not u.hostname or u.username is not None or u.port == 0:
+    if path and u.path.startswith("//"):
+        raise ValueError("Ambiguous discovery path after resolution")
+    if not u.hostname or u.username is not None or u.port == 0 or "%" in u.hostname:
         raise ValueError("Invalid discovery URL")
+    host = f"[{u.hostname}]" if ":" in u.hostname else idna.encode(u.hostname, uts46=True).decode("ascii")
+    safe = "/%:@!$&'()*+,;=~"
+    u = u._replace(netloc=host + (f":{u.port}" if u.port else ""),
+                   path=quote(u.path, safe=safe),
+                   query=quote(u.query, safe=safe + "?"),
+                   fragment=quote(u.fragment, safe=safe + "?"))
     if path and not absolute:
         return u._replace(scheme="", netloc="").geturl()
     return u._replace(path=u.path or "/").geturl()

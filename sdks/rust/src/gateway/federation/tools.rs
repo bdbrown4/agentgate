@@ -64,7 +64,7 @@ impl Connection {
             set(&mut h, "mcp-protocol-version", CURRENT);
             set(&mut h, "mcp-method", method);
             if method == "tools/call" {
-                set(&mut h, "mcp-name", str_field(&args, "name"))
+                h.insert("mcp-name", params::encoded(str_field(&args, "name"))?);
             }
             args["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":CURRENT,"io.modelcontextprotocol/clientCapabilities":{}});
         }
@@ -145,8 +145,16 @@ fn descriptor(raw: &Value) -> GatewayResult {
     }
     Ok(out)
 }
-async fn invoke(peer: Arc<Peer>, key: String, args: Value, call: Call) -> GatewayResult {
-    let c = Connection::open(peer, false, call.deadline).await?;
+async fn invoke(
+    peer: Arc<Peer>,
+    key: String,
+    args: Value,
+    call: Call,
+    bindings: Arc<params::Bindings>,
+) -> GatewayResult {
+    let fields = bindings.headers(&args)?;
+    let mut c = Connection::open(peer, false, call.deadline).await?;
+    c.headers.extend(fields);
     let result = c
         .rpc("tools/call", json!({"name":key,"arguments":args}))
         .await?;
@@ -198,10 +206,15 @@ impl Peer {
             if let Some(ms) = self.source.config.get("timeoutMs") {
                 desc["timeoutMs"] = ms.clone()
             }
+            let bindings = Arc::new(if self.version == CURRENT {
+                params::Bindings::load(&desc["inputSchema"])?
+            } else {
+                params::Bindings::default()
+            });
             let peer = self.clone();
             let name = key.clone();
             let handle = handler(move |args, call| {
-                let execute = invoke(peer.clone(), name.clone(), args, call);
+                let execute = invoke(peer.clone(), name.clone(), args, call, bindings.clone());
                 async move {
                     Ok(execute.await.unwrap_or_else(|_|json!({"isError":true,"content":[{"type":"text","text":"The upstream MCP tool could not complete the request."}]})))
                 }

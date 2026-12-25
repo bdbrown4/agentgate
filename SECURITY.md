@@ -14,7 +14,7 @@
 Please do **not** open a public issue. Use GitHub's private reporting:
 **Security → Report a vulnerability** on
 https://github.com/bdbrown4/agentgate - or email the maintainer listed in
-`package.json` if you cannot use GitHub advisories.
+`sdks/typescript/package.json` if you cannot use GitHub advisories.
 
 Include: the version, a description, a reproduction if you have one, and what
 you think an attacker gains. You will get an acknowledgement, an assessment,

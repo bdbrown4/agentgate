@@ -163,7 +163,11 @@ impl AgentGateway {
         if path && !absolute {
             let url =
                 Url::parse(&public).map_err(|_| GatewayError::internal("Invalid discovery URL"))?;
-            Ok(url[url::Position::BeforePath..].to_string())
+            let local = &url[url::Position::BeforePath..];
+            if local.starts_with("//") {
+                return Err(GatewayError::internal("Invalid discovery URL"));
+            }
+            Ok(local.to_string())
         } else {
             Ok(public)
         }
@@ -248,12 +252,12 @@ impl AgentGateway {
         }
         Ok(links)
     }
-    pub fn discovery_links(&self, page: &Page) -> Vec<DiscoveryLink> {
-        self.page_links(page, false).unwrap_or_default()
+    pub fn discovery_links(&self, page: &Page) -> GatewayResult<Vec<DiscoveryLink>> {
+        self.page_links(page, false)
     }
-    pub fn head_tags(&self, page: &Page) -> String {
-        self.page_links(page, true)
-            .unwrap_or_default()
+    pub fn head_tags(&self, page: &Page) -> GatewayResult<String> {
+        Ok(self
+            .page_links(page, true)?
             .into_iter()
             .map(|l| {
                 let mut tag = format!("<link rel=\"{}\"", l.rel);
@@ -266,16 +270,48 @@ impl AgentGateway {
                 format!("{tag} href=\"{}\">", esc(&l.href))
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n"))
     }
-    pub fn link_header(&self, page: &Page) -> String {
-        merge_link_header("", &self.discovery_links(page))
+    pub fn link_header(&self, page: &Page) -> GatewayResult<String> {
+        Ok(merge_link_header("", &self.discovery_links(page)?))
     }
     pub fn discovery_headers(&self, h: &mut HeaderMap, page: &Page) -> GatewayResult<()> {
         let entries = self.page_links(page, false)?;
-        let existing = values(h, "link");
-        if !entries.is_empty() || !existing.is_empty() {
-            set(h, "link", &merge_link_header(&existing, &entries))
+        if h.get_all("link")
+            .iter()
+            .any(|value| value.to_str().is_err())
+        {
+            // Preserve host-supplied obs-text bytes exactly. Decode only a
+            // temporary copy to deduplicate links added by this middleware.
+            let existing = h
+                .get_all("link")
+                .iter()
+                .map(|v| String::from_utf8_lossy(v.as_bytes()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let seen = parse_link_header(&existing);
+            let fresh = entries
+                .iter()
+                .filter(|entry| {
+                    !seen
+                        .iter()
+                        .any(|s| s.rel.eq_ignore_ascii_case(&entry.rel) && s.href == entry.href)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if !fresh.is_empty() {
+                let extra = merge_link_header("", &fresh);
+                h.append(
+                    "link",
+                    HeaderValue::from_str(&extra)
+                        .map_err(|_| GatewayError::internal("Invalid Link header"))?,
+                );
+            }
+        } else {
+            let existing = values(h, "link");
+            if !entries.is_empty() || !existing.is_empty() {
+                set(h, "link", &merge_link_header(&existing, &entries))
+            }
         }
         let token = if entries
             .iter()
@@ -359,11 +395,10 @@ pub fn negotiate_markdown(
         return Ok(None);
     };
     let headers = markdown_headers(&body, existing, count)?;
-    let mut response = Response::new(if method == Method::HEAD {
-        Body::empty()
-    } else {
-        Body::from(body)
-    });
+    let mut response = Response::new(Body::from(body));
     *response.headers_mut() = headers;
+    if method == Method::HEAD {
+        head_only(&mut response);
+    }
     Ok(Some(response))
 }

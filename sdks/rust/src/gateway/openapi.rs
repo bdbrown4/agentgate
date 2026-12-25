@@ -1,6 +1,6 @@
 //! Import a reviewed OpenAPI document without fetching external schemas.
 use super::{Call, GatewayError, GatewayResult, ImportedTool, guides::clean_metadata, handler};
-use crate::operations::stable_stringify;
+mod references;
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -51,62 +51,6 @@ fn array(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn inline(v: &Value, doc: &Value) -> GatewayResult {
-    fn visit(
-        v: &Value,
-        doc: &Value,
-        depth: usize,
-        left: &mut usize,
-        stack: &mut HashSet<String>,
-    ) -> GatewayResult {
-        if depth > 64 || *left == 0 {
-            return Err(err("OpenAPI reference expansion exceeds the import limit"));
-        }
-        *left -= 1;
-        match v {
-            Value::Array(a) => Ok(Value::Array(
-                a.iter()
-                    .map(|x| visit(x, doc, depth + 1, left, stack))
-                    .collect::<GatewayResult<_>>()?,
-            )),
-            Value::Object(o) => {
-                if let Some(pointer) = v["$ref"]
-                    .as_str()
-                    .and_then(|r| r.strip_prefix('#'))
-                    .filter(|r| r.starts_with('/'))
-                {
-                    if !stack.insert(pointer.into()) {
-                        return Ok(json!({}));
-                    }
-                    let result = if let Some(target) = doc.pointer(pointer) {
-                        let mut merged = target
-                            .as_object()
-                            .ok_or_else(|| err("Unsupported parameter reference"))?
-                            .clone();
-                        for (k, x) in o {
-                            if k != "$ref" {
-                                merged.insert(k.clone(), x.clone());
-                            }
-                        }
-                        visit(&Value::Object(merged), doc, depth + 1, left, stack)?
-                    } else {
-                        v.clone()
-                    };
-                    stack.remove(pointer);
-                    return Ok(result);
-                }
-                let mut out = Map::new();
-                for (key, x) in o {
-                    out.insert(key.clone(), visit(x, doc, depth + 1, left, stack)?);
-                }
-                Ok(Value::Object(out))
-            }
-            _ => Ok(v.clone()),
-        }
-    }
-    let mut left = 100000;
-    visit(v, doc, 0, &mut left, &mut HashSet::new())
-}
 fn normalize(value: &mut Value, legacy: bool) -> GatewayResult<()> {
     let Some(schema) = value.as_object_mut() else {
         return Ok(());
@@ -192,16 +136,41 @@ fn parameters(doc: &Value, path: &Value, op: &Value, sensitive: bool) -> Gateway
         .iter()
         .chain(array(&op["parameters"]))
     {
-        let item = inline(raw, doc)?;
-        let Some(name) = item["name"].as_str() else {
-            continue;
-        };
+        let mut item = references::object(doc, raw)?.clone();
+        if let Some(definition) = item.get("schema") {
+            item["schema"] = references::schema(doc, definition)?;
+        }
+        let name = item["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| err("Missing parameter name"))?;
         let loc = item["in"].as_str().unwrap_or("");
+        if !matches!(loc, "path" | "query" | "header" | "cookie") {
+            return Err(err("Unsupported OpenAPI parameter location"));
+        }
         let key = if loc == "header" {
             name.to_ascii_lowercase()
         } else {
             name.to_owned()
         };
+        if loc == "header"
+            && matches!(
+                key.as_str(),
+                "host"
+                    | "connection"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "te"
+                    | "trailer"
+                    | "upgrade"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "content-type"
+                    | "content-encoding"
+            )
+        {
+            continue;
+        }
         if loc == "cookie"
             || loc == "header"
                 && !sensitive
@@ -221,7 +190,34 @@ fn parameters(doc: &Value, path: &Value, op: &Value, sensitive: bool) -> Gateway
     }
     Ok(params)
 }
-fn schema(doc: &Value, op: &Value, params: &[Value], legacy: bool) -> GatewayResult<(Value, bool)> {
+struct JsonBody {
+    content_type: String,
+    declared: Value,
+}
+
+fn is_json(kind: &str) -> bool {
+    let mime = kind
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let Some(subtype) = mime.strip_prefix("application/") else {
+        return false;
+    };
+    (subtype == "json" || subtype.ends_with("+json") && subtype.len() > 5)
+        && subtype
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+        && reqwest::header::HeaderValue::from_str(kind).is_ok()
+}
+
+fn schema(
+    doc: &Value,
+    op: &Value,
+    params: &[Value],
+    legacy: bool,
+) -> GatewayResult<(Value, Option<JsonBody>)> {
     let mut props = Map::new();
     let mut required = vec![];
     for p in params {
@@ -233,10 +229,10 @@ fn schema(doc: &Value, op: &Value, params: &[Value], legacy: bool) -> GatewayRes
             .get("schema")
             .cloned()
             .unwrap_or_else(|| json!({"type":"string"}));
-        if !input.is_object() {
+        if !input.is_object() && (legacy || !input.is_boolean()) {
             return Err(err("Unsupported parameter schema"));
         }
-        if p["description"].as_str().is_some_and(|s| !s.is_empty()) {
+        if input.is_object() && p["description"].as_str().is_some_and(|s| !s.is_empty()) {
             input["description"] = p["description"].clone()
         }
         if p["required"] == true || p["in"] == "path" {
@@ -244,27 +240,44 @@ fn schema(doc: &Value, op: &Value, params: &[Value], legacy: bool) -> GatewayRes
         }
         props.insert(name.to_owned(), input);
     }
-    let b = inline(&op["requestBody"], doc)?;
-    let media = b["content"]
-        .as_object()
-        .and_then(|m| m.get("application/json").or_else(|| m.values().next()));
-    if let Some(m) = media {
-        props.insert(
-            "body".into(),
-            m.get("schema")
-                .cloned()
-                .unwrap_or_else(|| json!({"type":"object"})),
-        );
-        if b["required"] == true {
-            required.push("body")
+    let body = if let Some(raw) = op.get("requestBody") {
+        let definition = references::object(doc, raw)?;
+        let content = definition["content"]
+            .as_object()
+            .ok_or_else(|| err("Missing request body content"))?;
+        let (kind,media)=content.get_key_value("application/json")
+            .or_else(||content.iter().find(|(key,_)|is_json(key)))
+            .ok_or_else(||err("OpenAPI request bodies require JSON or a declared application/*+json media type"))?;
+        if !media.is_object() || props.contains_key("body") {
+            return Err(err("Invalid or ambiguous OpenAPI body schema"));
         }
-    }
+        let declared = if let Some(s) = media.get("schema") {
+            references::schema(doc, s)?
+        } else {
+            json!({"type":"object"})
+        };
+        if legacy && !declared.is_object() {
+            return Err(err("Expected an OpenAPI 3.0 schema object"));
+        }
+        let mut writable = declared.clone();
+        references::writable(&mut writable);
+        props.insert("body".into(), writable);
+        if definition["required"] == true {
+            required.push("body");
+        }
+        Some(JsonBody {
+            content_type: kind.clone(),
+            declared,
+        })
+    } else {
+        None
+    };
     let mut schema = json!({"type":"object","properties":props});
     if !required.is_empty() {
         schema["required"] = json!(required)
     }
     normalize(&mut schema, legacy)?;
-    Ok((schema, media.is_some()))
+    Ok((schema, body))
 }
 
 struct Route {
@@ -299,7 +312,12 @@ fn fits(p: &str, s: &str) -> bool {
 fn scalar(v: &Value) -> GatewayResult<String> {
     match v {
         Value::String(s) => Ok(s.clone()),
-        Value::Number(_) | Value::Bool(_) => Ok(stable_stringify(v)),
+        Value::Number(n)
+            if n.is_f64() && n.as_f64().is_none_or(|x| x.abs() > 9_007_199_254_740_991.0) =>
+        {
+            Err(err("Use exact integer text for large OpenAPI identifiers"))
+        }
+        Value::Number(_) | Value::Bool(_) => Ok(crate::doctor::baseline::argument_json(v)),
         _ => Err(err("Unsupported parameter value")),
     }
 }
@@ -322,7 +340,7 @@ struct Dispatch {
     operation: Operation,
     routes: Arc<Vec<Route>>,
     parameters: Vec<Value>,
-    body: bool,
+    body: Option<JsonBody>,
 }
 impl Dispatch {
     fn resolve(&self, args: &Value) -> GatewayResult<(String, HashMap<String, String>)> {
@@ -390,6 +408,14 @@ impl Dispatch {
 
     async fn execute(&self, args: Value) -> GatewayResult {
         let (path, mut headers) = self.resolve(&args)?;
+        let payload = self.body.as_ref().zip(args.get("body"));
+        if let Some((body, input)) = payload
+            && references::contains_read_only(&body.declared, input)
+        {
+            return Err(GatewayError::input(
+                "Read-only fields cannot be sent in request bodies",
+            ));
+        }
         let root =
             Url::parse(&self.root).map_err(|_| err("Configure a fixed upstream HTTP URL"))?;
         if !matches!(root.scheme(), "http" | "https")
@@ -422,16 +448,9 @@ impl Dispatch {
             .parse()
             .map_err(|_| err("Unknown method"))?;
         let mut request = self.client.request(method, format!("{}{path}", self.root));
-        if self.body
-            && let Some(body) = args.get("body")
-        {
-            headers
-                .entry("content-type".into())
-                .or_insert_with(|| "application/json".into());
-            request = request.body(
-                body.as_str()
-                    .map_or_else(|| body.to_string(), str::to_owned),
-            );
+        if let Some((body, input)) = payload {
+            headers.insert("content-type".into(), body.content_type.clone());
+            request = request.body(input.to_string());
         }
         for (k, v) in headers {
             request = request.header(k, v)
@@ -444,7 +463,7 @@ impl Dispatch {
             )
             .await;
         }
-        let res = request
+        let mut res = request
             .send()
             .await
             .map_err(|_| err("Upstream request failed"))?;
@@ -452,10 +471,20 @@ impl Dispatch {
         if status.is_redirection() {
             return Err(err("Unexpected redirect"));
         }
-        let mut text = res
-            .text()
-            .await
-            .map_err(|_| err("Upstream response interrupted"))?;
+        const MAX_RESPONSE: usize = 4 << 20;
+        let invalid = || err("Invalid or oversized upstream response");
+        let mut decoder =
+            crate::http_body::Reader::new(res.headers(), MAX_RESPONSE).ok_or_else(invalid)?;
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = res.chunk().await.map_err(|_| invalid())?;
+            bytes.extend(decoder.feed(chunk.as_deref()).ok_or_else(invalid)?);
+            if chunk.is_none() {
+                break;
+            }
+        }
+        let mut text =
+            crate::http_body::text(res.headers(), bytes, MAX_RESPONSE).ok_or_else(invalid)?;
         if !status.is_success() {
             text = format!(
                 "HTTP {} {}\n\n{text}",
@@ -488,6 +517,9 @@ pub fn import_openapi_tools(
     if !doc.is_object() {
         return Err(err("Expected an OpenAPI document"));
     }
+    if doc.get("swagger").is_some() {
+        return Err(err("Swagger 2.0 is not supported. Import OpenAPI 3.x."));
+    }
     let version = doc["openapi"].as_str().unwrap_or("");
     let legacy = version == "3.0" || version.starts_with("3.0.");
     let root = options
@@ -501,6 +533,7 @@ pub fn import_openapi_tools(
         c
     } else {
         reqwest::Client::builder()
+            .user_agent(crate::http_body::USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()

@@ -89,11 +89,11 @@ fn check(ok: bool) -> UcpResult<()> {
 }
 static LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i:(^|[_-])url)$|(?:Url|URL)$").unwrap());
-fn public(v: &Value, depth: usize, card: bool) -> UcpResult<()> {
+fn public(v: &Value, depth: usize, card: bool, local: Option<&Url>) -> UcpResult<()> {
     check(depth <= 48)?;
     if let Some(xs) = v.as_array() {
         for item in xs {
-            public(item, depth + 1, card)?
+            public(item, depth + 1, card, None)?
         }
     }
     if let Some(obj) = v.as_object() {
@@ -108,12 +108,16 @@ fn public(v: &Value, depth: usize, card: bool) -> UcpResult<()> {
                     || key == "number" && (card || v["type"] == "card")),
             )?;
             if LINK.is_match(name) {
-                check(secure(item, None, None))?
+                // HTTP is only permitted on the configured loopback origin, and
+                // only for the top-level handoff or escalation target.
+                let origin = local.filter(|_| depth == 0 && name == "continue_url");
+                check(secure(item, None, origin))?
             }
             public(
                 item,
                 depth + 1,
                 matches!(key.as_str(), "card" | "creditcard"),
+                None,
             )?;
         }
     }
@@ -124,17 +128,14 @@ fn result(data: Value, schema: &Value, ctx: &UcpRequest, allowed: &HashSet<Strin
         schema::validate(schema, &data, false).is_ok()
             && ctx.id.as_ref().is_none_or(|id| data["id"] == *id),
     )?;
-    public(&data, 0, false)?;
+    let request_url = Url::parse(&ctx.url).map_err(|_| UcpError::internal())?;
+    public(&data, 0, false, Some(&request_url))?;
     for item in rows(&data["payment"]["instruments"]) {
         check(allowed.contains(str_field(item, "handler_id")))?
     }
     if let Some(s) = data["continue_url"].as_str() {
-        let origin = |s: &str| {
-            Url::parse(s)
-                .map(|v| v.origin())
-                .map_err(|_| UcpError::internal())
-        };
-        check(origin(s)? == origin(&ctx.url)?)?
+        let destination = Url::parse(s).map_err(|_| UcpError::internal())?;
+        check(destination.origin() == request_url.origin())?
     }
     let mut ids = HashSet::new();
     for line in rows(&data["line_items"]) {
@@ -337,8 +338,11 @@ impl Merchant {
         key["fingerprint"] = json!(hash_arguments(&key));
         key.as_object_mut().unwrap().remove("body");
 
+        // Only authorized writes cross the cancellation boundary. The journal and
+        // merchant must finish together, even if the HTTP/MCP waiter disappears.
+        let journal = self.journal.clone().ok_or_else(UcpError::internal)?;
+        ctx.cancellation = CancellationToken::new();
         // A single shared future runs the effect even if the journal awaits it twice.
-        // Close the capability on return, cancellation or unwinding.
         struct Gate(Arc<AtomicBool>);
         impl Drop for Gate {
             fn drop(&mut self) {
@@ -360,8 +364,12 @@ impl Merchant {
             }
             .boxed()
         });
-        let replay = self.journal.as_ref().ok_or_else(UcpError::internal)?(key, run).await?;
-        drop(gate);
+        let replay = tokio::spawn(async move {
+            let _gate = gate;
+            journal(key, run).await
+        })
+        .await
+        .map_err(|_| UcpError::internal())??;
         result(replay, schema, &ctx, &allowed)
     }
 }

@@ -7,6 +7,7 @@ pub async fn run(s: &SharedStore, c: &Value) -> StoreResult<Value> {
     const SUBJECT: &str = "user & <A> 🥞";
     let ttl = |k: &str| c[k].as_u64().map(Duration::from_millis);
     let defaults = OAuthOptions::default();
+    let offline = c["metadataOffline"] == true;
     let mut options = OAuthOptions {
         code_ttl: ttl("codeMs").unwrap_or(defaults.code_ttl),
         access_token_ttl: ttl("accessMs").unwrap_or(defaults.access_token_ttl),
@@ -15,8 +16,11 @@ pub async fn run(s: &SharedStore, c: &Value) -> StoreResult<Value> {
         allow_wildcard_scope: c["wildcard"] == true,
         allow_client_metadata_documents: c["cimd"] == true,
         client_metadata_hosts: Some(vec!["app.example".into()]),
-        fetch_metadata: Some(Arc::new(|id| {
+        fetch_metadata: Some(Arc::new(move |id| {
             Box::pin(async move {
+                if offline {
+                    return Err("metadata temporarily unavailable".into());
+                }
                 Ok(json!({"client_id":id,"redirect_uris":["https://app.example/return"]}))
             })
         })),
@@ -77,7 +81,7 @@ pub async fn run(s: &SharedStore, c: &Value) -> StoreResult<Value> {
             vec![]
         },
         oauth: (!external).then_some(auth.clone()),
-        ..Options::site("OAuth test", SITE)
+        ..Options::site("OAuth test", c["site"].as_str().unwrap_or(SITE))
     })?;
     if let Some(token) = c["verify"].as_str() {
         return Ok(auth

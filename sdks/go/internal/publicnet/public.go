@@ -39,11 +39,15 @@ func Allowed(ip netip.Addr) bool {
 var ErrDestination = errors.New("expected a public HTTPS address")
 
 func dial(ctx context.Context, network, address string) (net.Conn, error) {
+	return dialPinned(ctx, network, address, net.DefaultResolver.LookupNetIP, new(net.Dialer).DialContext)
+}
+
+func dialPinned(ctx context.Context, network, address string, lookup func(context.Context, string, string) ([]netip.Addr, error), open func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, ErrDestination
 	}
-	answers, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	answers, err := lookup(ctx, "ip", host)
 	if err != nil || len(answers) == 0 {
 		return nil, ErrDestination
 	}
@@ -52,10 +56,9 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 			return nil, ErrDestination
 		}
 	}
-	var d net.Dialer
 	for _, ip := range answers {
 		// Do not resolve the name again after the check.
-		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		conn, err := open(ctx, network, net.JoinHostPort(ip.String(), port))
 		if err == nil {
 			return conn, nil
 		}
@@ -77,6 +80,6 @@ func (t onlyHTTPS) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Client has no ambient cookies, proxy or redirect policy.
 func Client(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: onlyHTTPS{&http.Transport{MaxResponseHeaderBytes: 65536, DisableCompression: true, DialContext: dial}},
+	return &http.Client{Timeout: timeout, Transport: onlyHTTPS{&http.Transport{MaxResponseHeaderBytes: 65536, DisableCompression: true, DialContext: dial, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 100, IdleConnTimeout: 30 * time.Second}},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 }

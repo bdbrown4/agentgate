@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from itertools import islice
 from urllib.parse import quote, urlsplit
@@ -28,14 +29,12 @@ def _front_links(url, home, head, doc, disabled):
 
     def records(page, source):
         result = set()
-        for rel, href, src, media in page.links:
-            if src != source or (media != "text/markdown" if rel == "alternate"
-                                 else rel not in areas or areas[rel] in disabled):
+        for link in page.links:
+            rel, media = link.rel, link.media
+            if link.source != source or not link.valid or (media != "text/markdown" if rel == "alternate"
+                                                          else rel not in areas or areas[rel] in disabled):
                 continue
-            try:
-                result.add((rel, media, absolute(url, href)))
-            except ValueError:
-                continue
+            result.add((rel, media, link.href))
         return result
 
     initial = records(doc, "head-metadata")
@@ -140,10 +139,23 @@ _VOID = set("area base br col embed hr img input link meta param source track wb
 _HIDDEN = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
 
 
+@dataclass(frozen=True, slots=True)
+class _Link:
+    rel: str
+    href: str
+    source: str
+    media: str
+    path: str
+    foreign: bool
+    valid: bool
+    hidden: bool
+
+
 class Document(HTMLParser):
     def __init__(self, page: Page):
         super().__init__()
-        self.links: list[tuple[str, str, str, str]] = []
+        self.address = page.address
+        self.links: list[_Link] = []
         self.visible: list[str] = []
         self.products: list[dict] = []
         self.invalid_json = False
@@ -153,6 +165,7 @@ class Document(HTMLParser):
         self._skip = 0
         self._hidden = ""
         self._ld = False
+        self._templates = 0
         for value in page.headers.get_list("link"):
             for part in _split_header(value, ","):
                 fields = _split_header(part, ";")
@@ -164,26 +177,45 @@ class Document(HTMLParser):
                     k, sep, v = field.partition("=")
                     if sep:
                         params.setdefault(k.strip().lower(), v.strip().strip('"'))
-                for rel in params.get("rel", "").lower().split():
-                    self.links.append((rel, target[1:-1], "http-header", _media(params.get("type", ""))))
+                self._link(params.get("rel", ""), target[1:-1], "http-header", params.get("type", ""))
         self.feed(page.body)
         self.close()
 
+    def _link(self, relations, href, source, media, hidden=False):
+        # Resolve each target once, against the document's final URL. Keep a
+        # malformed advertisement as local evidence, never as a request URL.
+        try:
+            href = absolute(self.address, href)
+            path = urlsplit(href).path.rstrip("/")
+            foreign = origin(href) != origin(self.address)
+            valid = True
+        except ValueError:
+            path = re.split(r"[?#]", href, maxsplit=1)[0].rstrip("/")
+            foreign, valid = True, False
+        for rel in relations.lower().split() or [""]:
+            self.links.append(_Link(rel, href, source, _media(media), path, foreign, valid, hidden))
+
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
+        if tag == "template":
+            self._templates += 1
+        hidden = ("hidden" in a or "inert" in a or a.get("aria-hidden", "").lower() == "true"
+                  or bool(_HIDDEN.search(a.get("style", ""))))
+        # Discovery can inspect hidden menus and noscript fallbacks. Their
+        # links are not evidence that a text-only reader can see the URL.
+        if (not self._templates and self._hidden not in ("script", "style", "title")
+                and tag in ("a", "link") and a.get("href")):
+            self._link(a.get("rel", ""), a["href"], "body-link" if tag == "a" else "head-metadata",
+                       a.get("type", ""), hidden or self._skip > 0)
         if self._skip:
             self._skip += int(tag == self._hidden)
             return
-        if (tag in ("script", "style", "template", "title", "noscript") or "hidden" in a or "inert" in a
-                or a.get("aria-hidden", "").lower() == "true" or _HIDDEN.search(a.get("style", ""))):
+        if tag in ("script", "style", "template", "title", "noscript") or hidden:
             if tag in _VOID:
                 return
             self._skip, self._hidden = 1, tag
-            self._ld = tag == "script" and a.get("type", "").lower() == "application/ld+json"
+            self._ld = tag == "script" and _media(a.get("type", "")) == "application/ld+json"
             return
-        if tag in ("a", "link") and "href" in a:
-            for rel in a.get("rel", "").lower().split() or [""]:
-                self.links.append((rel, a["href"], "body-link" if tag == "a" else "head-metadata", _media(a.get("type", ""))))
         if tag == "form" and ("toolname" in a or "tooldescription" in a):
             self.forms += 1
             name = a.get("toolname", "").strip()
@@ -199,10 +231,14 @@ class Document(HTMLParser):
                 self._form[0] &= bool(a.get("name", "").strip() and a.get("toolparamdescription", "").strip())
 
     def handle_endtag(self, tag):
+        if tag == "template" and self._templates:
+            self._templates -= 1
         if self._skip:
             if tag == self._hidden:
                 self._skip -= 1
                 self._ld = False
+                if not self._skip:
+                    self._hidden = ""
             return
         if tag == "form" and self._form is not None:
             self.complete += int(all(self._form))
@@ -227,15 +263,22 @@ class Document(HTMLParser):
                 self.invalid_json = True
 
     def link(self, rel, ending="", media=None):
-        for source in ("body-link", "head-metadata", "http-header"):
-            for kind, href, src, mime in self.links:
-                if src != source or (media and mime != media):
-                    continue
-                path = re.split(r"[?#]", href, maxsplit=1)[0].rstrip("/")
-                if (kind == rel or (ending and path.endswith(ending)) or
-                        ending == "/.well-known/agent-card.json" and path.endswith("/.well-known/agent.json")):
-                    return href, src
-        return "", ""
+        best, rank = ("", ""), None
+        local = urlsplit(absolute(self.address, "mcp")).path if self.address else "/mcp"
+        for link in self.links:
+            if media and link.media != media:
+                continue
+            if not (link.rel == rel or (ending and link.path.endswith(ending)) or
+                    ending == "/.well-known/agent-card.json" and link.path.endswith("/.well-known/agent.json")):
+                continue
+            # The site's own declaration wins over a foreign link. For an
+            # endpoint, a rel=mcp signal outranks /mcp, then e.g. /docs/mcp.
+            score = (not link.valid, link.foreign, rel == "mcp" and link.rel != rel,
+                     rel == "mcp" and link.rel != rel and link.path not in ("/mcp", local),
+                     ("body-link", "head-metadata", "http-header").index(link.source))
+            if rank is None or score < rank:
+                best, rank = (link.href, link.source), score
+        return best
 
     def storefront(self, report: DoctorReport, markdown: str, broken: bool):
         def offer(o):
@@ -294,7 +337,10 @@ def _remote(card, base, preferred):
 def _view(body: str, endpoint: str, linked=False, *, markdown=False):
     if not body:
         return "unavailable"
-    path = urlsplit(endpoint).path
+    if not endpoint:
+        return "none"
+    parsed = urlsplit(endpoint)
+    path = parsed.path + ("?" + parsed.query if parsed.query else "")
     if markdown:
         body = _COMMENTS.sub(" ", body)
         # Keep link labels. Destinations and reference definitions may disappear
@@ -386,12 +432,12 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         except (ValueError, OSError, TimeoutError):
             return Page(0, "", home.headers.__class__())
 
-    async def document(ref, *, anonymous=False):
-        page = await get(ref, anonymous=anonymous)
+    async def document(ref):
+        page = await get(ref, anonymous=True)
         try:
-            return page.json()
+            return page.json(), page.address
         except (ValueError, RecursionError):
-            return {}
+            return {}, page.address
 
     counts = {}
 
@@ -474,6 +520,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         doc.storefront(report, content, bool(alternate and not content.strip()))
 
     catalog_link, catalog_source = doc.link("ai-catalog", "/.well-known/ai-catalog.json")
+    catalog_base = ""
     catalog = {}
     fetched = {}
     advertised_profile = False
@@ -482,6 +529,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
     else:
         ref = catalog_link or "/.well-known/ai-catalog.json"
         page = await get(ref)
+        catalog_base = page.address
         discovery("ai-catalog", catalog_source, page)
         inspect_document(page, "ai-catalog", bool(catalog_link))
         try:
@@ -501,7 +549,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
                 continue
             key = "catalog.entry." + re.sub(r"[^a-z0-9+.-]+", "-", media)
             try:
-                address = absolute(absolute(url, ref), entry["url"])
+                address = absolute(catalog_base, entry["url"])
             except ValueError:
                 report.add(key, False)
                 continue
@@ -519,10 +567,10 @@ async def inspect_site(report: DoctorReport, http: Http, options):
                 inspect_document(item, "a2a.agent-card")
                 await cors(address, "a2a.agent-card")
         if isinstance(entries, list) and len(entries) > 64:
-            report.add("catalog.limit", "fail", "Expected at most 64 entries")
+            report.add("catalog.limit", "warn", "Only the first 64 entries were checked")
     if options.front_door and "ucp" not in disabled and set(("llmsTxt", "guides", "aiCatalog", "mcp", "a2a")) - disabled:
         target = "/.well-known/ucp"
-        advertised = any(_same_url(url, href, target) for _, href, _, _ in doc.links)
+        advertised = any(link.valid and _same_url(url, link.href, target) for link in doc.links)
         advertised |= advertised_profile
         check_profile(report, await get(target, anonymous=True, headers={"accept": "application/json"}), advertised, url)
     if "mcp" in disabled:
@@ -533,27 +581,30 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         return
     selected, source = doc.link("mcp", "/mcp")
     entries = catalog.get("entries")
-    cards = (e for e in (entries if isinstance(entries, list) else [])
+    cards = (e for e in (entries[:64] if isinstance(entries, list) else [])
              if isinstance(e, dict) and isinstance(e.get("type"), str)
              and e["type"].partition(";")[0].strip().lower() == "application/mcp-server-card+json")
     card_url = remote = ""
     versions = []
-    preferred = absolute(url, selected) if selected else ""
+    preferred = selected if any(link.valid and link.href == selected for link in doc.links) else ""
+    declared = any(link.rel == "mcp" and link.valid and link.href == preferred for link in doc.links)
     # A local package can precede the HTTP server in a catalog.
     for entry in islice(cards, 8):
         ref = entry.get("url")
+        card_base = catalog_base
         if isinstance(ref, str) and ref:
             card_url = ref
             try:
-                address = absolute(absolute(url, catalog_link or "/.well-known/ai-catalog.json"), ref)
-                card = fetched[address].json()
+                page = fetched[absolute(catalog_base, ref)]
+                card_base = page.address
+                card = page.json()
             except (ValueError, KeyError, RecursionError):
                 continue
         else:
             card = entry.get("data")
         if not isinstance(card, dict):
             continue
-        address, supported = _remote(card, url, selected)
+        address, supported = _remote(card, card_base, preferred)
         if not address:
             continue
         exact = address == preferred
@@ -567,7 +618,7 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         alias = alias_page.json()
     except ValueError:
         alias = {}
-    alias_url, alias_versions = _remote(alias, url, selected)
+    alias_url, alias_versions = _remote(alias, alias_page.address, preferred)
     if not remote and not card_url:
         remote, versions = alias_url, alias_versions
     tool_link, tool_source = doc.link("-", "/.well-known/mcp-server-card.json")
@@ -578,26 +629,41 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         tool_card = tool_page.json()
     except (ValueError, RecursionError):
         tool_card = {}
-    tool_remote, _ = _remote(tool_card, url, selected or remote)
-    chosen = selected or remote or tool_remote or "/mcp"
-    endpoint = absolute(url, chosen)
+    target = preferred
+    if remote and (not preferred or origin(remote) == base and (not declared or origin(preferred) != base)):
+        target = remote
+    tool_remote, _ = _remote(tool_card, tool_page.address, target)
+    endpoint = target or tool_remote
+    conventional = not endpoint and not selected
+    if conventional:
+        endpoint = absolute(home.address, "mcp")
+    body_link = bool(endpoint) and any(link.source == "body-link" and not link.hidden and link.href == endpoint
+                                       for link in doc.links)
+    if endpoint != selected:
+        source = ""
+    elif body_link:
+        source = "body-link"
     signals = [src for src in ("head-metadata", "http-header")
-               if any(kind == "mcp" and source_type == src and _same_url(url, target, endpoint)
-                      for kind, target, source_type, _ in doc.links)]
-    if catalog_remote == endpoint and catalog_link:
+               if any(link.rel == "mcp" and link.source == src and link.href == endpoint for link in doc.links)]
+    if catalog_remote and catalog_remote == endpoint and catalog_link:
         signals.append("ai-catalog")
-    elif tool_link and tool_remote == endpoint and not catalog_remote:
+    elif tool_link and tool_remote and tool_remote == endpoint and not catalog_remote:
         signals.append("server-card")
     via = "ai-catalog" if catalog_remote else ((tool_source or "conventional-fallback") if remote or tool_remote else "")
     missing = False
-    if origin(endpoint) == base or options.allow_cross_origin:
+    if not endpoint:
+        report.add("discovery.mcp.endpoint", False, "Invalid advertised endpoint")
+    elif origin(endpoint) == base or options.allow_cross_origin:
         probe = await get(endpoint)
+        if conventional and probe.status == 404 and endpoint != absolute(url, "/mcp"):
+            endpoint = absolute(url, "/mcp")
+            probe = await get(endpoint)
         discovery("mcp.endpoint", source, probe, via=via)
-        missing = not source and not via and not 0 < probe.status < 400
+        missing = not source and not via and (probe.status in (0, 404) or probe.status >= 500)
     else:
         report.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
     if options.domain_root:
-        root = await document("/.well-known/ai-catalog.json", anonymous=True) if "aiCatalog" not in disabled else {}
+        root, root_base = await document("/.well-known/ai-catalog.json") if "aiCatalog" not in disabled else ({}, "")
         urls: set[str] = set()
         targets = []
 
@@ -605,18 +671,26 @@ async def inspect_site(report: DoctorReport, http: Http, options):
             for item in data.get("remotes", []) if isinstance(data, dict) and isinstance(data.get("remotes"), list) else []:
                 if isinstance(item, dict) and item.get("type") == "streamable-http":
                     try:
-                        urls.add(absolute("", item.get("url")))
+                        ref = item.get("url")
+                        if isinstance(ref, str) and urlsplit(ref).scheme:
+                            urls.add(absolute(url, ref))
                     except ValueError:
                         continue
 
-        for e in root.get("entries", []) if isinstance(root.get("entries"), list) else []:
+        for e in root["entries"][:64] if isinstance(root.get("entries"), list) else []:
             if isinstance(e, dict) and e.get("type") == "application/mcp-server-card+json":
                 if "data" in e and "url" not in e:
                     add_remotes(e["data"])
-                elif "data" not in e and isinstance(e.get("url"), str) and e["url"] not in targets and len(targets) < 8:
-                    targets.append(e["url"])
+                elif "data" not in e and isinstance(e.get("url"), str) and len(targets) < 8:
+                    try:
+                        ref = absolute(root_base, e["url"])
+                    except ValueError:
+                        continue
+                    if ref not in targets:
+                        targets.append(ref)
         for target in targets:
-            add_remotes(await document(target, anonymous=True))
+            data, _ = await document(target)
+            add_remotes(data)
         primary = endpoint in urls
         urls.clear()
         add_remotes(alias)
@@ -626,8 +700,8 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         report.add("domain-root.alias", "pass" if fallback else "skip" if alias_page.status == 404 else "warn")
     http.url = endpoint
     names: dict = {}
-    if not selected and card_url and not remote:
-        report.add("mcp.handshake", False, "Invalid or unavailable advertised server card")
+    if not endpoint or not selected and card_url and not remote:
+        report.add("mcp.handshake", False, "Invalid or unavailable advertised server card or endpoint")
         outcome = "handshake-failed"
     elif missing:
         report.add("mcp.handshake", "skip", "No MCP endpoint advertised or found")
@@ -666,17 +740,22 @@ async def inspect_site(report: DoctorReport, http: Http, options):
             report.add("mcp.tool-card-matches", bool(match and len({t["name"] for t in entries}) == len(names)))
         if options.registry:
             remote_url = "https://registry.modelcontextprotocol.io/v0.1/servers/" + quote(options.registry, safe="") + "/versions/latest"
-            listing = (await http.fetch(remote_url, anonymous=True, registry=True)).json()
+            try:
+                listing = (await http.fetch(remote_url, anonymous=True, registry=True)).json()
+            except (OSError, TimeoutError, ValueError):
+                listing = {}
             reg = listing.get("server", {})
-            meta = listing.get("_meta", {}).get("io.modelcontextprotocol.registry/official", {})
-            report.add("registry.mcp", reg.get("name") == options.registry and
+            metadata = listing.get("_meta")
+            meta = metadata.get("io.modelcontextprotocol.registry/official") if isinstance(metadata, dict) else None
+            report.add("registry.mcp", isinstance(reg, dict) and isinstance(meta, dict)
+                       and reg.get("name") == options.registry and isinstance(reg.get("remotes"), list) and
                        isinstance(reg.get("version"), str) and bool(reg["version"].strip()) and
                        meta.get("status") == "active" and meta.get("isLatest", True) is True and
                        any(isinstance(r, dict) and r.get("type") == "streamable-http" and r.get("url") == endpoint
                            for r in reg.get("remotes", [])))
     if outcome == "off-origin" and options.expect_tools:
         report.add("mcp.expected-tools", False)
-    body = _view(" ".join(doc.visible), endpoint, source == "body-link")
+    body = _view(" ".join(doc.visible), endpoint, body_link)
     if home.status != 200:
         signals.clear()
     if home.status != 200 or "html" not in home.media:

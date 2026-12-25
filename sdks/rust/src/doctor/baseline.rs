@@ -77,6 +77,16 @@ fn ordinal(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 pub(crate) fn canonical(v: &Value, context: &str) -> String {
+    encode(v, context, false)
+}
+
+/// Keep the exact digits of Rust integers in financial and operation identities.
+/// Baselines continue to use ECMAScript number serialization for interoperability.
+pub(crate) fn argument_json(v: &Value) -> String {
+    encode(v, "data", true)
+}
+
+fn encode(v: &Value, context: &str, exact_ints: bool) -> String {
     match v {
         Value::Object(map) => {
             let mut keys: Vec<_> = map.keys().collect();
@@ -87,7 +97,7 @@ pub(crate) fn canonical(v: &Value, context: &str) -> String {
                     format!(
                         "{}:{}",
                         json!(k),
-                        canonical(&map[k], site::contract_context(context, k))
+                        encode(&map[k], site::contract_context(context, k), exact_ints)
                     )
                 })
                 .collect::<Vec<_>>();
@@ -99,12 +109,16 @@ pub(crate) fn canonical(v: &Value, context: &str) -> String {
             } else {
                 "data"
             };
-            let mut parts: Vec<_> = values.iter().map(|v| canonical(v, child)).collect();
+            let mut parts: Vec<_> = values
+                .iter()
+                .map(|v| encode(v, child, exact_ints))
+                .collect();
             if matches!(context, "values" | "schemas") {
                 parts.sort_by(|a, b| ordinal(a, b));
             }
             format!("[{}]", parts.join(","))
         }
+        Value::Number(n) if exact_ints && (n.is_i64() || n.is_u64()) => n.to_string(),
         Value::Number(n) => {
             // serde_json's serializer provides shortest round-trippable digits.
             // Normalize exponent cutoffs, trailing .0 and negative zero to JS.

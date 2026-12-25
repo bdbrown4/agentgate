@@ -18,7 +18,7 @@ Every supported runtime can own its public HTTP routes. The same language can al
 
 The gateway process owns discovery, MCP and WebMCP, A2A routing, caller authentication, tool policy and rate limits. An embedded gateway can use application hooks, per-user authorization and shared state. A separate gateway can translate a public name such as `bakery__quote_cart` into an upstream `quote_cart` request with a service credential. The service implementation chooses how to price the order.
 
-Use the [one-process examples](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) if your handlers and gateway belong together. The next exercise demonstrates the two-process option. Each of the five gateway implementations can face any of the five private examples. The four native SDKs have their own **0.1.0 preview** release process. Use the source tree until packages are approved. Only the npm package promises zero runtime dependencies.
+Use the [one-process examples](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) if your handlers and gateway belong together. The next exercise demonstrates the two-process option. Each of the five gateway implementations can face any of the five private examples. The four Connect SDKs start at **1.0.0**. See the [installation table](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release) for package names and versions. Only the npm package promises zero runtime dependencies.
 
 ## Run a two-loaf quote
 
@@ -34,7 +34,7 @@ mkdir -p connect/artifacts
 
 | Gateway | Build or install | Select the command |
 | --- | --- | --- |
-| TypeScript | `npm ci && npm run build` | `ag=./bin/agentgate.js` |
+| TypeScript | `npm ci && npm run build` | `ag=./sdks/typescript/bin/agentgate.js` |
 | Python | `python -m pip install "./sdks/python[example]"` | `ag=agentgate-doctor-py` |
 | .NET | `dotnet build sdks/dotnet/DoctorCli -c Release -o connect/artifacts/cli` | `ag=./connect/artifacts/cli/DoctorCli` |
 | Go | `(cd sdks/go && go build -o ../../connect/artifacts/agentgate-doctor-go ./cmd/agentgate-doctor-go)` | `ag=./connect/artifacts/agentgate-doctor-go` |
@@ -104,7 +104,7 @@ All five examples require exactly two fields. `quantity` is an integer from 1 th
 {"totalCents":2000,"currency":"USD","sliced":true}
 ```
 
-The gateway prefixes each tool with its namespace and two underscores. A request for `bakery__check_inventory` without a key receives the same unknown-tool response as a nonexistent name. Check the scoped listing with the same CLI. Any [native Doctor](native-doctor.md) or the [TypeScript Doctor](doctor.md) can independently verify it.
+The gateway prefixes each tool with its namespace and two underscores. A request for `bakery__check_inventory` without a key receives the same unknown-tool response as a nonexistent name. Check the scoped listing with the same CLI. The five [Doctor CLIs](native-doctor.md) in this checkout accept `--bearer-env`. If you use an older npm release, check [TypeScript Doctor help](doctor.md) for the flag before comparing authenticated results.
 
 ```sh
 "$ag" doctor http://127.0.0.1:3000 --disable a2a,ucp \
@@ -183,7 +183,7 @@ The [sample config](../connect/examples/agentgate.json) uses the default rate li
 - Use public HTTPS destinations, or explicitly set `allowLoopback: true` for HTTP on `127.0.0.1` or `[::1]`. A peer cannot redirect the gateway to a different destination. Never let request data select configuration or a service URL.
 - Choose `public: true` or a nonempty `scopes` array for each selected MCP tool and OpenAPI operation. A2A applies one policy to its selected skills. Optional MCP and OpenAPI `annotations` accept the four boolean hints. A read-only hint conveys intent and grants no permission.
 - `mcp` accepts source objects or sibling file names. An optional `protocolVersion` pins `2025-11-25` or `2026-07-28` for the upstream. Selection follows the [federation rules](federation.md).
-- `--host` defaults to `127.0.0.1`. `--port` defaults to the explicit site port or 3000. Keep the site origin aligned with the public Host and Origin seen by AgentGate. The CLI serves HTTP. Terminate public TLS at a trusted reverse proxy.
+- `--host` defaults to `127.0.0.1`. A supplied `--port` wins. Otherwise the CLI takes a non-default port from `site.url` or listens on 3000. The standard ports `:443` on HTTPS and `:80` on HTTP count as omitted. For example, `https://shop.example:443` uses 3000 and `https://shop.example:8443` uses 8443. Keep the site origin aligned with the public Host and Origin seen by AgentGate. The CLI serves HTTP. Terminate public TLS at a trusted reverse proxy.
 - The standalone configuration uses process-local counters. For shared state, OAuth, custom approvals or other application hooks, use an embedded [gateway](language-reference.md). The [TypeScript configuration reference](config-reference.md) and [native identity guide](native-identity.md) cover the relevant integration points.
 
 ### Existing A2A and HTTP services

@@ -3,7 +3,7 @@ module local.tests/agentgate-connect
 go 1.26.0
 
 require (
-	github.com/bdbrown4/agentgate/sdks/go v0.1.0
+	github.com/bdbrown4/agentgate/sdks/go v1.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/redis/go-redis/v9 v9.24.1
 	modernc.org/sqlite v1.64.0
@@ -21,6 +21,7 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	go.uber.org/atomic v1.12.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

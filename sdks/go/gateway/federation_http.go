@@ -153,6 +153,9 @@ func (s *fedSource) dispatch(ctx context.Context, method string, params Object, 
 			return nil, nil, e
 		}
 		for name, values := range service {
+			if strings.HasPrefix(strings.ToLower(name), "mcp-param-") {
+				continue
+			}
 			switch strings.ToLower(name) {
 			case "host", "connection", "content-length", "transfer-encoding", "cookie", "proxy-authorization", "mcp-session-id", "mcp-protocol-version", "mcp-method", "mcp-name", "a2a-version":
 				continue
@@ -179,6 +182,10 @@ func (s *fedSource) dispatch(ctx context.Context, method string, params Object, 
 		return nil, nil, e
 	}
 	defer res.Body.Close()
+	if verb == "DELETE" && (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed) {
+		// Legacy MCP sessions may have expired or not support explicit close.
+		return nil, res.Header, nil
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, nil, invalidFederation
 	}

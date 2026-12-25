@@ -22,11 +22,43 @@ public sealed record MoneyFormat
         (Code, Decimals, Network) = (code, decimals, network);
     }
 
+    // ISO 4217 active currency/fund entries with a numeric minor unit.
+    // ACP and this AP2 profile use the ISO precision, unlike arbitrary assets.
+    private static readonly Dictionary<string, int> Precision = BuildPrecision();
+    private static Dictionary<string, int> BuildPrecision()
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        void Add(int precision, string symbols)
+        {
+            foreach (var symbol in symbols.Split(' ')) result.Add(symbol, precision);
+        }
+        Add(0, "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF");
+        Add(2, "AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE " +
+            "CHF CHW CNY COP COU CRC CUP CVE CZK DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GTQ GYD " +
+            "HKD HNL HTG HUF IDR ILS INR IRR JMD KES KGS KHR KPW KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK " +
+            "MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD " +
+            "RUB SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TOP TRY TTD TWD TZS UAH " +
+            "USD USN UYU UZS VED VES WST XAD XCD XCG YER ZAR ZMW ZWG");
+        Add(3, "BHD IQD JOD KWD LYD OMR TND");
+        Add(4, "CLF UYW");
+        return result;
+    }
+
+    /// <summary>Resolve an uppercase ISO 4217 currency with a defined minor unit.</summary>
+    public static MoneyFormat Iso4217(string code) => Precision.TryGetValue(code, out int decimals)
+        ? new MoneyFormat(code, decimals) : throw new ArgumentException("Unsupported ISO 4217 currency.", nameof(code));
+
     /// <summary>Read the protocol JSON shape.</summary>
-    public static MoneyFormat Read(JsonNode? value) => new(
-        (string?)value?["code"] ?? throw new ArgumentException("Missing currency"),
-        (int?)value?["decimals"] ?? throw new ArgumentException("Missing precision"),
-        (string?)value?["network"]);
+    public static MoneyFormat Read(JsonNode? value)
+    {
+        if (value is not JsonObject data || AgentGateway.Str(data["code"]) is not { } code)
+            throw new ArgumentException("Missing currency.");
+        if (!JsonNumber.SafeInteger(data["decimals"], out long decimals) || decimals is < 0 or > 18)
+            throw new ArgumentException("Invalid currency precision.");
+        if (data["network"] != null && AgentGateway.Str(data["network"]) == null)
+            throw new ArgumentException("Invalid currency network.");
+        return new MoneyFormat(code, (int)decimals, AgentGateway.Str(data["network"]));
+    }
 
     /// <summary>Serialize this format without defaulting the precision.</summary>
     public JsonObject ToJson()
@@ -56,10 +88,11 @@ public sealed record Money
     /// <summary>Read and validate a nested Money record.</summary>
     public static Money Read(JsonNode? value, bool allowZero = false, long? maxMinor = null)
     {
-        var n = (long?)value?["minor"] ?? throw new ArgumentException("Missing integer amount");
+        if (value is not JsonObject data || !JsonNumber.SafeInteger(data["minor"], out long n))
+            throw new ArgumentException("Expected a safe integer in minor.");
         if (!allowZero && n == 0) throw new ArgumentException("Amount must be greater than zero");
         if (n > maxMinor) throw new ArgumentException("Amount exceeds maximum");
-        return new Money(n, MoneyFormat.Read(value?["format"]));
+        return new Money(n, MoneyFormat.Read(data["format"]));
     }
     /// <summary>Parse invariant decimal text without an intermediate floating point value.</summary>
     public static Money Parse(string value, MoneyFormat format)

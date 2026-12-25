@@ -105,6 +105,45 @@ JSON-RPC request ID. If you also send `UCP-Agent` or `Idempotency-Key`
 HTTP headers, their values must agree with the corresponding MCP metadata.
 Choose a single transport credential, either Authorization or X-API-Key.
 
+### Keep the upload deadline on Node.js
+
+Pass the original Fetch request to `shopping.handle` when your framework
+provides one. For a Node HTTP server, stream the body on the UCP routes.
+That lets the gateway check the platform before consuming any REST body
+and start its 10-second clock immediately. Mount this function before a
+JSON body parser. Use the same HTTPS authority as `site`.
+
+```ts
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { toWebRequest, writeWebResponse } from '@bdbrown4/agentgate/node';
+
+async function serveShopping(req: IncomingMessage, res: ServerResponse) {
+  const controller = new AbortController();
+  const disconnect = () => { if (!res.writableFinished) controller.abort(); };
+  res.once('close', disconnect);
+  try {
+    const request = await toWebRequest(req, { streamBody: true, signal: controller.signal });
+    const reply = await shopping.handle(request);
+    if (!req.complete) {
+      res.setHeader('connection', 'close');
+      await request.body?.cancel().catch(() => {});
+    }
+    await writeWebResponse(reply, res);
+  } finally {
+    res.off('close', disconnect);
+  }
+}
+```
+
+The streaming option delegates size and time limits to the receiver.
+Keep it specific to routes that enforce both. The default Node and Express
+gateway adapters buffer up to 1 MiB and wait at most 30 seconds for the
+upload. Setting `requestBodyTimeoutMs: 10000` on a buffered adapter limits
+that first wait, but a buffered request still delays the platform check.
+Set a header deadline on the HTTP server or the reverse proxy too.
+
+### Catalog size and filtering
+
 The small-catalog adapter expects a complete ranked snapshot per query.
 It applies category and price filters and paginates in memory. Supply
 integer minor units, one currency per product, globally distinct product
@@ -163,7 +202,7 @@ a `cart` or `checkout` object where a request body is required.
    payment and current terms. Recheck that same snapshot atomically at
    commit. Keep payment credentials out of logs and response bodies.
 
-See the [merchant callback fixtures](../test/ucp-commerce.test.ts)
+See the [merchant callback fixtures](../sdks/typescript/test/ucp-commerce.test.ts)
 for request shapes and rejection paths. The test journal runs in memory.
 Use durable storage for a live deployment. A fixed quote or review link
 alone cannot serve as an editable cart.
@@ -180,7 +219,7 @@ These labels omit queries, item IDs and platform URLs.
 From the repository, `node --experimental-strip-types scripts/verify-ucp.mjs --fetch`
 retrieves a digest-pinned set of official schemas. Run again without
 `--fetch` to use the local cache. The check runs against fixtures.
-Also test the [REST and MCP contracts](../test/ucp.test.ts) with your
+Also test the [REST and MCP contracts](../sdks/typescript/test/ucp.test.ts) with your
 own app, approved platform and payment sandbox before enabling writes.
 
 ## Limits

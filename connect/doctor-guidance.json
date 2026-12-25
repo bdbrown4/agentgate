@@ -84,6 +84,11 @@
     "A reachable MCP route",
     "Serve the advertised route and allow POST for JSON-RPC. A read-only GET may return 405."
   ],
+  "catalog.limit": [
+    "Catalog inspection limit",
+    "Doctor inspects up to 64 entries from one AI Catalog",
+    "Put essential discovery documents in the first 64 entries. Verify any remaining links separately."
+  ],
   "catalog.entries": [
     "AI Catalog entries",
     "A nonempty array of catalog entries",

@@ -29,6 +29,15 @@ pub type SharedStore = Arc<dyn StateStore>;
 pub trait StateStore: Send + Sync {
     fn take_is_atomic(&self) -> bool;
     async fn get(&self, key: &str) -> StoreResult<Option<Value>>;
+    /// Ordered reads. Native backends use bounded batches. Adapters that only
+    /// implement single reads remain supported.
+    async fn get_many(&self, keys: &[String]) -> StoreResult<Vec<Option<Value>>> {
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            values.push(self.get(key).await?);
+        }
+        Ok(values)
+    }
     async fn set(&self, key: &str, value: Value, ttl: Option<Duration>) -> StoreResult<()>;
     async fn delete(&self, key: &str) -> StoreResult<()>;
     async fn take(&self, key: &str) -> StoreResult<Option<Value>>;
@@ -41,6 +50,18 @@ pub trait StateStore: Send + Sync {
         ttl: Option<Duration>,
     ) -> StoreResult<bool>;
     async fn incr(&self, key: &str, ttl: Option<Duration>) -> StoreResult<i64>;
+    /// Charge a batch before dispatch. Native stores increment once atomically.
+    /// Existing third-party stores can fall back to individual increments.
+    async fn incr_by(&self, key: &str, ttl: Option<Duration>, units: u16) -> StoreResult<i64> {
+        if units == 0 {
+            return Err("counter increment must be positive".into());
+        }
+        let mut n = 0;
+        for _ in 0..units {
+            n = self.incr(key, ttl).await?;
+        }
+        Ok(n)
+    }
     async fn list(&self, prefix: &str) -> StoreResult<Vec<String>>;
     async fn clear(&self) -> StoreResult<()>;
 }
@@ -184,6 +205,14 @@ impl StateStore for MemoryStore {
     async fn get(&self, key: &str) -> StoreResult<Option<Value>> {
         self.edit(|s, _| Ok(s.data.get(key).map(|e| e.value.clone())))
     }
+    async fn get_many(&self, keys: &[String]) -> StoreResult<Vec<Option<Value>>> {
+        self.edit(|s, _| {
+            Ok(keys
+                .iter()
+                .map(|k| s.data.get(k).map(|e| e.value.clone()))
+                .collect())
+        })
+    }
     async fn set(&self, key: &str, value: Value, ttl: Option<Duration>) -> StoreResult<()> {
         self.edit(|s, now| {
             s.put(key, value, deadline(now, ttl)?);
@@ -225,17 +254,23 @@ impl StateStore for MemoryStore {
         })
     }
     async fn incr(&self, key: &str, ttl: Option<Duration>) -> StoreResult<i64> {
+        self.incr_by(key, ttl, 1).await
+    }
+    async fn incr_by(&self, key: &str, ttl: Option<Duration>, units: u16) -> StoreResult<i64> {
+        if units == 0 {
+            return Err("counter increment must be positive".into());
+        }
         self.edit(|s, now| {
             let (n, until) = match s.data.get(key) {
                 Some(entry) => (
                     entry
                         .value
                         .as_i64()
-                        .and_then(|n| n.checked_add(1))
+                        .and_then(|n| n.checked_add(i64::from(units)))
                         .ok_or("invalid state counter")?,
                     entry.until,
                 ),
-                None => (1, deadline(now, ttl)?),
+                None => (i64::from(units), deadline(now, ttl)?),
             };
             s.put(key, n.into(), until);
             Ok(n)

@@ -3,13 +3,14 @@ package payments
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	ag "github.com/bdbrown4/agentgate/sdks/go/gateway"
 	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
@@ -25,7 +26,10 @@ type MPPDelivery struct {
 type MPPTool struct {
 	Name, Description string
 	InputSchema       map[string]any
-	Deliver           func(context.Context, map[string]any, MPPDelivery) (map[string]any, error)
+	// TimeoutMS bounds the RPC wait. Accepted payments and their delivery
+	// records survive an expired caller timeout.
+	TimeoutMS int
+	Deliver   func(context.Context, map[string]any, MPPDelivery) (map[string]any, error)
 }
 type MPPResource struct {
 	MPP                       *MPP
@@ -72,7 +76,8 @@ func asMppError(e error) *MPPError {
 			return detail
 		}
 	}
-	return mppError("verification_failed")
+	// An unavailable store or provider may already have accepted the proof.
+	return mppError("in_progress")
 }
 func (s MPPResource) bind(request object, p ag.Principal) (object, error) {
 	data := object{}
@@ -94,7 +99,7 @@ func (s MPPResource) bind(request object, p ag.Principal) (object, error) {
 	}
 	return data, nil
 }
-func (s MPPResource) label() string { return fmt.Sprintf("%d %s", s.Price.Minor, s.Price.Format.Code) }
+func (s MPPResource) label() string { return FormatMoney(s.Price) }
 func (s MPPResource) keep(ctx context.Context, v object) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -180,7 +185,7 @@ func (s MPPResource) challenge(w http.ResponseWriter, request object, header, de
 	if code == "in_progress" {
 		w.Header().Set("Retry-After", "1")
 	}
-	if r == nil || code == "in_progress" {
+	if r == nil && code != "in_progress" {
 		c, e := s.MPP.Issue(request, MPPIssueOptions{Description: desc, Header: header})
 		if e != nil {
 			bad(w, 500, "internal_error")
@@ -197,11 +202,30 @@ func (s MPPResource) challenge(w http.ResponseWriter, request object, header, de
 	}
 	jsonResponse(w, 402, body)
 }
-func paymentRequest(r *http.Request) (object, error) {
-	q := ""
-	if r.URL.RawQuery != "" {
-		q = "?" + r.URL.RawQuery
+
+// Match the special-URL query encoding used by browser clients. Preserve
+// ordering, duplicates, plus signs and existing percent escapes verbatim.
+func paymentQuery(raw string) string {
+	if raw == "" {
+		return ""
 	}
+	const digits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.WriteByte('?')
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c <= 0x20 || c >= 0x7f || strings.IndexByte("\"#<>'", c) >= 0 {
+			b.WriteByte('%')
+			b.WriteByte(digits[c>>4])
+			b.WriteByte(digits[c&15])
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+func paymentRequest(r *http.Request) (object, error) {
+	q := paymentQuery(r.URL.RawQuery)
 	out := object{"method": r.Method, "path": r.URL.EscapedPath(), "query": q}
 	if r.Method != "GET" && r.Method != "HEAD" && r.Body != nil {
 		raw, e := io.ReadAll(r.Body)
@@ -247,6 +271,12 @@ func (s MPPResource) http(w http.ResponseWriter, r *http.Request, p ag.Principal
 		s.challenge(w, request, header, desc, mppError("payment_required"))
 		return
 	}
+	if r.Context().Err() != nil {
+		return
+	}
+	// After dispatch a disconnect must not lose a receipt, stop renewal, or
+	// abandon fulfillment. The handler still owns the buffered request.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	v, e := s.MPP.verify(r.Context(), token, request, "", transport)
 	if e != nil {
 		s.challenge(w, request, header, desc, asMppError(e))
@@ -260,14 +290,19 @@ func (s MPPResource) http(w http.ResponseWriter, r *http.Request, p ag.Principal
 		if res == nil || res.StatusCode < 200 || res.StatusCode > 599 {
 			return nil, errors.New("invalid delivery response")
 		}
-		body := ""
+		body, binary := "", false
 		if res.Body != nil {
 			defer res.Body.Close()
 			buf, e := io.ReadAll(res.Body)
 			if e != nil {
 				return nil, e
 			}
-			body = string(buf)
+			binary = !utf8.Valid(buf)
+			if binary {
+				body = base64.StdEncoding.EncodeToString(buf)
+			} else {
+				body = string(buf)
+			}
 		}
 		headers := object{}
 		for name, v := range res.Header {
@@ -278,7 +313,11 @@ func (s MPPResource) http(w http.ResponseWriter, r *http.Request, p ag.Principal
 			}
 			headers[key] = strings.Join(v, ", ")
 		}
-		return object{"status": res.StatusCode, "body": body, "headers": headers}, nil
+		data := object{"status": res.StatusCode, "body": body, "headers": headers}
+		if binary {
+			data["bodyEncoding"] = "base64"
+		}
+		return data, nil
 	})
 	receipt := asObject(v["receipt"])
 	encoded, _ := EncodeReceipt(receipt)
@@ -291,13 +330,22 @@ func (s MPPResource) http(w http.ResponseWriter, r *http.Request, p ag.Principal
 	w.Header().Set("Cache-Control", "private, no-store")
 	switch status {
 	case "delivered":
+		body := asString(data["body"])
+		if data["bodyEncoding"] == "base64" {
+			raw, err := base64.StdEncoding.DecodeString(body)
+			if err != nil {
+				bad(w, 500, "invalid_stored_delivery")
+				return
+			}
+			body = string(raw)
+		}
 		code, _ := ap2Int(data["status"])
 		if code < 200 || code > 599 {
 			code = 200
 		}
 		w.WriteHeader(int(code))
 		if code != 204 && code != 205 && code != 304 {
-			_, _ = io.WriteString(w, asString(data["body"]))
+			_, _ = io.WriteString(w, body)
 		}
 	case "pending":
 		w.Header().Set("Retry-After", "1")
@@ -312,7 +360,14 @@ func (s MPPResource) http(w http.ResponseWriter, r *http.Request, p ag.Principal
 }
 func (s MPPResource) tool(call *ag.Call, args object) (object, error) {
 	tool := s.MCPTool
-	request, e := s.bind(object{"tool": tool.Name, "arguments": args}, call.Principal)
+	if s.Auth != nil && *s.Auth && call.Principal.Anonymous {
+		return object{"error": object{"code": -32001, "message": "Authentication required"}}, nil
+	}
+	encoded, e := jsonwire.Stable(args)
+	if e != nil {
+		return nil, e
+	}
+	request, e := s.bind(object{"tool": tool.Name, "argumentsHash": ap2Hash(encoded)}, call.Principal)
 	if e != nil {
 		return nil, e
 	}
@@ -328,21 +383,33 @@ func (s MPPResource) tool(call *ag.Call, args object) (object, error) {
 		raw, _ := SerializeChallenge(c)
 		return fault(-32042, "Payment Required", object{"amount": s.Price, "challenge": raw, "method": c["method"]})
 	}
-	v, e := s.MPP.verify(call, token, request, "", "Authorization")
+	if e := call.Err(); e != nil {
+		return nil, e
+	}
+	ctx := context.WithoutCancel(call.Context)
+	v, e := s.MPP.verify(ctx, token, request, "", "Authorization")
 	if e != nil {
 		problem := asMppError(e)
+		data := object{"error": problem.Code, "detail": mppProblems[problem.Code][1]}
+		if problem.Receipt != nil {
+			data["receipt"] = problem.Receipt
+			if problem.Code == "verification_failed" {
+				data["detail"] = refundDetail
+			}
+			return fault(-32043, "Payment verification failed", data)
+		}
+		if problem.Code == "in_progress" {
+			return fault(-32603, "Payment verification pending", data)
+		}
 		c, e := s.MPP.Issue(request, MPPIssueOptions{})
 		if e != nil {
 			return nil, e
 		}
 		raw, _ := SerializeChallenge(c)
-		detail := mppProblems[problem.Code][1]
-		if problem.Receipt != nil && problem.Code == "verification_failed" {
-			detail = refundDetail
-		}
-		return fault(-32043, "Payment verification failed", object{"error": problem.Code, "detail": detail, "challenge": raw, "method": c["method"]})
+		data["challenge"], data["method"] = raw, c["method"]
+		return fault(-32043, "Payment verification failed", data)
 	}
-	status, data := s.fulfill(call, v, func(d MPPDelivery) (object, error) { return tool.Deliver(call, args, d) })
+	status, data := s.fulfill(ctx, v, func(d MPPDelivery) (object, error) { return tool.Deliver(ctx, args, d) })
 	receipt := asObject(v["receipt"])
 	ref := asString(receipt["reference"])
 	result := object{}
@@ -377,14 +444,14 @@ func MountMPP(g *ag.Gateway, s MPPResource) error {
 		return err
 	}
 	gated := s.Auth == nil || *s.Auth
-	if s.Auth == nil && g.HasAPIKeys() {
+	if s.Auth == nil && g.HasIdentity() {
 		s.Auth = &gated
 	}
 	if err := g.Route(s.Method, s.Path, gated, s.http); err != nil {
 		return err
 	}
 	if t := s.MCPTool; t != nil {
-		return g.Tool(ag.Tool{Name: t.Name, Description: first(t.Description, s.Description, "A one-time paid tool (MPP)."), Public: true, InputSchema: t.InputSchema, Handle: s.tool})
+		return g.Tool(ag.Tool{Name: t.Name, Description: first(t.Description, s.Description, "A one-time paid tool (MPP)."), Public: true, InputSchema: t.InputSchema, TimeoutMS: t.TimeoutMS, Handle: s.tool})
 	}
 	return nil
 }

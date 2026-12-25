@@ -77,6 +77,12 @@ Older clients send an `initialize` request. A typical request body looks like th
 
 Check the returned `protocolVersion` against your client’s supported versions. Send `notifications/initialized` as a notification without an ID. Reuse the `Mcp-Session-Id` response header for that session’s requests. Sessions live in process memory, so route subsequent requests to the same worker. On a lost session, reconnect before deciding whether a failed action is safe to repeat.
 
+### Bound legacy session state
+
+TypeScript accepts `mcp.maxSessions` (default 1,000 per process) and `mcp.maxSessionsPerPrincipal` (default 100). All anonymous sessions count toward one group. At capacity, the caller can replace its own least recently used idle session. Active calls and open streams keep their slots. If no slot can be freed, initialization returns `-32000` without a session ID. Dispose of stale clients and retry with backoff. On shutdown, call `gateway.mcpRuntime?.closeAll()` before waiting for open connections to finish.
+
+For protocol revisions before `2025-06-18`, a JSON-RPC batch may contain 1–256 entries. Each entry spends one rate-limit unit, including notifications. The gateway reserves the full cost before dispatch. An HTTP 429 means none of that batch ran. Send individual requests on newer revisions. Use a string ID for a counter larger than JavaScript’s safe integer range.
+
 ## Read results and failures
 
 A successful response can have both `content` for readers and `structuredContent` for code. Declaring an `outputSchema` lets the gateway validate the successful data. You can also [offer a compact result](/examples/catalog/) without removing information from the default answer.
@@ -90,5 +96,7 @@ A successful response can have both `content` for readers and `structuredContent
 | `result.resultType` of `input_required` | Follow the input request and keep its continuation state. A person may still need to approve. |
 
 Clients that accept both JSON and `text/event-stream` must inspect the response content type. Consume SSE frames until the matching response ID arrives. A progress event is an update, so wait for the final result. On the server, forward `ctx.signal` to cancellable work and use `ctx.progress?.(done, total, message)` for long requests that support progress.
+
+In the TypeScript audit hook, an interrupted tool call reports `ok: false` and `cancelled: true`. Check the operation status before retrying a write. Cancelling an HTTP response cannot roll back a completed business action.
 
 For generated browser tools, [WebMCP](/docs/webmcp/) already handles both response types. For a remote client, use a protocol library that implements the revisions you support.

@@ -17,10 +17,10 @@ const CARD: &str = "/.well-known/mcp-server-card.json";
 const UCP: &str = "/.well-known/ucp";
 
 fn discovery(r: &mut Report, label: &str, source: Option<&str>, p: &Page, via: Option<&str>) {
-    let src = source.or(if (1..400).contains(&p.status) {
-        Some("conventional-fallback")
-    } else {
-        via
+    let src = source.or(via).or_else(|| {
+        (1..400)
+            .contains(&p.status)
+            .then_some("conventional-fallback")
     });
     let id = format!("discovery.{label}");
     let Some(src) = src else {
@@ -95,6 +95,7 @@ fn catalog_cards(catalog: &Value) -> impl Iterator<Item = &Value> {
         .as_array()
         .into_iter()
         .flatten()
+        .take(64)
         .filter(|e| {
             e["type"].as_str().is_some_and(|s| {
                 s.split(';').next().is_some_and(|v| {
@@ -269,33 +270,79 @@ fn has_remote(v: &Value, endpoint: Option<&Url>) -> bool {
                 m["type"] == "streamable-http"
                     && m["url"]
                         .as_str()
-                        .and_then(|s| super::resolve(None, s))
+                        .filter(|s| Url::parse(s).is_ok())
+                        .and_then(|s| super::resolve(endpoint, s))
                         .as_ref()
                         == endpoint
             })
         })
 }
 
+fn registry(r: &mut Report, name: &str, endpoint: Option<&Url>, result: Probe<Value>) {
+    let listing = result.unwrap_or_default();
+    let server = &listing["server"];
+    let meta = &listing["_meta"]["io.modelcontextprotocol.registry/official"];
+    let ok = server["name"].as_str() == Some(name)
+        && super::nonblank(&server["version"])
+        && meta["status"] == "active"
+        && meta.get("isLatest").is_none_or(|v| v == true)
+        && has_remote(server, endpoint);
+    r.add("registry.mcp", status(ok), "");
+}
+
+fn connection_card(mut doc: Value, base: Option<&Url>) -> Value {
+    fn resolve_entry(entry: &mut Value, base: Option<&Url>) {
+        if let Some(target) = entry["url"]
+            .as_str()
+            .and_then(|link| super::resolve(base, link))
+        {
+            entry["url"] = target.as_str().into();
+        }
+    }
+    if let Some(transport) = doc.get_mut("transport") {
+        resolve_entry(transport, base);
+    }
+    if let Some(remotes) = doc.get_mut("remotes").and_then(Value::as_array_mut) {
+        for remote in remotes {
+            resolve_entry(remote, base);
+        }
+    }
+    doc
+}
+
 async fn domain(r: &mut Report, h: &Http, alias: &Page, enabled: bool) {
-    let fallback = has_remote(&alias.document(), h.endpoint.as_ref());
+    let fallback = has_remote(
+        &connection_card(alias.document(), alias.url.as_ref()),
+        h.endpoint.as_ref(),
+    );
     let mut matched = false;
     if enabled {
-        let root = h.get(CATALOG, true).await.document();
+        let catalog = h.get(CATALOG, true).await;
+        let root = catalog.document();
         let mut targets = BTreeSet::new();
         if let Some(entries) = root["entries"].as_array() {
-            for e in entries {
+            for e in entries.iter().take(64) {
                 if e["type"] != "application/mcp-server-card+json" {
                     continue;
                 }
                 if let Some(card) = e.get("data") {
                     if e.get("url").is_none() {
-                        matched |= has_remote(card, h.endpoint.as_ref())
+                        matched |= has_remote(
+                            &connection_card(card.clone(), catalog.url.as_ref()),
+                            h.endpoint.as_ref(),
+                        )
                     }
-                } else if let Some(path) = e["url"].as_str()
+                } else if let Some(path) = e["url"]
+                    .as_str()
+                    .and_then(|s| super::resolve(catalog.url.as_ref(), s))
                     && targets.len() < 8
-                    && targets.insert(path)
+                    && targets.insert(path.clone())
                 {
-                    matched |= has_remote(&h.get(path, true).await.document(), h.endpoint.as_ref())
+                    let page = h.get(path.as_str(), true).await;
+                    matched |= has_remote(
+                        &connection_card(page.document(), page.url.as_ref()),
+                        h.endpoint.as_ref(),
+                    )
                 }
             }
         }
@@ -507,6 +554,10 @@ pub(super) async fn inspect_site(
         "",
     );
     let doc = Document::parse(&home);
+    if doc.limited {
+        r.failure("home.markup", Fault::Protocol);
+        return Ok(());
+    }
     let mut llms = String::new();
     let mut guide = None;
     for (area, path, label) in [
@@ -544,11 +595,13 @@ pub(super) async fn inspect_site(
     let md = front(r, h, &doc, o, &home).await;
     let catalog_link = doc.find("ai-catalog", CATALOG);
     let mut catalog = Value::Null;
+    let mut catalog_url = None;
     if enabled(o, "aiCatalog") {
         let path = catalog_link.unwrap_or(CATALOG);
         let page = h.get(path, false).await;
         discovery(r, "ai-catalog", doc.source(catalog_link), &page, None);
         catalog = page.document();
+        catalog_url = page.url.clone();
         documents::record(r, o, &page, "ai-catalog", catalog_link.is_some());
         if page.status == 200 || catalog_link.is_some() {
             compare(r, h, o, path, "ai-catalog").await;
@@ -561,8 +614,14 @@ pub(super) async fn inspect_site(
     } else {
         r.add("discovery.ai-catalog", "skip", "Surface disabled");
     }
-    let (cards, advertised_profile) =
-        documents::entries(r, h, o, &catalog, catalog_link.unwrap_or(CATALOG)).await;
+    let (cards, advertised_profile) = documents::entries(
+        r,
+        h,
+        o,
+        &catalog,
+        catalog_url.as_ref().map_or(CATALOG, Url::as_str),
+    )
+    .await;
     if o.front_door
         && enabled(o, "ucp")
         && ["aiCatalog", "llmsTxt", "guides", "mcp", "a2a"]
@@ -584,19 +643,20 @@ pub(super) async fn inspect_site(
         return Ok(());
     }
     let direct = doc.find("mcp", "/mcp");
+    let declared = direct.filter(|href| doc.declared_mcp(href));
     let mut card_ref = None;
     let mut card = Value::Null;
     let mut local = false;
-    let preferred = direct.and_then(|s| h.resolve(s));
+    let preferred = declared.and_then(|s| h.resolve(s));
     // A local package can precede the HTTP server in a catalog.
     for item in catalog_cards(&catalog) {
         let candidate = if let Some(path) = item["url"].as_str().filter(|s| !s.is_empty()) {
             card_ref = Some(path);
             cards.get(path).cloned().unwrap_or_default()
         } else {
-            item["data"].clone()
+            connection_card(item["data"].clone(), catalog_url.as_ref())
         };
-        let Some(address) = remote(&candidate, h, direct).and_then(|(s, _)| h.resolve(s)) else {
+        let Some(address) = remote(&candidate, h, declared).and_then(|(s, _)| h.resolve(s)) else {
             continue;
         };
         let exact = preferred.as_ref() == Some(&address);
@@ -609,11 +669,11 @@ pub(super) async fn inspect_site(
             break;
         }
     }
-    let mut address = remote(&card, h, direct);
+    let mut address = remote(&card, h, declared);
     let catalog_remote = address.and_then(|(url, _)| h.resolve(url));
     let alias_page = h.get(ALIAS, true).await;
-    let alias = alias_page.document();
-    let alias_url = remote(&alias, h, direct);
+    let alias = connection_card(alias_page.document(), alias_page.url.as_ref());
+    let alias_url = remote(&alias, h, declared);
     if address.is_none() && card_ref.is_none() {
         address = alias_url
     }
@@ -621,14 +681,20 @@ pub(super) async fn inspect_site(
     let tool_page = h.get(tool_link.unwrap_or(CARD), false).await;
     discovery(r, "mcp.tool-card", doc.source(tool_link), &tool_page, None);
     documents::record(r, o, &tool_page, "mcp.tool-card", tool_link.is_some());
-    let tool_card = tool_page.document();
-    let tool_url = remote(&tool_card, h, direct.or(address.map(|p| p.0))).map(|p| p.0);
-    let chosen = direct
-        .or(address.map(|p| p.0))
-        .or(tool_url)
-        .unwrap_or("/mcp");
-    let endpoint = h.resolve(chosen);
-    h.endpoint = endpoint.clone();
+    let tool_card = connection_card(tool_page.document(), tool_page.url.as_ref());
+    let tool_url = remote(&tool_card, h, declared.or(address.map(|p| p.0))).map(|p| p.0);
+    // A card or explicit relation identifies a server more precisely than an
+    // untyped link ending in "/mcp". Prefer first-party declarations throughout.
+    let selected = [declared, address.map(|p| p.0), tool_url, direct]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| h.resolve(s))
+        .min_by_key(|u| u.origin() != h.base.origin());
+    let fallback = doc
+        .sibling_endpoint()
+        .filter(|u| u.origin() == h.base.origin());
+    let mut endpoint = selected.or(fallback).or_else(|| h.resolve("/mcp"));
+    let direct = direct.filter(|link| h.resolve(link) == endpoint);
     let mut signals = vec![];
     for src in ["head-metadata", "http-header"] {
         if doc
@@ -659,12 +725,18 @@ pub(super) async fn inspect_site(
         .as_ref()
         .is_some_and(|p| p.origin() == h.base.origin() || o.allow_cross_origin)
     {
-        let probe = h.get(chosen, false).await;
-        missing = direct.is_none() && via.is_none() && !(1..400).contains(&probe.status);
+        let mut probe = h.get(endpoint.as_ref().unwrap().as_str(), false).await;
+        let absent = |page: &Page| !matches!(page.status, 200..=403 | 405 | 406 | 415 | 422);
+        if direct.is_none() && via.is_none() && absent(&probe) && endpoint != h.resolve("/mcp") {
+            endpoint = h.resolve("/mcp");
+            probe = h.get("/mcp", false).await;
+        }
+        missing = direct.is_none() && via.is_none() && absent(&probe);
         discovery(r, "mcp.endpoint", doc.source(direct), &probe, via);
     } else {
         r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint");
     }
+    h.endpoint = endpoint.clone();
     if o.domain_root {
         domain(r, h, &alias_page, enabled(o, "aiCatalog")).await
     }
@@ -750,15 +822,7 @@ pub(super) async fn inspect_site(
             )
         }
         if let Some(name) = &o.registry {
-            let listing = h.registry(name).await?;
-            let server = &listing["server"];
-            let meta = &listing["_meta"]["io.modelcontextprotocol.registry/official"];
-            let ok = server["name"].as_str() == Some(name.as_str())
-                && super::nonblank(&server["version"])
-                && meta["status"] == "active"
-                && meta.get("isLatest").is_none_or(|v| v == true)
-                && has_remote(server, endpoint.as_ref());
-            r.add("registry.mcp", status(ok), "");
+            registry(r, name, endpoint.as_ref(), h.registry(name).await);
         }
         if listed {
             "ready"
@@ -811,4 +875,25 @@ pub(super) async fn inspect_site(
         !expected.is_empty(),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreachable_registry_is_a_single_failed_check() {
+        let mut report = Report::new("http");
+        for error in [Fault::Transport, Fault::Protocol, Fault::Timeout] {
+            registry(&mut report, "example.test/local", None, Err(error));
+        }
+        assert_eq!(report.exit_code(), 1);
+        assert!(!report.incomplete);
+        assert!(
+            report
+                .checks
+                .iter()
+                .all(|v| v.id == "registry.mcp" && v.status == "fail")
+        );
+    }
 }

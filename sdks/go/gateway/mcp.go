@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 )
 
 const (
@@ -25,7 +27,10 @@ const (
 
 type session struct {
 	owner, version string
-	created        time.Time
+	lastUsed       time.Time
+	touched        uint64
+	anonymous      bool
+	inUse          int
 	streams        map[chan []byte]bool
 }
 type activeKey struct {
@@ -34,6 +39,8 @@ type activeKey struct {
 }
 type MCPServer struct {
 	g        *Gateway
+	draining bool
+	sequence uint64
 	mu       sync.Mutex
 	sessions map[string]*session
 	active   map[activeKey]map[*Call]context.CancelFunc
@@ -48,20 +55,26 @@ func (m *MCPServer) start(p Principal, requested string) (string, string) {
 	if !slices.Contains(m.g.versions, requested) {
 		requested = m.g.versions[0]
 	}
+	if m.draining {
+		return "", ""
+	}
 	var idle string
+	used := 0
 	for id, s := range m.sessions {
-		if len(s.streams) > 0 {
-			continue
-		}
-		if time.Since(s.created) > time.Hour {
+		busy := len(s.streams) > 0 || s.inUse > 0
+		if !busy && time.Since(s.lastUsed) > time.Hour {
 			delete(m.sessions, id)
 			continue
 		}
-		if idle == "" || s.created.Before(m.sessions[idle].created) {
+		if p.Anonymous != s.anonymous || !p.Anonymous && s.owner != p.ID {
+			continue
+		}
+		used++
+		if !busy && (idle == "" || s.touched < m.sessions[idle].touched) {
 			idle = id
 		}
 	}
-	if len(m.sessions) >= 1000 {
+	if used >= m.g.opts.MaxSessionsPerPrincipal || len(m.sessions) >= m.g.opts.MaxSessions {
 		if idle == "" {
 			return "", ""
 		}
@@ -71,7 +84,8 @@ func (m *MCPServer) start(p Principal, requested string) (string, string) {
 	if p.Anonymous {
 		p = anonymous(sid)
 	}
-	m.sessions[sid] = &session{p.ID, requested, time.Now(), map[chan []byte]bool{}}
+	m.sequence++
+	m.sessions[sid] = &session{owner: p.ID, version: requested, lastUsed: time.Now(), touched: m.sequence, anonymous: p.Anonymous, streams: map[chan []byte]bool{}}
 	return sid, requested
 }
 func (m *MCPServer) IDs() []string {
@@ -120,6 +134,17 @@ func (m *MCPServer) Close(sid string) bool {
 	}
 	return true
 }
+
+// Shutdown prevents new sessions and closes notification streams. Register
+// this method with http.Server.RegisterOnShutdown when embedding the gateway.
+func (m *MCPServer) Shutdown() {
+	m.mu.Lock()
+	m.draining = true
+	m.mu.Unlock()
+	for _, sid := range m.IDs() {
+		m.Close(sid)
+	}
+}
 func (m *MCPServer) find(sid string, p Principal) *session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -127,23 +152,96 @@ func (m *MCPServer) find(sid string, p Principal) *session {
 	if s == nil || s.owner != p.ID {
 		return nil
 	}
+	s.inUse++
+	m.sequence++
+	s.touched = m.sequence
+	s.lastUsed = time.Now()
 	return s
+}
+func (m *MCPServer) release(s *session) {
+	m.mu.Lock()
+	s.inUse--
+	m.sequence++
+	s.touched = m.sequence
+	s.lastUsed = time.Now()
+	m.mu.Unlock()
+}
+
+// Count a bounded JSON-RPC batch before admitting any of its entries. Invalid
+// or oversized bodies still consume one unit and fail normal validation.
+func mcpBatchUnits(body []byte) int {
+	data := bytes.TrimSpace(body)
+	if len(data) == 0 || data[0] != '[' {
+		return 1
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil {
+		return 1
+	}
+	var entry json.RawMessage
+	count := 0
+	for dec.More() {
+		if count >= 256 || dec.Decode(&entry) != nil {
+			return 1
+		}
+		count++
+	}
+	return max(1, count)
 }
 
 func decodeRequest(r *http.Request) (any, error) {
 	var body any
 	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
 	if err := dec.Decode(&body); err != nil {
 		return nil, err
 	}
 	if dec.Decode(new(any)) != io.EOF {
 		return nil, errors.New("extra input")
 	}
+	// Preserve large numeric JSON-RPC IDs verbatim, including the matching
+	// cancellation reference. Normalize all other numbers as before.
+	normalize := func(envelope Object) error {
+		type exactID struct {
+			record Object
+			field  string
+			raw    json.Number
+		}
+		var ids []exactID
+		save := func(record Object, field string) {
+			if n, ok := record[field].(json.Number); ok {
+				if f, err := n.Float64(); err != nil || math.Abs(f) >= 1<<53 {
+					ids = append(ids, exactID{record, field, n})
+					delete(record, field)
+				}
+			}
+		}
+		save(envelope, "id")
+		if envelope["method"] == "notifications/cancelled" {
+			save(obj(envelope["params"]), "requestId")
+		}
+		if _, e := jsonwire.Normalize(envelope); e != nil {
+			return e
+		}
+		for _, item := range ids {
+			item.record[item.field] = item.raw
+		}
+		return nil
+	}
+	if batch, ok := body.([]any); ok {
+		for _, entry := range batch {
+			if err := normalize(obj(entry)); err != nil {
+				return nil, err
+			}
+		}
+	} else if err := normalize(obj(body)); err != nil {
+		return nil, err
+	}
 	return body, nil
 }
 func rpcID(o Object) any {
 	switch id := o["id"].(type) {
-	case float64, string:
+	case float64, json.Number, string:
 		return id
 	}
 	return nil
@@ -155,7 +253,10 @@ func rpcSuccess(id any, data any) Object { return Object{"jsonrpc": "2.0", "id":
 func failure(message string) Object {
 	return Object{"isError": true, "content": []Object{{"type": "text", "text": message}}}
 }
-func frame(obj any) []byte { return []byte("event: message\ndata: " + string(jsonBytes(obj)) + "\n\n") }
+
+func frame(obj any) []byte {
+	return []byte("event: message\ndata: " + string(responseJSON(obj)) + "\n\n")
+}
 func streamHeaders(h http.Header) {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -164,7 +265,13 @@ func writeFlush(w http.ResponseWriter, b []byte) error {
 	if _, e := w.Write(b); e != nil {
 		return e
 	}
-	return http.NewResponseController(w).Flush()
+	err := http.NewResponseController(w).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		// Middleware may buffer frames. A successful Write still delivered the
+		// bytes to the next layer, so continue to the terminal response.
+		return nil
+	}
+	return err
 }
 func decodedName(s string) string {
 	if len(s) >= 11 && strings.HasPrefix(s, "=?base64?") && strings.HasSuffix(s, "?=") {
@@ -187,7 +294,7 @@ func (m *MCPServer) channel(w http.ResponseWriter, r *http.Request, sid string, 
 		return
 	}
 	if r.Method == "GET" {
-		q, explicit := media(r.Header.Get("Accept"), "text/event-stream")
+		q, explicit := media(strings.Join(r.Header.Values("Accept"), ","), "text/event-stream")
 		if sid == "" || q == 0 || !explicit {
 			jsonResponse(w, 400, rpcError(nil, -32600, "Session id and text/event-stream required"))
 			return
@@ -236,6 +343,9 @@ func (m *MCPServer) channel(w http.ResponseWriter, r *http.Request, sid string, 
 func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request, p Principal) {
 	sid := r.Header.Get("Mcp-Session-Id")
 	s := m.find(sid, p)
+	if s != nil {
+		defer m.release(s)
+	}
 	if r.Method != "POST" {
 		m.channel(w, r, sid, s, p)
 		return
@@ -288,7 +398,7 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request, p Principal) 
 		}
 	}
 	vary(w.Header(), "Accept")
-	accept := r.Header.Get("Accept")
+	accept := strings.Join(r.Header.Values("Accept"), ",")
 	if accept == "" {
 		accept = "application/json"
 	}
@@ -447,11 +557,26 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 		meta := obj(params["_meta"])
 		call := &Call{Context: r.Context(), Gateway: g, Principal: p, Request: r, ID: id, Meta: meta, Capabilities: obj(meta[capsKey]), Progress: func(float64, float64, string) {}}
 		if kind != "tools" {
+			if kind == "prompts" {
+				for _, item := range list(e.info["arguments"]) {
+					a := obj(item)
+					key := str(a["name"])
+					if a["required"] == true && args[key] == nil {
+						return rpcError(id, -32602, "Missing required argument for "+name+": "+key)
+					}
+				}
+			}
 			v, err := safeInvoke(e.handle, call, args)
 			if err != nil {
-				return rpcError(id, -32603, g.message(err, "Internal error"))
+				return rpcError(id, -32603, g.message(err, "Internal error", name))
 			}
-			return done(v)
+			// Handlers can return cached maps. Modern RPC metadata must be
+			// added only to a request-owned copy, including nested _meta.
+			wire := clone(v)
+			if wire == nil {
+				return rpcError(id, -32603, "Internal error")
+			}
+			return done(wire)
 		}
 		call.Tool = name
 		if args == nil {
@@ -485,6 +610,7 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 		defer stop()
 		ready := m.prepare(call, e, args, params, modern)
 		if call.Err() != nil {
+			g.emit(Object{"type": "tool_call", "tool": name, "agent": p.Name, "ok": false, "cancelled": true})
 			return nil
 		}
 		if ready.problem != nil {
@@ -495,6 +621,7 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 			value = m.execute(call, w, e, ready.args, progress, compact)
 		}
 		if value == nil {
+			g.emit(Object{"type": "tool_call", "tool": name, "agent": p.Name, "ok": false, "cancelled": true})
 			return nil
 		}
 		g.emit(Object{"type": "tool_call", "tool": name, "agent": p.Name, "ok": value["isError"] != true && !has(value, "error")})
@@ -514,7 +641,13 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 	}
 	return rpcError(id, -32601, "Method not found: "+method)
 }
-func (g *Gateway) message(err error, base string) string {
+func logFailure(kind, name string, cause any) {
+	// Keep details in the server log. Quote untrusted strings to keep each
+	// entry on one line. Never attach arguments, headers or request bodies.
+	log.Printf("agentgate: %s %.160q: %.2048q", kind, name, fmt.Sprint(cause))
+}
+func (g *Gateway) message(err error, base, name string) string {
+	logFailure(base, name, err)
 	if g.opts.ExposeErrors {
 		return err.Error()
 	}
@@ -522,8 +655,8 @@ func (g *Gateway) message(err error, base string) string {
 }
 func safeInvoke(fn Handler, c *Call, args Object) (value Object, err error) {
 	defer func() {
-		if recover() != nil {
-			err = errors.New("handler panic")
+		if p := recover(); p != nil {
+			err = fmt.Errorf("handler panic: %v", p)
 		}
 	}()
 	value, err = fn(c, args)
@@ -535,7 +668,8 @@ func safeInvoke(fn Handler, c *Call, args Object) (value Object, err error) {
 func (m *MCPServer) parse(c *Call, e *entry, args Object) (out Object, problem Object) {
 	problemFor := func(code int, reason string) Object { return rpcError(c.ID, code, reason) }
 	defer func() {
-		if recover() != nil {
+		if p := recover(); p != nil {
+			logFailure("input parser", e.key, p)
 			out = nil
 			problem = problemFor(-32603, "Internal error")
 		}
@@ -548,7 +682,7 @@ func (m *MCPServer) parse(c *Call, e *entry, args Object) (out Object, problem O
 		out, err = e.parse(c.Context, args)
 		var public InputIssue
 		if err != nil && !errors.As(err, &public) {
-			return nil, problemFor(-32603, m.g.message(err, "Internal error"))
+			return nil, problemFor(-32603, m.g.message(err, "Internal error", e.key))
 		}
 		if err != nil {
 			err = public
@@ -601,7 +735,8 @@ func (m *MCPServer) prepare(c *Call, e *entry, args, params Object, modern bool)
 	go func() {
 		var result preparedCall
 		defer func() {
-			if recover() != nil {
+			if p := recover(); p != nil {
+				logFailure("approval", e.key, p)
 				result = preparedCall{notice: failure("Approval service unavailable; the call was not executed. Try again later.")}
 			}
 			ready <- result
@@ -631,6 +766,10 @@ func (m *MCPServer) prepare(c *Call, e *entry, args, params Object, modern bool)
 }
 
 func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args Object, progress, small bool) Object {
+	// Approval stores may still be releasing database resources with the
+	// original Call as their context. Never mutate that context in place.
+	next := *c
+	c = &next
 	ctx, cancel := context.WithTimeout(c.Context, time.Duration(e.timeout)*time.Millisecond)
 	c.Context = ctx
 	c.Request = c.Request.WithContext(ctx)
@@ -640,7 +779,10 @@ func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args Objec
 	if progress {
 		token := c.Meta["progressToken"]
 		c.Progress = func(n, total float64, message string) {
-			data := Object{"progressToken": token, "progress": n, "total": total}
+			data := Object{"progressToken": token, "progress": n}
+			if total > 0 {
+				data["total"] = total
+			}
 			put(data, "message", message)
 			select {
 			case updates <- Object{"jsonrpc": "2.0", "method": "notifications/progress", "params": data}:
@@ -650,7 +792,8 @@ func (m *MCPServer) execute(c *Call, w http.ResponseWriter, e *entry, args Objec
 	}
 	go func() {
 		defer func() {
-			if recover() != nil {
+			if p := recover(); p != nil {
+				logFailure("tool", e.key, p)
 				output <- failure("Tool failed")
 			}
 		}()
@@ -687,7 +830,7 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args Object, small bool) Object 
 	if g.opts.Before != nil {
 		v, err = g.opts.Before(c, args)
 		if err != nil {
-			return failure(g.message(err, "Hook failed"))
+			return failure(g.message(err, "Hook failed", e.key))
 		}
 	}
 	if stale() {
@@ -695,8 +838,11 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args Object, small bool) Object 
 	}
 	if v == nil {
 		v, err = e.handle(c, args)
+		if c.Err() != nil {
+			return nil
+		}
 		if err != nil {
-			return failure(g.message(err, "Tool failed"))
+			return failure(g.message(err, "Tool failed", e.key))
 		}
 	}
 	if c.Err() != nil {
@@ -705,13 +851,13 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args Object, small bool) Object 
 	if g.opts.After != nil {
 		next, err := g.opts.After(c, args, v)
 		if err != nil {
-			return failure(g.message(err, "Hook failed"))
+			return failure(g.message(err, "Hook failed", e.key))
 		}
 		if next != nil {
 			v = next
 		}
 	}
-	encoded := jsonBytes(v)
+	encoded := responseJSON(v)
 	if bytes.Equal(encoded, []byte("null")) || len(encoded) == 0 {
 		return failure("Tool failed")
 	}
@@ -747,7 +893,7 @@ func (m *MCPServer) evaluate(c *Call, e *entry, args Object, small bool) Object 
 			return invalid(err)
 		}
 		wire["structuredContent"] = v
-		wire["content"] = []Object{{"type": "text", "text": string(jsonBytes(v))}}
+		wire["content"] = []Object{{"type": "text", "text": string(responseJSON(v))}}
 	}
 	return wire
 }

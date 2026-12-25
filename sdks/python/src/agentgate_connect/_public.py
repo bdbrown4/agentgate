@@ -8,6 +8,8 @@ import socket
 
 import httpx
 
+from ._http_pool import tls_context, USER_AGENT
+
 # In addition to the interpreter's special-purpose ranges, reject transition
 # networks even if their embedded IPv4 address appears globally routable.
 _EXCLUDED = tuple(ipaddress.ip_network(prefix) for prefix in (
@@ -28,6 +30,27 @@ def public_address(raw: str) -> bool:
     return address.is_global and not address.is_multicast and not any(address in n for n in _EXCLUDED)
 
 
+class _PinnedTransport(httpx.AsyncHTTPTransport):
+    """Retry only connection establishment, never a request that reached a peer."""
+    def __init__(self, addresses, context):
+        super().__init__(verify=context, trust_env=False)
+        self.addresses = addresses
+
+    async def handle_async_request(self, request):
+        original = request.url
+        try:
+            for index, address in enumerate(self.addresses):
+                request.url = original.copy_with(host=address)
+                try:
+                    return await super().handle_async_request(request)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if index + 1 == len(self.addresses):
+                        raise
+        finally:
+            request.url = original
+        raise PermissionError("No public address")
+
+
 @asynccontextmanager
 async def public_client(request: httpx.Request, timeout: float):
     """Resolve once, validate every answer and bind the approved IP to this connection.
@@ -43,6 +66,8 @@ async def public_client(request: httpx.Request, timeout: float):
     if not answers or not all(public_address(str(v[4][0])) for v in answers):
         raise PermissionError()
     request.extensions["sni_hostname"] = name
-    request.url = url.copy_with(host=str(answers[0][4][0]))
-    async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
+    request.headers.setdefault("user-agent", USER_AGENT)
+    addresses = tuple(dict.fromkeys(str(answer[4][0]) for answer in answers))
+    transport = _PinnedTransport(addresses, await tls_context())
+    async with httpx.AsyncClient(trust_env=False, timeout=timeout, transport=transport) as client:
         yield client

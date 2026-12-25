@@ -59,14 +59,19 @@ public sealed partial class UcpGateway
     }
     private static readonly Lazy<HashSet<string?>> PrivateFields=new(()=>Contracts!["privateFields"]!.AsArray().Select(Str).ToHashSet());
     private static readonly Regex LinkField=new(@"(?i:(?:^|[_-])url)\z|(?:URL|Url)\z",RegexOptions.NonBacktracking);
-    private static void PublicFields(JsonNode? v,int depth=0,bool card=false)
+    private void PublicFields(JsonNode? v,int depth=0,bool card=false)
     {
         Check(depth<=48);
         if(v is JsonArray arr)foreach(var item in arr)PublicFields(item,depth+1,card);
         if(v is JsonObject obj)foreach(var (name,field) in obj){
             var key=string.Concat(name.Where(c=>!char.IsWhiteSpace(c)&&c is not ('_' or '.' or '-'))).ToLowerInvariant();
             Check(!PrivateFields.Value.Contains(key)&&!(key=="number"&&(card||Str(obj["type"])=="card")));
-            if(LinkField.IsMatch(name))Check(Doctor.ProfileUrl(field));
+            if(LinkField.IsMatch(name)){
+                // Allow the configured HTTP loopback origin for local handoff only.
+                // Other links (including nested ones) must always use HTTPS.
+                var local=depth==0&&name=="continue_url"?new Uri(site):null;
+                Check(Doctor.ProfileUrl(field,local:local));
+            }
             PublicFields(field,depth+1,key is "card" or "creditcard");
         }
     }

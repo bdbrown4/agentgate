@@ -496,7 +496,7 @@ function mount(root, sdk) {
 
 if (typeof document !== 'undefined') {
   const root = document.querySelector('[data-pg-root]');
-  if (root) import('../demo/src/index.js').then(sdk => mount(root, sdk)).catch(error => {
+  if (root) import('../demo/sdks/typescript/src/index.js').then(sdk => mount(root, sdk)).catch(error => {
     root.querySelector('#pg-status').textContent = 'Unable to load SDK';
     root.querySelector('#pg-code').textContent = 'Reload this page to retry. ' + error.message;
   });

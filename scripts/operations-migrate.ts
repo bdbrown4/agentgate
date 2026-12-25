@@ -6,6 +6,6 @@
 //   node --experimental-strip-types scripts/operations-migrate.ts --store sqlite --file operations.db --to op
 //   ... --to legacy   # rollback: refused (exit 3) once this version created a payment
 //   ... --apply       # actually write
-import { runOperationsMigrate } from '../src/operations-migrate.ts';
+import { runOperationsMigrate } from '../sdks/typescript/src/operations-migrate.ts';
 
 process.exitCode = await runOperationsMigrate(process.argv.slice(2));

@@ -122,8 +122,23 @@ impl fmt::Display for Money {
         Ok(())
     }
 }
+/// JSON numbers such as 725.0 have an exact integer value. Strings,
+/// fractional values and magnitudes outside the shared safe range do not.
+pub(super) fn integer(raw: &Value) -> Option<u64> {
+    raw.as_f64()
+        .filter(|n| (0.0..=MAX_MINOR as f64).contains(n) && n.fract() == 0.0)
+        .map(|n| n as u64)
+}
 pub fn assert_money(value: &Value, allow_zero: bool, max: Option<u64>) -> StoreResult<Money> {
-    let m: Money = serde_json::from_value(value.clone())?;
+    let mut normalized = value.clone();
+    for path in ["/minor", "/format/decimals"] {
+        if let Some(v) = normalized.pointer_mut(path)
+            && let Some(n) = integer(v)
+        {
+            *v = n.into();
+        }
+    }
+    let m: Money = serde_json::from_value(normalized)?;
     m.validate(allow_zero, max)?;
     Ok(m)
 }
@@ -175,3 +190,29 @@ pub fn terms_fingerprint(t: &Value) -> StoreResult<String> {
  "total":assert_money(&t["total"],false,None)?.to_terms(),"items":items,"method":t["method"],"expiresAt":t["expiresAt"],"metadata":metadata}),
     ))
 }
+/// Shared minor-unit convention for the experimental ACP and AP2 adapters.
+/// Currency exponents have no bearing on the independent token/asset type.
+pub(super) fn fiat_format(code: &str) -> StoreResult<MoneyFormat> {
+    let decimals = match code {
+        "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX"
+        | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        "CLF" | "UYW" => 4,
+        other
+            if TWO_DECIMAL_CURRENCIES
+                .split_ascii_whitespace()
+                .any(|s| s == other) =>
+        {
+            2
+        }
+        _ => return Err("unsupported checkout currency".into()),
+    };
+    MoneyFormat::new(code, decimals, None)
+}
+
+const TWO_DECIMAL_CURRENCIES:&str="AED AFN ALL AMD AOA ARS AUD AWG AZN
+ BAM BBD BDT BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CNY COP COU CRC CUP CVE CZK
+ DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GTQ GYD HKD HNL HTG HUF IDR ILS INR IRR
+ JMD KES KGS KHR KPW KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN
+ NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD RUB SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL
+ THB TJS TMT TOP TRY TTD TWD TZS UAH USD USN UYU UZS VED VES WST XAD XCD XCG YER ZAR ZMW ZWG";

@@ -20,8 +20,10 @@ sealed partial class Consumer
             return retained;
         }
         var tasks = new StateTaskStore(store, c["ttlMs"]==null ? null : TimeSpan.FromMilliseconds((int)c["ttlMs"]!));
-        var g = new AgentGateway(new("A2A test",Site, Required:true,Keys:[new("alice"),new("bob")],
-            A2A:new(Store:tasks,OnMessage:(_,_)=>ValueTask.FromResult(c["event"]!.DeepClone().AsObject()))));
+        var scopes = c["scopes"]?.AsArray().Select(x=>(string)x!).ToArray() ?? [];
+        var g = new AgentGateway(new("A2A test",Site, Required:(bool?)c["allowAnonymous"]!=true,
+            Keys:[new("alice", Scopes:["talk"]),new("bob")],
+            A2A:new(Store:tasks,Scopes:scopes,OnMessage:(_,_)=>ValueTask.FromResult(c["event"]!.DeepClone().AsObject()))));
         return await Exchange(g,c);
     }
 }

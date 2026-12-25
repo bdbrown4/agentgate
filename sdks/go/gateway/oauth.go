@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bdbrown4/agentgate/sdks/go/internal/publicnet"
 	"github.com/bdbrown4/agentgate/sdks/go/state"
@@ -27,6 +28,9 @@ import (
 const resourceMetadataPath = "/.well-known/oauth-protected-resource"
 const authorizationMetadataPath = "/.well-known/oauth-authorization-server"
 const registrationLifetime = 24 * time.Hour
+const maxClientMetadata = 64 << 10
+
+var errOAuthMetadataUnavailable = errors.New("OAuth client metadata temporarily unavailable")
 
 type OAuthAuthorization struct {
 	ClientID, ClientName, RedirectURI string
@@ -148,7 +152,7 @@ func (s *OAuthServer) Mount(g *Gateway) error {
 	s.g = g
 	s.issuer = strings.TrimRight(s.conf.Issuer, "/")
 	if s.issuer == "" {
-		s.issuer = g.opts.URL + g.opts.BasePath
+		s.issuer = g.issuerBase + g.opts.BasePath
 	}
 	s.prefix = "oauth:" + oauthHash(s.issuer) + ":"
 	for _, value := range g.opts.Audience {
@@ -181,6 +185,10 @@ func (s *OAuthServer) handle(fn func(http.ResponseWriter, *http.Request) error) 
 	return func(w http.ResponseWriter, r *http.Request, _ Principal) {
 		w.Header().Set("Cache-Control", "no-store")
 		if err := fn(w, r); err != nil {
+			if errors.Is(err, errOAuthMetadataUnavailable) {
+				identityUnavailable(w, err)
+				return
+			}
 			jsonResponse(w, 500, Object{"error": "server_error"})
 		}
 	}
@@ -250,9 +258,9 @@ func (s *OAuthServer) client(doc Object, id string, uris []string) Object {
 	return row
 }
 func (s *OAuthServer) register(w http.ResponseWriter, r *http.Request) error {
-	raw, err := io.ReadAll(r.Body)
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxClientMetadata+1))
 	var doc Object
-	if err != nil || json.Unmarshal(raw, &doc) != nil {
+	if err != nil || len(raw) > maxClientMetadata || json.Unmarshal(raw, &doc) != nil || utf8.RuneCountInString(str(doc["client_name"])) > 200 {
 		return oauthError(w, "invalid_client_metadata")
 	}
 	uris := validRedirects(doc)
@@ -319,9 +327,9 @@ func (s *OAuthServer) fetchClient(ctx context.Context, id string) (Object, error
 		return nil, err
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxClientMetadata+1))
 	var doc Object
-	if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 || len(raw) > 65536 || json.Unmarshal(raw, &doc) != nil {
+	if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 || len(raw) > maxClientMetadata || json.Unmarshal(raw, &doc) != nil {
 		return nil, errors.New("invalid client document")
 	}
 	return doc, nil
@@ -348,7 +356,10 @@ func (s *OAuthServer) lookup(ctx context.Context, id string) (string, Object, st
 		return "", nil, "invalid_client", nil
 	}
 	doc, err := s.fetchClient(ctx, id)
-	if err != nil || doc["client_id"] != id || len(jsonBytes(doc)) > 65536 {
+	if err != nil {
+		return "", nil, "", errOAuthMetadataUnavailable
+	}
+	if doc["client_id"] != id || len(jsonBytes(doc)) > maxClientMetadata || utf8.RuneCountInString(str(doc["client_name"])) > 200 {
 		return "", nil, "invalid_client", nil
 	}
 	uris := validRedirects(clone(doc))
@@ -385,7 +396,10 @@ func (s *OAuthServer) supported(scope string, supported []string) bool {
 }
 func (s *OAuthServer) authorize(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	q := r.URL.Query()
+	q, err := url.ParseQuery(strings.ReplaceAll(r.URL.RawQuery, ";", "%3B"))
+	if err != nil {
+		return oauthError(w, "invalid_request")
+	}
 	clientID, uri := q.Get("client_id"), q.Get("redirect_uri")
 	key, client, code, err := s.lookup(ctx, clientID)
 	if err != nil {
@@ -403,12 +417,15 @@ func (s *OAuthServer) authorize(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		fields := dest.Query()
+		fields := make(url.Values)
 		fields.Set(field, value)
 		if q.Has("state") {
 			fields.Set("state", q.Get("state"))
 		}
-		dest.RawQuery = fields.Encode()
+		if dest.RawQuery != "" {
+			dest.RawQuery += "&"
+		}
+		dest.RawQuery += fields.Encode()
 		w.Header().Set("Location", dest.String())
 		w.WriteHeader(http.StatusFound)
 		return nil
@@ -611,29 +628,31 @@ func (s *OAuthServer) token(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if epoch(grant["expiresAt"]) <= oauthNow() {
+		if epoch(grant["expiresAt"]) <= oauthNow() || grant["clientId"] != id {
 			return invalid()
 		}
-		ticket, err := s.store.Take(ctx, s.key("redeem", token))
-		if err != nil {
-			return err
+		// Resource and authorization preflight must not consume a one-use
+		// ticket on a correctable request or temporary metadata outage.
+		audience = s.binding(q, asStrings(row["audience"]))
+		if len(audience) == 0 {
+			return oauthError(w, "invalid_target")
 		}
-		valid := ticket == true && s.canRefresh(obj(grant["approver"])) && grant["clientId"] == id && epoch(row["expiresAt"]) > oauthNow()
+		valid := s.canRefresh(obj(grant["approver"])) && epoch(row["expiresAt"]) > oauthNow()
 		if valid {
 			valid, err = s.stillAuthorized(ctx, grant, true)
 			if err != nil {
 				return err
 			}
 		}
-		if !valid {
+		ticket, err := s.store.Take(ctx, s.key("redeem", token))
+		if err != nil {
+			return err
+		}
+		if !valid || ticket != true {
 			if err := s.store.Delete(ctx, familyKey); err != nil {
 				return err
 			}
 			return invalid()
-		}
-		audience = s.binding(q, asStrings(row["audience"]))
-		if len(audience) == 0 {
-			return oauthError(w, "invalid_target")
 		}
 	default:
 		return oauthError(w, "unsupported_grant_type")

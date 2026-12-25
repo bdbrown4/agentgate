@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,38 @@ func (s *RedisStore) Get(ctx context.Context, key string) (any, error) {
 		return nil, err
 	}
 	return decode(data)
+}
+
+func (s *RedisStore) GetMany(ctx context.Context, keys []string) (map[string]any, error) {
+	out := make(map[string]any, len(keys))
+	for group := range slices.Chunk(keys, 512) {
+		batch := make([]string, len(group))
+		for i, key := range group {
+			batch[i] = s.prefix + key
+		}
+		raw, err := s.client.MGet(ctx, batch...).Result()
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) != len(group) {
+			return nil, errors.New("incomplete Redis batch")
+		}
+		for i, item := range raw {
+			if item == nil {
+				continue
+			}
+			text, ok := item.(string)
+			if !ok {
+				return nil, errors.New("invalid Redis batch value")
+			}
+			v, err := decode(text)
+			if err != nil {
+				return nil, err
+			}
+			out[group[i]] = v
+		}
+	}
+	return out, nil
 }
 
 func (s *RedisStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {

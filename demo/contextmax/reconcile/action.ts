@@ -11,7 +11,7 @@
 // the state untouched - that is checked and recorded too.
 import { mkdir, readFile, writeFile, appendFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createAgentGateway, type Principal } from '../../../src/index.ts';
+import { createAgentGateway, type Principal } from '../../../sdks/typescript/src/index.ts';
 
 export interface ChangeActionArgs {
   reservation_id: string;

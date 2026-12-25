@@ -101,10 +101,16 @@ Ids that start with `op:` or `lock:` cannot be migrated automatically in the
 forward direction because the legacy namespace is ambiguous; rename them
 before the cutover. Locks are transient and are never migrated.
 
-Use the CLI for the runtime already installed on the host. Example commands
-below preview the same operation. Choose **one**. There is no native SDK
-migration required for an empty store or for an existing `operations:op:`
-journal. Use a fresh copy of your backup for the rehearsal.
+For an empty store or a journal already using `operations:op:`, skip the
+key migration. **Still stop every 3.12.x worker, including 3.12.2, that shares
+the journal or payment store before starting the first new worker.** The
+two versions claim work differently and can both execute the same operation.
+See [Upgrading shared journals](migration.md#upgrading-shared-journals).
+
+For the older key layout, choose **one** command for the runtime installed on
+the host. Each command previews the same operation. Rehearse on a fresh copy
+of your backup. For SQLite, supply the path to an existing database. Review
+skipped or malformed records before proceeding.
 
 ```sh
 npx @bdbrown4/agentgate operations-migrate --store sqlite --file operations.db --to op
@@ -182,7 +188,7 @@ so upgrading again after a restore or rollback is safe.
 
 `pending → running → succeeded | failed | unknown → reconciled`, plus
 `cancelled` from `pending`/`running`, and `succeeded` from `cancelled` when a
-late outcome arrives. Records carry `attempt`, `upstreamIdempotent`, `reason`
+late outcome arrives. Records carry `attempt`, `upstreamIdempotent`, `error`
 (the last note), `resultRef`, `lateOutcome`, `restartedFrom` and timestamps.
 
 ## Where it fits

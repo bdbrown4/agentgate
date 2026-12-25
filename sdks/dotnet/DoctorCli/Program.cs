@@ -40,8 +40,9 @@ const string Help = """
     Only launch trusted programs. Only reviewed local cases execute tools.
     """;
 
-if (args.Length==0 || args[0]=="help"){Console.WriteLine(Help);return 0;}
-if (args[0]=="doctor") args=args[1..];
+if (args.FirstOrDefault() == "doctor") args = args[1..];
+if (args.Length == 0) { Console.Error.WriteLine(Help); return 2; }
+if (args[0] == "help") { Console.WriteLine(Help); return 0; }
 
 try
 {

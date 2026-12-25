@@ -1,12 +1,14 @@
 # AgentGate SDKs
 
-**Looking for TypeScript?** The original SDK lives in [`src/`](../src/) at the repository root. Its [public API](../src/index.ts) exports `createAgentGateway` to serve requests and `probeSite` to run Doctor. Install it with `npm install @bdbrown4/agentgate`.
-
-Each SDK runs its gateway and Doctor in its own language. The four directories here contain the independently versioned AgentGate Connect previews. They run without Node.js or a TypeScript service.
+Each of the five directories contains a gateway and Doctor implemented in
+that language. Choose the application runtime you already use. Any Doctor
+can check another SDK's public gateway over HTTP. The optional
+[Connect process](../docs/connect.md) lets you keep a service on a separate
+port when that suits your deployment.
 
 | Walkthrough | Package | Gateway source | Doctor source |
 | --- | --- | --- | --- |
-| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [`@bdbrown4/agentgate`](../package.json) | [Fetch and Node.js](../src/gateway.ts) | [`probeSite`](../src/doctor.ts) |
+| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [`@bdbrown4/agentgate`](typescript/package.json) | [Fetch and Node.js](typescript/src/gateway.ts) | [`probeSite`](typescript/src/doctor.ts) |
 | [Python](https://bdbrown4.github.io/agentgate/docs/native-python/) | [`agentgate-connect`](python/) | [ASGI](python/src/agentgate_connect/gateway.py) | [`Doctor`](python/src/agentgate_connect/doctor.py) |
 | [.NET](https://bdbrown4.github.io/agentgate/docs/native-dotnet/) | [`AgentGate.Connect`](dotnet/) | [ASP.NET Core](dotnet/AgentGate.Connect/AgentGateway.cs) | [`Doctor`](dotnet/AgentGate.Connect/Doctor.cs) |
 | [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | [`github.com/bdbrown4/agentgate/sdks/go`](go/) | [net/http](go/gateway/gateway.go) | [`doctor`](go/doctor/doctor.go) |

@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +21,7 @@ type SQLStore struct {
 	db     *sql.DB
 	table  string
 	sqlite bool
+	writes atomic.Uint64
 }
 
 // NewSQLiteStore requires SQLite 3.35+ and a driver supporting ?N placeholders.
@@ -39,11 +42,47 @@ func newSQL(ctx context.Context, db *sql.DB, table string, sqlite bool) (*SQLSto
 	if db == nil || !identifier.MatchString(table) {
 		return nil, errors.New("invalid state pool or table name")
 	}
+	s := &SQLStore{db: db, table: table, sqlite: sqlite}
+	if !sqlite {
+		found, err := s.tableExists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return s, nil
+		}
+	}
 	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+table+` (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)`)
 	if err != nil {
+		// PostgreSQL can report catalog conflicts when workers create the
+		// same table concurrently. Confirm the table before accepting one.
+		var pg interface{ SQLState() string }
+		if !sqlite && errors.As(err, &pg) && slices.Contains([]string{"23505", "42P07", "42710"}, pg.SQLState()) {
+			if found, checkErr := s.tableExists(ctx); checkErr == nil && found {
+				return s, nil
+			}
+		}
 		return nil, err
 	}
-	return &SQLStore{db, table, sqlite}, nil
+	return s, nil
+}
+
+func (s *SQLStore) tableExists(ctx context.Context) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.table).Scan(&found)
+	return found, err
+}
+
+// Best-effort expiry sweep for counters and tasks that are never read again.
+// The outer predicate prevents a concurrent renewal from being removed.
+func (s *SQLStore) sweep(ctx context.Context) {
+	if s.writes.Add(1)%128 != 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_, _ = s.db.ExecContext(ctx, s.stmt(`DELETE FROM {t} WHERE expires_at<=$1 AND key IN
+		(SELECT key FROM {t} WHERE expires_at<=$1 LIMIT 256)`), time.Now().UnixMilli())
 }
 func (*SQLStore) TakeIsAtomic() bool { return true }
 
@@ -88,7 +127,44 @@ func (s *SQLStore) Get(ctx context.Context, key string) (any, error) {
 	return decode(v)
 }
 
+func (s *SQLStore) GetMany(ctx context.Context, keys []string) (map[string]any, error) {
+	out := make(map[string]any, len(keys))
+	for group := range slices.Chunk(keys, 512) {
+		marks := make([]string, len(group))
+		args := make([]any, len(group)+1)
+		args[0] = time.Now().UnixMilli()
+		for i, key := range group {
+			marks[i] = "$" + strconv.Itoa(i+2)
+			args[i+1] = key
+		}
+		rows, err := s.db.QueryContext(ctx, s.stmt(`SELECT key,value FROM {t} WHERE (expires_at IS NULL OR expires_at>$1) AND key IN (`+strings.Join(marks, ",")+`)`), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key, raw string
+			if err = rows.Scan(&key, &raw); err != nil {
+				break
+			}
+			if out[key], err = decode(raw); err != nil {
+				break
+			}
+		}
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (s *SQLStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	s.sweep(ctx)
 	v, err := encode(value)
 	if err != nil {
 		return err
@@ -129,6 +205,7 @@ func (s *SQLStore) changed(ctx context.Context, sqlText string, args ...any) (bo
 }
 
 func (s *SQLStore) Add(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+	s.sweep(ctx)
 	v, err := encode(value)
 	if err != nil {
 		return false, err
@@ -144,6 +221,7 @@ func (s *SQLStore) Add(ctx context.Context, key string, value any, ttl time.Dura
 }
 
 func (s *SQLStore) CompareAndSet(ctx context.Context, key string, expected, value any, ttl time.Duration) (bool, error) {
+	s.sweep(ctx)
 	old, err := s.raw(ctx, key)
 	if err != nil || old == "" {
 		return false, err
@@ -166,6 +244,7 @@ func (s *SQLStore) CompareAndSet(ctx context.Context, key string, expected, valu
 }
 
 func (s *SQLStore) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	s.sweep(ctx)
 	now := time.Now().UnixMilli()
 	end, err := deadline(now, ttl)
 	if err != nil {

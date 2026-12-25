@@ -50,11 +50,11 @@ class SandboxMethod:
         return sum(r["state"]=="captured" for r in self.ledger.values())
 
     def _blocked(self):
-        return not self.allow_in_production and os.getenv("NODE_ENV")=="production"
+        return not self.allow_in_production and (os.getenv("NODE_ENV")=="production" or os.getenv("AGENTGATE_ALLOW_SANDBOX")!="1")
 
     async def dispatch(self, request: dict):
         if self._blocked():
-            return dict(ok=False,definitive=True,reason="SandboxMethod is simulated and refuses to run in production")
+            return dict(ok=False,definitive=True,reason="SandboxMethod is simulated and requires explicit opt-in")
         key = request["idempotencyKey"]
         self.dispatches.append(dict(idempotencyKey=key,amount=deepcopy(request["amount"])))
         if old:=self.ledger.get(key):
@@ -130,6 +130,22 @@ class PaymentsEngine:
             return legacy,key,bool(await self.journal.get(scoped))
         return scoped,scoped,False
 
+    async def attempt_state(self, principal, key, tool):
+        """Distinguish a retryable payment from unresolved or committed work."""
+        ident, _, ambiguous = await self._operation(principal, key)
+        if ambiguous:
+            return "in-progress"
+        row = await self.journal.get(ident)
+        if row is None:
+            return "unpaid"
+        if row["principalId"] != principal.id or row["tool"] != tool:
+            return "in-progress"
+        if (row["status"] == "failed" or
+                row["status"] == "reconciled" and row.get("reconciledAs") == "failed" or
+                row["status"] == "cancelled" and row.get("cancelledFrom") != "running"):
+            return "failed"
+        return "unpaid" if row["status"] == "pending" else "in-progress"
+
     @staticmethod
     def _terms(ident):
         return "payments:engine:terms:"+ident
@@ -151,6 +167,49 @@ class PaymentsEngine:
         if self.budget:
             with suppress(ValueError):
                 await self.budget.reconcile(f"{row['id']}:{row['attempt']}",status)
+
+    @staticmethod
+    async def _record_evidence(write):
+        """Repeat only the idempotent storage of a known outcome."""
+        for delay in (0, .025, .1, .25):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                return await write()
+            except Exception:
+                if delay == .25:
+                    raise
+
+    async def _settle(self, row, amount):
+        if not self.budget:
+            return
+        for delay in (0, .025, .1, .25, .5):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                await self.budget.record_settlement(f"{row['id']}:{row['attempt']}", row["principalId"], row["id"], amount)
+                return
+            except BudgetExceededError:
+                raise
+            except Exception:
+                if delay == .5:
+                    raise
+
+    async def _persist(self, ident, target, write, outcome=None):
+        """Retry journal writes only. Never re-enter a payment provider here."""
+        for delay in (0, .02, .08, .2, .5, 1):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                await write()
+                return
+            except Exception as exc:
+                with suppress(Exception):
+                    saved = await self.journal.get(ident)
+                    if saved and saved["status"] == target and (not outcome or outcome == saved.get("reconciledAs")):
+                        return
+                if delay == 1 or isinstance(exc, OperationTransitionError):
+                    raise
 
     async def _recover(self, record, basis):
         ident=record["id"]
@@ -201,6 +260,47 @@ class PaymentsEngine:
             return _failed("The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key.")
         return dict(result="already-paid",receipt=receipt)
 
+    @staticmethod
+    def _consent_keys(evidence):
+        if not evidence:
+            return ()
+        digests = sorted(set(evidence.get("openClaimHashes", [])))
+        return ("payments:ap2:consent:" + evidence["checkoutHash"],
+                *("payments:ap2:open:" + digest for digest in digests))
+
+    async def _claim_consents(self, claim, evidence):
+        """The closed checkout and every open grant are single use, even
+        across alternate disclosures of the same signed authorization."""
+        for key in self._consent_keys(evidence):
+            marker = dict(operationId=claim["id"], attempt=claim["attempt"], at=self.now())
+            old = await self.store.get(key)
+            if old is None:
+                if not await self.store.add(key, marker):
+                    return False
+            elif old.get("status") == "released" or old.get("operationId") == claim["id"]:
+                if not await self.store.compare_and_set(key, old, marker):
+                    return False
+            else:
+                return False
+        return True
+
+    async def _release_consents(self, claim, evidence):
+        """Release only on definitive failure, matching this attempt as well
+        as the operation. Ambiguous provider outcomes keep all grants held."""
+        for key in self._consent_keys(evidence):
+            for delay in (0, .025, .1):
+                if delay:
+                    await asyncio.sleep(delay)
+                try:
+                    owner = await self.store.get(key)
+                    if not owner or owner.get("operationId") != claim["id"] or owner.get("attempt") != claim["attempt"]:
+                        break
+                    if await self.store.compare_and_set(key, owner, {"status":"released"}, 60):
+                        break
+                except Exception:
+                    # A persistent store failure must leave the grant bound.
+                    continue
+
     def fingerprint(self, *, merchant,action,items,total,method=None,expires_at=None):
         return terms_fingerprint(dict(merchant=merchant,action=action,items=items,total=total,currency=total["format"]["code"],
                                       expiresAt=expires_at,method=method))
@@ -209,10 +309,20 @@ class PaymentsEngine:
                   idempotency_key: str, tool: str, method: str | None=None, expires_at: str | None=None,
                   description: str | None=None, mandates: dict | None=None) -> dict:
         """Trusted host operation. Enforce the action's scope and resolve prices in the host first."""
-        if not isinstance(idempotency_key,str) or not idempotency_key.strip():
+        if not isinstance(idempotency_key,str) or not idempotency_key.strip() or len(idempotency_key) > 255:
             raise ValueError("A payment needs a stable idempotency key")
         total=assert_money(total)
         fp=self.fingerprint(merchant=merchant,action=action,items=items,total=total,method=method,expires_at=expires_at)
+        ident,key,ambiguous=await self._operation(principal,idempotency_key)
+        if ambiguous:
+            return _uncertain(ident,"Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again")
+        args=dict(action=action,merchant=merchant,total=money_to_json(total),fingerprint=fp)
+        previous = await self.journal.get(ident)
+        if previous:
+            if (previous["principalId"], previous["tool"], previous["argsHash"]) != (principal.id, tool, hash_arguments(args)):
+                return _declined("This idempotency key was already used with different terms")
+            if prior := await self._replay(previous, merchant, total, method):
+                return prior
         decision=self.policy.decide(tool,principal) if self.policy else None
         if decision and decision.effect=="deny":
             return _declined(f"Policy {decision.reason}: no payment was attempted")
@@ -226,19 +336,12 @@ class PaymentsEngine:
                 evidence=await self.ap2.verify_pair(mandates,total,items)
             except ValueError as exc:
                 return _declined("AP2: "+str(exc))
-        ident,key,ambiguous=await self._operation(principal,idempotency_key)
-        if ambiguous:
-            return _uncertain(ident,"Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again")
-        if evidence:
-            consent="payments:ap2:consent:"+evidence["checkoutHash"]
-            if not await self.store.add(consent,dict(operationId=ident,at=self.now())):
-                if (await self.store.get(consent) or {}).get("operationId")!=ident:
-                    return _declined("AP2: this signed consent was already redeemed by another payment operation; present fresh mandates")
+        provider=self.method(method)
+        provider_name=provider.capabilities()["name"]
         if ident!="pay:"+idempotency_key:
             await self.journal.fence_legacy_id("pay:"+idempotency_key)
-        args=dict(action=action,merchant=merchant,total=money_to_json(total),fingerprint=fp)
         try:
-            row=(await self.journal.begin(tool,args,principal,id=ident,upstream_idempotent=True))["record"]
+            row=(await self.journal.begin(tool,args,principal,id=ident,upstream_idempotent=getattr(provider, "idempotent", False) is True))["record"]
         except OperationConflictError:
             return _declined(f"Idempotency key '{idempotency_key}' was already used with different terms")
         if prior:=await self._replay(row,merchant,total,method):
@@ -248,10 +351,8 @@ class PaymentsEngine:
             if approval["kind"]=="pending":
                 return dict(result="needs-approval",approvalId=approval["id"],approvalUrl=approval["url"],fingerprint=fp)
             if approval["kind"]!="approved":
-                await self.journal.fail(ident,"approval denied")
+                await self._persist(ident, "failed", lambda: self.journal.fail(ident,"approval denied"))
                 return _declined("The payment was denied")
-        provider=self.method(method)
-        provider_name=provider.capabilities()["name"]
         claiming = asyncio.create_task(self.journal.start(ident))
         try:
             claim = await asyncio.shield(claiming)
@@ -270,15 +371,25 @@ class PaymentsEngine:
             await self.store.set(self._terms(ident),terms)
             if self.budget:
                 await self.budget.reserve(f"{ident}:{claim['attempt']}",principal.id,ident,total)
+            if not await self._claim_consents(claim, evidence):
+                await self._release_consents(claim, evidence)
+                await self._close(claim, "released")
+                await self._persist(ident, "failed", lambda: self.journal.fail(ident, "AP2 consent already used"))
+                return _declined("AP2: this signed consent was already redeemed; present fresh mandates")
         except BudgetExceededError as exc:
-            await self.journal.fail(ident,"budget: "+str(exc))
+            reason = "budget: "+str(exc)
+            await self._persist(ident, "failed", lambda: self.journal.fail(ident, reason))
             return _declined("Spend limit reached: "+str(exc))
         except (Exception, asyncio.CancelledError):
+            await asyncio.shield(self._release_consents(claim, evidence))
+            with suppress(Exception):
+                await asyncio.shield(self._close(claim, "released"))
             await asyncio.shield(self.journal._interrupt_payment(claim, False))
             raise
         if self.policy and not self.policy.consume(tool,principal,decision.rule):
-            await self._close(row,"released")
-            await self.journal.fail(ident,"policy: the permitted use was exhausted by a concurrent call")
+            await self._release_consents(claim, evidence)
+            await self._close(claim,"released")
+            await self._persist(ident, "failed", lambda: self.journal.fail(ident,"policy: the permitted use was exhausted by a concurrent call"))
             return _declined("Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched")
         try:
             response=await invoke(provider.dispatch,dict(operationId=ident,idempotencyKey=key,amount=deepcopy(total),
@@ -291,7 +402,7 @@ class PaymentsEngine:
             finally:
                 raise
         except Exception:
-            await self.journal.mark_unknown(ident,"dispatch threw")
+            await self._persist(ident, "unknown", lambda: self.journal.mark_unknown(ident,"dispatch threw"))
             return _uncertain(ident,"The payment result is unknown; it will be reconciled, not retried blindly")
         if not isinstance(response,dict):
             await self.journal._interrupt_payment(claim, True)
@@ -299,10 +410,11 @@ class PaymentsEngine:
         if response.get("ok") is not True or response.get("status") not in ("authorized","captured") or not response.get("providerReference"):
             reason=response.get("reason") or "Unverified dispatch"
             if response.get("ok") is False and response.get("definitive") is True:
-                await self.journal.fail(ident,reason)
-                await self._close(row,"released")
+                await self._persist(ident, "failed", lambda: self.journal.fail(ident,reason))
+                await self._release_consents(claim, evidence)
+                await self._close(claim,"released")
                 return _failed(reason)
-            await self.journal.mark_unknown(ident,reason)
+            await self._persist(ident, "unknown", lambda: self.journal.mark_unknown(ident,reason))
             return _uncertain(ident,"Unverified result: "+reason)
         ref=response["providerReference"]
         terms["providerReference"]=ref
@@ -310,9 +422,10 @@ class PaymentsEngine:
                      at=stamp(self.now()),supportReference=ident,providerReference=ref,
                      nextAction="Nothing further is needed." if response["status"]=="captured" else "The payment is authorized; capture completes it.")
         try:
-            await self.store.set(self._terms(ident),terms,86400)
-            await self._save(receipt,key,provider_name)
-            await self.journal.succeed(ident,ref)
+            await self._record_evidence(lambda: self.store.set(self._terms(ident),terms,86400))
+            await self._record_evidence(lambda: self._save(receipt,key,provider_name))
+            await self._settle(claim, total)
+            await self._persist(ident, "succeeded", lambda: self.journal.succeed(ident,ref))
         except asyncio.CancelledError:
             try:
                 await asyncio.shield(self.journal._interrupt_payment(claim, True))
@@ -321,7 +434,6 @@ class PaymentsEngine:
         except Exception:
             await self.journal._interrupt_payment(claim, True)
             return _uncertain(ident, "Payment evidence could not be saved. Check the provider before paying again.")
-        await self._close(row,"settled")
         if self.receipts:
             await invoke(self.receipts.save,deepcopy(receipt))
         return dict(result="paid",receipt=receipt)
@@ -330,6 +442,9 @@ class PaymentsEngine:
         """Ask the selected provider for evidence without dispatching again."""
         ident=operation_id
         row=await self.journal.get(ident)
+        if row and row["status"] == "running" and row["updatedAt"] <= stamp(self.now() - 900_000):
+            await self.journal._interrupt_payment(row, True)
+            row = await self.journal.get(ident)
         if not row:
             return _unknown("No operation with that id")
         terms=await self.store.get(self._terms(ident)) or {}
@@ -352,15 +467,16 @@ class PaymentsEngine:
             ref=terms.get("providerReference")
             status=await invoke(self.method(terms.get("method")).status,dict(idempotencyKey=key,providerReference=ref))
             if status["state"]=="failed":
-                await self.journal.reconcile(ident,"failed",note=status.get("detail"))
+                await self._persist(ident, "reconciled", lambda: self.journal.reconcile(ident, "failed", note=status.get("detail")), "failed")
+                await self._release_consents(row, terms.get("ap2"))
                 await self._close(row,"released")
                 return dict(result="failed",note=status.get("detail") or "The provider reports failure")
             if status["state"] not in ("authorized","captured","refunded"):
                 return _unknown("The provider does not know yet; try again later")
             receipt=self._evidence(row,status,terms["merchant"],terms["total"],ref)
             await self._save(receipt,key,terms.get("method"))
-            await self.journal.reconcile(ident,"succeeded",result_ref=ref)
-            await self._close(row,"settled")
+            await self._settle(row, terms["total"])
+            await self._persist(ident, "reconciled", lambda: self.journal.reconcile(ident, "succeeded", result_ref=ref), "succeeded")
         else:
             return _unknown(f"Operation is {row['status']}, nothing to reconcile")
         if self.receipts:

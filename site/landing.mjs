@@ -1,4 +1,4 @@
-import { base, icon, esc, copy, pkg, version, git, languages } from './ui.mjs';
+import { base, build, icon, esc, copy, pkg, version, git, languages } from './ui.mjs';
 import { codeBlock } from './render.mjs';
 import { architecture } from './architecture.mjs';
 import { liveDoctor } from './doctor.mjs';
@@ -37,7 +37,7 @@ export const gateway = createAgentGateway({
   return `<main class="home" id="main">
     <div class="wrap hero">
       <div class="intro">
-        <a class="release" href="${base}changelog/"><span>v${version}</span> What’s new ${icon('arrow-right',14)}</a>
+        <a class="release" href="${base}changelog/"><span>${build.released?'v'+version:'Preview'}</span> What’s new ${icon('arrow-right',14)}</a>
         <h1>One gateway<br>for <em>AI agents.</em></h1>
         <p>Expose your app through MCP, WebMCP and A2A. Run the gateway and Doctor in your language. Decide which tools agents can find and who can call them.</p>
         <div class="ctas">
@@ -49,7 +49,7 @@ export const gateway = createAgentGateway({
       ${architecture()}
     </div>
     <div class="facts"><div class="wrap">
-      ${[['file-code-2','Compare SDKs','docs/language-reference/'],['blocks','Connect preview','docs/connect/'],['stethoscope','Native Doctor','docs/native-doctor/'],['scale','MIT licensed',git+'/blob/main/LICENSE']].map(([name,text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${icon(name,19)}${text}</a>`).join('')}
+      ${[['file-code-2','Compare SDKs','docs/language-reference/'],['blocks','AgentGate Connect','docs/connect/'],['stethoscope','Native Doctor','docs/native-doctor/'],['scale','MIT licensed',git+'/blob/main/LICENSE']].map(([name,text,path])=>`<a href="${path.startsWith('https:')?path:base+path}">${icon(name,19)}${text}</a>`).join('')}
     </div></div>
     <section class="wrap explore">
     <div class="section-title"><h2>Explore the docs</h2><a href="${base}docs/">All documentation ${icon('arrow-right',16)}</a></div>

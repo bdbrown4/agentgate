@@ -55,13 +55,11 @@ Redis store the per-request cost drops further.
 
 ## Tests
 
-`test/production-reference.test.ts` exercises the whole thing for real:
+The [production reference test](../../sdks/typescript/test/production-reference.test.ts) exercises the application end to end.
 
-- signed-token acceptance and rejection of tampering, expiry, wrong audience;
-- an approval created on instance A, decided by an OIDC human on instance B,
-  honored by a retry on A, and single-use afterwards;
-- a tenant approver refused another tenant's approval (403);
-- a rate limit shared across two instances (the fourth call is 429);
-- audit delivery surviving a collector outage and draining in order;
-- metrics values and Prometheus rendering;
-- the latency budget against the upstream service.
+- A valid signed token succeeds. A tampered token, an expired token or a wrong audience fails.
+- A reviewer signs in through OIDC on instance B to approve a request from instance A. The retry on A consumes the decision once.
+- An approval belonging to another tenant returns the same HTTP 404 as a missing approval.
+- Two instances share a rate limit. The fourth call receives HTTP 429.
+- Audit events survive a collector outage and drain in order.
+- The test checks the metrics, Prometheus output and latency budget against the upstream service.

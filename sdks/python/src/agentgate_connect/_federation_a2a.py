@@ -4,7 +4,8 @@ from __future__ import annotations
 from uuid import uuid4
 
 from .a2a import A2ARequestError, _read, _translate
-from .gateway import invoke
+from ._federation_http import endpoint
+from .gateway import ConfigurationError, invoke
 from .guides import clean_metadata
 from .federation_inventory import _require,_json,_version,_contract
 from .state import MemoryStore
@@ -43,11 +44,22 @@ def _missing():
     return A2ARequestError(-32001,"Task or context not found.")
 
 
+def _same_endpoint(stored, source):
+    # New records are canonical. Older workers could persist an origin
+    # without its trailing slash or leave an explicit default port in it.
+    if stored == source.url:
+        return True
+    try:
+        return endpoint(stored, source.loopback)[0] == source.url
+    except ConfigurationError:
+        return False
+
+
 def _reply(value,modern,tid,cid):
     data=_read(value) if modern else value
     _require(data.get("role") in ("agent","user") and isinstance(data.get("parts"),list) and data["parts"]
-          and all(isinstance(part.get("kind"),str) for part in data["parts"]) and isinstance(data.get("messageId",""),str))
-    item=dict(kind="message",role=data["role"],parts=data["parts"],messageId=data.get("messageId",str(uuid4())))
+          and all(isinstance(part.get("kind"),str) for part in data["parts"]) and (data.get("messageId") is None or isinstance(data["messageId"],str)))
+    item=dict(kind="message",role=data["role"],parts=data["parts"],messageId=data.get("messageId") or str(uuid4()))
     if tid:
         item["taskId"]=tid
     if cid:
@@ -67,14 +79,14 @@ def _task(raw,modern,tid,cid):
         result["status"]["timestamp"]=raw["status"]["timestamp"]
     if raw["status"].get("message"):
         result["status"]["message"]=_reply(raw["status"]["message"],modern,tid,cid)
-    if "history" in raw:
+    if raw.get("history") is not None:
         _require(isinstance(raw["history"],list))
         result["history"]=[_reply(v,modern,tid,cid) for v in raw["history"]]
-    if "artifacts" in raw:
+    if raw.get("artifacts") is not None:
         _require(isinstance(raw["artifacts"],list))
         result["artifacts"]=[]
         for item in raw["artifacts"]:
-            art={k:item[k] for k in ("artifactId","name","description","parts") if k in item}
+            art={k:item[k] for k in ("artifactId","name","description","parts") if item.get(k) is not None}
             if modern:
                 art["parts"]=_read(art)["parts"]
             result["artifacts"].append(art)
@@ -88,6 +100,7 @@ def install(g,sources,sets):
     routes={}
     for source,items in zip(sources,sets,strict=True):
         for skill in items:
+            _require(skill["id"] not in routes)
             routes[skill["id"]]=source
             if source.access.get("public"):
                 g.skill(skill,_owner="federation:"+source.namespace)
@@ -96,7 +109,7 @@ def install(g,sources,sets):
         principal=ctx.principal
         row=await state.get(prefix+ident)
         src=routes.get(row.get("selector")) if isinstance(row,dict) else None
-        if (not src or row.get("endpoint")!=src.url or "owner" not in row
+        if (not src or not _same_endpoint(row.get("endpoint"),src) or "owner" not in row
                 or row["owner"]!=(None if principal.anonymous else principal.id)
                 or row.get("tenant")!=principal.tenant or not principal.permits(src.access.get("scopes",[]))
                 or not principal.permits(local.get("scopes",[]))):
@@ -117,13 +130,13 @@ def install(g,sources,sets):
         try:
             result,_=await source.exchange(method,params,{"a2a-version":source.version})
             if modern and message:
-                _require(("task" in result)!=("message" in result))
-                is_msg="message" in result
+                is_msg=result.get("message") is not None
+                _require((result.get("task") is not None)!=is_msg)
                 raw=result["message" if is_msg else "task"]
             else:
                 raw=result
                 is_msg=bool(message and raw.get("kind")=="message")
-            _require(isinstance(raw.get("contextId",""),str) and
+            _require((raw.get("contextId") is None or isinstance(raw["contextId"],str)) and
                      not (binding.get("contextId") and raw.get("contextId") and raw["contextId"]!=binding["contextId"]))
             remote=raw.get("contextId") or binding.get("contextId")
             cid=binding.get("localContext") or (_CONTEXT+str(uuid4()) if remote else None)
@@ -144,6 +157,13 @@ def install(g,sources,sets):
                 tid=tid or _TASK+str(uuid4())
                 remote_id=raw["id"]
                 reply=_task(raw,modern,tid,cid)
+                # The upstream cannot select the owner. Bind the local
+                # identity even on replicas without a cached task snapshot.
+                meta={} if p.anonymous else {"owner":p.id}
+                if p.tenant is not None:
+                    meta["tenant"]=p.tenant
+                if meta:
+                    reply["metadata"]=meta
             if cid:
                 await state.set(prefix+cid,base,86400)
             if tid and remote_id:
@@ -173,13 +193,13 @@ def install(g,sources,sets):
         binding=await resolve(ctx,tid if task else cid) if task or context else {}
         selector=metadata.pop(_SELECT,binding.get("selector"))
         if (not isinstance(selector,str) or selector not in routes or binding and binding["selector"]!=selector
-                or "taskId" in data and not task or "contextId" in data and (not context or cid!=binding.get("localContext"))
-                or not isinstance(data.get("messageId",""),str) or data.get("role")!="user" or not data["parts"]):
+                or tid is not None and not task or cid is not None and (not context or cid!=binding.get("localContext"))
+                or data.get("messageId") is not None and not isinstance(data["messageId"],str) or data.get("role")!="user" or not data["parts"]):
             raise A2ARequestError(-32602,"Invalid federated agent selection or message.")
         if not ctx.principal.permits(routes[selector].access.get("scopes",[])):
             raise A2ARequestError(-32600,"Insufficient scope for this skill.")
         metadata.pop("owner",None)
-        outbound=dict(kind="message",role="user",parts=data["parts"],messageId=data.get("messageId",str(uuid4())))
+        outbound=dict(kind="message",role="user",parts=data["parts"],messageId=data.get("messageId") or str(uuid4()))
         if metadata:
             outbound["metadata"]=metadata
         for k in ("taskId","contextId"):
@@ -194,3 +214,4 @@ def install(g,sources,sets):
         return await task(tid,ctx,True)
 
     g.a2a.options.update(on_message=message,on_get_task=read,on_cancel_task=cancel)
+    g.a2a.delegated = True

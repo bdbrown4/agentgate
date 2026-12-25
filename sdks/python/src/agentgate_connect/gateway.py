@@ -4,9 +4,13 @@ from __future__ import annotations
 from .rate_limit import RateLimiter, credential
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from threading import BoundedSemaphore
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -16,13 +20,16 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
+
+import idna
 import uuid
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import discovery
+from ._version import __version__
 from .plugins import Registry, ToolProvider, GatewayPlugin, PluginApi
 from .schema import compact_descriptor, validate_json_schema
 
@@ -33,6 +40,10 @@ _JSON = dict[str, Any]
 
 class InputIssue(ValueError):
     """Raise from parse_input to return a public validation message to the caller."""
+
+
+class IdentityUnavailable(RuntimeError):
+    """Identity services did not provide an authentication decision."""
 
 
 class ConfigurationError(ValueError):
@@ -65,13 +76,17 @@ def anonymous(session: str | None = None) -> Principal:
     return Principal("anon:" + identifier, "anonymous", (), True)
 
 
+def no_progress(value, total=None, message=None):
+    """Accept the same positional and keyword arguments when progress is disabled."""
+
+
 @dataclass
 class CallContext:
     gateway: AgentGateway
     principal: Principal
     request: Request
     request_id: str | int | None
-    progress: Callable[..., None] = lambda *a: None
+    progress: Callable[..., None] = no_progress
     client_capabilities: _JSON = field(default_factory=dict)
     accepted_output_modes: list[str] | None = None
     canceled: asyncio.Event = field(default_factory=asyncio.Event)
@@ -89,12 +104,48 @@ class Entry:
     original_schema: _JSON | None = None
 
 
-async def invoke(handler, *args):
-    """Call async handlers directly and run blocking host functions off the event loop."""
-    if inspect.iscoroutinefunction(handler):
-        return await handler(*args)
-    result = await asyncio.to_thread(handler, *args)
-    return await result if inspect.isawaitable(result) else result
+class _CallbackPool:
+    """Bound running work, even when a timed-out request stops waiting."""
+    def __init__(self, size: int, name: str):
+        if type(size) is not int or size < 1:
+            raise ConfigurationError("Worker count must be a positive integer")
+        self._workers = ThreadPoolExecutor(max_workers=size, thread_name_prefix=name)
+        self._free = BoundedSemaphore(size)
+
+    async def call(self, handler, args):
+        if not self._free.acquire(blocking=False):
+            raise RuntimeError("Callback workers are busy")
+        try:
+            work = self._workers.submit(copy_context().run, handler, *args)
+        except BaseException:
+            self._free.release()
+            raise
+        # A cancelled asyncio wrapper is not evidence that its host thread stopped.
+        work.add_done_callback(lambda _: self._free.release())
+        return await asyncio.wrap_future(work)
+
+
+async def invoke(handler, *args, _pool=None):
+    """Call host code without allowing an incidental sys.exit() to kill the server."""
+    try:
+        if inspect.iscoroutinefunction(handler):
+            return await handler(*args)
+        result = (await _pool.call(handler, args) if _pool else await asyncio.to_thread(handler, *args))
+        return await result if inspect.isawaitable(result) else result
+    except SystemExit as exc:
+        raise RuntimeError("Host callback exited") from exc
+    except asyncio.CancelledError as exc:
+        current = asyncio.current_task()
+        if current and current.cancelling():
+            raise
+        raise RuntimeError("Host callback stopped") from exc
+
+
+
+def _known_fields(fields, allowed, kind):
+    if not isinstance(fields, Mapping) or any(key not in allowed for key in fields):
+        # Do not copy configuration values (including keys) into the exception.
+        raise ConfigurationError(f"Unknown {kind} option. Supported fields: {', '.join(sorted(allowed))}")
 
 
 def _scopes(scopes):
@@ -110,7 +161,7 @@ def _origin(url: str) -> str:
         if (u.scheme not in ("http", "https") or not u.hostname or u.username is not None or not u.netloc
                 or u.query or u.fragment or u.path not in ("", "/") or re.search(r"[\s\\%]", url)):
             return ""
-        host = u.hostname.encode("idna").decode("ascii").lower()
+        host = u.hostname if ":" in u.hostname else idna.encode(u.hostname, uts46=True).decode("ascii").lower()
         port = u.port
         if ":" in host:
             host = "[" + host + "]"
@@ -133,19 +184,44 @@ class AgentGateway:
                  allow_private_network: bool = False, allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
                  ai_catalog: _JSON | None = None, web_mcp: _JSON | None = None, a2a: _JSON | None = None,
                  expose_errors: bool = False, before_tool_call=None, after_tool_call=None, on_event=None,
-                 rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 1 << 20):
+                 rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 1 << 20,
+                 sync_workers: int = 16, request_body_timeout: float = 30.0,
+                 max_sessions: int = 1000, max_sessions_per_principal: int = 100):
         from .mcp import McpServer
         from .a2a import A2AServer
+        if any(type(value) is not bool for value in (required, require_explicit_policy, allow_private_network, expose_errors)):
+            raise ConfigurationError("Expected boolean gateway access and error settings")
+        if a2a is not None:
+            hooks = {"task_owner", "on_message", "on_get_task", "on_cancel_task"}
+            _known_fields(a2a, hooks | {"store", "skills", "version", "provider", "documentation_url",
+                                        "public", "scopes"}, "A2A")
+            if (type(a2a.get("public", False)) is not bool
+                    or any(a2a.get(k) is not None and not callable(a2a[k]) for k in hooks)):
+                raise ConfigurationError("Invalid A2A visibility or callback")
+            configured = a2a.get("scopes", ())
+            if not isinstance(configured, (list, tuple)) or any(not isinstance(k, str) or not k.strip() for k in configured):
+                raise ConfigurationError("Expected a list of nonempty A2A scopes")
+            a2a = {**a2a, "scopes": tuple(dict.fromkeys(configured))}
+            if a2a.get("public") and a2a["scopes"]:
+                raise ConfigurationError("A2A public access conflicts with scopes")
+        self._sync = _CallbackPool(sync_workers, "agentgate-host")
+        self._audit = _CallbackPool(4, "agentgate-audit")
+        self._retained: set[asyncio.Task] = set()
         self.name, self.url, self.description = name, _origin(url), description
+        self._configured_origin = url.rstrip("/")
         if not name.strip() or not self.url or not re.fullmatch(r"(?:/[a-zA-Z0-9_.~-]+)*/?", base_path) or any(
                 k in (".", "..") for k in base_path.split("/")):
             raise ConfigurationError("Supply a site name, an HTTP(S) origin and a safe base path")
         self.base_path = base_path.rstrip("/")
         self._server_name = server_info["name"] if server_info else None
-        self.info = dict(server_info or {"name": "agentgate", "version": "0.1.0"})
+        self.info = dict(server_info or {"name": "agentgate", "version": __version__})
         self._instructions = instructions.strip() or f"Agent endpoint for {name}."
         self.versions = [*protocol_versions, *MCP_VERSIONS]
-        self.server_card_url = server_card_url
+        try:
+            self.server_card_url = (discovery._safe_url(self, server_card_url) if server_card_url is not None
+                                    else self.absolute(discovery.SERVER))
+        except ValueError as exc:
+            raise ConfigurationError("Invalid MCP server card URL") from exc
         self.surfaces = {"llmsTxt": True, "mcp": True, "aiCatalog": True, "a2a": True, **(surfaces or {})}
         self.guides, self.catalog = deepcopy(guides or {}), deepcopy(ai_catalog or {})
         self.web_mcp = dict(web_mcp or {})
@@ -156,7 +232,10 @@ class AgentGateway:
         self.strict = require_explicit_policy
         self.keys: list[tuple[bytes, Principal]] = []
         for k in keys:
-            value = k["key"]
+            _known_fields(k, {"key", "name", "scopes"}, "API key")
+            if k.get("name") is not None and not isinstance(k["name"], str):
+                raise ConfigurationError("Expected an API key name")
+            value = k.get("key")
             if not isinstance(value, str) or not value.strip():
                 raise ConfigurationError("Empty API key")
             digest = hashlib.sha256(value.encode()).digest()
@@ -170,6 +249,7 @@ class AgentGateway:
                                       else tuple(authorization_servers))
         self.oauth, self.verify, self.authenticators = oauth, verify, tuple(authenticators)
         self.has_identity = bool(self.keys or oauth or verify or self.authenticators)
+        self._managed = {id(a): a for a in self.authenticators if callable(getattr(a, "aclose", None))}
         if (required or (a2a or {}).get("scopes")) and not self.has_identity:
             raise ConfigurationError("An identity source is required")
         self.origins = frozenset(o for o in origins if o and _origin(o) == o)
@@ -189,6 +269,13 @@ class AgentGateway:
         if type(max_body_bytes) is not int or max_body_bytes < 1:
             raise ConfigurationError("max_body_bytes must be a positive integer")
         self.max_body_bytes = max_body_bytes
+        if (type(request_body_timeout) not in (int, float) or request_body_timeout <= 0
+                or not math.isfinite(request_body_timeout)):
+            raise ConfigurationError("request_body_timeout must be a positive number of seconds")
+        self.request_body_timeout = request_body_timeout
+        if any(type(n) is not int or n < 1 for n in (max_sessions, max_sessions_per_principal)):
+            raise ConfigurationError("MCP session limits must be positive integers")
+        self.max_sessions, self.max_sessions_per_principal = max_sessions, max_sessions_per_principal
         self._entries = {
             "tools": Registry(lambda e:e.info["name"]),
             "resources": Registry(lambda e:e.info["uri"]),
@@ -247,7 +334,7 @@ class AgentGateway:
 
     def _custom(self, method, path):
         for (verb, pattern), target in self._routes.items():
-            if verb in ("ANY", method) and (pattern == path or
+            if (method is None or verb in ("ANY", method)) and (pattern == path or
                     (pattern.endswith("/*") and path.startswith(pattern[:-1]))):
                 return target
         return None
@@ -275,7 +362,7 @@ class AgentGateway:
         path = raw[len(self.base_path):]
         return (self.is_document(raw) or path == "/health"
                 or path in ("/mcp", "/a2a") and self.surfaces[path[1:]]
-                or any(self._custom(method, path) for method in ("GET", "POST", "DELETE", "ANY")))
+                or self._custom(None, path) is not None)
 
     def _mount(self, methods, path, authenticated, document):
         def register(fn):
@@ -318,12 +405,12 @@ class AgentGateway:
             raise ConfigurationError("parse_input must be callable")
         if output_schema is not None and (not isinstance(output_schema, dict) or output_schema.get("type") != "object"):
             raise ConfigurationError("Tool output schema requires an object root")
-        if (type(public) is not bool or public and scopes or self.strict and not (public or scopes)
+        if (type(public) is not bool or type(requires_approval) is not bool
+                or public and scopes or self.strict and not (public or scopes)
                 or requires_approval and not self.approvals or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
                 or timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms < 1)):
             raise ConfigurationError("Invalid tool name, approval, timeout or access policy")
-        if metadata.keys() & {"handler", "requiresApproval", "timeoutMs", "inputSchema", "outputSchema"}:
-            raise ConfigurationError("Reserved tool metadata")
+        _known_fields(metadata, {"icons", "_meta", "execution"}, "tool metadata")
         info = {**metadata, "name": name, "description": description, "inputSchema": input_schema or {"type": "object"}}
         for k, v in (("title", title), ("public", public or None), ("scopes", list(scopes) or None),
                      ("annotations", annotations), ("outputSchema", output_schema),
@@ -335,12 +422,14 @@ class AgentGateway:
         return self._register("tools", name, info, scopes, project, _owner, parse_input, original)
 
     def resource(self, uri: str, *, name: str, mime_type: str | None = None, scopes=(), _owner="gateway", **metadata):
+        _known_fields(metadata, {"title", "description", "icons", "_meta", "annotations", "size"}, "resource metadata")
         info = {**metadata, "uri": uri, "name": name}
         if mime_type:
             info["mimeType"] = mime_type
         return self._register("resources", uri, info, scopes, owner=_owner)
 
     def prompt(self, name: str, *, scopes=(), _owner="gateway", **metadata):
+        _known_fields(metadata, {"title", "description", "icons", "_meta", "arguments"}, "prompt metadata")
         return self._register("prompts", name, {**metadata, "name": name}, scopes, owner=_owner)
 
     def visible(self, collection: str, principal: Principal | None = None) -> list[dict]:
@@ -367,11 +456,48 @@ class AgentGateway:
         return {kind: ({"listChanged": False, "subscribe": False} if kind == "resources"
                        else {"listChanged": False}) for kind, items in self._entries.items() if items}
 
+    async def _call(self, handler, *args):
+        return await invoke(handler, *args, _pool=self._sync)
+
+    def _retain(self, work):
+        # asyncio only retains weak task references. Keep accepted writes and
+        # cancellation audit events alive until completion, including on disconnect.
+        task = asyncio.create_task(work)
+        self._retained.add(task)
+
+        def finished(t):
+            self._retained.discard(t)
+            if not t.cancelled():
+                t.exception()
+
+        task.add_done_callback(finished)
+        return task
+
+    async def _finish_write(self, work):
+        """Only for dispatched mutations. A disconnected client stops waiting."""
+        return await asyncio.shield(self._retain(work))
+
+    async def drain(self):
+        """Wait for retained payment, journal and audit work before closing stores."""
+        while self._retained:
+            pending = tuple(self._retained)
+            await asyncio.gather(*(asyncio.shield(t) for t in pending), return_exceptions=True)
+            # Completed tasks can be gathered before their done callbacks run.
+            # Remove the settled snapshot without dropping later additions.
+            self._retained.difference_update(pending)
+
+    async def aclose(self):
+        """Drain accepted writes and close pooled HTTP clients at application shutdown."""
+        self.mcp.close_all()
+        await self.drain()
+        for owner in self._managed.values():
+            await owner.aclose()
+
     async def emit(self, kind, **data):
         if self.on_event:
             try:
                 timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-                await invoke(self.on_event, {"type": kind, "ts": timestamp, **data})
+                await invoke(self.on_event, {"type": kind, "ts": timestamp, **data}, _pool=self._audit)
             except Exception:
                 log.exception("Audit hook failed")
 
@@ -383,14 +509,17 @@ class AgentGateway:
         for expected, principal in self.keys:
             if hmac.compare_digest(digest, expected):
                 return principal
-        if self.oauth and (principal := await self.oauth.verify(key)):
-            return principal
-        if self.verify and (principal := await invoke(self.verify, key, request)):
-            return principal
-        for handler in self.authenticators:
-            if principal := await invoke(handler, request):
+        try:
+            if self.oauth and (principal := await self.oauth.verify(key)):
                 return principal
-        return None
+            if self.verify and (principal := await invoke(self.verify, key, request)):
+                return principal
+            for handler in self.authenticators:
+                if principal := await invoke(handler, request):
+                    return principal
+            return None
+        except Exception:
+            raise IdentityUnavailable("Identity provider unavailable") from None
 
     def _unauthorized(self, headers=None):
         challenge = 'Bearer realm="agentgate"'
@@ -413,6 +542,7 @@ class AgentGateway:
                 if event["type"] == "lifespan.startup":
                     await send({"type": "lifespan.startup.complete"})
                 if event["type"] == "lifespan.shutdown":
+                    await self.aclose()
                     await send({"type": "lifespan.shutdown.complete"})
                     return
         if scope["type"] != "http":
@@ -427,9 +557,10 @@ class AgentGateway:
             reply = await self.handle(Request(scope, receive))
         await reply(scope, receive, send)
 
-    @staticmethod
-    def _route_path(scope):
+    def _route_path(self, scope):
         raw = scope["path"].rstrip("/") or "/"
+        if self.base_path and (raw == self.base_path or raw.startswith(self.base_path + "/")):
+            return raw
         root = scope.get("root_path", "")
         return raw[len(root):] if root and raw.startswith(root + "/") else raw
 
@@ -478,15 +609,24 @@ class AgentGateway:
         start = time.monotonic()
         origin = request.headers.get("origin")
         allowed = origin is None or origin == self.url or origin in self.origins
+        audit_path = quote(request.scope["path"], safe="/", errors="replace").rstrip("/") or "/"
         try:
             response = await self._route(request, allowed)
+        except IdentityUnavailable:
+            log.warning("AgentGate identity provider unavailable")
+            response = JSONResponse({"error": "temporarily_unavailable"}, 503, headers={
+                "retry-after": "5", "cache-control": "private, no-store"})
+        except asyncio.CancelledError:
+            self._retain(self.emit("request", method=request.method, path=audit_path, status=499,
+                                   durationMs=round((time.monotonic() - start) * 1000)))
+            raise
         except Exception as exc:
             log.exception("Gateway handler failed")
             response = JSONResponse({"error": str(exc) if self.expose_errors else "internal_error"}, 500)
         headers = response.headers
         if self.surfaces["aiCatalog"]:
             headers.setdefault("link", f'<{self.absolute(discovery.CATALOG)}>; rel="ai-catalog"; type="{discovery.CATALOG_TYPE}"')
-        headers["vary"] = discovery.merge_vary(headers.get("vary", ""), "Origin")
+        headers["vary"] = discovery.merge_vary(*headers.getlist("vary"), "Origin")
         if not getattr(response, "_denied_origin", False) and (self.wildcard or origin in self.origins):
             headers.setdefault("access-control-allow-origin", "*" if self.wildcard else origin)
         if request.method == "HEAD":
@@ -494,9 +634,9 @@ class AgentGateway:
             head.raw_headers = response.raw_headers
             response = head
         headers["access-control-expose-headers"] = (
-            "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
+            "link, www-authenticate, payment-receipt, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset")
         if request.method != "OPTIONS" or response.status_code != 204:
-            await self.emit("request", method=request.method, path=request.url.path.rstrip("/") or "/",
+            await self.emit("request", method=request.method, path=audit_path,
                             status=response.status_code, durationMs=round((time.monotonic() - start) * 1000))
         return response
 
@@ -511,7 +651,9 @@ class AgentGateway:
         if not raw.startswith(self.base_path + "/"):
             return unknown
         path, verb = raw[len(self.base_path):], req.method
-        if any(len(req.headers.getlist(h)) > 1 for h in ("host", "origin", "authorization", "x-api-key", "mcp-session-id")):
+        if any(len(req.headers.getlist(h)) > 1 for h in (
+                "host", "origin", "authorization", "payment-authorization", "x-api-key", "mcp-session-id",
+                "mcp-name", "mcp-method", "mcp-protocol-version")):
             return Response(status_code=400)
         if path == "/mcp" and self.surfaces["mcp"]:
             actual = _origin(urlsplit(self.url).scheme + "://" + req.headers.get("host", ""))
@@ -522,7 +664,7 @@ class AgentGateway:
                 return denied
         if verb == "OPTIONS":
             methods = "GET, POST, DELETE, OPTIONS"
-            fields = "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
+            fields = "content-type, authorization, payment-authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
             if self.surfaces["a2a"] and path in ("/a2a", discovery.AGENT, discovery.LEGACY):
                 methods = "POST, OPTIONS" if path == "/a2a" else "GET, HEAD, OPTIONS"
                 fields = "accept, content-type, authorization, x-api-key"
@@ -538,17 +680,24 @@ class AgentGateway:
                 headers["access-control-allow-origin"] = origin
                 headers["access-control-allow-private-network"] = "true"
             return Response(status_code=204, headers=headers)
+        if path == "/health" and verb == "GET":
+            return JSONResponse({"ok": True, "name": self.name})
         if verb not in ("GET", "HEAD"):
             size = 0
             chunks = []
-            async for block in req.stream():
-                size += len(block)
-                if size > self.max_body_bytes:
-                    return JSONResponse({
-                        "error": "payload_too_large",
-                        "message": f"Request body exceeds {self.max_body_bytes} bytes",
-                    }, 413)
-                chunks.append(block)
+            try:
+                async with asyncio.timeout(self.request_body_timeout):
+                    async for block in req.stream():
+                        size += len(block)
+                        if size > self.max_body_bytes:
+                            return JSONResponse({
+                                "error": "payload_too_large",
+                                "message": f"Request body exceeds {self.max_body_bytes} bytes",
+                            }, 413)
+                        chunks.append(block)
+            except TimeoutError:
+                close = {"connection": "close"} if req.scope.get("http_version", "1.1").startswith("1.") else {}
+                return JSONResponse({"error": "request_timeout"}, 408, headers=close)
             req._body = b"".join(chunks)
         # Keep SDK routes authoritative and match custom routes in registration order.
         from .traffic import document_enabled
@@ -560,17 +709,26 @@ class AgentGateway:
                       or path == "/a2a" and self.surfaces["a2a"] and verb == "POST"
                       or custom and custom[1])
         quota = {}
+        units = 1
+        if self.rate_limit and path == "/mcp" and verb == "POST" and self.surfaces["mcp"]:
+            try:
+                message = await self.mcp.envelope(req)
+            except (ValueError, RecursionError):
+                message = None
+            if isinstance(message, list) and 0 < len(message) <= 256:
+                units = len(message)
         if isinstance(self.rate_limit, RateLimiter):
-            principal, decision = await self.rate_limit._admit(self, req, bool(needs_auth))
+            principal, decision = await self.rate_limit._admit(self, req, bool(needs_auth), units)
             if not decision.ok:
                 return decision.refused()
             quota = decision.headers()
         else:
             principal = await self.identify(req) if needs_auth else None
             if self.rate_limit:
-                ok, quota = await self.rate_limit.check(req, principal, bool(needs_auth))
-                if not ok:
-                    return JSONResponse({"error": "rate_limited"}, 429, headers=quota)
+                for _ in range(units):
+                    ok, quota = await self.rate_limit.check(req, principal, bool(needs_auth))
+                    if not ok:
+                        return JSONResponse({"error": "rate_limited"}, 429, headers=quota)
         if (path == discovery.TOOLS and verb in ("GET", "HEAD") and not principal
                 and not req.headers.get("authorization") and not req.headers.get("x-api-key")):
             principal = anonymous()
@@ -579,9 +737,7 @@ class AgentGateway:
                 quota.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})
             return self._unauthorized(quota)
         if custom:
-            response = await invoke(custom[0], req, principal) if custom[1] else await invoke(custom[0], req)
-        elif path == "/health" and verb == "GET":
-            response = JSONResponse({"ok": True, "name": self.name})
+            response = await self._call(custom[0], req, principal) if custom[1] else await self._call(custom[0], req)
         elif path == "/mcp" and self.surfaces["mcp"] and verb in ("POST", "GET", "DELETE"):
             response = await self.mcp.handle(req, principal)
         elif path == "/a2a" and self.surfaces["a2a"] and verb == "POST":
@@ -590,5 +746,10 @@ class AgentGateway:
             response = discovery.document(self, path, req, principal) or unknown
         else:
             response = unknown
+        # Application routes can reuse a prepared response. Detach both the
+        # raw header list and Starlette's cached MutableHeaders before edits.
+        response = copy(response)
+        response.raw_headers = list(response.raw_headers)
+        vars(response).pop("_headers", None)
         response.headers.update(quota)
         return response

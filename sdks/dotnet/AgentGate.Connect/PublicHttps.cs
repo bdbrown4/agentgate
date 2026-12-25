@@ -43,8 +43,10 @@ internal static class PublicHttps
         throw new HttpRequestException("Public HTTPS transport unavailable");
     }
 
-    internal static HttpClient Create() => new(new SocketsHttpHandler
+    internal static HttpClient Create()
     {
-        UseProxy = false, UseCookies = false, MaxResponseHeadersLength = 64, AllowAutoRedirect = false, ConnectCallback = Connect
-    }) { Timeout = Timeout.InfiniteTimeSpan };
+        var handler = OutboundHttp.Handler();
+        handler.ConnectCallback = Connect;
+        return OutboundHttp.Client(handler);
+    }
 }

@@ -7,7 +7,7 @@
  * The plugin gets its own namespace, so its tool is served as
  * `notes__add_note` and can never collide with another plugin's `add_note`.
  */
-import type { GatewayPlugin, PluginApi } from '../../src/gateway.ts';
+import type { GatewayPlugin, PluginApi } from '../../sdks/typescript/src/gateway.ts';
 
 export interface OrderNotesOptions {
   /** Notes already on file, keyed by order id. */

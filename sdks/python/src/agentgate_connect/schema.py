@@ -114,20 +114,23 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
         if remaining < 0:
             raise ValueError("schema validation exceeds the work limit")
 
-    def item_key(item, depth):
+    def normalize_item(item, depth):
         charge(depth)
         if isinstance(item, list):
-            return (list, tuple(item_key(el, depth + 1) for el in item))
+            return [normalize_item(el, depth + 1) for el in item]
         if isinstance(item, dict):
-            return (dict, frozenset((k, item_key(v, depth + 1)) for k, v in item.items()))
-        # 1 and 1.0 are equal JSON numbers. true and 1 are different types.
-        return (float if _is_number(item) else type(item), item)
+            return {k: normalize_item(v, depth + 1) for k, v in item.items()}
+        # JSON equality compares numbers exactly. Do not round integer inputs
+        # through float, and keep true distinct from 1 (including nested data).
+        return int(item) if type(item) is float and item.is_integer() else item
 
-    def check(s, v, path="$", depth=0):
+    # Carry a parent and component by reference. Even failed alternatives
+    # must not copy a caller's large property name once per array element.
+    def check(s, v, path=None, depth=0):
         nonlocal pattern_budget, pattern_source
         charge(depth)
         if isinstance(s, bool):
-            return None if s else path + ": not allowed"
+            return None if s else (path, "not allowed")
         if not isinstance(s, dict):
             raise ValueError("invalid schema")
         if "type" in s:
@@ -138,7 +141,7 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
             if not types or any(t not in kinds for t in types):
                 raise ValueError("invalid schema type")
             if not any(kinds[t] for t in types):
-                return f"{path}: expected {' or '.join(types)}"
+                return path, "expected " + " or ".join(types)
         if s.keys() & _UNSUPPORTED:
             raise ValueError("unsupported or invalid schema")
         if any(k in s and not _is_number(s[k]) for k in ("exclusiveMinimum", "exclusiveMaximum")):
@@ -172,48 +175,50 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                 if check(branch, v, path, depth + 1) is None:
                     matches += 1
                 elif keyword == "allOf":
-                    return path + ": allOf"
+                    return path, "allOf"
             if not matches or (keyword == "oneOf" and matches != 1) or (keyword == "allOf" and matches != len(nodes)):
-                return path + ": " + keyword
+                return path, keyword
         if "const" in s and not _equal(s["const"], v, depth, charge):
-            return path + ": unexpected value"
+            return path, "unexpected value"
         if "enum" in s and not isinstance(s["enum"], list):
             raise ValueError("invalid enum")
         if "enum" in s and not any(_equal(item, v, depth, charge) for item in s["enum"]):
-            return path + ": value outside enum"
+            return path, "value outside enum"
         if isinstance(v, dict):
             for key in s.get("required", []):
                 if key not in v:
-                    return f"{path}.{key}: required"
+                    return (path, key), "required"
             props = s.get("properties", {})
             for key, item in v.items():
                 if key not in props:
                     if s.get("additionalProperties", True) is True:
                         continue
                     if s["additionalProperties"] is False:
-                        return f"{path}.{key}: not allowed"
+                        return (path, key), "not allowed"
                 child = props.get(key, s.get("additionalProperties"))
-                if error := check(child, item, f"{path}.{key}", depth + 1):
+                if error := check(child, item, (path, key), depth + 1):
                     return error
         if isinstance(v, list):
             if not s.get("minItems", 0) <= len(v) <= s.get("maxItems", math.inf):
-                return path + ": array size outside bounds"
+                return path, "array size outside bounds"
             if "uniqueItems" in s and not isinstance(s["uniqueItems"], bool):
                 raise ValueError("invalid uniqueItems")
             if s.get("uniqueItems"):
                 distinct = set()
                 for item in v:
-                    key = item_key(item, depth + 1)
+                    # Hash text, not Python integers (whose hash is predictable
+                    # modulo a fixed prime). Sort object keys only, never arrays.
+                    key = dumps(normalize_item(item, depth + 1), sort=True)
                     if key in distinct:
-                        return path + ": duplicate items"
+                        return path, "duplicate items"
                     distinct.add(key)
             if "items" in s:
                 for idx, item in enumerate(v):
-                    if error := check(s["items"], item, f"{path}[{idx}]", depth + 1):
+                    if error := check(s["items"], item, (path, idx), depth + 1):
                         return error
         if isinstance(v, str):
             if not s.get("minLength", 0) <= len(v) <= s.get("maxLength", math.inf):
-                return path + ": string length outside bounds"
+                return path, "string length outside bounds"
             if "pattern" in s:
                 p = s["pattern"]
                 if not isinstance(p, str) or len(p) > 512 or len(v) > 4096:
@@ -230,7 +235,7 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                         raise ValueError("schema compilation exceeds the work limit")
                     patterns[p] = compile_pattern(p)
                 if not patterns[p](v):
-                    return path + ": pattern mismatch"
+                    return path, "pattern mismatch"
             if "format" in s:
                 if not isinstance(s["format"], str):
                     raise ValueError("invalid format")
@@ -238,7 +243,7 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                 if known is None:
                     raise ValueError("unsupported format")
                 if not known:
-                    return path + ": invalid format"
+                    return path, "invalid format"
         if _is_number(v):
             for field in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
                 if field not in s:
@@ -248,11 +253,19 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                     raise ValueError("invalid numeric constraint")
                 if {"minimum": v < x, "maximum": v > x, "exclusiveMinimum": v <= x,
                     "exclusiveMaximum": v >= x}[field]:
-                    return path + ": " + field
+                    return path, field
         return None
 
     try:
-        return check(schema, value)
+        error = check(schema, value)
+        if error is None:
+            return None
+        path, message = error
+        parts = []
+        while path is not None:
+            path, component = path
+            parts.append(f"[{component}]" if type(component) is int else f".{component}")
+        return "$" + "".join(reversed(parts)) + ": " + message
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError, RecursionError) as exc:
         return str(exc) if type(exc) is ValueError else "invalid schema"
 

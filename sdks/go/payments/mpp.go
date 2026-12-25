@@ -8,8 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"maps"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -75,7 +73,11 @@ func SerializeChallenge(c map[string]any) (string, error) {
 		s = strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`)
 		pairs = append(pairs, k+`="`+s+`"`)
 	}
-	return "Payment " + strings.Join(pairs, ", "), nil
+	raw := "Payment " + strings.Join(pairs, ", ")
+	if len(raw) > 65536 {
+		return "", errMPPFormat
+	}
+	return raw, nil
 }
 func ParseChallenge(raw string) (map[string]any, error) {
 	if len(raw) > 65536 || controls.MatchString(strings.ReplaceAll(raw, "\t", "")) {
@@ -143,8 +145,11 @@ func DecodeCredential(s string) (map[string]any, error) {
 	return v, nil
 }
 
-// MPPMethod validates the proof with the payment processor. Return an
-// acceptance reference only after verification. Provider errors stay private.
+// MPPMethod checks a proof of an existing payment. Verify must not initiate
+// settlement. Return &MPPError{Code:"verification_failed"} only for an
+// explicit refusal. Timeouts, panics and other errors leave the result
+// uncertain. To permit another check with the same proof after a transient
+// error, implement Idempotent() bool or advertise idempotent:true.
 type MPPMethod interface {
 	Capabilities() map[string]any
 	Verify(context.Context, map[string]any, map[string]any) (string, error)
@@ -152,14 +157,15 @@ type MPPMethod interface {
 type SandboxMPPMethod struct{ secret string }
 
 func NewSandboxMPPMethod(secret string) (*SandboxMPPMethod, error) {
+	if !sandboxEnabled() {
+		return nil, errors.New("sandbox MPP requires an isolated test environment with AGENTGATE_ALLOW_SANDBOX=1")
+	}
 	if secret == "" {
-		if os.Getenv("NODE_ENV") == "production" {
-			return nil, errors.New("SandboxMPPMethod needs an explicit secret in production")
-		}
-		secret = "mpp-sandbox-secret"
+		secret = rand.Text()
 	}
 	return &SandboxMPPMethod{secret}, nil
 }
+func (s *SandboxMPPMethod) Idempotent() bool { return true }
 func (s *SandboxMPPMethod) Capabilities() map[string]any {
 	return object{"name": "sandbox", "versions": []string{"1"}, "simulated": true}
 }
@@ -167,6 +173,9 @@ func (s *SandboxMPPMethod) Issue(id string) map[string]any {
 	return object{"proof": b64.EncodeToString(mppMAC(id, s.secret))}
 }
 func (s *SandboxMPPMethod) Verify(_ context.Context, c, payload map[string]any) (string, error) {
+	if !sandboxEnabled() {
+		return "", mppError("verification_failed")
+	}
 	id := asString(c["id"])
 	if len(id) < 16 || !mppSame(asString(payload["proof"]), asString(s.Issue(id)["proof"])) {
 		return "", mppError("verification_failed")
@@ -187,7 +196,10 @@ type MPP struct {
 }
 
 func NewMPP(opts MPPOptions) (*MPP, error) {
-	if opts.Store == nil || opts.Realm == "" || controls.MatchString(opts.Realm) || opts.ChallengeKey == "" || opts.Lease < 0 || opts.TTL < 0 {
+	if strings.ContainsAny(opts.Realm+opts.Intent, "|") {
+		return nil, errors.New("MPP realm and intent cannot contain |")
+	}
+	if opts.Store == nil || !opts.Store.TakeIsAtomic() || opts.Realm == "" || controls.MatchString(opts.Realm) || opts.ChallengeKey == "" || opts.Lease < 0 || opts.TTL < 0 {
 		return nil, errors.New("MPP requires an atomic store, key, realm and positive durations")
 	}
 	if opts.TTL == 0 {
@@ -284,7 +296,7 @@ func (m *MPP) verify(ctx context.Context, value string, request object, method, 
 		return nil, mppError("request_mismatch")
 	}
 	expires, e := time.Parse(time.RFC3339Nano, asString(c["expires"]))
-	if e != nil || expires.UnixMilli() < m.now() {
+	if e != nil {
 		return nil, mppError("expired")
 	}
 	verifier, e := m.Method(asString(c["method"]))
@@ -297,45 +309,8 @@ func (m *MPP) verify(ctx context.Context, value string, request object, method, 
 		return nil, e
 	}
 	proof := ap2Hash(encoded)
-	store := m.opts.Store
-	used := "mpp:used:" + id
-	ok, e := store.Add(ctx, used, proof, m.retention)
-	if e != nil {
-		return nil, e
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	if !ok {
-		owner, e := store.Get(ctx, used)
-		if e != nil {
-			return nil, e
-		}
-		if s, ok := owner.(string); ok && !mppSame(s, proof) {
-			return nil, mppError("verification_failed")
-		}
-		return m.recover(ctx, c, proof)
-	}
-	for _, part := range []string{"outcome", "accepted"} {
-		prior, e := store.Get(ctx, "mpp:"+part+":"+id)
-		if e != nil {
-			return nil, e
-		}
-		if prior != nil {
-			return m.recover(ctx, c, proof)
-		}
-	}
-	if e = store.Set(ctx, "mpp:payload:"+id, proof, m.retention); e != nil {
-		return nil, e
-	}
-	ref, e := verifier.Verify(ctx, maps.Clone(c), payload)
-	if e != nil {
-		_ = store.Delete(ctx, used)
-		return nil, mppError("verification_failed")
-	}
-	receipt := object{"status": "success", "method": c["method"], "timestamp": stamp(instant(m.opts.Now)), "reference": ref}
-	if e = store.Set(ctx, "mpp:accepted:"+id, receipt, m.retention); e != nil {
-		return nil, e
-	}
-	if v, e := m.begin(ctx, c, receipt); e != nil || v != nil {
-		return v, e
-	}
-	return m.recover(ctx, c, proof)
+	return m.processProof(context.WithoutCancel(ctx), verifier, c, payload, proof, expires)
 }

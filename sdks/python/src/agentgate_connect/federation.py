@@ -34,6 +34,7 @@ def _prepare(options,config,*,planning=False):
     _require(sink is None or callable(sink))
     g=(_PlanGateway if planning else AgentGateway)(**options)
     servers,agents=[],[]
+    selectors=set()
     for protocol,rows in (("mcp",servers),("a2a",agents)):
         items=config.get(protocol,[])
         _require(isinstance(items,(list,tuple)) and (not items or g.surfaces.get(protocol)))
@@ -58,6 +59,10 @@ def _prepare(options,config,*,planning=False):
                 _require(s.version in ("0.3","1.0") and isinstance(s.selection,(list,tuple))
                          and all(isinstance(v,str) and v.strip() and not g.provider("skills").has(s.namespace+"__"+v) for v in s.selection)
                          and len(set(s.selection))==len(s.selection))
+                for skill in s.selection:
+                    selector=s.namespace+"__"+skill
+                    _require(selector not in selectors)
+                    selectors.add(selector)
             rows.append(s)
     return g,servers,agents
 

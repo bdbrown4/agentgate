@@ -2,7 +2,18 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway as an `http.Handler` with Go 1.26+. The module `github.com/bdbrown4/agentgate/sdks/go` includes an independent Go Doctor and an optional private service built on the MCP Go SDK. The executables run without Node.
 
-This is a **0.1.0 preview**. Pin the checkout or candidate you review. The [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/) maps the TypeScript APIs to their Go counterparts.
+**Go SDK 1.0.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+
+## Use this version
+
+From a checkout of the reviewed revision, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
+
+This module lives in a subdirectory. Its repository tag is `sdks/go/v1.0.0`. Once that tag is published, use the module path and version below. Run the first command in a project with a `go.mod` file. The second installs the optional CLI.
+
+```sh
+go get github.com/bdbrown4/agentgate/sdks/go@v1.0.0
+go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.0.0
+```
 
 ## Serve a public gateway
 
@@ -29,7 +40,7 @@ curl -sS http://127.0.0.1:8000/mcp \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quote_cart","arguments":{"quantity":2,"sliced":true}}}'
 ```
 
-Look for `toolCalls` equal to `0` in Doctor and `result.structuredContent.totalCents` equal to `2000` in the curl response. Add `--bearer-env AGENTGATE_PREVIEW_TOKEN` in a shell with the same key to include `stock` in the inspection. Stop the application with Ctrl+C and clear the temporary variables. The [five-language guide](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) includes PowerShell setup.
+Look for `toolCalls` equal to `0` in Doctor and `result.structuredContent.totalCents` equal to `2000` in the curl response. To inspect the private inventory tool, run Doctor again with `--bearer-env AGENTGATE_PREVIEW_TOKEN` in a shell with the same key. The example keeps this variable name for compatibility. Stop the application with Ctrl+C and clear the temporary variables. The [five-language guide](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) includes PowerShell setup.
 
 ## Native Doctor
 
@@ -96,6 +107,41 @@ Use a struct or string-keyed map for both the input and output. Each tool requir
 Use `AddToolWithInputSchema` when the type alone cannot describe the contract. The [bakery example](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/bakery/main.go) starts from `jsonschema.For[Basket](nil)` and adds quantity bounds. Use an object schema matching your input type. Both registration methods require an explicit policy.
 
 See [Connect configuration](https://bdbrown4.github.io/agentgate/docs/connect/) for the gateway and client keys. For the [full private bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/bakery/main.go) the gateway namespace changes `quote_cart` to `bakery__quote_cart`. Keep separate credentials for callers and backend services.
+
+## Experimental payments
+
+The Go payment methods run inside your application. A host supplies the payment provider, an authorization policy, and durable state. The sandbox records simulated captures in memory and never moves funds. Set `AGENTGATE_ALLOW_SANDBOX=1` only in an isolated test process. The production environment guard remains active when `NODE_ENV=production`. Keep explicit production overrides off.
+
+The simple payment surface calls `Price(ctx, item, quantity)` for the **exact total in minor units**. A static catalog with a unit price of 125 cents should return 250 cents for two. Each total must match the price of one multiplied by quantity, in the identical money format. Use a merchant checkout flow for volume discounts or variable fees. Return a `payments.PriceError` only when its text is safe to show a shopper. Unexpected resolver failures produce a generic server error.
+
+### Signed mandates
+
+Go verifies **AgentGate’s experimental flat AP2 profile**. It accepts a merchant-signed checkout JWT, separately presented checkout and payment SD-JWTs and optional ordered arrays of open mandates. Nested `delegate_payload` and combined `open~~closed` presentations from the broader AP2 v0.2 specification are unsupported. Configure the signing authorities separately in `payments.AP2Options`.
+
+| Field | Authority |
+| --- | --- |
+| `TrustedMerchantKeys` | The shop signs the checkout itself. Supply these keys explicitly. |
+| `TrustedCheckoutKeys` | The wallet signs the checkout mandate. |
+| `TrustedPaymentKeys` | The payment mandate issuer. When omitted, the checkout mandate issuer is trusted for payment mandates too. |
+| `ReceiptKey` | The local private key used to sign verification receipts. Keep it on the server. |
+
+Prefer `VerifyPair` so both mandates are checked against one exact basket and amount. If you verify the two steps separately, pass `openCheckoutHashes` directly from the verified checkout to `VerifyPaymentMandate`. A payment reference binds to one of those open presentations. Never copy hashes from untrusted input. Each delegation requires the parent digest, the previous holder’s signature, and a final holder proof. Only unused elements inside permitted item or payee lists can remain undisclosed in an open mandate.
+
+`PaymentsEngine.Pay` claims signed consent once across workers. An uncertain provider response keeps that claim. Reconcile against the original provider before trying another payment. Use `PaymentsEngine.StaleRunningAfter` to set the recovery threshold above your longest legitimate dispatch. The default is 15 minutes. Reconciliation does not send another charge. A confirmed capture is counted in the current budget window even when the original hold has expired.
+
+### Merchant checkout
+
+For ACP, configure a supported ISO 4217 currency on `ACPMerchantHost`. Supply prices in that currency’s minor units. For example, an amount of 500 means 500 JPY, 5.00 USD, or 0.500 KWD. A checkout permits up to 500 cart lines and 1 MiB of serialized session data.
+
+Use `TotalsWithFulfillment` when you offer more than one delivery option. The callback receives the priced cart lines and validated choices, including each option ID, type and selected item IDs. Price the chosen services there. A changed selection or total advances the checkout revision. A single default can continue to use `Totals`.
+
+Send the payment token in `payment_data.instrument.credential.token`. Older callers can submit `payment_data.token` alone. A conflicting pair is rejected. A pending approval returns HTTP 202 with its URL in `Location` and the checkout message. An uncertain outcome returns HTTP 409 with the operation ID in the message. A new HTTP idempotency key never authorizes a second dispatch for an unresolved payment.
+
+The checkout uses a renewable 30-second request lease and a separate session lease. Keep the merchant’s token redemption and order creation idempotent by session and operation. A paid session awaiting recovery stays available for at least 24 hours after its last update, even if the normal checkout lifetime is shorter. After a captured payment, the server allows 30 seconds for redemption and order creation when the shopper disconnects. Reconciliation can close a refunded checkout without creating an order.
+
+### Upgrading shared state
+
+**Stop all 3.12.2 workers sharing a journal or payment store before starting this release.** Drain requests and reconcile uncertain operations first. Mixed workers can claim the same operation twice. Use one consistent store and the same budget settings on every new worker. Set the payment method’s `Idempotent()` result to true only when the provider actually deduplicates dispatches by key.
 
 ## Next steps
 

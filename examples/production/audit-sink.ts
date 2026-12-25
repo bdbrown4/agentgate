@@ -11,7 +11,7 @@ import { closeSync, existsSync, fsyncSync, fstatSync, mkdirSync, openSync, readF
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { AuditEvent } from '../../src/types.ts';
+import type { AuditEvent } from '../../sdks/typescript/src/types.ts';
 import { count, setGauge, type MetricRegistry } from './metrics.ts';
 
 export interface AuditRecord {

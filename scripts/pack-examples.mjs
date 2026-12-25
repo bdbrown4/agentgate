@@ -17,8 +17,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // npm is npm.cmd on Windows: run it through the shell there.
 const npm = (args, options) => execFileSync('npm', args, { shell: process.platform === 'win32', ...options });
 const examples = ['express', 'next'];
+const sdkRoot = join(root, 'sdks', 'typescript');
 const artifacts = join(root, 'examples', 'artifacts');
-const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const pkg = JSON.parse(readFileSync(join(sdkRoot, 'package.json'), 'utf8'));
 const expectedTgz = `${pkg.name.replace('@', '').replace('/', '-')}-${pkg.version}.tgz`;
 const check = process.argv.includes('--check');
 
@@ -46,7 +47,7 @@ if (check) {
   const failures = [];
   try {
     // One fresh pack of the current tree: the single artifact every example must consume.
-    npm(['pack', '--pack-destination', scratch], { cwd: root });
+    npm(['pack', '--pack-destination', scratch], { cwd: sdkRoot });
     const tarball = join(scratch, expectedTgz);
     if (!existsSync(tarball)) throw new Error(`npm pack did not produce ${expectedTgz}`);
     const integrity = sha512(readFileSync(tarball));
@@ -77,7 +78,8 @@ if (check) {
       const locked = lock.packages?.[`node_modules/${pkg.name}`];
       if (!locked) failures.push(`examples/${name}: lockfile has no ${pkg.name} entry`);
       else {
-        if (locked.integrity !== integrity) failures.push(`examples/${name}: lockfile pins ${locked.integrity}, the pack is ${integrity}`);
+        if (locked.version !== pkg.version) failures.push(`examples/${name}: lockfile has version ${locked.version}`);
+        if (locked.integrity !== undefined && locked.integrity !== integrity) failures.push(`examples/${name}: stale local tarball checksum`);
         if (locked.resolved !== expectedDependency) failures.push(`examples/${name}: lockfile resolves ${locked.resolved}`);
       }
       const installedDir = join(dir, 'node_modules', ...pkg.name.split('/'));
@@ -101,7 +103,7 @@ if (check) {
 }
 
 mkdirSync(artifacts, { recursive: true });
-const packed = npm(['pack', '--pack-destination', artifacts], { cwd: root, encoding: 'utf8' }).trim().split('\n').pop();
+const packed = npm(['pack', '--pack-destination', artifacts], { cwd: sdkRoot, encoding: 'utf8' }).trim().split('\n').pop();
 if (packed !== expectedTgz) throw new Error(`npm pack produced ${packed}, expected ${expectedTgz}`);
 console.log(`packed examples/artifacts/${packed}`);
 
@@ -122,6 +124,16 @@ for (const name of examples) {
     writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
   }
   npm(['install', '--no-audit', '--no-fund', '--ignore-scripts'], { cwd: dir, stdio: 'inherit' });
+  // This file: artifact is rebuilt per checkout. npm tar metadata (including
+  // modes) differs across platforms. Keep registry integrity pins intact.
+  // --check compares the fresh tarball and every installed file independently.
+  const installedLock = JSON.parse(readFileSync(lockPath, 'utf8'));
+  const local = installedLock.packages?.[`node_modules/${pkg.name}`];
+  if (local?.resolved !== manifest.dependencies[pkg.name] || local.version !== pkg.version) {
+    throw new Error(`examples/${name}: unexpected local tarball resolution`);
+  }
+  delete local.integrity;
+  writeFileSync(lockPath, JSON.stringify(installedLock, null, 2)+'\n');
   // Prove the fixture resolves the packed artifact, not a workspace copy.
   const probe = execFileSync(
     process.execPath,

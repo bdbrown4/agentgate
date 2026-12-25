@@ -1,4 +1,5 @@
-// The TypeScript reference runs the installed tarball from npm pack.
+// This peer runs the installed TypeScript tarball from npm pack.
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -130,12 +131,12 @@ async function rate(c) {
 
 async function auth(c) {
   const auth = c.endpoint
-    ? sdk.introspectionAuthenticator({...c, clientId:'app', clientSecret:'secret'})
+    ? sdk.introspectionAuthenticator({clientId:'app', clientSecret:'secret', ...c})
     : sdk.jwtAuthenticator(c);
   const check=async token => {
     const req = new Request(fixtureUrl,{headers:{authorization:'Bearer '+token}});
     try { return (await auth.authenticate(req)) ?? null; }
-    catch { return null; }
+    catch { return {error:'temporarily_unavailable',status:503}; }
   };
   if (c.parallel) return Promise.all(c.tokens.map(check));
   const out=[];
@@ -151,7 +152,7 @@ async function oauth(c) {
   const oauth = {store,refreshTokenTtlMs:c.refreshMs,refreshFamilyTtlMs:c.familyMs,
     accessTokenTtlMs:c.accessMs, codeTtlMs:c.codeMs, allowWildcardScope:c.wildcard,
     allowClientMetadataDocuments:c.cimd, clientMetadataHosts:['app.example'],
-    fetch:async (url,init)=>Response.json({client_id:url,redirect_uris:['https://app.example/return']}),
+    fetch:async (url,init)=>c.metadataOffline ? new Response(null,{status:503}) : Response.json({client_id:url,redirect_uris:['https://app.example/return']}),
     ...(permitted ? {onAuthorize:({scopes}) => {
       if(permitted==='deny') return false;
       if(permitted==='login') return new Response('Login requested',{status:403});
@@ -174,8 +175,8 @@ async function tasks(c) {
   }
   const tasks=sdk.createStateTaskStore(store,{ttlSeconds:c.ttlMs?c.ttlMs/1000:undefined});
   const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'A2A test'},state:store,rateLimit:false,
-    auth:{keys:[{key:'alice'},{key:'bob'}],required:true},
-    a2a:{store:tasks,onMessage:()=>c.event}});
+    auth:{keys:[{key:'alice',scopes:['talk']},{key:'bob'}],required:!c.allowAnonymous},
+    a2a:{store:tasks,scopes:c.scopes,onMessage:()=>c.event}});
   return exchange(g,c);
 }
 
@@ -391,6 +392,11 @@ async function federation(c) {
       approvals:c.approval ? {require:c.approval} : undefined,
       a2a:{store:sdk.createStateTaskStore(store),scopes:c.scopes,
         ...(c.fallback ? {onMessage:()=>({kind:'message',role:'agent',messageId:'here',parts:[{kind:'text',text:'local'}]})}:{})}};
+    if (typeof c.tenant === 'string') {
+      const id = 'key:' + createHash('sha256').update('alice').digest('hex').slice(0, 8);
+      options.auth = { required: !!c.required, verify: key => key === 'alice' ?
+        { id, name: 'Alice', tenant: c.tenant, scopes: ['read', 'talk'], anonymous: false } : undefined };
+    }
     const federation={mcp:(c.mcp??[]).map(source), a2a:(c.a2a??[]).map(source),
       controls:{allowedOrigins:c.origins, enabled:c.switch ? enabled:c.enabled, onEvent:event=>events.push(event)}};
     if(c.action==='plan')return f.planFederation(options,federation,c.review);
@@ -480,6 +486,10 @@ function tryAmount(c) {
 }
 async function moneyTest(c) {
   if(c.values) return c.values.map(tryAmount);
+  if(c.action==='validateLimits') {
+    try { new pm.SpendBudget({store,limits:c.limits}); return 'valid'; }
+    catch { return 'invalid'; }
+  }
   const b=new pm.SpendBudget({store,limits:c.limits,allowUnconfiguredCurrencies:c.allowOther});
   try {
     switch(c.action) {
@@ -496,7 +506,7 @@ async function moneyTest(c) {
 }
 
 async function paymentTest(c) {
-  // Fail exactly one evidence write, with or without a lost acknowledgement.
+  // Fail one evidence write or keep failing until reconciliation.
   let fault=c.fault;
   const state=!fault?store:new Proxy(store,{
     get(target,member){
@@ -508,7 +518,7 @@ async function paymentTest(c) {
         const point=key.startsWith('payments:engine:outcome:')?'outcome':
           key.startsWith('payments:engine:terms:')?(value.providerReference?'reference':'terms'):'';
         if(point && point===fault){
-          fault=undefined;
+          if(!c.persistFault)fault=undefined;
           if(c.afterWrite)await target.set(key,value,ttl);
           throw Error('injected record failure');
         }
@@ -543,7 +553,7 @@ async function paymentTest(c) {
         break;
       }
       case 'decide':steps.push((await gate.decide(approvalId,s.decision,user('reviewer')))?.status);break;
-      case 'reconcile':steps.push(await engine.reconcile(s.id??operationId));break;
+      case 'reconcile':fault=undefined;steps.push(await engine.reconcile(s.id??operationId));break;
       case 'http':{
         const {status,body}=await exchange(g,s);
         steps.push({status,body:JSON.parse(body)});break;
@@ -587,7 +597,7 @@ async function ap2Test(c) {
       }
     } : undefined;
     const ap2 = new pm.Ap2Verifier({
-      merchant:c.merchant,trustedCheckoutKeys:c.checkoutKeys,trustedPaymentKeys:c.paymentKeys,receiptKey:c.receiptKey,
+      merchant:c.merchant,trustedMerchantKeys:c.merchantKeys,trustedCheckoutKeys:c.checkoutKeys,trustedPaymentKeys:c.paymentKeys,receiptKey:c.receiptKey,
       now:()=>c.clock,clockSkewSeconds:0,credentialProvider:provider,
     });
     switch(c.action) {

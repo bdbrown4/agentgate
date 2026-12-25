@@ -1,6 +1,6 @@
 # AgentGate documentation
 
-**[Choose your language](/docs/languages/)** to host the public gateway and run Doctor in TypeScript, Python, .NET, Go or Rust. Each implementation works independently. The four AgentGate Connect SDKs are previews.
+**[Choose your language](/docs/languages/)** to host the public gateway and run Doctor in TypeScript, Python, .NET, Go or Rust. Each implementation works independently. [Installation instructions](/docs/languages/#install-a-release) include the library and CLI for each runtime.
 
 Choose the operations in your application, describe their inputs and decide who can call them. AgentGate serves discovery documents, routes requests and checks tool policies. Your application supplies the answer.
 
@@ -17,7 +17,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
 | Run the gateway inside my application | [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/), [Rust](/docs/native-rust/) or [TypeScript](/docs/quickstart/) |
 | Start with JSON and a sample catalog | [Try the CLI in any of the five languages](/docs/native-cli/) |
-| Look up a TypeScript function in another SDK | [Compare SDKs side by side](/docs/language-reference/) |
+| Find the equivalent API in another language | [Compare SDKs side by side](/docs/language-reference/) |
 | Put a gateway in front of a private service | [Serve a local quote with AgentGate Connect](/docs/connect/) |
 | Inspect a website or MCP server without Node | [Run a native Doctor](/docs/native-doctor/) |
 | Check a local MCP tool's response | [Run functional cases over stdio](/doctor/#run-functional-cases-over-stdio) |

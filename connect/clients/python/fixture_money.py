@@ -19,7 +19,13 @@ def attempt(c):
 async def run(store,c):
     if "values" in c:
         return list(map(attempt,c["values"]))
-    b=p.SpendBudget(store,c["limits"],allow_unconfigured_currencies=c.get("allowOther"))
+    if c["action"] == "validateLimits":
+        try:
+            p.SpendBudget(store,c["limits"])
+            return "valid"
+        except (ValueError,TypeError,KeyError):
+            return "invalid"
+    b=p.SpendBudget(store,c["limits"],allow_unconfigured_currencies=c.get("allowOther",False))
     try:
         if c["action"]=="reserve":
             h=c["hold"]

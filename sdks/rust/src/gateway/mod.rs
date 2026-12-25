@@ -25,13 +25,13 @@ pub mod schema;
 mod schema_pattern;
 pub use crate::registry::SERVER_CARD_SCHEMA_URL;
 pub use a2a::{
-    AgentOptions, AgentTaskStore, MemoryTaskStore, ReplyModes, StateTaskStore, a2a_reply_modes,
-    a2a_reply_parts,
+    AgentOptions, AgentTaskStore, MemoryTaskStore, ReplyModes, StateTaskStore, TaskChange,
+    TaskMutation, a2a_reply_modes, a2a_reply_parts,
 };
 use async_trait::async_trait;
 use axum::{
     Router,
-    body::{Body, Bytes, to_bytes},
+    body::{Body, Bytes, HttpBody as _, to_bytes},
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -42,7 +42,7 @@ pub use discovery::{
     web_mcp_loader,
 };
 use futures_util::{FutureExt, future::BoxFuture};
-pub use mcp::McpRuntime;
+pub use mcp::{McpRuntime, McpSessionLimits};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -97,6 +97,16 @@ fn set(h: &mut HeaderMap, k: &'static str, v: &str) {
 }
 fn empty(code: u16) -> Response {
     StatusCode::from_u16(code).unwrap().into_response()
+}
+/// Retain the length of a known representation even after removing the body.
+fn head_only(reply: &mut Response) {
+    if !reply.headers().contains_key("content-length")
+        && !matches!(reply.status().as_u16(), 100..=199 | 204 | 304)
+        && let Some(bytes) = reply.body().size_hint().exact()
+    {
+        set(reply.headers_mut(), "content-length", &bytes.to_string());
+    }
+    *reply.body_mut() = Body::empty();
 }
 fn text(code: u16, typ: &str, body: String) -> Response {
     let mut r = Body::from(body).into_response();
@@ -216,7 +226,7 @@ pub struct Call {
     pub accepted_output_modes: Vec<String>,
     pub cancellation: CancellationToken,
     deadline: Option<Instant>,
-    progress: Option<tokio::sync::mpsc::Sender<Value>>,
+    progress: Option<tokio::sync::mpsc::WeakSender<Value>>,
 }
 impl Call {
     fn new(
@@ -241,7 +251,9 @@ impl Call {
     }
     /// Progress messages are sent only when explicitly negotiated.
     pub async fn progress(&self, progress: f64, total: Option<f64>, message: Option<&str>) {
-        if let Some(tx) = &self.progress {
+        if !self.cancellation.is_cancelled()
+            && let Some(tx) = self.progress.as_ref().and_then(|s| s.upgrade())
+        {
             let mut data = json!({"progressToken":self.meta["progressToken"],"progress":progress});
             if let Some(v) = total {
                 data["total"] = json!(v)
@@ -249,9 +261,11 @@ impl Call {
             if let Some(v) = message {
                 data["message"] = json!(v)
             }
-            let _ = tx
-                .send(json!({"jsonrpc":"2.0","method":"notifications/progress","params":data}))
-                .await;
+            tokio::select! {
+                biased;
+                _=self.cancellation.cancelled()=>(),
+                _=tx.send(json!({"jsonrpc":"2.0","method":"notifications/progress","params":data}))=>(),
+            }
         }
     }
 }
@@ -289,6 +303,38 @@ pub type Authenticator = Arc<
         + Sync,
 >;
 pub type Audit = Arc<dyn Fn(Value) + Send + Sync>;
+/// Private diagnostics sink receiving stage, entry name and error. It must
+/// never pass the cause directly to an HTTP response or public audit feed.
+pub type Diagnostic = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+/// An HTTP waiter can disappear without returning a response. Deliver the
+/// cancellation event from Drop even in that case.
+struct CancellationAudit<'a> {
+    gateway: &'a AgentGateway,
+    event: Option<Value>,
+    started: Instant,
+}
+impl<'a> CancellationAudit<'a> {
+    fn new(gateway: &'a AgentGateway, event: Value) -> Self {
+        Self {
+            gateway,
+            event: Some(event),
+            started: Instant::now(),
+        }
+    }
+    fn finish(&mut self) {
+        self.event = None;
+    }
+}
+impl Drop for CancellationAudit<'_> {
+    fn drop(&mut self) {
+        if let Some(mut event) = self.event.take() {
+            event["cancelled"] = true.into();
+            event["durationMs"] = json!(self.started.elapsed().as_millis());
+            self.gateway.emit(event);
+        }
+    }
+}
 fn audit_time() -> String {
     chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -307,14 +353,20 @@ pub trait Quota: Send + Sync {
         g: &AgentGateway,
         r: Arc<HttpRequest>,
         protected: bool,
-    ) -> (Option<Principal>, bool, HeaderMap) {
+    ) -> GatewayResult<(Option<Principal>, bool, HeaderMap)> {
         let p = if protected {
-            g.identify(r.clone()).await
+            g.identify(r.clone()).await?
         } else {
             None
         };
-        let (ok, h) = self.check(&r, p.as_ref(), protected).await;
-        (p, ok, h)
+        let mut decision = self.check(&r, p.as_ref(), protected).await;
+        for _ in 1..g.quota_units(&r) {
+            if !decision.0 {
+                break;
+            }
+            decision = self.check(&r, p.as_ref(), protected).await;
+        }
+        Ok((p, decision.0, decision.1))
     }
     async fn check(
         &self,
@@ -360,6 +412,8 @@ pub struct Options {
     pub description: String,
     pub base_path: String,
     pub server_name: String,
+    /// MCP implementation version sent in handshakes and server cards.
+    /// Empty uses the installed SDK's [`crate::VERSION`].
     pub version: String,
     pub instructions: String,
     pub extra_versions: Vec<String>,
@@ -386,6 +440,11 @@ pub struct Options {
     pub after: Option<Handler>,
     pub validator: Option<Validator>,
     pub on_event: Option<Audit>,
+    pub on_error: Option<Diagnostic>,
+    pub mcp_session_limits: McpSessionLimits,
+    /// Deadline for reading a request body, independent of tool execution.
+    /// Defaults to 15 seconds.
+    pub body_read_timeout: Option<std::time::Duration>,
     pub quota: Option<Arc<dyn Quota>>,
     pub approvals: Option<Arc<dyn ApprovalService>>,
     pub max_body_bytes: usize,
@@ -457,6 +516,14 @@ impl AgentGateway {
     pub fn new(mut opts: Options) -> GatewayResult<Self> {
         let origin = normalized(&opts.url)
             .ok_or_else(|| GatewayError::internal("Expected an HTTP(S) origin"))?;
+        if opts.mcp_session_limits.total == 0
+            || opts.mcp_session_limits.per_principal == 0
+            || opts.body_read_timeout.is_some_and(|v| v.is_zero())
+        {
+            return Err(GatewayError::internal(
+                "Invalid session bound or read timeout",
+            ));
+        }
         if opts.name.trim().is_empty()
             || (!opts.base_path.is_empty()
                 && (!opts.base_path.starts_with('/')
@@ -470,10 +537,13 @@ impl AgentGateway {
         {
             return Err(GatewayError::internal("Invalid site or base path"));
         }
+        // OAuth issuer and state keys must retain the host's exact spelling,
+        // including an explicit default port. Host checks use the canonical URL.
+        let configured_url = opts.url.trim_end_matches('/').to_owned();
         opts.url = origin.origin().ascii_serialization();
         opts.base_path = opts.base_path.trim_end_matches('/').into();
         if opts.version.is_empty() {
-            opts.version = "0.1.0".into()
+            opts.version = crate::VERSION.into()
         }
         if opts.catalog_version.is_empty() {
             opts.catalog_version = "0.9".into()
@@ -584,8 +654,23 @@ impl AgentGateway {
             mcp: McpRuntime::default(),
             agent,
         };
+        if let Some(raw) = gateway
+            .opts
+            .server_card_url
+            .take()
+            .filter(|s| !s.is_empty())
+        {
+            if raw.starts_with("//") || raw.chars().any(char::is_control) {
+                return Err(GatewayError::internal("Invalid server card URL"));
+            }
+            gateway.opts.server_card_url = Some(
+                gateway
+                    .public_url(&raw)
+                    .ok_or_else(|| GatewayError::internal("Invalid server card URL"))?,
+            );
+        }
         if let Some(server) = gateway.opts.oauth.clone() {
-            server.mount(&mut gateway)?
+            server.mount(&mut gateway, &configured_url)?
         } else if !gateway.opts.authorization_servers.is_empty() {
             gateway.route(Method::GET,oauth::PROTECTED,false,|g,_,_|async move{
                 json_response(200,json!({"resource":g.opts.audience.first().unwrap_or(&g.opts.url),
@@ -606,8 +691,11 @@ impl AgentGateway {
     pub fn absolute(&self, path: &str) -> String {
         format!("{}{}", self.opts.url, self.path(path))
     }
-    pub(crate) fn has_api_keys(&self) -> bool {
+    pub(crate) fn has_identity(&self) -> bool {
         !self.keys.is_empty()
+            || !self.opts.authenticators.is_empty()
+            || self.opts.verify.is_some()
+            || self.opts.oauth.is_some()
     }
     fn enabled(&self, key: &str) -> bool {
         !self.opts.disabled.iter().any(|v| v == key)
@@ -689,14 +777,15 @@ impl AgentGateway {
         }
         Ok(self)
     }
+    fn route_matches(pattern: &str, path: &str) -> bool {
+        pattern == path
+            || pattern.ends_with("/*") && path.starts_with(&pattern[..pattern.len() - 1])
+    }
     fn match_route(&self, verb: &Method, path: &str) -> Option<&(bool, RouteHandler, bool)> {
         self.route_order
             .iter()
             .find(|(method, pattern)| {
-                (method == verb || method.as_str() == "ANY")
-                    && (pattern == path
-                        || pattern.ends_with("/*")
-                            && path.starts_with(&pattern[..pattern.len() - 1]))
+                (method == verb || method.as_str() == "ANY") && Self::route_matches(pattern, path)
             })
             .and_then(|k| self.routes.get(k))
     }
@@ -719,9 +808,10 @@ impl AgentGateway {
             || path == "/health"
             || path == "/mcp" && self.enabled("mcp")
             || path == "/a2a" && self.enabled("a2a")
-            || [Method::GET, Method::POST, Method::DELETE]
+            || self
+                .route_order
                 .iter()
-                .any(|v| self.match_route(v, path).is_some())
+                .any(|(_, pattern)| Self::route_matches(pattern, path))
     }
     fn register(
         &mut self,
@@ -753,12 +843,47 @@ impl AgentGateway {
         if key.trim().is_empty() {
             return Err(GatewayError::internal("Duplicate or missing entry name"));
         }
+        let allowed = |field: &str| {
+            matches!(
+                field,
+                "name" | "title" | "description" | "icons" | "_meta" | "scopes" | "public"
+            ) || match kind {
+                "tools" => matches!(
+                    field,
+                    "inputSchema"
+                        | "outputSchema"
+                        | "annotations"
+                        | "execution"
+                        | "requiresApproval"
+                        | "timeoutMs"
+                ),
+                "resources" => matches!(field, "uri" | "mimeType" | "annotations" | "size"),
+                "prompts" => field == "arguments",
+                _ => false,
+            }
+        };
+        if let Some(field) = info
+            .as_object()
+            .and_then(|o| o.keys().find(|name| !allowed(name)))
+        {
+            return Err(GatewayError::internal(format!(
+                "Unknown {kind} declaration field: {field}"
+            )));
+        }
+        if ["public", "requiresApproval"]
+            .iter()
+            .any(|k| info.get(*k).is_some_and(|v| !v.is_boolean()))
+        {
+            return Err(GatewayError::internal("Expected a boolean access policy"));
+        }
         let scopes: Vec<String> = match info.get("scopes") {
             Some(v) => serde_json::from_value(v.clone())
                 .map_err(|_| GatewayError::internal("Invalid scopes"))?,
             None => vec![],
         };
         if !valid_scopes(&scopes)
+            || info["public"] == true && !scopes.is_empty()
+            || info["public"] == false && scopes.is_empty()
             || !scopes.is_empty()
                 && self.keys.is_empty()
                 && self.opts.authenticators.is_empty()
@@ -780,7 +905,6 @@ impl AgentGateway {
                 || key
                     .bytes()
                     .any(|b| !b.is_ascii_alphanumeric() && !b"_.-".contains(&b))
-                || public && !scopes.is_empty()
                 || !public && scopes.is_empty() && !self.opts.allow_implicit_policy
                 || info["requiresApproval"] == true && self.opts.approvals.is_none()
                 || timeout == 0
@@ -805,6 +929,19 @@ impl AgentGateway {
             original = info["inputSchema"].clone();
             project = schema::compact(&mut info)?;
         } else {
+            if kind == "prompts"
+                && info.get("arguments").is_some_and(|items| {
+                    items.as_array().is_none_or(|args| {
+                        args.iter().any(|arg| {
+                            str_field(arg, "name").trim().is_empty()
+                                || arg.get("required").is_some_and(|v| !v.is_boolean())
+                        })
+                    })
+                })
+            {
+                return Err(GatewayError::internal("Invalid prompt arguments"));
+            }
+            info.as_object_mut().unwrap().remove("public");
             info.as_object_mut().unwrap().remove("scopes");
         }
         self.entries[kind]
@@ -920,6 +1057,24 @@ impl AgentGateway {
         }
         body
     }
+    fn diagnostic(&self, stage: &str, name: &str, cause: &str) {
+        if let Some(sink) = &self.opts.on_error {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| sink(stage, name, cause)));
+        } else {
+            let clean = |v: &str| {
+                v.chars()
+                    .take(1024)
+                    .flat_map(char::escape_debug)
+                    .collect::<String>()
+            };
+            eprintln!(
+                "[agentgate] {} {}: {}",
+                clean(stage),
+                clean(name),
+                clean(cause)
+            );
+        }
+    }
     /// Report a host-defined event through the gateway audit hook.
     pub fn emit(&self, mut event: Value) {
         if let Some(f) = &self.opts.on_event {
@@ -927,12 +1082,41 @@ impl AgentGateway {
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| f(event)));
         }
     }
-    /// Check identity on a host route. Return the 401 response on failure.
+    fn quota_units(&self, req: &HttpRequest) -> u16 {
+        if req.method != Method::POST
+            || !self.enabled("mcp")
+            || Self::fixed(req.uri.path()).strip_prefix(&self.opts.base_path) != Some("/mcp")
+            || req.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'[')
+        {
+            return 1;
+        }
+        // Invalid/unsupported messages are refused by the MCP transport. A
+        // valid legacy batch must fit in the quota before any entry executes.
+        match serde_json::from_slice::<Value>(&req.body) {
+            Ok(Value::Array(items)) if (1..=256).contains(&items.len()) => items.len() as u16,
+            _ => 1,
+        }
+    }
+    /// Check identity on a host route. Return 401 for a rejected credential,
+    /// or a retryable 503 if its authority is temporarily unavailable.
     /// This does not charge a quota or authorize a particular tool.
     pub async fn require_auth(&self, request: Arc<HttpRequest>) -> Result<Principal, Response> {
         self.identify(request)
             .await
+            .map_err(|_| self.identity_unavailable())?
             .ok_or_else(|| self.unauthorized())
+    }
+    fn identity_unavailable(&self) -> Response {
+        self.diagnostic(
+            "authentication",
+            "identity",
+            "identity provider or store temporarily unavailable",
+        );
+        self.emit(json!({"type":"auth","outcome":"temporarily_unavailable"}));
+        let mut out = json_response(503, json!({"error":"temporarily_unavailable"}));
+        set(out.headers_mut(), "retry-after", "1");
+        set(out.headers_mut(), "cache-control", "private, no-store");
+        out
     }
     fn unauthorized(&self) -> Response {
         let mut out = json_response(
@@ -946,24 +1130,25 @@ impl AgentGateway {
         );
         out
     }
-    async fn identify(&self, request: Arc<HttpRequest>) -> Option<Principal> {
+    async fn identify(&self, request: Arc<HttpRequest>) -> GatewayResult<Option<Principal>> {
         let h = &request.headers;
         let token = credential(h);
         if token.is_empty() {
-            return (!self.opts.required).then(|| Principal::guest(header(h, "mcp-session-id")));
+            return Ok((!self.opts.required).then(|| Principal::guest(header(h, "mcp-session-id"))));
         }
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         for (key, p) in &self.keys {
             if bool::from(hash.ct_eq(key)) {
-                return Some(p.clone());
+                return Ok(Some(p.clone()));
             }
         }
-        if let Some(server) = &self.opts.oauth {
-            match server.verify(token).await {
-                Ok(Some(caller)) => return Some(caller),
-                Err(_) => return None,
-                Ok(None) => {}
-            }
+        if let Some(server) = &self.opts.oauth
+            && let Some(caller) = server
+                .verify(token)
+                .await
+                .map_err(|_| GatewayError::internal("OAuth state unavailable"))?
+        {
+            return Ok(Some(caller));
         }
         for authenticate in self
             .opts
@@ -971,13 +1156,11 @@ impl AgentGateway {
             .iter()
             .chain(self.opts.authenticators.iter())
         {
-            match authenticate(token.to_owned(), request.clone()).await {
-                Ok(Some(p)) => return Some(p),
-                Err(_) => return None,
-                _ => (),
+            if let Some(p) = authenticate(token.to_owned(), request.clone()).await? {
+                return Ok(Some(p));
             }
         }
-        None
+        Ok(None)
     }
     pub fn router(self) -> Router {
         Arc::new(self).shared_router()
@@ -993,6 +1176,10 @@ impl AgentGateway {
         let started = Instant::now();
         let path = request.uri().path().to_owned();
         let method = request.method().clone();
+        let mut audit = CancellationAudit::new(
+            self,
+            json!({"type":"request","path":Self::fixed(&path),"method":method.as_str(),"status":499}),
+        );
         let from = header(request.headers(), "origin").to_owned();
         let allowed = !request.headers().contains_key("origin")
             || from == self.opts.url
@@ -1000,9 +1187,12 @@ impl AgentGateway {
         let mut reply = AssertUnwindSafe(self.dispatch(request, allowed))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| json_response(500, json!({"error":"internal_error"})));
+            .unwrap_or_else(|_| {
+                self.diagnostic("request", method.as_str(), "handler panicked");
+                json_response(500, json!({"error":"internal_error"}))
+            });
         if method == Method::HEAD {
-            *reply.body_mut() = Body::empty()
+            head_only(&mut reply);
         }
         let denied = reply.extensions().get::<McpDenied>().is_some();
         let h = reply.headers_mut();
@@ -1017,7 +1207,7 @@ impl AgentGateway {
         set(
             h,
             "access-control-expose-headers",
-            "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset",
+            "link, mcp-session-id, mcp-protocol-version, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset, www-authenticate, payment-receipt",
         );
         if self.enabled("aiCatalog") && !h.contains_key("link") {
             set(
@@ -1030,6 +1220,7 @@ impl AgentGateway {
                 ),
             )
         }
+        audit.finish();
         if method != Method::OPTIONS || reply.status().as_u16() != 204 {
             self.emit(json!({"type":"request","path":Self::fixed(&path),"method":method.as_str(),"status":reply.status().as_u16(),"durationMs":started.elapsed().as_millis()}));
         }
@@ -1037,7 +1228,11 @@ impl AgentGateway {
     }
     async fn dispatch(self: &Arc<Self>, request: Request, allowed: bool) -> Response {
         let unknown = || json_response(404, json!({"error":"not_found"}));
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
+        if parts.headers.get_all("accept").iter().count() > 1 {
+            let accept = links::values(&parts.headers, "accept");
+            set(&mut parts.headers, "accept", &accept);
+        }
         let raw = Self::fixed(parts.uri.path());
         let Some(path) = raw
             .strip_prefix(&self.opts.base_path)
@@ -1054,6 +1249,11 @@ impl AgentGateway {
             "authorization",
             "x-api-key",
             "mcp-session-id",
+            "mcp-protocol-version",
+            "mcp-name",
+            "mcp-method",
+            "a2a-version",
+            "sec-fetch-site",
         ]
         .iter()
         .any(|k| h.get_all(*k).iter().count() > 1 || h.get(*k).is_some_and(|v| v.to_str().is_err()))
@@ -1099,13 +1299,13 @@ impl AgentGateway {
                     ),
                     _ => (
                         "GET, POST, DELETE, OPTIONS",
-                        "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
+                        "content-type, authorization, payment-authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
                     ),
                 }
             } else {
                 (
                     "GET, POST, DELETE, OPTIONS",
-                    "content-type, authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
+                    "content-type, authorization, payment-authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
                 )
             };
             set(out, "allow", verbs);
@@ -1133,14 +1333,28 @@ impl AgentGateway {
             }
             return reply;
         }
-        let Ok(data) = to_bytes(body, self.opts.max_body_bytes).await else {
-            return json_response(
-                413,
-                json!({
-                    "error": "payload_too_large",
-                    "message": format!("Request body exceeds {} bytes", self.opts.max_body_bytes),
-                }),
-            );
+        let deadline = self
+            .opts
+            .body_read_timeout
+            .unwrap_or(std::time::Duration::from_secs(15));
+        let data = match tokio::time::timeout(deadline, to_bytes(body, self.opts.max_body_bytes))
+            .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Err(_) => return json_response(408, json!({"error":"request_timeout"})),
+            Ok(Err(error))
+                if std::error::Error::source(&error)
+                    .is_some_and(|source| source.is::<http_body_util::LengthLimitError>()) =>
+            {
+                return json_response(
+                    413,
+                    json!({
+                        "error":"payload_too_large",
+                        "message": format!("Request body exceeds {} bytes",self.opts.max_body_bytes)
+                    }),
+                );
+            }
+            Ok(Err(_)) => return json_response(400, json!({"error":"invalid_request"})),
         };
         let remote_addr = parts
             .extensions
@@ -1168,18 +1382,19 @@ impl AgentGateway {
             || built_in_card && matches!(verb, Method::GET | Method::HEAD)
             || path == "/a2a" && self.enabled("a2a") && verb == Method::POST
             || custom.is_some_and(|r| r.0);
-        let (caller, ok, mut quota) = if let Some(q) = &self.opts.quota {
+        let decision = if path == "/health" && verb == Method::GET && custom.is_none() {
+            Ok((None, true, HeaderMap::new()))
+        } else if let Some(q) = &self.opts.quota {
             q.admit(self, request.clone(), protected).await
+        } else if protected {
+            self.identify(request.clone())
+                .await
+                .map(|caller| (caller, true, HeaderMap::new()))
         } else {
-            (
-                if protected {
-                    self.identify(request.clone()).await
-                } else {
-                    None
-                },
-                true,
-                HeaderMap::new(),
-            )
+            Ok((None, true, HeaderMap::new()))
+        };
+        let Ok((caller, ok, mut quota)) = decision else {
+            return self.identity_unavailable();
         };
         let caller = caller.or_else(|| {
             (path == discovery::TOOLS

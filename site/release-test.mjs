@@ -1,0 +1,38 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { documentationBuild } from './release.mjs';
+
+test('release labels follow the TypeScript contents of an exact stable tag', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agentgate-site-version-'));
+  t.after(() => rmSync(root, {recursive:true,force:true}));
+  const git = (...args) => execFileSync('git', args, {cwd:root,stdio:'pipe'});
+  git('init', '-q');
+  const src = join(root, 'sdks', 'typescript', 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'gateway.ts'), 'export const setting = 1;\n');
+  git('add', '.');
+  git('-c','user.name=AgentGate','-c','user.email=ci@example.org','-c','commit.gpgsign=false','commit','-m','fixture');
+  assert.equal(documentationBuild(root, '4.0.0').label, 'Unreleased');
+  git('tag', 'v4.0.0-dev.1');
+  assert.equal(documentationBuild(root, '4.0.0-dev.1').released, false);
+  git('tag', 'v4.0.0');
+  writeFileSync(join(root, 'README.md'), 'Docs only\n');
+  const release = documentationBuild(root, '4.0.0');
+  assert.equal(release.label, 'v4.0.0 · Latest');
+  assert.equal(release.ref, 'v4.0.0');
+  assert.equal(documentationBuild(root, '4.1.0').label, 'Unreleased · after v4.0.0');
+  writeFileSync(join(src,'additional.ts'), 'export {};\n');
+  assert.equal(documentationBuild(root, '4.0.0').released, false);
+  rmSync(join(src,'additional.ts'));
+  writeFileSync(join(src,'gateway.ts'), 'export const setting = 2;\n');
+  const edited = documentationBuild(root, '4.0.0');
+  assert.equal(edited.released, false);
+  assert.equal(edited.ref, edited.commit);
+  git('add', '.');
+  git('-c','user.name=AgentGate','-c','user.email=ci@example.org','-c','commit.gpgsign=false','commit','-m','development');
+  assert.equal(documentationBuild(root, '4.0.0').released, false);
+});

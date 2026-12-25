@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from ._http_pool import tls_context
 from ._protocol import TOOL, DoctorReport, case_plan, inspect_mcp
 from ._site import inspect_site
 from ._transport import Http, absolute, launch, origin
@@ -63,7 +64,8 @@ class Doctor:
         http = None
         try:
             async with asyncio.timeout(self.max_duration_ms / 1000):
-                async with httpx.AsyncClient(trust_env=False, timeout=self.timeout_ms / 1000) as client:
+                async with httpx.AsyncClient(trust_env=False, timeout=self.timeout_ms / 1000,
+                                             verify=await tls_context()) as client:
                     http = Http(client, url, self.timeout_ms / 1000, auth)
                     http.max_bytes = self.max_response_bytes
                     http.max_redirects = self.max_redirects

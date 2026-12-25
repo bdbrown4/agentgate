@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -52,12 +53,16 @@ func (s *SandboxMethod) Captures() int {
 	}
 	return n
 }
+func sandboxEnabled() bool {
+	return os.Getenv("AGENTGATE_ALLOW_SANDBOX") == "1" && !strings.EqualFold(os.Getenv("NODE_ENV"), "production")
+}
+
 func (s *SandboxMethod) blocked() bool {
-	return !s.AllowInProduction && os.Getenv("NODE_ENV") == "production"
+	return !s.AllowInProduction && !sandboxEnabled()
 }
 func (s *SandboxMethod) Dispatch(ctx context.Context, in DispatchInput) (DispatchResult, error) {
 	if s.blocked() {
-		return DispatchResult{Definitive: true, Reason: "SandboxMethod is simulated and refuses to run in production"}, nil
+		return DispatchResult{Definitive: true, Reason: "SandboxMethod is simulated. Explicitly enable it in an isolated test environment."}, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

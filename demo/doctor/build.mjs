@@ -13,15 +13,15 @@ const modules = new Map();
 
 function collect(id) {
   if (modules.has(id)) return;
-  if (!/^(?:src\/(?:[\w-]+\/)*|demo\/doctor\/)[\w-]+\.js$/.test(id)) {
+  if (!/^(?:sdks\/typescript\/src\/(?:[\w-]+\/)*|demo\/doctor\/)[\w-]+\.js$/.test(id)) {
     throw new Error('Unexpected Doctor module path ' + id);
   }
 
   // Preserve the relative paths used by the app. Reuse the SDK's normal tsc
   // output and compile only the additional, unpublished service files here.
   let js;
-  if (id.startsWith('src/')) {
-    js = readFileSync(join(here, '../../dist', id.slice(4)), 'utf8');
+  if (id.startsWith('sdks/typescript/src/')) {
+    js = readFileSync(join(here, '../../sdks/typescript/dist', id.slice('sdks/typescript/src/'.length)), 'utf8');
   } else {
     const source = join(here, '../..', id.replace(/\.js$/, '.ts'));
     const result = ts.transpileModule(readFileSync(source, 'utf8'), {

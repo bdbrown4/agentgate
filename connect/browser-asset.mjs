@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAgentGateway, webMcpScript } from '../dist/index.js';
+import { createAgentGateway, webMcpScript } from '../sdks/typescript/dist/index.js';
 
 const root = fileURLToPath(new URL('../sdks/', import.meta.url));
 const gateway = createAgentGateway({
@@ -15,7 +15,7 @@ const input = webMcpScript(gateway);
 const before = '"/mcp", [], {}, options';
 const output = input.replace(before, '...__AGENTGATE_PUBLIC_CONFIG__, options');
 if (output === input || output.includes('example.org')) throw Error('Unexpected WebMCP envelope');
-const loader = readFileSync(new URL('../dist/webmcp.js', import.meta.url), 'utf8');
+const loader = readFileSync(new URL('../sdks/typescript/dist/webmcp.js', import.meta.url), 'utf8');
 if (!loader.includes('export function loadWebMcp(') || /^\s*import\s/m.test(loader)) {
   throw Error('The browser loader must be a standalone ES module');
 }

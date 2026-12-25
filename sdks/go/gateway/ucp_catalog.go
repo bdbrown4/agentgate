@@ -180,9 +180,8 @@ func ucpProject(p Object, variants []Object, selected []any, ids map[string]bool
 	if selected != nil {
 		out["selected"] = ucpLabels(selected)
 	}
-	size, _ := StableStringify(out)
-	n := len(size)
-	if n > ucpMaxProduct {
+	n := len(responseJSON(out))
+	if n == 0 || n > ucpMaxProduct {
 		return nil, 0, errMerchant
 	}
 	rows := []Object{}
@@ -201,7 +200,10 @@ func ucpProject(p Object, variants []Object, selected []any, ids map[string]bool
 			}
 			item["inputs"] = src
 		}
-		part, _ := StableStringify(item)
+		part := responseJSON(item)
+		if part == nil {
+			return nil, 0, errMerchant
+		}
 		n += len(part)
 		if i != 0 {
 			n++
@@ -323,16 +325,20 @@ func (g *UCPGateway) runCatalog(ctx context.Context, op ucpOperation, b Object) 
 	}
 	out := []Object{}
 	count, remaining := int64(0), ucpMaxProduct
+	currency := str(obj(b["context"])["currency"])
+	filterCurrency := price != nil && currency != ""
+	supportedCurrency := false
 	for _, p := range rows {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if categories := asStrings(f["categories"]); len(categories) > 0 && !slices.ContainsFunc(asStrings(p["categories"]), func(k string) bool { return slices.Contains(categories, k) }) {
+		vs := list(p["variants"])
+		if filterCurrency && currency != obj(vs[0])["currency"] {
 			continue
 		}
-		vs := list(p["variants"])
-		if currency := str(obj(b["context"])["currency"]); price != nil && currency != "" && currency != obj(vs[0])["currency"] {
-			return nil, invalid("Price filters require the catalog currency.")
+		supportedCurrency = true
+		if categories := asStrings(f["categories"]); len(categories) > 0 && !slices.ContainsFunc(asStrings(p["categories"]), func(k string) bool { return slices.Contains(categories, k) }) {
+			continue
 		}
 		variants := []Object{}
 		for _, v := range vs {
@@ -383,6 +389,9 @@ func (g *UCPGateway) runCatalog(ctx context.Context, op ucpOperation, b Object) 
 		} else if lookup {
 			return nil, &UCPError{400, "request_too_large", "Request fewer catalog identifiers."}
 		}
+	}
+	if filterCurrency && len(rows) > 0 && !supportedCurrency {
+		return nil, invalid("Price filters require the catalog currency.")
 	}
 	if op.name == "get_product" {
 		return nil, &UCPError{200, "not_found", "Product not found."}
