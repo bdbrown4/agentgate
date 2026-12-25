@@ -213,6 +213,9 @@ test('cancelling a caller aborts the upstream transport without retrying', async
   assert.equal(observed?.aborted, true);
   assert.deepEqual(events.filter(e => e.startsWith('tools/call')), ['tools/call:S2']);
   assert.equal(events.at(-1), 'DELETE:S2');
+  // The aborted RPC also runs its finally block. Do not close twice.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(events.filter(e => e.startsWith('DELETE')), ['DELETE:S1', 'DELETE:S2']);
 });
 
 test('a slow session cleanup cannot turn a completed upstream operation into a local timeout', async () => {
