@@ -12,25 +12,33 @@ and access rules you want to expose. Run the gateway in your Node.js process,
 then check discovery from the outside with the Doctor CLI. This package has
 zero runtime dependencies.
 
-**Upgrading from 3.x?** Read the [4.0 migration guide](https://bdbrown4.github.io/agentgate/docs/migration/)
+**Upgrading from 3.x to 4.0.0?** Read the [4.0 migration guide](https://bdbrown4.github.io/agentgate/docs/migration/)
 before deploying. Review identity mappings and custom stores. Stop older workers
 that share a journal or payment store before starting a 4.0 worker.
 
 ## Run a local gateway
 
-Use Node.js 22.6 or later. The npm install command selects the published release.
-This repository may contain changes for a later version.
+Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
+from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate
+npm install @bdbrown4/agentgate@4.0.0
 npx agentgate init
+```
+
+In `agentgate.config.ts`, replace the placeholder `site.name` with a name
+such as `Example Shop` and set `site.url` to `http://127.0.0.1:3000`.
+Older Node 22 builds need `--experimental-strip-types` to load TypeScript files.
+
+```sh
 npx agentgate check
 npx agentgate serve
 ```
 
-Set `site.url` in `agentgate.config.ts` to `http://127.0.0.1:3000` for local
-development. Older Node 22 builds need `--experimental-strip-types` to load
-TypeScript files. Connect a client to `http://127.0.0.1:3000/mcp`.
+Open `http://127.0.0.1:3000/llms.txt` to see the discovery links. Connect
+an MCP client to `http://127.0.0.1:3000/mcp` and list tools to see `search_products`.
+The starter serves gateway routes only. The homepage at `/` returns 404
+until you mount the gateway in a site.
 
 ## Mount it in an existing application
 

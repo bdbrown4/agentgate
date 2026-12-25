@@ -6,14 +6,14 @@ Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway as an `
 
 ## Use this version
 
-From a checkout of the reviewed revision, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
-
-This module lives in a subdirectory. Its repository tag is `sdks/go/v1.0.0`. Once that tag is published, use the module path and version below. Run the first command in a project with a `go.mod` file. The second installs the optional CLI.
+Add the [Go gateway](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go/gateway) in a project with a `go.mod` file. The second command installs the optional Doctor CLI.
 
 ```sh
-go get github.com/bdbrown4/agentgate/sdks/go@v1.0.0
+go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0
 go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.0.0
 ```
+
+The module lives in a subdirectory, so its repository tag is `sdks/go/v1.0.0`. To run from source, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
 
 ## Serve a public gateway
 

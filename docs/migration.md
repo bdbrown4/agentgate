@@ -95,7 +95,7 @@ tool when the gateway starts or when a plugin registers it later. Existing
 2.x applications that set `access.requireExplicitPolicy: true` are already
 using this registration rule.
 
-## Before upgrading
+### Before upgrading
 
 1. List tools from the config, plugins, OpenAPI operations and late
    registrations. Give each intentionally open tool `public: true` or
@@ -110,7 +110,7 @@ using this registration rule.
    Run your tests, including anonymous and authenticated listings. Check
    any late plugins and make sure every tool is accounted for.
 
-## Install and verify
+### Install and verify
 
 ```sh
 npm install @bdbrown4/agentgate@3.0.0
@@ -132,7 +132,7 @@ The protected guided starter expects `AGENT_API_KEY` and grants
 `starter:read`. Replace the sample policy with the scopes your application
 uses.
 
-## Response compatibility and rollback
+### Response compatibility and rollback
 
 No tool gains a new argument just because you installed 3.0. If you opt in
 with [compact annotations](efficiency.md#automatic-compact-responses),

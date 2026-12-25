@@ -6,14 +6,14 @@ Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway inside 
 
 ## Use this version
 
-Activate a virtual environment with Python 3.11 or newer. From the repository root, install the reviewed checkout and check its version.
+Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.0.0/) and check the version.
 
 ```sh
-python -m pip install ./sdks/python
+python -m pip install agentgate-connect==1.0.0
 python -m agentgate_connect --version
 ```
 
-Once the distribution is published on PyPI, use `python -m pip install "agentgate-connect==1.0.0"` to pin it. Import `agentgate_connect` in Python. The package also installs the `agentgate-doctor-py` command. The version reported by `agentgate_connect.__version__` identifies the SDK even when your application overrides its MCP server version.
+Import `agentgate_connect` in Python. The package also installs the `agentgate-doctor-py` command. The version reported by `agentgate_connect.__version__` identifies the SDK even when your application overrides its MCP server version. To work from source, run `python -m pip install ./sdks/python` from the repository root in a separate environment.
 
 ## Serve a public gateway
 

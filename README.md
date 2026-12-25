@@ -18,15 +18,38 @@ charging the shopper.
 to your application through MCP tools, WebMCP browser actions and A2A
 messages. You decide which operations to expose and who can use them.
 
-Run a public gateway and inspect it with Doctor in **TypeScript, Python,
-.NET, Go or Rust**. Each language implements both in its own runtime. The
-[AgentGate Connect SDKs](https://bdbrown4.github.io/agentgate/docs/languages/)
-can serve your existing application directly, with no Node.js service to deploy.
+**TypeScript 4.0.0** and **AgentGate Connect 1.0.0** for **Python, .NET,
+Go and Rust** each run a gateway and Doctor in the application’s own
+runtime. A Python app can host its own tools, for example, and a Go
+developer can check that deployment with the Go version of Doctor.
 
-[Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/) ·
+[Install an SDK](#install-an-sdk) ·
 [Try the playground](https://bdbrown4.github.io/agentgate/playground/) ·
 [Check your site](#check-a-site-before-installing) ·
-[Upgrading?](#upgrading-agentgate)
+[4.0 migration](#upgrading-agentgate) ·
+[Release notes](CHANGELOG.md#400---2026-12-25)
+
+## Install an SDK
+
+Choose the runtime your app already uses. Each guide starts with a working
+gateway. The four Connect SDKs run independently of Node.js.
+
+| SDK guide | Install in an existing project | Package |
+| --- | --- | --- |
+| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | `npm install @bdbrown4/agentgate@4.0.0` | [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) |
+| [Python](https://bdbrown4.github.io/agentgate/docs/native-python/) | `python -m pip install agentgate-connect==1.0.0` | [PyPI](https://pypi.org/project/agentgate-connect/) |
+| [.NET](https://bdbrown4.github.io/agentgate/docs/native-dotnet/) | `dotnet add package AgentGate.Connect --version 1.0.0` | [NuGet](https://www.nuget.org/packages/AgentGate.Connect) |
+| [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0` | [Go module](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go/gateway) |
+| [Rust](https://bdbrown4.github.io/agentgate/docs/native-rust/) | `cargo add agentgate-connect@=1.0.0` | [Rust crate](https://docs.rs/agentgate-connect/1.0.0/agentgate_connect/) |
+
+TypeScript and Python include the Doctor CLI. Install the [.NET tool](https://www.nuget.org/packages/AgentGate.Connect.Doctor)
+separately or [build the Go or Rust command](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release).
+All five CLIs accept the same [portable JSON starter](https://bdbrown4.github.io/agentgate/docs/native-cli/).
+Use `init --portable` to create it.
+
+[Try the $20 quote locally](#run-the-same-quote-in-your-language) ·
+[Compare SDK APIs](https://bdbrown4.github.io/agentgate/docs/language-reference/) ·
+[Browse the five implementations](sdks/README.md)
 
 ## Rustbelt Bakehouse in production
 
@@ -51,7 +74,8 @@ Prices and dates can change. [Browse the bakery’s tools and ordering guide](ht
 
 ### What the bakery wired up
 
-Rustbelt mounted **nine server tools** in Next.js using `nextHandlers`.
+Rustbelt now runs **AgentGate 4.0.0** in Next.js. It exposes **nine server
+tools** using `nextHandlers`.
 AgentGate validates each basket against the bakery’s `quoteInput` schema.
 Rustbelt checks for expired holds, then `quoteCart` reads Firestore to check stock,
 slicing, prices and pickup rules. The A2A pickup skill calls the same function.
@@ -89,36 +113,46 @@ prices, discounts and pickup windows.
 In supported browsers, React loads [`/webmcp.js`](https://rustbeltbakehouse.com/webmcp.js)
 and adds **five WebMCP actions** for the cart, pickup and checkout review.
 The `add_current_product` form lets the shopper confirm a selection.
-The shopper approves payment on Stripe.
+A quote and a private checkout preview both leave stock available.
+When the shopper continues to payment, the bakery rechecks the basket
+and reserves stock in one transaction before handing off to Stripe.
+The shopper approves payment there.
 
 [See the requests, responses and Next.js integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
 
 ## Run the same quote in your language
 
-[Start one local bakery](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote)
-in your language. Send `{"quantity":2,"sliced":true}` to `quote_cart`.
-The handler returns a **$20 quote** using fixed data. Run Doctor without a
-key and the list has one tool. Run it with `inventory:read` and `stock`
-appears too. Doctor never calls either tool during the website check.
+[Start a local bakery](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote)
+in any of the five languages. The example uses fixed data and a deliberately
+restricted inventory tool. It runs independently of the live store.
+
+| Request | Public shopper | Caller with `inventory:read` |
+| --- | --- | --- |
+| List available tools | `quote_cart` | `quote_cart` and `stock` |
+| Call `quote_cart` with `{"quantity":2,"sliced":true}` | $20.00 | $20.00 |
+| Call `stock` directly | `Unknown tool` | 8 loaves |
+
+Doctor can [compare the two tool lists](https://bdbrown4.github.io/agentgate/docs/languages/#check-what-each-caller-sees)
+without invoking either tool. To verify the actual result, use the
+[example request](https://bdbrown4.github.io/agentgate/docs/languages/#request-the-quote).
+
+Running the [two-process example](https://bdbrown4.github.io/agentgate/docs/connect/#run-a-two-loaf-quote)
+instead? Its private service uses [different test data](connect/contract.json).
+The gateway exposes `bakery__quote_cart` and the restricted
+`bakery__check_inventory`, which returns 12 loaves to an authorized caller.
 
 | Start here | Public gateway source | Doctor command |
 | --- | --- | --- |
-| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [Node HTTP and Fetch](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs) | `npx @bdbrown4/agentgate doctor` |
+| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [Node HTTP and Fetch](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs) | `npx agentgate doctor` |
 | [Python](https://bdbrown4.github.io/agentgate/docs/native-python/) | [ASGI](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/gateway.py) | `agentgate-doctor-py` |
 | [.NET](https://bdbrown4.github.io/agentgate/docs/native-dotnet/) | [ASP.NET Core](https://github.com/bdbrown4/agentgate/blob/main/sdks/dotnet/PublicBakery/Program.cs) | `agentgate-doctor-dotnet` |
 | [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | [net/http](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/gateway/main.go) | `agentgate-doctor-go` |
 | [Rust](https://bdbrown4.github.io/agentgate/docs/native-rust/) | [Axum](https://github.com/bdbrown4/agentgate/blob/main/sdks/rust/examples/gateway.rs) | `agentgate-doctor-rs` |
 
-[All five SDKs](sdks/README.md) include a native gateway and Doctor.
-The [TypeScript workspace](sdks/typescript/README.md) builds the npm package
-`@bdbrown4/agentgate` with zero runtime dependencies. The four Connect
-SDKs each start at **1.0.0** with their own dependencies and release schedules.
-Use the [installation table](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release)
-to choose a package or run the examples from source. The
-[SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/)
-maps the APIs, and the
-[compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/#agentgate-connect)
-shows which behaviors run against the same tests.
+The [interoperability tests](https://bdbrown4.github.io/agentgate/docs/compatibility/#agentgate-connect)
+pair each of the five Doctor implementations with each public gateway.
+That gives 25 combinations. In each pairing the tests check public access,
+scoped access and a gateway with MCP disabled.
 
 Already running an MCP server, A2A agent or API described by OpenAPI?
 [Select operations in a configuration file](https://bdbrown4.github.io/agentgate/docs/connect/).
@@ -126,19 +160,20 @@ Any of the five gateways can host those routes.
 
 ## Check a site before installing
 
-Doctor can inspect any compatible site or local MCP server. Each language
-has its own engine. The [Python, .NET, Go and Rust checks](https://bdbrown4.github.io/agentgate/docs/native-doctor/)
-run without Node.js or a gateway.
+Doctor can inspect a compatible site or a local MCP server even if the
+server uses another framework. The [Python, .NET, Go and Rust checks](https://bdbrown4.github.io/agentgate/docs/native-doctor/)
+run without Node.js.
 
 [Run AgentGate Doctor in your browser](https://bdbrown4.github.io/agentgate/doctor/)
 on a public HTTPS page you manage, or select **Run live example** to try
-the hosted catalog. To run it locally with Node.js 22.6+ and npm, replace
-the example URL with your homepage.
+the hosted catalog. To inspect that same catalog locally with Node.js 22.6+
+and npm, run
 
 ```sh
-npx @bdbrown4/agentgate doctor https://shop.example/
+npx @bdbrown4/agentgate@4.0.0 doctor https://agentgate-mentor-catalog.vercel.app/ --front-door
 ```
 
+Replace the catalog URL with your homepage to check your own deployment.
 Doctor gives you [three MCP assessments](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#three-mcp-assessments)
 in the terminal and with `--json`.
 
@@ -169,7 +204,7 @@ directly on your machine. Put the executable and its arguments after `--`.
 For example, to check that a local server advertises `lookup`, run
 
 ```sh
-npx @bdbrown4/agentgate@3.11.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@4.0.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
 ```
 
 Doctor negotiates MCP, follows every page of `tools/list` within its limits
@@ -183,13 +218,13 @@ Startup can download software or change files even though the default
 check sends zero `tools/call` requests. See [local stdio checks](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#check-a-local-stdio-server)
 for environment variables, limits and older servers.
 
-**Does the lookup return the right record?** Starting in 3.11.0, you can
+**Does the lookup return the right record?** You can
 [try a local test server and case file](https://github.com/bdbrown4/agentgate/blob/main/docs/doctor.md#run-functional-cases-over-stdio)
 that check for `Sample found`. Review the inputs first. These calls can have
 side effects, so use a disposable test environment.
 
 ```sh
-npx @bdbrown4/agentgate@3.11.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@4.0.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
 ```
 
 The allowlist must match the exact set of tools in the file. Doctor stops
@@ -203,9 +238,9 @@ today even though a checkout tool just changed its read-only hint. Use a
 to catch that change without calling the tool.
 
 ```sh
-npx @bdbrown4/agentgate@3.8.0 baseline capture https://shop.example/ --profile public --out candidate.json
+npx @bdbrown4/agentgate@4.0.0 baseline capture https://shop.example/ --profile public --out candidate.json
 # After independent review, keep the approved file on a protected branch.
-npx @bdbrown4/agentgate@3.8.0 baseline compare https://shop.example/ --profile public --against approved.json --json
+npx @bdbrown4/agentgate@4.0.0 baseline compare https://shop.example/ --profile public --against approved.json --json
 ```
 
 Baselines work with other MCP implementations too. If you run AgentGate,
@@ -221,7 +256,7 @@ shows UTF-8 bytes, estimated tokens, repeated objects and image URLs, and
 whether MCP text mirrors the structured result.
 
 ```sh
-npx @bdbrown4/agentgate efficiency ./quote.json --max-bytes 4096 --json
+npx @bdbrown4/agentgate@4.0.0 efficiency ./quote.json --max-bytes 4096 --json
 ```
 
 The optional budget fails a CI check when the response exceeds it.
@@ -232,18 +267,18 @@ the default stays full. [See the catalog example](https://github.com/bdbrown4/ag
 
 ## 1. Install and try a local gateway
 
-[![npm version](https://img.shields.io/npm/v/%40bdbrown4%2Fagentgate)](https://www.npmjs.com/package/@bdbrown4/agentgate)
-[GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages) ·
-This section covers the TypeScript package on Node.js 22.6+ (MIT).
-For Python, .NET, Go and Rust, start with the
-[language guide](https://bdbrown4.github.io/agentgate/docs/languages/).
+The next four steps use the [TypeScript SDK](sdks/typescript/README.md) on
+Node.js 22.6+ with npm. The package has zero runtime dependencies and a
+[GitHub Packages mirror](https://github.com/bdbrown4/agentgate/packages).
+For another runtime, use the [SDK guides](#install-an-sdk).
 
-For interactive setup, replace `init` below with `init --guided`. Both versions
-preserve an existing config file.
+Start in an ESM project. In an empty directory, run `npm init -y` and
+`npm pkg set type=module` first. For interactive setup, replace `init`
+below with `init --guided`. Both commands preserve an existing config file.
 
 ```sh
-npm install @bdbrown4/agentgate
-npx @bdbrown4/agentgate init
+npm install @bdbrown4/agentgate@4.0.0
+npx agentgate init
 ```
 
 `init` creates `agentgate.config.ts` with a sample catalog and a
@@ -252,12 +287,14 @@ local server, use `http://127.0.0.1:3000`. Node versions that require a flag
 to load TypeScript configs need `--experimental-strip-types`.
 
 ```sh
-npx @bdbrown4/agentgate check
-npx @bdbrown4/agentgate serve
+npx agentgate check
+npx agentgate serve
 ```
 
-Connect an MCP client to `http://127.0.0.1:3000/mcp`. Ask for a product
-search or open `http://127.0.0.1:3000/llms.txt` to see the discovery document.
+Connect an MCP client to `http://127.0.0.1:3000/mcp` and list tools to
+find `search_products`. Open `http://127.0.0.1:3000/llms.txt` to see the discovery links.
+The starter serves gateway routes only. A 404 at `/` is expected until
+you add a homepage.
 Replace the sample handler with a call to your own catalog before deploying.
 
 ## 2. Mount the gateway in your app
@@ -335,8 +372,8 @@ See the [Express example](https://github.com/bdbrown4/agentgate/blob/main/exampl
 ## 3. Secure your tools
 
 - **Anonymous callers receive no scopes**, even when no keys are configured.
-  Mark intentionally open tools `public: true`. AgentGate 3 rejects tools
-  without an explicit policy at startup and during plugin registration.
+  Mark intentionally open tools `public: true`. By default, AgentGate rejects
+  tools without an explicit policy at startup and during plugin registration.
   Use `access.requireExplicitPolicy: false` only for a temporary 2.x migration.
 - **Restrict sensitive tools.** Give each tool the scopes it needs, such as
   `scopes: ['orders:read']`. Configure an identity source that grants those
@@ -364,7 +401,7 @@ afterward. For a site offering negotiated Markdown and cross-origin public
 documents, add the optional checks below.
 
 ```sh
-npx @bdbrown4/agentgate doctor https://shop.example/ --front-door --origin https://reader.example --json
+npx agentgate doctor https://shop.example/ --front-door --origin https://reader.example --json
 ```
 
 `--front-door` checks the initial HTML, GET and HEAD headers, Markdown responses
@@ -377,7 +414,7 @@ and `2` means the run was incomplete or the command was invalid.
 same six checks you can run against your own shop.
 
 ```sh
-npx @bdbrown4/agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides
+npx agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides
 ```
 
 `--storefront` looks for products and offers in JSON-LD, compares sampled
@@ -394,10 +431,10 @@ the public AI Catalog and follow its connection card. A directory can
 index the same server through the official MCP Registry.
 
 ```sh
-npx @bdbrown4/agentgate doctor https://shop.example.com --domain-root
+npx agentgate doctor https://shop.example.com --domain-root
 curl -fsS https://shop.example.com/mcp/server-card -o card.json
-npx @bdbrown4/agentgate registry export card.json > server.json
-npx @bdbrown4/agentgate registry validate server.json
+npx agentgate registry export card.json > server.json
+npx agentgate registry validate server.json
 ```
 
 Replace the sample host with your deployment. Export and validation are
@@ -476,19 +513,27 @@ describes the integration itself. A2A remains **Supported** and WebMCP remains
 
 ## Upgrading AgentGate
 
-The [upgrade checklist](docs/migration.md) covers changes by version.
-Use the guide for the version you are installing.
+**Moving from TypeScript 3.x to 4.0.0?** Keep the npm package name, imports
+and gateway URLs. The [4.0 migration guide](docs/migration.md#typescript-40-upgrade)
+explains the behavior changes. The other four SDKs have their own release
+cycles and start at 1.0.0.
 
-- **TypeScript 4.0** — The npm name and imports stay the same.
-  Check principal IDs, custom stores, tool deadlines and payment settings.
-  [Stop older writers](docs/migration.md#upgrading-shared-journals) before the first
-  new worker connects to a shared journal or payment store.
-- **From 2.x** — Give each MCP tool `public: true` or a nonempty `scopes`
-  list. AgentGate 3 rejects tools without an explicit access policy by default.
-- **Built-in OAuth before 3.4** — Users must grant fresh consent. Coordinate
-  the cutover across workers and verify ownership of saved tasks and
-  approvals before reconnecting users. Follow the
-  [OAuth migration guide](https://bdbrown4.github.io/agentgate/docs/oauth-state/).
+- **Shared state.** Drain outstanding work and stop every old writer,
+  including background jobs, before switching a shared [journal or payment
+  store](docs/migration.md#upgrading-shared-journals) or [approval store](docs/migration.md#upgrading-shared-approval-workers).
+  Mixed journal versions can dispatch the same operation twice. Check custom
+  stores for atomic `take`, `add` and `compareAndSet`.
+- **Caller identity.** Review [principal IDs and ownership](docs/migration.md#identity-and-access)
+  before reconnecting existing users. Test private tasks and scoped tools
+  with two accounts.
+- **Tool execution.** A timeout can reach the caller while a handler is
+  still running. Honor cancellation and make writes idempotent. Check error
+  results in HTTP and streaming clients.
+- **Payments.** Follow the [payment upgrade checklist](docs/payments.md#upgrade-an-existing-integration)
+  for outstanding MPP challenges, ACP pricing and delivery retries.
+
+Upgrading an older deployment? Review the [earlier migration steps](docs/migration.md)
+for explicit tool policies and renewed OAuth consent.
 
 ## Compatibility and operations
 
@@ -505,7 +550,9 @@ Visit the [documentation](https://bdbrown4.github.io/agentgate/docs/),
 The [SubQ Savant demo](https://github.com/bdbrown4/agentgate/blob/main/demo/contextmax/README.md)
 includes the whole-corpus workflow, offline replay, recorded results and project credits.
 
-Run these commands from a source checkout.
+The repository root is a private npm workspace. The TypeScript package
+lives in `sdks/typescript`. Run these commands from the root to build and
+test TypeScript. Each [native SDK](sdks/README.md) has its own build instructions.
 
 ```sh
 npm ci

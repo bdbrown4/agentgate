@@ -2,16 +2,27 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway with Axum and Tokio. The `agentgate-connect` crate includes an independent Rust Doctor and an optional private tool server based on [rmcp](https://github.com/modelcontextprotocol/rust-sdk). It uses the Rust 2024 edition and runs without Node.
 
-## Use version 1.0.0 from a checkout
+## Install version 1.0.0
 
-Use Rust 1.89 or later. Pin the [AgentGate checkout](https://github.com/bdbrown4/agentgate) to the revision you reviewed. If your application and the `agentgate` checkout are sibling directories, add this dependency to the application's `Cargo.toml`.
+Use Rust 1.89 or later. From a Cargo project, add [the crate](https://docs.rs/agentgate-connect/1.0.0/agentgate_connect/). The second command installs the optional Doctor CLI from the same release.
+
+```sh
+cargo add agentgate-connect@=1.0.0
+cargo install agentgate-connect --version 1.0.0 --locked --bin agentgate-doctor-rs
+```
+
+Import the library as `agentgate_connect`. Run `agentgate-doctor-rs --version` to check the CLI.
+
+### Use a local checkout
+
+Pin the [AgentGate checkout](https://github.com/bdbrown4/agentgate) to the revision you reviewed. If your application and the `agentgate` checkout are sibling directories, use this dependency in the application's `Cargo.toml`.
 
 ```toml
 [dependencies]
 agentgate-connect = { path = "../agentgate/sdks/rust", version = "=1.0.0" }
 ```
 
-Cargo checks the version of the local crate. Once 1.0.0 is available on crates.io, remove the `path` key to use that registry version. The library import is `agentgate_connect`. Run Doctor directly from the checkout root to verify its version.
+Cargo checks the version of the local crate. Run Doctor directly from the checkout root to verify its version.
 
 ```sh
 cargo run --manifest-path sdks/rust/Cargo.toml --locked --bin agentgate-doctor-rs -- --version

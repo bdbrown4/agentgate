@@ -75,7 +75,7 @@ Both entries omit `scopes`, so anyone who can access the endpoint can read them.
 
 ## Make access explicit
 
-Every tool needs an intentional access decision by default in 3.x. Use `public: true` for public information or `scopes: ['loans:read']` for a protected lookup with an identity source. An API key or token with the right scope might belong to a different account. Authorize the specific record before reading it.
+By default, every tool must declare who can use it. Use `public: true` for public information or `scopes: ['loans:read']` for a protected lookup with an identity source. An API key or token with the right scope might belong to a different account. Authorize the specific record before reading it.
 
 `readOnlyHint`, `idempotentHint` and related annotations describe behavior to clients. Your handler must actually honor those claims. A read-only quote, a draft that changes state and a final purchase deserve separate names and separate checks.
 

@@ -31,7 +31,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | Take a shopper from a quote to a reviewed payment | [Explore experimental payment integrations](/docs/payments/) |
 | Share rate counters, tasks or approvals across workers | [Choose a state store](/docs/multi-instance/) |
 | Reduce repeated data in a response | [Measure and shorten results](/docs/efficiency/) |
-| Move a 2.x installation to 3.x | [Follow the migration guide](/docs/migration/) |
+| Upgrade a TypeScript deployment from 3.x to 4.0 | [Follow the migration guide](/docs/migration/) |
 | Find a public type, function or import path | [Browse the API reference](/reference/) |
 
 ## Fit the gateway into your application

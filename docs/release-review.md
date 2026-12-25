@@ -2,7 +2,7 @@
 
 Your shop still lists one public tool, `hours`. A staff-only refund tool just lost its human approval requirement. Would your release check catch that?
 
-AgentGate 3.8 introduced three opt-in checks. The Python, .NET, Go and Rust SDKs implement them in each runtime. Use the [native Doctor guide](native-doctor.md#capture-and-compare-a-contract) to compare a baseline across languages, the [SDK reference](language-reference.md) to find the host report API and the [native federation guide](native-federation.md) to inspect an import plan.
+All five SDKs provide three opt-in checks. Use the [native Doctor guide](native-doctor.md#capture-and-compare-a-contract) to compare a baseline across languages, the [SDK reference](language-reference.md) to find the host report API and the [native federation guide](native-federation.md) to inspect an import plan.
 
 | Question | Evidence | Where it runs |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ The example starts a local shop on loopback. The public check passes, the privat
 Pin the CLI in your review job. Replace the example site with its canonical URL including any base path.
 
 ```sh
-npm install --save-dev --save-exact @bdbrown4/agentgate@3.8.0
+npm install --save-dev --save-exact @bdbrown4/agentgate@4.0.0
 npx agentgate baseline capture https://shop.example/ --profile public --out candidate.json
 ```
 

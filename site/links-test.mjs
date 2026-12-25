@@ -40,14 +40,52 @@ test('language choices agree across the homepage, Markdown and discovery metadat
   assert.match(read('reference/index.md'), /TypeScript/);
 });
 
+test('README and Pages install commands match the individual SDK releases', () => {
+  const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  const version = (path, pattern) => {
+    const value = source('sdks/' + path).match(pattern)?.[1];
+    assert.ok(value, 'Missing version in ' + path);
+    return value;
+  };
+  const toml = /^version\s*=\s*"([^"]+)"/m;
+  const csproj = /<Version>([^<]+)<\/Version>/;
+  const python = version('python/pyproject.toml', toml);
+  const dotnet = version('dotnet/AgentGate.Connect/AgentGate.Connect.csproj', csproj);
+  const doctor = version('dotnet/DoctorCli/DoctorCli.csproj', csproj);
+  const go = version('go/internal/release/version.go', /const Version = "([^"]+)"/);
+  const rust = version('rust/Cargo.toml', toml);
+  const root = source('README.md');
+  const choose = read('docs/languages/index.md');
+  const libraries = {
+    typescript: 'npm install @bdbrown4/agentgate@' + pkg.version,
+    python: 'python -m pip install agentgate-connect==' + python,
+    dotnet: 'dotnet add package AgentGate.Connect --version ' + dotnet,
+    go: 'go get github.com/bdbrown4/agentgate/sdks/go/gateway@v' + go,
+    rust: 'cargo add agentgate-connect@=' + rust,
+  };
+  for (const [sdk, install] of Object.entries(libraries)) {
+    assert.ok(root.includes('`' + install + '`'), 'README install table needs ' + install);
+  }
+  const commands = [...Object.entries(libraries),
+    ['dotnet/DoctorCli', 'AgentGate.Connect.Doctor --version ' + doctor],
+    ['go', 'agentgate-doctor-go@v' + go],
+    ['rust', 'cargo install agentgate-connect --version ' + rust + ' --locked'],
+  ];
+  for (const [sdk, command] of commands) {
+    assert.ok(choose.includes(command), 'language guide needs ' + command);
+    assert.ok(source('sdks/' + sdk + '/README.md').includes(command), sdk + ' README needs ' + command);
+  }
+  // A current install table alone can hide stale npx examples further down.
+  for (const [name, text] of [['README', root], ['TypeScript', source('sdks/typescript/README.md')],
+    ['quickstart', read('docs/quickstart/index.md')], ['release review', read('docs/release-review/index.md')]]) {
+    const pins = [...text.matchAll(/@bdbrown4\/agentgate@([\w.+-]+)/g)].map(match => match[1]);
+    assert.deepEqual([...new Set(pins)], [pkg.version], name + ' CLI and install versions');
+  }
+});
+
 test('Each native SDK links to a first public gateway and an independent check', () => {
   const choose = read('docs/languages/index.md');
   const lookup = read('docs/language-reference/index.md');
-  for (const install of ['@bdbrown4/agentgate@4.0.0', 'agentgate-connect==1.0.0',
-    'AgentGate.Connect --version 1.0.0', 'AgentGate.Connect.Doctor --version 1.0.0',
-    'sdks/go/gateway@v1.0.0', 'agentgate-doctor-go@v1.0.0', 'agentgate-connect@=1.0.0']) {
-    assert.ok(choose.includes(install), 'release install guide includes ' + install);
-  }
   for (const name of ['python', 'dotnet', 'go', 'rust']) {
     const path = 'docs/native-' + name + '/';
     const quickstart = read(path + 'index.md');

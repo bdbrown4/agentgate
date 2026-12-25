@@ -6,10 +6,10 @@ Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway directl
 
 | Goal | NuGet ID | Version |
 | --- | --- | --- |
-| Host a gateway or call Doctor from C# | `AgentGate.Connect` | `1.0.0` |
-| Run Doctor from a shell or CI | `AgentGate.Connect.Doctor` | `1.0.0` |
+| Host a gateway or call Doctor from C# | [`AgentGate.Connect`](https://www.nuget.org/packages/AgentGate.Connect/1.0.0) | `1.0.0` |
+| Run Doctor from a shell or CI | [`AgentGate.Connect.Doctor`](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.0.0) | `1.0.0` |
 
-Use a NuGet source containing the approved version. To test a candidate before publication, configure the local package feed alongside your usual dependency source. From an ASP.NET Core project targeting `net10.0`, add the library.
+From an ASP.NET Core project targeting `net10.0`, add the library from NuGet.
 
 ```sh
 dotnet add package AgentGate.Connect --version 1.0.0
