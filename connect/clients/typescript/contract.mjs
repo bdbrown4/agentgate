@@ -315,7 +315,10 @@ async function plugins(c) {
 }
 
 async function routing(c) {
+  const tokens = c.counter === 'bytes' ? text => Buffer.byteLength(text) + 7 :
+    Number.isInteger(c.counter) ? () => c.counter : c.counter;
   const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:"Routes"},basePath:"/api",rateLimit:false,
+    guides: {agents:true, agentsMarkdown:true, llmsTxt:c.rich, tokens},
     cors:{origins:c.origins,allowPrivateNetwork:c.private},auth:{keys:[{key:"read"}],required:true}});
   const output=label=>new Response(label,{headers:{"x-renderer":label}});
   g.route("GET",g.path("/stock/*"),()=>output("first"));

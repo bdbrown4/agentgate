@@ -70,14 +70,31 @@ pub fn estimate_markdown_tokens(body: &str) -> usize {
     body.len().div_ceil(4)
 }
 pub fn markdown_page(body: String, tokens: bool) -> Response {
-    let mut reply = markdown_document(body, tokens);
+    let mut reply = markdown_document(
+        body,
+        &Guides {
+            tokens,
+            ..Default::default()
+        },
+    );
     vary(reply.headers_mut(), "Accept");
     reply
 }
-fn markdown_document(body: String, tokens: bool) -> Response {
-    let estimate = estimate_markdown_tokens(&body);
+fn markdown_document(body: String, options: &Guides) -> Response {
+    let estimate = match &options.count_tokens {
+        Some(count) => {
+            let n = count(&body);
+            if !(0..=9_007_199_254_740_991).contains(&n) {
+                return json_response(500, json!({"error":"internal_error"}));
+            }
+            Some(n as u64)
+        }
+        None => options
+            .tokens
+            .then(|| estimate_markdown_tokens(&body) as u64),
+    };
     let mut reply = text(200, "text/markdown", body);
-    if tokens {
+    if let Some(estimate) = estimate {
         set(
             reply.headers_mut(),
             "x-markdown-tokens",
@@ -306,7 +323,9 @@ impl AgentGateway {
             }
             "/agents" if guides.agents => {
                 if prefers_markdown(accept) {
-                    markdown_page(self.agents_markdown(false), guides.tokens)
+                    let mut r = markdown_document(self.agents_markdown(false), guides);
+                    vary(r.headers_mut(), "Accept");
+                    r
                 } else {
                     let mut r = text(200, "text/html", self.agents_page());
                     vary(r.headers_mut(), "Accept");
@@ -314,10 +333,10 @@ impl AgentGateway {
                 }
             }
             "/llms.txt" if self.enabled("llmsTxt") => {
-                markdown_document(self.agents_markdown(true), guides.tokens)
+                markdown_document(self.agents_markdown(true), guides)
             }
             "/agents.md" if guides.agents_markdown => {
-                markdown_document(self.agents_markdown(false), guides.tokens)
+                markdown_document(self.agents_markdown(false), guides)
             }
             _ => return None,
         })

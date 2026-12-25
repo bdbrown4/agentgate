@@ -4,7 +4,11 @@ from fixture_approval import SITE, exchange
 
 
 async def run(c):
+    mode = c.get("counter")
+    count = ((lambda body: len(body.encode("utf-8")) + 7) if mode == "bytes"
+             else (lambda _: mode) if type(mode) is int else mode)
     g = AgentGateway(name="Routes", url=SITE, base_path="/api", origins=c["origins"], allow_private_network=c["private"],
+                     guides=dict(agents=True, agentsMarkdown=True, llmsTxt=c.get("rich"), tokens=count),
                      required=True, keys=[{"key": "read"}])
 
     def render(label):

@@ -69,11 +69,13 @@ public sealed partial class AgentGateway
     }
 
     /// <summary>Write a Markdown response with content negotiation and optional token estimate.</summary>
-    public static Task MarkdownPageAsync(HttpContext c, string text, bool tokens = false, bool negotiated = true)
+    public static Task MarkdownPageAsync(HttpContext c, string text, bool tokens = false, bool negotiated = true,
+        Func<string, long>? countTokens = null)
     {
         var h = c.Response.Headers;
         if (negotiated) h.Vary = MergeVary(h.Vary.ToString(), "Accept");
-        if (tokens) h["X-Markdown-Tokens"] = EstimateMarkdownTokens(text).ToString(CultureInfo.InvariantCulture);
+        if (countTokens != null || tokens)
+            SetMarkdownCount(h, text, countTokens ?? (body => EstimateMarkdownTokens(body)));
         return TextAsync(c, text, "text/markdown");
     }
 
@@ -221,12 +223,14 @@ public sealed partial class AgentGateway
                 break;
             case "/agents" when options.Guides!.Agents:
                 h.Vary = MergeVary(h.Vary.ToString(), "Accept");
-                if (PrefersMarkdown(accept)) await MarkdownPageAsync(c, AgentsMarkdown(), options.Guides.Tokens);
+                if (PrefersMarkdown(accept)) await MarkdownPageAsync(c, AgentsMarkdown(), options.Guides.Tokens,
+                    countTokens: options.Guides.CountTokens);
                 else await TextAsync(c, AgentsPage(), "text/html");
                 break;
             case "/agents.md" when options.Guides!.AgentsMarkdown:
             case "/llms.txt" when Enabled("llmsTxt"):
-                await MarkdownPageAsync(c, AgentsMarkdown(path == "/llms.txt"), options.Guides!.Tokens, negotiated:false);
+                await MarkdownPageAsync(c, AgentsMarkdown(path == "/llms.txt"), options.Guides?.Tokens == true,
+                    negotiated:false, countTokens: options.Guides?.CountTokens);
                 break;
             default: return false;
         }

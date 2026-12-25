@@ -192,13 +192,15 @@ public sealed partial class AgentGateway
         IHeaderDictionary headers = output;
         headers.ContentType = "text/markdown; charset=utf-8";
         headers.Vary = MergeVary(headers.Vary.ToString(),"Accept");
-        if (count != null)
-        {
-            var n = count(text);
-            if (n is < 0 or > 9007199254740991) throw new ArgumentException("Invalid Markdown token count.");
-            headers["X-Markdown-Tokens"] = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }
+        if (count != null) SetMarkdownCount(headers, text, count);
         return headers;
+    }
+
+    private static void SetMarkdownCount(IHeaderDictionary headers, string text, Func<string, long> count)
+    {
+        var n = count(text);
+        if (n is < 0 or > 9007199254740991) throw new ArgumentException("Invalid Markdown token count.");
+        headers["X-Markdown-Tokens"] = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>Return false to continue with the host's HTML response. HEAD returns only the negotiated headers.</summary>

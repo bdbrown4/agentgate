@@ -31,7 +31,8 @@ public sealed record GatewayKey(string Key, string? Name = null, string[]? Scope
 
 /// <summary>Public documentation generated from the anonymous registry view.</summary>
 public sealed record GuideOptions(bool Agents = false, bool AgentsMarkdown = false, bool LlmsTxt = false,
-    bool Tokens = false, IReadOnlyDictionary<string, string>? Facts = null);
+    bool Tokens = false, IReadOnlyDictionary<string, string>? Facts = null,
+    Func<string, long>? CountTokens = null);
 
 /// <summary>Set credentials to omit for calls without cookies. Structured results require structuredContent.</summary>
 public sealed record BrowserTransport(string Credentials = "same-origin", string Result = "raw");

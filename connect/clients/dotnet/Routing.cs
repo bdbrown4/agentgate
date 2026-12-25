@@ -6,7 +6,15 @@ sealed partial class Consumer
     private static async Task<object> Routing(JsonObject c)
     {
         string[] Items(string key) => c[key]!.AsArray().Select(v => (string)v!).ToArray();
+        var counter = c["counter"]?.ToJsonString();
+        Func<string,long>? count = counter switch
+        {
+            "\"bytes\"" => body => System.Text.Encoding.UTF8.GetByteCount(body) + 7,
+            _ when long.TryParse(counter, out var n) => _ => n,
+            _ => null
+        };
         var g=new AgentGateway(new("Routes",Site, BasePath:"/api", Origins:Items("origins"),
+            Guides:new(true, true, (bool?)c["rich"] == true, counter == "true", CountTokens:count),
             AllowPrivateNetwork:(bool)c["private"]!, Required:true, Keys:[new("read")]));
         static GatewayRoute Render(string label) => (ctx, _) => {
             ctx.Response.Headers["X-Renderer"]=label;

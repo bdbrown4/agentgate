@@ -7,7 +7,14 @@ import (
 )
 
 func (c *consumer) routing(ctx context.Context, r obj) (any, error) {
-	g, err := gateway.New(gateway.Options{Name: "Routes", URL: site, BasePath: "/api", Origins: stringsOf(r["origins"]), AllowPrivateNetwork: r["private"] == true, Required: true, Keys: []gateway.APIKey{{Key: "read"}}})
+	guides := gateway.Guides{Agents: true, AgentsMarkdown: true, LLMSTxt: r["rich"] == true, Tokens: r["counter"] == true}
+	switch v := r["counter"].(type) {
+	case string:
+		guides.CountTokens = func(text string) int { return len(text) + 7 }
+	case float64:
+		guides.CountTokens = func(string) int { return int(v) }
+	}
+	g, err := gateway.New(gateway.Options{Name: "Routes", URL: site, BasePath: "/api", Guides: guides, Origins: stringsOf(r["origins"]), AllowPrivateNetwork: r["private"] == true, Required: true, Keys: []gateway.APIKey{{Key: "read"}}})
 	if err != nil {
 		return nil, err
 	}

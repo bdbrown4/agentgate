@@ -1,5 +1,5 @@
 use super::*;
-use agentgate_connect::gateway::{AgentGateway, ApiKey, Options};
+use agentgate_connect::gateway::{AgentGateway, ApiKey, Guides, Options};
 use axum::{
     http::Method,
     response::{IntoResponse, Response},
@@ -11,6 +11,20 @@ fn render(label: &'static str) -> Response {
 
 pub async fn run(_: &SharedStore, c: &Value) -> StoreResult<Value> {
     let mut g = AgentGateway::new(Options {
+        guides: Guides {
+            agents: true,
+            agents_markdown: true,
+            llms_txt: c["rich"] == true,
+            tokens: c["counter"] == true,
+            count_tokens: if c["counter"] == "bytes" {
+                Some(Arc::new(|body| body.len() as i64 + 7))
+            } else if let Some(n) = c["counter"].as_i64() {
+                Some(Arc::new(move |_| n))
+            } else {
+                None
+            },
+            ..Default::default()
+        },
         base_path: "/api".into(),
         origins: serde_json::from_value(c["origins"].clone())?,
         allow_private_network: c["private"] == true,

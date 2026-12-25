@@ -79,9 +79,40 @@ def check(p, origins, private):
     return len(calls)
 
 
+def token_counts(p):
+    total = 0
+    for rich in (False, True):
+        for counter in (False, True, 0, "bytes", 9007199254740991, -1, 9007199254740992):
+            calls = [dict(method=m, path="/api/" + path, headers={"Accept": accept})
+                     for path, accept in (("agents", "text/html"), ("agents", "text/markdown"),
+                                          ("agents.md", "*/*"), ("llms.txt", "*/*"))
+                     for m in ("GET", "HEAD")]
+            replies = p("routing", origins=[], private=False, paths=[], rich=rich, counter=counter,
+                        requests=calls)["replies"]
+            total += len(replies)
+            for i, (call, r) in enumerate(zip(calls, replies, strict=True)):
+                key = p.name, rich, counter, call
+                markdown = i >= 2
+                bad = markdown and counter in (-1, 9007199254740992)
+                assert r["status"] == (500 if bad else 200), (key, r)
+                if i % 2:
+                    assert not r["body"], (key, r)
+                raw = replies[i - i % 2]["body"].encode("utf-8")
+                assert raw, key
+                if not markdown or counter is False or bad:
+                    expect = None
+                elif counter is True:
+                    expect = str((len(raw) + 3) // 4)
+                else:
+                    expect = str(len(raw) + 7 if counter == "bytes" else counter)
+                assert r["headers"].get("x-markdown-tokens") == expect, (key, expect, r)
+    return total
+
+
 if __name__ == "__main__":
     with sessions(sys.argv[1:] or COMMANDS) as peers:
         for peer in peers:
             peer("open", store="memory", namespace="routing")
             total=sum(check(peer, origins, private) for origins in ([],[READER],["*"],["*",READER]) for private in (False,True))
-            print("PASS", peer.name, total, "requests covering custom documents, routing and browser policy", flush=True)
+            print("PASS", peer.name, total, "requests covering custom documents, routing and browser policy,",
+                  token_counts(peer), "guide token responses", flush=True)

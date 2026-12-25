@@ -341,12 +341,16 @@ pub trait ApprovalService: Send + Sync {
         modern: bool,
     ) -> GatewayResult<Option<Value>>;
 }
+/// Count the tokens in a complete Markdown response, including links and newlines.
+pub type GuideTokenCounter = Arc<dyn Fn(&str) -> i64 + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct Guides {
     pub agents: bool,
     pub agents_markdown: bool,
     pub llms_txt: bool,
     pub tokens: bool,
+    /// Overrides the built-in estimate when supplied, on GET and HEAD.
+    pub count_tokens: Option<GuideTokenCounter>,
     pub facts: Vec<(String, String)>,
 }
 #[derive(Clone, Default)]

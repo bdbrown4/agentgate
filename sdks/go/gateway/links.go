@@ -294,6 +294,17 @@ func (g *Gateway) CatalogLinkTag() string {
 	return `<link rel="ai-catalog" href="` + g.Path(CatalogPath) + `">`
 }
 
+func setMarkdownCount(h http.Header, text string, count func(string) int) error {
+	if count != nil {
+		n := count(text)
+		if n < 0 || int64(n) > 9007199254740991 {
+			return errors.New("invalid Markdown token count")
+		}
+		h.Set("X-Markdown-Tokens", strconv.Itoa(n))
+	}
+	return nil
+}
+
 // MarkdownHeaders copies existing headers and optionally uses an exact tokenizer.
 func MarkdownHeaders(text string, existing http.Header, count func(string) int) (http.Header, error) {
 	h := existing.Clone()
@@ -302,12 +313,8 @@ func MarkdownHeaders(text string, existing http.Header, count func(string) int) 
 	}
 	h.Set("Content-Type", "text/markdown; charset=utf-8")
 	h.Set("Vary", MergeVary(strings.Join(h.Values("Vary"), ", "), "Accept"))
-	if count != nil {
-		n := count(text)
-		if n < 0 || int64(n) > 9007199254740991 {
-			return nil, errors.New("invalid Markdown token count")
-		}
-		h.Set("X-Markdown-Tokens", strconv.Itoa(n))
+	if err := setMarkdownCount(h, text, count); err != nil {
+		return nil, err
 	}
 	return h, nil
 }

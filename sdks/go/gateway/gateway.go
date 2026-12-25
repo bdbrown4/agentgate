@@ -132,6 +132,8 @@ type Options struct {
 type Guides struct {
 	Agents, AgentsMarkdown, LLMSTxt, Tokens bool
 	Facts                                   []Fact
+	// CountTokens receives the final Markdown for GET and HEAD. It takes precedence over Tokens.
+	CountTokens func(string) int `json:"-"`
 }
 type Fact struct {
 	Title string `json:"title"`

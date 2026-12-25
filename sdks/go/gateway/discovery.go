@@ -101,14 +101,19 @@ func MergeVary(fields ...string) string {
 func vary(h http.Header, names string) { h.Set("Vary", MergeVary(h.Get("Vary"), names)) }
 func MarkdownPage(w http.ResponseWriter, body string, tokens bool) {
 	vary(w.Header(), "Accept")
-	writeMarkdownDocument(w, body, tokens)
+	writeMarkdownDocument(w, body, Guides{Tokens: tokens})
 }
-func writeMarkdownDocument(w http.ResponseWriter, body string, tokens bool) {
+func writeMarkdownDocument(w http.ResponseWriter, body string, opts Guides) {
 	h := w.Header()
-	h.Set("Content-Type", "text/markdown; charset=utf-8")
-	if tokens {
-		h.Set("X-Markdown-Tokens", strconv.Itoa(EstimateMarkdownTokens(body)))
+	count := opts.CountTokens
+	if count == nil && opts.Tokens {
+		count = EstimateMarkdownTokens
 	}
+	if err := setMarkdownCount(h, body, count); err != nil {
+		jsonResponse(w, 500, Object{"error": "internal_error"})
+		return
+	}
+	h.Set("Content-Type", "text/markdown; charset=utf-8")
 	_, _ = w.Write([]byte(body))
 }
 
@@ -265,13 +270,13 @@ func (g *Gateway) document(w http.ResponseWriter, r *http.Request, path string, 
 	case path == "/agents" && g.opts.Guides.Agents:
 		vary(h, "Accept")
 		if PrefersMarkdown(accept) {
-			MarkdownPage(w, g.AgentsMarkdown(false), g.opts.Guides.Tokens)
+			writeMarkdownDocument(w, g.AgentsMarkdown(false), g.opts.Guides)
 		} else {
 			h.Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(g.AgentsPage()))
 		}
 	case path == "/llms.txt" && g.enabled("llmsTxt") || path == "/agents.md" && g.opts.Guides.AgentsMarkdown:
-		writeMarkdownDocument(w, g.AgentsMarkdown(path == "/llms.txt"), g.opts.Guides.Tokens)
+		writeMarkdownDocument(w, g.AgentsMarkdown(path == "/llms.txt"), g.opts.Guides)
 	default:
 		return false
 	}

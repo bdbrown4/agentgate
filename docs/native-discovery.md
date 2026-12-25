@@ -204,6 +204,20 @@ The helpers accept root-relative public paths or absolute HTTP(S) URLs for indiv
 
 In the page handler, use the Markdown negotiation helper or test the preference before rendering. GET and HEAD use the same renderer. Return no body on HEAD. HTML wins a tie, including `*/*`, and `q=0` declines a representation. If the page serves both representations, add `Accept` to `Vary` on both. An unconditional `/bread.md` response is useful for readers that follow links without changing their Accept header. The built-in token estimate divides UTF-8 bytes by four and rounds up. Supply your own tokenizer to report a model-specific count.
 
+### Use the same counter on generated guides
+
+The gateway can count the final body of `/llms.txt`, `/agents.md` and the Markdown representation of `/agents`. Enable the guides you want to publish. Set one of the options below to include `X-Markdown-Tokens`. HTML has no token header.
+
+| Runtime | Built-in estimate | Application callback |
+| --- | --- | --- |
+| TypeScript | `guides: { tokens: true }` | `guides: { tokens: text => encode(text).length }` |
+| Python | `guides={"tokens": True}` | `guides={"tokens": lambda text: len(encode(text))}` |
+| .NET | `new GuideOptions(Tokens: true)` | `new GuideOptions(CountTokens: text => Encode(text).LongLength)` |
+| Go | `gateway.Guides{Tokens: true}` | `gateway.Guides{CountTokens: func(text string) int { return len(encode(text)) }}` |
+| Rust | `Guides { tokens: true, ..Default::default() }` | `Guides { count_tokens: Some(Arc::new(move |text| encode(text).len() as i64)), ..Default::default() }` |
+
+Here `encode` stands for the tokenizer you choose. Supply a synchronous local function. The server invokes it on HEAD too, even though it omits the body. Keep it deterministic and bound its cost. A callback takes precedence over the built-in estimate. The expected result is an integer between 0 and 9,007,199,254,740,991 inclusive, representable by the local return type. A negative or out-of-range estimate returns an error response. Leave these options unset to omit the header. Set a separate counter on host-rendered catalog pages when you want the same measurement there.
+
 ## Cross-origin public documents
 
 The examples allow a reader at one origin to fetch three named documents. The fixed list also accepts `llms`, `agents`, `a2a-card`, `a2a-alias`, `mcp-connection-card` and `webmcp-script`. The alias and canonical card need separate entries. A wildcard permits any browser origin to read an anonymous document. Use it only for intentionally public content.

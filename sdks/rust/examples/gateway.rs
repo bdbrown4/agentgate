@@ -32,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             agents_markdown: true,
             llms_txt: true,
             tokens: true,
+            count_tokens: None,
             facts: vec![("Policy".into(), "Pickup only.".into())],
         },
         web_mcp: json!({"credentials":"omit","result":"structured"}),
