@@ -46,6 +46,15 @@ test('a configured serverCardUrl is the card URL the catalog advertises', async 
   const relative = createAgentGateway({ site: { name: 'Kitchen', url: 'https://kitchen.example' }, mcp: { serverCardUrl: 'cards/mcp.json', tools: [] } });
   const relativeCatalog = await (await relative.handle(new Request('http://localhost/.well-known/ai-catalog.json'))).json();
   assert.equal(relativeCatalog.entries.find((e: any) => e.type === 'application/mcp-server-card+json').url, 'https://kitchen.example/cards/mcp.json');
+  const site = { name: 'Kitchen', url: 'https://kitchen.example' };
+  for (const [serverCardUrl, expected] of [
+    ['cards/mcp.json', '/shop/api/cards/mcp.json'], ['/cards/mcp.json', '/cards/mcp.json'],
+  ]) {
+    const mounted = createAgentGateway({ site, basePath: '/shop/api/', mcp: { serverCardUrl } });
+    const response = await mounted.handle(new Request('http://localhost/shop/api/.well-known/ai-catalog.json'));
+    const published = (await response.json()).entries.find((e: any) => e.type === 'application/mcp-server-card+json');
+    assert.equal(published.url, new URL(expected, site.url).href);
+  }
 });
 
 test('GET /mcp/server-card is the standard connection card: public facts only', async () => {

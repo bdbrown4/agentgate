@@ -4,10 +4,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .state import StateStore, MemoryStore, SQLiteStore, PostgresStore, RedisStore
-from .gateway import AgentGateway, Principal, CallContext, ConfigurationError, InputIssue, MCP_VERSIONS
+from .gateway import AgentGateway, Principal, CallContext, ToolCallDecision, ConfigurationError, InputIssue, MCP_VERSIONS
 from .a2a import A2ARequestError, MemoryTaskStore
 from .schema import validate_json_schema
-from .discovery import web_mcp_script, web_mcp_loader
+from .discovery import (
+    web_mcp_script, web_mcp_loader, build_mcp_server_card, build_mcp_connection_card, build_ai_catalog,
+    mcp_server_card_url, build_agent_card, AGENT_TYPE as A2A_AGENT_CARD_TYPE, SERVER_TYPE as MCP_SERVER_CARD_TYPE,
+    CATALOG_TYPE as AI_CATALOG_TYPE,
+)
 from .links import agent_head_tags, agent_discovery_headers, markdown_page, prefers_markdown
 from .doctor import Doctor, DoctorReport
 from .baseline import BaselineError, capture_baseline, compare_baseline
@@ -85,6 +89,8 @@ from .ucp import (
 )
 
 __all__ = [
+    "ToolCallDecision", "mcp_server_card_url", "build_mcp_server_card", "build_mcp_connection_card",
+    "build_ai_catalog", "build_agent_card", "A2A_AGENT_CARD_TYPE", "MCP_SERVER_CARD_TYPE", "AI_CATALOG_TYPE",
     "UCP_VERSION", "UcpCommerce", "UcpError", "UcpGateway", "UcpRequest", "create_ucp_gateway", "ucp_catalog_platform",
 
     "FederationInventory", "plan_federation", "create_federated_gateway", "compare_federation_inventories",

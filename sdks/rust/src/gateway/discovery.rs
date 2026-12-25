@@ -6,9 +6,9 @@ const SERVER: &str = "/mcp/server-card";
 const ALIAS: &str = "/.well-known/mcp/server-card.json";
 const AGENT: &str = "/.well-known/agent-card.json";
 const OLD: &str = "/.well-known/agent.json";
-const CARD_TYPE: &str = "application/mcp-server-card+json";
-pub(super) const CATALOG_TYPE: &str = "application/ai-catalog+json";
-const AGENT_TYPE: &str = "application/a2a-agent-card+json";
+pub const CARD_TYPE: &str = "application/mcp-server-card+json";
+pub const CATALOG_TYPE: &str = "application/ai-catalog+json";
+pub const AGENT_TYPE: &str = "application/a2a-agent-card+json";
 
 pub(super) fn reserved(path: &str) -> bool {
     matches!(
@@ -117,15 +117,19 @@ impl AgentGateway {
     pub fn robots_txt(&self) -> String {
         format!("# Agent discovery\nAgentmap: {}\n", self.absolute(CATALOG))
     }
+    /// The public MCP connection card URL advertised in the AI catalog.
+    pub fn mcp_server_card_url(&self) -> String {
+        self.opts
+            .server_card_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| self.public_url(s))
+            .unwrap_or_else(|| self.absolute(SERVER))
+    }
     pub fn catalog(&self) -> Value {
         let host = self.origin.host_str().unwrap_or_default();
         let mut items = Vec::new();
-        let endpoint = self
-            .opts
-            .server_card_url
-            .as_deref()
-            .and_then(|s| self.public_url(s))
-            .unwrap_or_else(|| self.absolute(SERVER));
+        let endpoint = self.mcp_server_card_url();
         for (key, suffix, label, desc, typ, target) in [
             (
                 "mcp",

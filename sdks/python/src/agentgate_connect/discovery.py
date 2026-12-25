@@ -32,6 +32,19 @@ def _safe_url(g, link: str) -> str:
     return target
 
 
+def mcp_server_card_url(g):
+    """Resolve the advertised connection card, including an operator-supplied relative URL."""
+    return _safe_url(g, g.server_card_url) if g.server_card_url else g.absolute(SERVER)
+
+
+def build_mcp_connection_card(g):
+    return build_mcp_server_card(g, connection=True)
+
+
+def build_agent_card(g, *, modern=False):
+    return g.a2a.card(modern)
+
+
 def build_ai_catalog(g):
     host = urlsplit(g.url).hostname
     entries = []
@@ -43,7 +56,7 @@ def build_ai_catalog(g):
     ]:
         if g.surfaces[key]:
             suffix = "llms-txt" if key == "llmsTxt" else key
-            href = _safe_url(g, g.server_card_url) if key == "mcp" and g.server_card_url else g.absolute(path)
+            href = mcp_server_card_url(g) if key == "mcp" else g.absolute(path)
             entries.append({"identifier": f"urn:air:{host}:gateway:{suffix}", "displayName": name,
                             "description": desc, "type": mime, "url": href})
     return {"specVersion": g.catalog.get("specVersion", "0.9"), "host": {"displayName": g.name, "identifier": host},

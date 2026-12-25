@@ -239,6 +239,10 @@ failure. This replaces the built-in validator for plain JSON schemas.
 
 ## Standard Schema and WebMCP
 
+For an end-to-end example in Python, .NET, Go and Rust, see
+[Tool inputs, approvals and results](native-tools.md). It shows where to
+parse a value and how that value moves through the approval and output checks.
+
 A Standard Schema tool validates through its own `~standard.validate` method.
 The tool handler receives the parsed output, including transformations.
 Provide `mcp.jsonSchema(schema)` to describe the accepted input to clients.

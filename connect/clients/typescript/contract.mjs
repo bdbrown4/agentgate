@@ -679,6 +679,35 @@ async function lifecycle(c) {
   return { declared: true, response: await exchange(g, c.request), trace };
 }
 
+async function hostView(c) {
+  const noop = () => { throw new Error("Discovery should never invoke the handler"); };
+  const gate = sdk.createAgentGateway({
+    site: { url: fixtureUrl, name: 'Host' }, basePath: '/api', rateLimit: false,
+    auth: { keys: c.keys, required: c.required },
+    mcp: { serverCardUrl: c.card, serverInfo: { name: 'Host', version: '1.0.0' },
+      tools: [
+        { name: 'price', inputSchema: { type: 'object' }, handler: noop, public: true },
+        { name: 'reserve', inputSchema: { type: 'object' }, handler: noop, scopes: ['read','edit'] },
+      ],
+      resources: [{ name: 'Menu', uri: 'shop://menu', scopes: ['read'], read: noop }],
+      prompts: [{ name: 'browse', scopes: ['read'], get: noop }],
+    },
+  });
+  if (c.path) return exchange(gate,c);
+  const auth = await gate.requireAuth(new Request(fixtureUrl + '/host', { headers: c.headers }));
+  if (auth.response) return { status: auth.response.status, challenge: auth.response.headers.get('www-authenticate') };
+  const p = auth.principal;
+  const decide = n => gate.decideToolCall(p, gate.registry.tools.get(n));
+  const reserve = decide('reserve');
+  return { id: p.anonymous ? 'guest' : p.id, name:p.name, scopes:p.scopes, anonymous:p.anonymous,
+    allow:reserve.allowed, reason:reserve.reason ?? null, requiredScopes:reserve.requiredScopes ?? [],
+    visible:gate.visibleTools(p).map(t=>t.name), price:decide('price').allowed,
+    resource:gate.canRead(p,gate.registry.resources.get('shop://menu')),
+    prompt:gate.canRead(p,gate.registry.prompts.get('browse')),
+    unknown:!!gate.registry.tools.get('missing') || !!gate.registry.prompts.get('missing'),
+    card:sdk.mcpServerCardUrl(gate) };
+}
+
 async function command(call) {
   const {op, key='', value, expected} = call;
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
@@ -707,6 +736,7 @@ async function command(call) {
     case 'mpp': return mppTest(call);
     case 'schema': return schema(call);
     case 'lifecycle': return lifecycle(call);
+    case 'host': return hostView(call);
     case 'open': return open(call.store, call.namespace);
     case 'race': return Promise.all(Array.from({length: call.count}, () => command(call.request)));
     case 'get': case 'take': case 'delete': case 'list': return store[op](key);

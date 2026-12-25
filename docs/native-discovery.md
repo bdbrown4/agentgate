@@ -176,6 +176,22 @@ The guides describe the anonymous registry. An authorization requirement on the 
 
 These are paths relative to the gateway mount. If the mount is `/api`, the gateway serves `/api/.well-known/ai-catalog.json`. A domain-only resolver may try `/.well-known/ai-catalog.json` and stop. Configure an explicit host rewrite for each public root alias you want to support. A rewrite must preserve status, body and representation headers. Keep the tool card's private response policy even at the root.
 
+### Render cards inside an existing application
+
+The built-in handlers set representation, cache and discovery headers. If routing rules require the application to serve the documents itself, these helpers return the document data. In the table, `g` is a configured gateway and `p` is a principal from the [authentication step](native-identity.md).
+
+| Document | Python | .NET | Go | Rust |
+| --- | --- | --- | --- | --- |
+| AI catalog | `build_ai_catalog(g)` | `g.Catalog()` | `g.Catalog()` | `g.catalog()` |
+| Advertised MCP card URL | `mcp_server_card_url(g)` | `g.McpServerCardUrl()` | `g.MCPServerCardURL()` | `g.mcp_server_card_url()` |
+| Public connection card | `build_mcp_connection_card(g)` | `g.ConnectionCard()` | `g.ConnectionCard()` | `g.connection_card()` |
+| Caller-specific tool card | `build_mcp_server_card(g, p)` | `g.ToolCard(p)` | `g.ToolCard(p)` | `g.tool_card(&p)` |
+| A2A card, original format | `build_agent_card(g)` | `g.AgentCard()` | `g.Agent.Card(false)` | `g.agent_card(false)` |
+
+For an A2A v1 card, pass `modern=True` in Python, `modern: true` in .NET or `true` in Go and Rust. Never put a privileged caller's tool card in a public cache. Use `Cache-Control: private, no-store` for that representation and vary on both `Authorization` and `X-API-Key`.
+
+With a gateway under `/shop/api`, the default card URL ends in `/shop/api/mcp/server-card`. The override `cards/stock.json` resolves to `/shop/api/cards/stock.json` and `/cards/stock.json` resolves to the origin root. An absolute HTTPS URL can point to a different host. An override changes what the catalog **advertises**. You must also serve that document at the new URL. The gateway continues serving its own connection card and alias.
+
 ### Rendering a host-owned guide
 
 Snapshot the description once with Python `build_public_description`, .NET `BuildPublicDescription`, Go `PublicDescription` or Rust `public_description`. Pass extra host facts if a layout needs them. Each call adds the extra facts to the returned description only. Pass that snapshot to the HTML, Markdown or rich llms.txt renderer in the same package. Use the minimal llms.txt renderer for a hand-curated list of links. Supply site copy, facts and link destinations from trusted application configuration. Treat imported tool text as data. The Markdown renderers bound and escape tool names, titles and descriptions. They do not sanitize arbitrary Markdown that a host chooses to include in its own facts.

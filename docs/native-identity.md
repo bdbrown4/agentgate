@@ -153,6 +153,25 @@ A subject maps to `introspect-user:<sub>`. If there is no subject, a client ID m
 
 For the underlying standards see [JWT Best Current Practices](https://www.rfc-editor.org/rfc/rfc8725.html) and [OAuth token introspection](https://www.rfc-editor.org/rfc/rfc7662.html).
 
+## Reuse the caller on a host route
+
+Suppose an existing account page shows a **Reserve** button. Its display rule should agree with the tool list that an assistant sees. Use the same gateway instance, the real incoming request and the registered tool name. Keep the decision inside the application.
+
+| Runtime | Authenticate the HTTP request | Check the scope rule for `reserve` | On failed authentication |
+| --- | --- | --- | --- |
+| TypeScript | `await g.requireAuth(request)` | `g.decideToolCall(p, tool)` with the registered tool | Return `result.response` when present. Otherwise use `result.principal`. |
+| Python | `await g.require_auth(request)` | `g.decide_tool_call(p, "reserve")` | Return a Starlette `Response` immediately. A successful result is a `Principal`. |
+| .NET | `await g.RequireAuthAsync(context)` | `g.DecideToolCall(p, "reserve")` | A null result means the challenge has been written. End the request. |
+| Go | `g.RequireAuth(w, r)` | `g.DecideToolCall(*p, "reserve")` | A nil principal means the challenge has been written. Return from the handler. |
+| Rust | `g.require_auth(request).await` | `g.decide_tool_call(&p, "reserve")` | Propagate the error response. The input is an `Arc<HttpRequest>`. |
+
+1. Prefer a bearer credential over `X-Api-Key`. A bad bearer plus a valid API key still fails. A request without credentials can have an anonymous principal only if the gateway permits it.
+2. Find the tool. In TypeScript, use `g.registry.tools.get("reserve")` and handle a missing entry before calling `decideToolCall`. Native gateways return a missing decision (`None`, `null` or Go's second return value `false`). Unknown names grant nothing.
+3. Check the decision. A key with just `read` misses a tool requiring both `read` and `edit`. The host receives `missing_scopes` and the list of required scopes. A public MCP call to that hidden tool has the same error as an unknown name. Never forward the host diagnostic to the caller.
+4. Check the specific business object. A scope rule cannot decide whether an order belongs to this principal. Keep tenant, ownership and approval checks on the actual read or write. The host route also owns its request size limits, origin checks, quotas and audit events.
+
+To build a menu, use the caller's visible tools. Python, .NET, Go and Rust accept the collection `"tools"` followed by the principal in `visible` or `Visible`. For a single resource or prompt, call `can_read` or `CanRead` with the principal, `"resources"` and a URI, or `"prompts"` and a name. The [host-route contract](../connect/host-conformance.py) compares those decisions with real `tools/list` requests. It includes two callers with the same display name and different access.
+
 ## Pick the correct quota
 
 Quotas are opt-in. The built-in limiter defaults to 120 requests per 60 seconds when constructed without overrides. A local window begins with its first request. A shared store uses fixed boundaries based on Unix time, so two workers agree about the window. A burst across a boundary can consume the end of one window and the beginning of the next.

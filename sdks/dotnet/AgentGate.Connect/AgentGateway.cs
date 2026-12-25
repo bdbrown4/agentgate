@@ -19,6 +19,9 @@ public sealed record Principal(string Id, string Name, IReadOnlyList<string> Sco
         : "anon:sess:" + AgentGateway.Digest(session)[..16], "anonymous", [], true);
 }
 
+/// <summary>Host-side scope decision for a registered tool. Approval and row access are separate checks.</summary>
+public sealed record ToolCallDecision(bool Allowed, string? Reason = null, IReadOnlyList<string>? RequiredScopes = null);
+
 /// <summary>Static key. An omitted scopes argument grants all scopes. An empty list grants none.</summary>
 public sealed record GatewayKey(string Key, string? Name = null, string[]? Scopes = null)
 {
@@ -373,12 +376,41 @@ public sealed partial class AgentGateway
         catch (Exception ex) { Trace.TraceError("AgentGate audit hook failed: {0}", ex.GetType().Name); }
     }
 
+    /// <summary>Returns null for an unknown tool. Scope details are for trusted host code.</summary>
+    public ToolCallDecision? DecideToolCall(Principal caller, string name)
+    {
+        var entry = entries["tools"].Get(name);
+        if (entry == null) return null;
+        return caller.Has(entry.Scopes) ? new(true) : new(false, "missing_scopes", Array.AsReadOnly(entry.Scopes));
+    }
+
+    /// <summary>Check a registered resource URI or prompt name against this identity.</summary>
+    public bool CanRead(Principal caller, string kind, string key) =>
+        kind is "resources" or "prompts" && entries[kind].Get(key) is { } entry && caller.Has(entry.Scopes);
+
     internal static string Credential(HttpContext context)
     {
         var headers = context.Request.Headers;
         var auth = headers.Authorization.ToString().Trim();
-        return auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+        return auth.Length > 7 && auth[6] is (' ' or '\t') && auth.StartsWith("Bearer", StringComparison.OrdinalIgnoreCase)
             ? auth[7..].Trim() : headers["X-Api-Key"].ToString().Trim();
+    }
+
+    /// <summary>Authenticate on a host route. A null result sends the 401 challenge. The host owns route quotas.</summary>
+    public async ValueTask<Principal?> RequireAuthAsync(HttpContext context)
+    {
+        var caller = await IdentifyAsync(context);
+        if (caller == null) await UnauthorizedAsync(context);
+        return caller;
+    }
+
+    private async Task UnauthorizedAsync(HttpContext context)
+    {
+        context.Response.Headers.WWWAuthenticate = "Bearer realm=\"agentgate\"" + (HasIssuer
+            ? $", resource_metadata=\"{Absolute("/.well-known/oauth-protected-resource")}\"" : "");
+        await JsonAsync(context, new JsonObject {
+            ["error"] = "unauthorized", ["message"] = "Send a bearer token in Authorization or an API key in X-Api-Key."
+        }, 401);
     }
 
     private async ValueTask<Principal?> IdentifyAsync(HttpContext context)
@@ -558,9 +590,7 @@ public sealed partial class AgentGateway
         }
         if (gated && caller == null)
         {
-            h.WWWAuthenticate = "Bearer realm=\"agentgate\"" + (HasIssuer
-                ? $", resource_metadata=\"{Absolute("/.well-known/oauth-protected-resource")}\"" : "");
-            await JsonAsync(c, new JsonObject { ["error"] = "unauthorized", ["message"]="Send a bearer token in Authorization or an API key in X-Api-Key." }, 401);
+            await UnauthorizedAsync(c);
             return;
         }
         caller ??= Principal.Guest();

@@ -123,6 +123,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 		return c.schema(ctx, call)
 	case "lifecycle":
 		return c.lifecycle(ctx, call)
+	case "host":
+		return c.host(ctx, call)
 	case "open":
 		return c.open(ctx, str(call["store"]), str(call["namespace"]))
 	case "race":

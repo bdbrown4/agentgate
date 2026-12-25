@@ -137,6 +137,16 @@ func (g *Gateway) publicURL(value string) string {
 func (g *Gateway) RobotsTxt() string {
 	return "# Agent discovery\nAgentmap: " + g.Absolute(CatalogPath) + "\n"
 }
+
+// MCPServerCardURL returns the public URL used in the AI catalog.
+func (g *Gateway) MCPServerCardURL() string {
+	if g.opts.ServerCardURL != "" {
+		if url := g.publicURL(g.opts.ServerCardURL); url != "" {
+			return url
+		}
+	}
+	return g.Absolute(ServerCardPath)
+}
 func (g *Gateway) Catalog() Object {
 	host := g.url.Hostname()
 	entries := []Object{}
@@ -145,12 +155,7 @@ func (g *Gateway) Catalog() Object {
 			entries = append(entries, Object{"identifier": "urn:air:" + host + ":gateway:" + suffix, "displayName": label, "description": desc, "type": typ, "url": href})
 		}
 	}
-	target := g.Absolute(ServerCardPath)
-	if g.opts.ServerCardURL != "" {
-		if alternate := g.publicURL(g.opts.ServerCardURL); alternate != "" {
-			target = alternate
-		}
-	}
+	target := g.MCPServerCardURL()
 	add("mcp", "mcp", g.opts.Name+" MCP server", "Model Context Protocol server (Streamable HTTP) exposing this site's tools.", ServerCardType, target)
 	add("a2a", "a2a", g.opts.Name+" A2A agent", "Agent-to-Agent endpoint for delegated tasks.", AgentCardType, g.Absolute(AgentCardPath))
 	add("llmsTxt", "llms-txt", "llms.txt", "Markdown map of this site for language models.", "text/markdown", g.Absolute("/llms.txt"))

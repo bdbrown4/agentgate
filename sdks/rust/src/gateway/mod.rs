@@ -35,7 +35,11 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-pub use discovery::{estimate_markdown_tokens, markdown_page, prefers_markdown, web_mcp_loader};
+pub use discovery::{
+    AGENT_TYPE as A2A_AGENT_CARD_TYPE, CARD_TYPE as MCP_SERVER_CARD_TYPE,
+    CATALOG_TYPE as AI_CATALOG_TYPE, estimate_markdown_tokens, markdown_page, prefers_markdown,
+    web_mcp_loader,
+};
 use futures_util::{FutureExt, future::BoxFuture};
 pub use mcp::McpRuntime;
 use serde_json::{Value, json};
@@ -81,7 +85,7 @@ fn header<'a>(h: &'a HeaderMap, key: &str) -> &'a str {
 fn credential(h: &HeaderMap) -> &str {
     header(h, "authorization")
         .trim()
-        .split_once(' ')
+        .split_once([' ', '\t'])
         .filter(|(k, _)| k.eq_ignore_ascii_case("bearer"))
         .map_or_else(|| header(h, "x-api-key").trim(), |(_, v)| v.trim())
 }
@@ -162,6 +166,13 @@ pub struct Principal {
     pub scopes: Vec<String>,
     pub anonymous: bool,
     pub tenant: Option<String>,
+}
+/// Scope decision for trusted host code. Approval and row access are separate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCallDecision {
+    pub allowed: bool,
+    pub reason: Option<&'static str>,
+    pub required_scopes: Vec<String>,
 }
 impl Principal {
     pub fn has(&self, scopes: &[String]) -> bool {
@@ -850,6 +861,27 @@ impl AgentGateway {
         self.register("prompts", descriptor, handler(f))
     }
 
+    /// Returns None for an unknown tool. Never forward denied scopes to an untrusted caller.
+    pub fn decide_tool_call(&self, p: &Principal, name: &str) -> Option<ToolCallDecision> {
+        let entry = self.entries["tools"].get(name)?;
+        let allowed = p.has(&entry.scopes);
+        Some(ToolCallDecision {
+            allowed,
+            reason: (!allowed).then_some("missing_scopes"),
+            required_scopes: if allowed {
+                vec![]
+            } else {
+                entry.scopes.clone()
+            },
+        })
+    }
+    /// Check a registered resource URI or prompt name.
+    pub fn can_read(&self, p: &Principal, kind: &str, key: &str) -> bool {
+        matches!(kind, "resources" | "prompts")
+            && self.entries[kind]
+                .get(key)
+                .is_some_and(|e| p.has(&e.scopes))
+    }
     pub fn visible(&self, kind: &str, p: &Principal) -> Vec<Value> {
         self.entries
             .get(kind)
@@ -886,6 +918,25 @@ impl AgentGateway {
             event["ts"] = audit_time().into();
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| f(event)));
         }
+    }
+    /// Check identity on a host route. Return the 401 response on failure.
+    /// This does not charge a quota or authorize a particular tool.
+    pub async fn require_auth(&self, request: Arc<HttpRequest>) -> Result<Principal, Response> {
+        self.identify(request)
+            .await
+            .ok_or_else(|| self.unauthorized())
+    }
+    fn unauthorized(&self) -> Response {
+        let mut out = json_response(
+            401,
+            json!({"error":"unauthorized","message":"Send a bearer token in Authorization or an API key in X-Api-Key."}),
+        );
+        set(
+            out.headers_mut(),
+            "www-authenticate",
+            &self.bearer_challenge(),
+        );
+        out
     }
     async fn identify(&self, request: Arc<HttpRequest>) -> Option<Principal> {
         let h = &request.headers;
@@ -1133,19 +1184,11 @@ impl AgentGateway {
                 json!({"error":"rate_limited","message":"Too many requests","retryAfterMs":retry}),
             )
         } else if protected && caller.is_none() {
-            let mut out = json_response(
-                401,
-                json!({"error":"unauthorized","message":"Send a bearer token in Authorization or an API key in X-Api-Key."}),
-            );
+            let mut out = self.unauthorized();
             if path == discovery::TOOLS {
                 set(out.headers_mut(), "cache-control", "private, no-store");
                 set(out.headers_mut(), "vary", "authorization, x-api-key");
             }
-            set(
-                out.headers_mut(),
-                "www-authenticate",
-                &self.bearer_challenge(),
-            );
             out
         } else {
             let p = caller.unwrap_or_else(|| Principal::guest(""));

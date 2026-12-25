@@ -15,8 +15,15 @@ public sealed partial class AgentGateway
     private const string CatalogPath = "/.well-known/ai-catalog.json", AgentCardPath = "/.well-known/agent-card.json",
         OldAgent = "/.well-known/agent.json", ToolCardPath = "/.well-known/mcp-server-card.json",
         ConnectionPath = "/mcp/server-card", ConnectionAlias = "/.well-known/mcp/server-card.json",
-        CatalogType = "application/ai-catalog+json", AgentType = "application/a2a-agent-card+json",
-        CardType = "application/mcp-server-card+json";
+        CatalogType = AiCatalogType, AgentType = A2AAgentCardType, CardType = McpServerCardType;
+    /// <summary>Media type for AI catalogs.</summary>
+    public const string AiCatalogType = "application/ai-catalog+json";
+    /// <summary>Media type for A2A agent cards.</summary>
+    public const string A2AAgentCardType = "application/a2a-agent-card+json";
+    /// <summary>Media type for MCP cards.</summary>
+    public const string McpServerCardType = "application/mcp-server-card+json";
+    /// <summary>The public connection card URL advertised in the catalog.</summary>
+    public string McpServerCardUrl() => string.IsNullOrEmpty(options.ServerCardUrl) ? Absolute(ConnectionPath) : ResolvePublic(options.ServerCardUrl);
     private static readonly HashSet<string> Reserved = [CatalogPath, AgentCardPath, OldAgent, ToolCardPath,
         ConnectionPath, ConnectionAlias, "/mcp", "/a2a", "/webmcp.js", "/health"];
 
@@ -91,7 +98,7 @@ public sealed partial class AgentGateway
         }
         if (Enabled("mcp")) Add("mcp", options.Name + " MCP server",
             "Model Context Protocol server (Streamable HTTP) exposing this site's tools.", CardType,
-            options.ServerCardUrl == null ? Absolute(ConnectionPath) : ResolvePublic(options.ServerCardUrl));
+            McpServerCardUrl());
         if (Enabled("a2a")) Add("a2a", options.Name + " A2A agent", "Agent-to-Agent endpoint for delegated tasks.",
             AgentType, Absolute(AgentCardPath));
         if (Enabled("llmsTxt")) Add("llms-txt", "llms.txt", "Markdown map of this site for language models.",

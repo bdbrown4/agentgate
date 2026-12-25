@@ -51,6 +51,14 @@ class Principal:
         return "*" in self.scopes or all(s in self.scopes for s in scopes)
 
 
+@dataclass(frozen=True)
+class ToolCallDecision:
+    """Host-side scope decision for a registered tool, independent of approvals."""
+    allowed: bool
+    reason: str | None = None
+    required_scopes: tuple[str, ...] = ()
+
+
 def anonymous(session: str | None = None) -> Principal:
     identifier = ("sess:" + hashlib.sha256(session.encode()).hexdigest()[:16]
                   if session else "req:" + str(uuid.uuid4()))
@@ -337,6 +345,21 @@ class AgentGateway:
         return [deepcopy(entry.info) for entry in self._entries[collection].list()
                 if caller.permits(entry.scopes)]
 
+    def decide_tool_call(self, principal: Principal, name: str) -> ToolCallDecision | None:
+        """Return None for an unknown tool. Never expose a missing tool's scopes to a caller."""
+        entry = self._entries["tools"].get(name)
+        if entry is None:
+            return None
+        if principal.permits(entry.scopes):
+            return ToolCallDecision(True)
+        return ToolCallDecision(False, "missing_scopes", entry.scopes)
+
+    def can_read(self, principal: Principal, collection: str, key: str) -> bool:
+        if collection not in ("resources", "prompts"):
+            return False
+        entry = self._entries[collection].get(key)
+        return entry is not None and principal.permits(entry.scopes)
+
     def capabilities(self):
         return {kind: ({"listChanged": False, "subscribe": False} if kind == "resources"
                        else {"listChanged": False}) for kind, items in self._entries.items() if items}
@@ -365,6 +388,20 @@ class AgentGateway:
             if principal := await invoke(handler, request):
                 return principal
         return None
+
+    def _unauthorized(self, headers=None):
+        challenge = 'Bearer realm="agentgate"'
+        if self.oauth or self.authorization_servers:
+            challenge += ', resource_metadata="' + self.absolute("/.well-known/oauth-protected-resource") + '"'
+        return JSONResponse({
+            "error": "unauthorized",
+            "message": "Send a bearer token in Authorization or an API key in X-Api-Key.",
+        }, 401, headers={**(headers or {}), "www-authenticate": challenge})
+
+    async def require_auth(self, request: Request) -> Principal | Response:
+        """Resolve this gateway's identity policy for a host route. Route quotas remain a separate concern."""
+        caller = await self.identify(request)
+        return caller if caller is not None else self._unauthorized()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -486,12 +523,9 @@ class AgentGateway:
                 and not req.headers.get("authorization") and not req.headers.get("x-api-key")):
             principal = anonymous()
         if needs_auth and not principal:
-            challenge = 'Bearer realm="agentgate"'
-            if self.oauth or self.authorization_servers:
-                challenge += ', resource_metadata="' + self.absolute("/.well-known/oauth-protected-resource") + '"'
             if path == discovery.TOOLS:
                 quota.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})
-            return JSONResponse({"error": "unauthorized", "message":"Send a bearer token in Authorization or an API key in X-Api-Key."}, 401, headers={**quota, "www-authenticate": challenge})
+            return self._unauthorized(quota)
         if custom:
             response = await invoke(custom[0], req, principal) if custom[1] else await invoke(custom[0], req)
         elif path == "/health" and verb == "GET":

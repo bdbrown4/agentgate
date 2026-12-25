@@ -147,7 +147,11 @@ export function buildMcpConnectionCard(gateway: AgentGateway): Record<string, un
 export function mcpServerCardUrl(gateway: AgentGateway): string {
   const configured = gateway.options.mcp?.serverCardUrl;
   if (!configured) return gateway.absolutePath(documentPaths['mcp-connection-card']);
-  return /^[a-z][a-z0-9+.-]*:/i.test(configured) ? configured : new URL(configured, gateway.absolutePath('/')).toString();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(configured)) return configured;
+  // path() normalizes a non-empty base path without a trailing slash. Treat
+  // that prefix as a directory when resolving an operator's relative card.
+  const root = gateway.absolutePath('/').replace(/\/+$/, '') + '/';
+  return new URL(configured, root).toString();
 }
 
 /** Build the AI Catalog document from everything the gateway exposes. */

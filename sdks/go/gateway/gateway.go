@@ -560,6 +560,36 @@ func (g *Gateway) addPrompt(p Prompt, owner string) error {
 	}
 	return g.register(owner, "prompts", p.Name, v, p.Scopes, p.Get, nil, 0, nil, nil)
 }
+
+// ToolCallDecision is a private application view of the registered scope rule.
+// An allowed tool may still need human approval and row-level authorization.
+type ToolCallDecision struct {
+	Allowed        bool     `json:"allowed"`
+	Reason         string   `json:"reason,omitempty"`
+	RequiredScopes []string `json:"requiredScopes,omitempty"`
+}
+
+// DecideToolCall returns false in the second position if the tool is not registered.
+func (g *Gateway) DecideToolCall(p Principal, name string) (ToolCallDecision, bool) {
+	entry, found := g.entries["tools"].Get(name)
+	if !found {
+		return ToolCallDecision{}, false
+	}
+	if p.Has(entry.scopes...) {
+		return ToolCallDecision{Allowed: true}, true
+	}
+	return ToolCallDecision{Reason: "missing_scopes", RequiredScopes: slices.Clone(entry.scopes)}, true
+}
+
+// CanRead applies the registered resource or prompt scopes. Unknown entries are hidden.
+func (g *Gateway) CanRead(p Principal, kind, key string) bool {
+	if kind != "resources" && kind != "prompts" {
+		return false
+	}
+	entry, ok := g.entries[kind].Get(key)
+	return ok && p.Has(entry.scopes...)
+}
+
 func (g *Gateway) Visible(kind string, caller Principal) []Object {
 	visible := []Object{}
 	if g.entries[kind] == nil {
@@ -611,12 +641,29 @@ func (g *Gateway) emit(event Object) {
 	}
 }
 func credential(r *http.Request) string {
-	token := strings.TrimSpace(r.Header.Get("X-Api-Key"))
-	auth := strings.Fields(r.Header.Get("Authorization"))
-	if len(auth) == 2 && strings.EqualFold(auth[0], "bearer") {
-		token = auth[1]
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && (auth[6] == ' ' || auth[6] == '\t') && strings.EqualFold(auth[:6], "bearer") {
+		return strings.TrimSpace(auth[7:])
 	}
-	return token
+	return strings.TrimSpace(r.Header.Get("X-Api-Key"))
+}
+
+// RequireAuth applies this gateway's identity settings to a host-owned route.
+// On failure it sends the 401 challenge and returns nil. The host owns route quotas.
+func (g *Gateway) RequireAuth(w http.ResponseWriter, r *http.Request) *Principal {
+	p := g.identify(r)
+	if p == nil {
+		g.unauthorized(w)
+	}
+	return p
+}
+func (g *Gateway) unauthorized(w http.ResponseWriter) {
+	challenge := `Bearer realm="agentgate"`
+	if g.opts.OAuth != nil || len(g.opts.AuthorizationServers) > 0 {
+		challenge += `, resource_metadata="` + g.Absolute("/.well-known/oauth-protected-resource") + `"`
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
+	jsonResponse(w, 401, Object{"error": "unauthorized", "message": "Send a bearer token in Authorization or an API key in X-Api-Key."})
 }
 func (g *Gateway) identify(r *http.Request) *Principal {
 	token := credential(r)
@@ -805,12 +852,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if gated && caller == nil {
-		challenge := `Bearer realm="agentgate"`
-		if g.opts.OAuth != nil || len(g.opts.AuthorizationServers) > 0 {
-			challenge += `, resource_metadata="` + g.Absolute("/.well-known/oauth-protected-resource") + `"`
-		}
-		h.Set("WWW-Authenticate", challenge)
-		jsonResponse(w, 401, Object{"error": "unauthorized", "message": "Send a bearer token in Authorization or an API key in X-Api-Key."})
+		g.unauthorized(w)
 		return
 	}
 	if caller == nil {
