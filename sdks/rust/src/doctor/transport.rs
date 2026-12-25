@@ -25,31 +25,58 @@ pub(super) struct Local {
     messages: usize,
 }
 
+fn executable(name: &str) -> Probe<Command> {
+    // Use the npm JS entry from the first Node installation on PATH. Never
+    // pass arguments through a .cmd shim.
+    if cfg!(windows) && (name.eq_ignore_ascii_case("npx") || name.eq_ignore_ascii_case("npx.cmd")) {
+        let path = std::env::var_os("PATH").ok_or(Fault::Transport)?;
+        for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
+            let node = dir.join("node.exe");
+            if node.is_file() {
+                let entry = dir.join("node_modules/npm/bin/npx-cli.js");
+                require(entry.is_file())?;
+                let mut cmd = Command::new(node);
+                cmd.arg(entry);
+                return Ok(cmd);
+            }
+        }
+        return Err(Fault::Transport);
+    }
+    Ok(Command::new(name))
+}
+
 impl Local {
     pub fn launch(args: &[String], env: &[String], per: Duration) -> Probe<Self> {
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = executable(&args[0])?;
         cmd.args(&args[1..])
             .env_clear()
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        for key in [
-            "HOME",
-            "PATH",
-            "USERPROFILE",
-            "TEMP",
-            "TMP",
-            "TMPDIR",
-            "SystemRoot",
-            "WINDIR",
-            "LANG",
-            "PATHEXT",
-        ]
-        .into_iter()
-        .chain(env.iter().map(String::as_str))
-        {
-            if let Some(v) = std::env::var_os(key) {
+        let keep: &[&str] = if cfg!(windows) {
+            &[
+                "APPDATA",
+                "COMSPEC",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "LOCALAPPDATA",
+                "PATH",
+                "PATHEXT",
+                "PROGRAMFILES",
+                "SYSTEMROOT",
+                "TEMP",
+                "TMP",
+                "USERPROFILE",
+                "WINDIR",
+            ]
+        } else {
+            &["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER"]
+        };
+        for key in keep.iter().copied().chain(env.iter().map(String::as_str)) {
+            if let Some(v) = std::env::var_os(key)
+                && !v.as_encoded_bytes().starts_with(b"()")
+            {
                 cmd.env(key, v);
             }
         }

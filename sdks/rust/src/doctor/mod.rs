@@ -348,6 +348,7 @@ impl Doctor {
         if command.first().is_none_or(|s| {
             s.trim().is_empty()
                 || cfg!(windows)
+                    && !s.eq_ignore_ascii_case("npx.cmd")
                     && (s.to_lowercase().ends_with(".cmd") || s.to_lowercase().ends_with(".bat"))
         }) || command.iter().any(|s| s.contains('\0'))
             || opts

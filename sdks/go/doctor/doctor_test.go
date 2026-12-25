@@ -5,7 +5,30 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestIndependentTimeoutBudgets(t *testing.T) {
+	for _, tt := range []struct {
+		transport       string
+		total, expected time.Duration
+	}{
+		{"http", 0, 30 * time.Second},
+		{"http", 75 * time.Second, 75 * time.Second},
+		{"stdio", 0, 40 * time.Second},
+	} {
+		options := Options{Timeout: 20 * time.Second}
+		ctx, closeCtx, _, err := options.init(context.Background(), tt.transport, tt.total)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline, ok := ctx.Deadline()
+		closeCtx()
+		if left := time.Until(deadline); !ok || left < tt.expected-time.Second || left > tt.expected {
+			t.Errorf("%s %v budget is %v", tt.transport, tt.total, left)
+		}
+	}
+}
 
 func TestRejectInvalidOptions(t *testing.T) {
 	for _, s := range []string{"https://user@host/path", "http://host/#private", "https://host/?query=1", "/relative", "file:///data", "http://host\\other"} {
@@ -39,7 +62,11 @@ func TestPlanAndSchema(t *testing.T) {
 			t.Fatal("invalid case accepted")
 		}
 	}
-	if accepts(object{"type": "string", "pattern": "a"}, "a") {
+	valid := object{"type": "object", "properties": object{"n": object{"type": "string", "pattern": "^a+$"}}}
+	if !accepts(valid, object{"n": "aa"}) || accepts(valid, object{"n": "b"}) {
+		t.Fatal("expected bounded pattern evaluation before running a case")
+	}
+	if accepts(object{"type": "object", "dependentSchemas": object{}}, object{}) {
 		t.Fatal("unsupported constraint accepted")
 	}
 }

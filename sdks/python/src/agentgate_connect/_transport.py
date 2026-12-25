@@ -6,6 +6,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx
@@ -106,15 +107,37 @@ class Stdio:
                 pass
 
 
+def _npx_command(args: list[str]) -> list[str]:
+    # Resolve the JS entry point beside Node without running a Windows command shim.
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        base = Path(directory.strip('"'))
+        if not base.is_absolute():
+            continue
+        node = base / "node.exe"
+        if node.is_file():
+            entry = base / "node_modules/npm/bin/npx-cli.js"
+            if entry.is_file():
+                return [str(node), str(entry), *args]
+            break
+    raise FileNotFoundError("A Node installation with its matching npm is required for npx")
+
+
 async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
     if (not isinstance(command, (tuple, list)) or not command or not command[0]
-            or not all(isinstance(x, str) and "\x00" not in x for x in command)
-            or (os.name == "nt" and command[0].lower().endswith((".cmd", ".bat")))):
+            or not all(isinstance(x, str) and "\x00" not in x for x in command) or not command[0].strip()):
         raise ValueError("Expected a trusted executable and literal arguments")
-    keep = {"HOME", "PATH", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR", "LANG", "PATHEXT"}
+    keep = {"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER"}
+    if os.name == "nt":
+        if command[0].lower() in ("npx", "npx.cmd"):
+            command = _npx_command(list(command[1:]))
+        elif command[0].lower().endswith((".cmd", ".bat")):
+            raise ValueError("Expected an executable, not a batch file")
+        keep = {"APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT", "PROGRAMFILES",
+                "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"}
     if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name not in os.environ for name in extra):
         raise ValueError("Invalid or missing environment name")
-    env = {k: os.environ[k] for k in keep.union(extra) if k in os.environ}
+    env = {k: os.environ[k] for k in keep.union(extra)
+           if k in os.environ and not os.environ[k].startswith("()")}
     proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=1 << 20)
     return Stdio(proc, timeout)

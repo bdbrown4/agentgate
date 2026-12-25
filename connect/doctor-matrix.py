@@ -121,13 +121,32 @@ def capture(language, options):
         example={"tool":"lookup", "arguments":{"id":"private-case-marker"},
                  "expect":{"textIncludes":"private-result-marker", "structuredContent":{"ok":True,"rows":[1,2]}}}
         for mode,calls in [("modern",2),("bad-hint",0),("bad-schema",0),("malformed-text",1),("mixed",2),
-                           ("invalid-input",0),("mismatch",1),("malformed-resource",1)]:
+                           ("invalid-input",0),("mismatch",1),("malformed-resource",1),
+                           ("schema-pattern", 2),
+                           ("schema-pattern-reject", 0),
+                           ("schema-reference", 2),
+                           ("schema-bad-reference", 0),
+                           ("schema-choice", 2),
+                           ("schema-ambiguous-choice", 0),
+                           ("schema-extension", 2),
+                           ("schema-date-time", 0),
+                           ("schema-annotated-format", 2),
+                           ("schema-unsupported", 0),
+                           ("schema-unsupported-pattern", 0),
+                           ("schema-combine", 2),
+                           ("schema-reference-reject", 0),
+                           ("schema-reference-cycle", 0),
+                           ("schema-object-union", 2),
+                           ("schema-last-invalid", 0),
+                          ]:
             label="case-"+mode
             if options.only and label not in options.only:
                 continue
             trace.write_bytes(b"")
             first = dict(example, expect={"textIncludes":"wrong"}) if mode=="mismatch" else example
             last = dict(example, arguments={"id":False}) if mode=="invalid-input" else example
+            if mode == "schema-last-invalid":
+                last = dict(example, arguments={"id": "missing-dashes"})
             plan.write_text(json.dumps({"cases":[first,last]}),encoding="utf-8")
             run(label, "--stdio", "--timeout", "12000", "--json", "--cases",str(plan),"--allow-tools","lookup",
                 "--",sys.executable,str(LOCAL),mode,str(trace), calls=calls)

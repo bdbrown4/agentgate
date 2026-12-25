@@ -143,7 +143,7 @@ func result(pass bool, otherwise string) string {
 	return otherwise
 }
 
-func (o *Options) init(ctx context.Context, transport string) (context.Context, func(), *Report, error) {
+func (o *Options) init(ctx context.Context, transport string, duration time.Duration) (context.Context, func(), *Report, error) {
 	if o.Timeout == 0 {
 		o.Timeout = 5 * time.Second
 	}
@@ -156,7 +156,12 @@ func (o *Options) init(ctx context.Context, transport string) (context.Context, 
 		}
 	}
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, max(30*time.Second, 2*o.Timeout))
+	if transport == "stdio" {
+		duration = max(30*time.Second, 2*o.Timeout)
+	} else if duration == 0 {
+		duration = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, duration)
 	r := &Report{SchemaVersion: 1, Tool: "agentgate-doctor", Engine: "go", AgentGate: Version, Transport: transport, OK: true, Tools: Inventory{Listed: []string{}}, Summary: map[string]int{"pass": 0, "warn": 0, "fail": 0, "skip": 0}}
 	return ctx, func() {
 		if ctx.Err() != nil && !r.Incomplete {
@@ -209,12 +214,7 @@ func inspectSite(ctx context.Context, target string, o SiteOptions, contract *ev
 	if o.MaxResponseBytes < 1 || o.MaxResponseBytes > 16<<20 || o.MaxRedirects != nil && (*o.MaxRedirects < 0 || *o.MaxRedirects > 10) || o.MaxDuration < 0 || o.MaxDuration > 10*time.Minute {
 		return nil, errUsage
 	}
-	if o.MaxDuration != 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, o.MaxDuration)
-		defer cancel()
-	}
-	ctx, done, r, err := o.init(ctx, "http")
+	ctx, done, r, err := o.init(ctx, "http", o.MaxDuration)
 	if err != nil {
 		return nil, err
 	}
@@ -254,12 +254,15 @@ func CheckStdio(ctx context.Context, command []string, o StdioOptions) (*Report,
 	if err != nil {
 		return nil, err
 	}
-	ctx, done, r, err := o.init(ctx, "stdio")
+	ctx, done, r, err := o.init(ctx, "stdio", 0)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	p, err := launch(ctx, command, o.Env, o.Timeout)
+	if err == errUsage {
+		return nil, err
+	}
 	if err != nil {
 		r.Incomplete = true
 		r.add("doctor.transport", "fail", "Could not start local server")

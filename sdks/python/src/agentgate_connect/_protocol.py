@@ -12,6 +12,7 @@ from typing import Any
 
 from ._guidance import GUIDANCE
 from ._compact import compact_guidance
+from .schema import validate_json_schema
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -257,39 +258,8 @@ def valid_schema(schema: Any, depth: int = 0) -> bool:
 
 
 def accepts(schema: Any, v: Any) -> bool:
-    """Conservative functional subset. Never resolve remote references or evaluate supplied regular expressions."""
-    if isinstance(schema, bool):
-        return schema
-    allowed = {"$schema", "$id", "title", "description", "default", "examples", "type", "properties", "required",
-               "additionalProperties", "enum", "const", "items", "minimum", "maximum", "minLength", "maxLength",
-               "maxItems", "minItems", "minProperties", "maxProperties", "exclusiveMinimum", "exclusiveMaximum"}
-    if set(schema) - allowed:
-        return False
-    types = schema.get("type")
-    actual = {int: "integer", float: "number", str: "string", bool: "boolean",
-              list: "array", dict: "object", type(None): "null"}[type(v)]
-    if actual == "number" and v.is_integer():
-        actual = "integer"
-    if isinstance(types, str):
-        types = [types]
-    if types and actual not in types and not (actual == "integer" and "number" in types):
-        return False
-    if ("const" in schema and not same(v, schema["const"])) or (
-            "enum" in schema and not any(same(v, x) for x in schema["enum"])):
-        return False
-    if type(v) in (int, float):
-        return (schema.get("minimum", -math.inf) <= v <= schema.get("maximum", math.inf) and
-                schema.get("exclusiveMinimum", -math.inf) < v < schema.get("exclusiveMaximum", math.inf))
-    if isinstance(v, (dict, list, str)):
-        unit = {dict: "Properties", list: "Items", str: "Length"}[type(v)]
-        if not schema.get("min"+unit, 0) <= len(v) <= schema.get("max"+unit, math.inf):
-            return False
-    if isinstance(v, dict):
-        return all(k in v for k in schema.get("required", ())) and all(
-            accepts(schema.get("properties", {}).get(k, schema.get("additionalProperties", True)), x) for k, x in v.items())
-    if isinstance(v, list):
-        return all(accepts(schema.get("items", True), x) for x in v)
-    return True
+    """Preflight only operator-approved arguments with the local bounded validator."""
+    return isinstance(schema, dict) and validate_json_schema(schema, v) is None
 
 
 def _valid_part(part: Any) -> bool:

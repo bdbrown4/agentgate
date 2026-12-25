@@ -10,7 +10,9 @@ A gateway combines application operations with the rules for discovering and cal
 4. The handler checks application rules and performs the work. In the TypeScript gateway, use `ctx.principal` for ownership checks and pass `ctx.signal` to cancellable operations.
 5. The gateway checks successful structured results against any declared output schema and returns the response in the negotiated format.
 
-With [AgentGate Connect](/docs/connect/), the gateway verifies the public caller and uses a separate service credential to reach a private MCP handler in [your language](/docs/languages/). That credential identifies the gateway. A private handler that needs a shopper’s identity must establish it separately before returning account data.
+An [embedded gateway](/docs/languages/) passes the authenticated principal to the handler directly in TypeScript, Python, .NET, Go or Rust. See [inputs, hooks and results](/docs/native-tools/) to follow execution in the four native previews.
+
+When you choose the [private service option](/docs/connect/), the gateway verifies the public caller and uses a separate service credential to reach a private MCP handler in [your language](/docs/languages/). That credential identifies the gateway. A private handler that needs a shopper’s identity must establish it separately before returning account data.
 
 Create a gateway once per worker. Rebuilding it on every request loses local sessions, rate counters and other in-memory state. See [multi-instance deployments](/docs/multi-instance/) for storage choices when requests reach different workers.
 

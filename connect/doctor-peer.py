@@ -68,6 +68,32 @@ for line in sys.stdin:
             value["annotations"] = {"readOnlyHint": "true"}
         if mode == "bad-schema":
             value["inputSchema"] = {"type": "object", "properties": {"nested": {"type": "nonsense"}}}
+        if mode.startswith("schema-"):
+            # All cases target the same harmless test peer. A case plan is local;
+            # the listing supplies only its input constraints.
+            identifier = {"type": "string", "pattern": "^[a-z]+-[a-z]+-[a-z]+$"}
+            ref = {"$ref": "#/$defs/id"}
+            variants = {
+                "pattern": identifier,
+                "pattern-reject": dict(identifier, pattern="^number$"),
+                "reference": ref,
+                "bad-reference": {"$ref": "#/$defs/absent"},
+                "reference-reject": {"$ref": "#/$defs/negative"},
+                "reference-cycle": {"$ref": "#/$defs/self"},
+                "choice": {"oneOf": [identifier, {"type": "number"}]},
+                "ambiguous-choice": {"oneOf": [identifier, {"type": "string"}]},
+                "extension": {"type": "string", "x-description": "local"},
+                "date-time": {"type": "string", "format": "date-time"},
+                "annotated-format": {"type": "string", "format": "catalog-id"},
+                "unsupported": {"not": {"const": "absent"}},
+                "unsupported-pattern": {"type": "string", "pattern": "(?=item)"},
+                "combine": {"allOf": [{"minLength": 1}, {"anyOf": [ref, {"type": "null"}]}]},
+                "object-union": {"type": ["string", "null"], "enum": ["private-case-marker", None]},
+                "last-invalid": ref,
+            }
+            value["inputSchema"] = dict(schema, properties={"id": variants[mode[7:]]})
+            value["inputSchema"]["$defs"] = {"id": identifier, "negative": {"type": "number"},
+                                             "self": {"$ref": "#/$defs/self"}}
         if mode == "integer":
             value["inputSchema"] = {"type": "object", "properties": {
                 "id": {"type": "integer", "enum": [1], "const": 1}}}
