@@ -90,7 +90,8 @@ def run(lang, code, folder, packed, request=None):
     if lang == "rust":
         manifest = template("rust", "Cargo.toml")
         if packed:
-            crate = ROOT / "sdks/rust/target/package/agentgate-connect-0.1.0"
+            target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "sdks/rust/target")).resolve()
+            crate = target / "package/agentgate-connect-0.1.0"
             assert (crate / "Cargo.toml").is_file()
             manifest = manifest.replace((ROOT / "sdks/rust").as_posix(), crate.as_posix())
         write("Cargo.toml", manifest)

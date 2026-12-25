@@ -47,7 +47,9 @@ Use a clean checkout at the revision you are reviewing. The [Connect workflow](.
 | Python | Use a fresh virtual environment. Build the sdist and wheel, install the wheel with the `example,test,storage` extras used by CI, then run `python -m pip check`. Point `AGENTGATE_DOCTOR_PYTHON` at the installed executable. |
 | .NET | Use a fresh NuGet cache and the local candidate feed. Build both bakeries, the contract runner and Doctor with `UsePackedConnect=true`. Check that the library type in `project.assets.json` is `package`. Point `AGENTGATE_DOCTOR_DOTNET` at the installed tool. |
 | Go | Run `python connect/package-go.py`. It builds the module ZIP, downloads it via a temporary file proxy, compares each member and builds both examples and the consumer. |
-| Rust | Run `cargo package --locked` in `sdks/rust`. Build the binary, examples and contract consumer from the unpacked crate using the workflow's manifest paths. The guide check expects `sdks/rust/target/package/agentgate-connect-0.1.0`. |
+| Rust | Run `cargo package --locked` in `sdks/rust`. Build the binary, examples and contract consumer from the unpacked crate using the workflow's manifest paths. The guide check uses `package/agentgate-connect-0.1.0` under `CARGO_TARGET_DIR`, defaulting to `sdks/rust/target`. |
+
+The [guide check](doc-snippets.py) builds the examples with the normal toolchains. When it starts each native quote or OAuth server, it restricts `PATH` to that example's temporary directory and omits the host's application credentials. The example runs on a temporary loopback port. The OAuth flow uses a freshly generated local key.
 
 Now rerun the client-facing checks. The [public gateway suite](gateway-conformance.py) sends the same requests to each HTTP process. That includes the executable examples from [Trace a live quote](../docs/native-protocols.md). The [pairing suite](gateway-matrix.py) inspects each public gateway with every Doctor. The final command covers the optional private service connection separately.
 

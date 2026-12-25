@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -19,11 +20,18 @@ def verify_server(folder: Path, command: list[str], request: str, language: str)
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
-    environment = {**os.environ, "PORT": str(port), "DOTNET_NOLOGO": "1"}
+    # The build can use installed toolchains. At runtime give the example
+    # only its own executable, the loopback port and a clean search path.
+    executable = shutil.which(command[0])
+    if not executable:
+        raise FileNotFoundError(command[0])
+    environment = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "WINDIR", "USERPROFILE", "HOME", "TMP", "TEMP", "TMPDIR",
+        "DOTNET_ROOT", "LANG", "PATHEXT"}}
+    environment.update(PORT=str(port), PATH=str(folder), DOTNET_NOLOGO="1",
+                       DOTNET_CLI_TELEMETRY_OPTOUT="1", PYTHONUTF8="1")
     if request == "oauth":
         environment["AGENTGATE_DEMO_KEY"] = "local-" + secrets.token_urlsafe(32)
-    for name in ("NODE_OPTIONS", "NODE_PATH", "AGENTGATE_TEST_INSTALL", "ASPNETCORE_URLS"):
-        environment.pop(name, None)
 
     def fetch(path, body=None):
         conn = HTTPConnection("127.0.0.1", port, timeout=5)
@@ -40,7 +48,7 @@ def verify_server(folder: Path, command: list[str], request: str, language: str)
             conn.close()
 
     with tempfile.TemporaryFile() as log:
-        app = subprocess.Popen(command, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
+        app = subprocess.Popen([executable, *command[1:]], cwd=folder, env=environment, stdin=subprocess.DEVNULL,
                                stdout=log, stderr=subprocess.STDOUT)
         try:
             until = time.monotonic() + 25

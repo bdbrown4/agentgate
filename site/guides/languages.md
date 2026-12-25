@@ -10,7 +10,9 @@ Start with the application that knows your prices and access rules. It can host 
 | [Go](/docs/native-go/) | `*gateway.Gateway` as an `http.Handler` | `agentgate-doctor-go` |
 | [Rust](/docs/native-rust/) | `AgentGateway::router` with Axum and Tokio | `agentgate-doctor-rs` |
 
-The four AgentGate Connect packages are independently versioned [previews](/docs/support/). They run without Node.js, npm, a container or a call back to TypeScript. A browser still executes JavaScript for WebMCP. The [SDK comparison](/docs/language-reference/) maps the same work to each runtime's API. For an existing private process, see [Read the declaration](#read-the-declaration).
+The four AgentGate Connect packages are independently versioned [previews](/docs/support/). They run without Node.js, npm, a container or a call back to TypeScript. A browser still executes JavaScript for WebMCP. For an existing private process, see [Read the declaration](#read-the-declaration).
+
+Porting an application? Start with [Gateway settings](/docs/native-configuration/) or [SDKs side by side](/docs/language-reference/). The **Compare** menu pairs TypeScript with your chosen SDK throughout the page. Choose **All five SDKs** to restore every column.
 
 ## Try the same quote
 
