@@ -103,44 +103,9 @@ public sealed partial class Doctor
         return true;
     }
 
-    // Only the documented subset is admissible for local execution. No regex
-    // evaluation, remote schema resolution, implicit defaults or coercion.
-    private static bool Accepts(JsonNode? schema, JsonNode? v)
-    {
-        if (Flag(schema) is bool b) return b;
-        if (schema is not JsonObject s || s.Any(p => p.Key is not
-            ("$schema" or "$id" or "description" or "title" or "examples" or "default" or "type" or "enum" or "const" or
-             "items" or "properties" or "additionalProperties" or "required" or "minItems" or "maxItems" or "minLength" or
-             "maxLength" or "minProperties" or "maxProperties" or "minimum" or "maximum" or "exclusiveMinimum" or "exclusiveMaximum")))
-            return false;
-        if (s.ContainsKey("const") && !JsonNode.DeepEquals(s["const"], v)) return false;
-        if (s["enum"] is JsonArray candidates && !candidates.Any(x => JsonNode.DeepEquals(x, v))) return false;
-        bool Is(string t) => Text(s["type"]) == t || Contains(s["type"], t);
-        bool Size(string unit, int count) => !(Number(s["min" + unit]) > count || Number(s["max" + unit]) < count);
-        string type = v switch
-        {
-            null => "null", JsonObject => "object", JsonArray => "array", _ when Text(v) != null => "string",
-            _ when Flag(v) != null => "boolean", _ => "number"
-        };
-        if (s.ContainsKey("type") && !Is(type) &&
-            !(Is("integer") && Number(v) is double x && x == Math.Truncate(x))) return false;
-        if (v is JsonObject obj)
-        {
-            if (!Size("Properties", obj.Count)) return false;
-            if (s["required"] is JsonArray required && required.Any(k => !obj.ContainsKey(Text(k)!))) return false;
-            var properties = s["properties"] as JsonObject;
-            foreach (var pair in obj)
-            {
-                var rule = properties?[pair.Key] ?? s["additionalProperties"];
-                if (rule != null && !Accepts(rule, pair.Value)) return false;
-            }
-        }
-        if (v is JsonArray arr && (!Size("Items", arr.Count) ||
-            (s.ContainsKey("items") && !arr.All(a => Accepts(s["items"], a))))) return false;
-        if (Text(v) is string text && !Size("Length", text.EnumerateRunes().Count())) return false;
-        return Number(v) is not double n || !(n < Number(s["minimum"]) || n > Number(s["maximum"]) ||
-            n <= Number(s["exclusiveMinimum"]) || n >= Number(s["exclusiveMaximum"]));
-    }
+    // Functional cases use the same bounded schema engine as gateway inputs.
+    private static bool Accepts(JsonNode? schema, JsonNode? value) =>
+        schema is JsonObject s && GatewaySchema.Validate(s, value) is null;
 
     private static bool ValidPart(JsonObject part) => Text(part["type"]) switch
     {

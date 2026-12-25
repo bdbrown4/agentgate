@@ -60,6 +60,10 @@ class Peer(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(data)))
+        # The fixture uses BaseHTTPRequestHandler's HTTP/1.0 and closes after
+        # a single request. Tell pooled clients before the next POST is ready.
+        self.send_header("Connection", "close")
+        self.close_connection = True
         for key, value in headers.items():
             self.send_header(key, value)
         if self.server.mode == "duplicate-origin" and self.path == "/llms.txt":
@@ -76,6 +80,12 @@ class Peer(BaseHTTPRequestHandler):
         self.server.requests.append((self.command, self.path, "Authorization" in self.headers,
                                      self.headers.get("Origin"), self.headers.get("Accept")))
         if self.path == "/":
+            if mode == "redirect-loop":
+                self.respond("", "text/plain", 302, Location="/")
+                return
+            if mode == "raw-home":
+                self.respond("Bakery", "text/plain")
+                return
             if mode == "redirect":
                 self.respond("", "text/plain", 302, Location=self.server.foreign + "/forbidden")
                 return
@@ -86,7 +96,16 @@ class Peer(BaseHTTPRequestHandler):
                     return
                 pointer = {"no-pointer": "", "hidden": "", "comment": "<!-- " + url + " -->", "prefix": url + "/server-card",
                            "link-only": "[connect](" + url + ")", "visible-link": "[" + url + "](/guide)"}.get(mode, url)
-                self.respond("Loaf " + pointer, "text/markdown", Vary="Accept", **{"X-Markdown-Tokens": tokens})
+                if mode=="bad-estimate":
+                    tokens = "9007199254740992"
+                if mode=="no-estimate":
+                    self.respond("Loaf " + pointer, "text/markdown", Vary="Accept")
+                    return
+                if mode=="html-as-md":
+                    self.respond("<html><body>Loaf</body></html>", "text/markdown", Vary="Accept")
+                    return
+                vary = "User-Agent" if mode=="wrong-vary-md" else "*" if mode=="wild-vary" else "Accept"
+                self.respond("Loaf " + pointer, "text/markdown", Vary=vary, **{"X-Markdown-Tokens": tokens})
                 return
             direct = mode not in ("catalog", "other-media", "two-cards")
             link = f'</.well-known/ai-catalog.json>; rel="ai-catalog"; type="{CATALOG_TYPE}"'
@@ -119,7 +138,28 @@ class Peer(BaseHTTPRequestHandler):
                 html = html.replace('name="n"', 'disabled name="n"')
             if mode == "bad-offer":
                 html = html.replace('schema.org/InStock', 'schema.org/Unknown')
-            self.respond(html, "text/html", Link=link, Vary="Accept")
+            if mode in ("ready", "checkout-early"):
+                html = html.replace("choose a date.", "confirm your pickup date.")
+            if mode=="checkout-late":
+                html = html.replace("choose a date.", "x " * 130 + "choose a pickup date.")
+            if mode=="missing-alt":
+                html=html.replace('<link rel="alternate" type="text/markdown" href="/index.md">', '')
+                link=link.split(', </index.md>')[0]
+            if mode=="multiple-alt":
+                html=html.replace('</head>', '<link rel="alternate" type="text/markdown" href="/other.md"></head>')
+                link+=', </other.md>; rel="alternate"; type="text/markdown"'
+            if mode=="partial-get" and self.command=="GET":
+                link=link.replace("/index.md","/old.md")
+            if mode=="partial-head" and self.command=="HEAD":
+                link=link.replace("/.well-known/ai-catalog.json","/old.json")
+            if mode=="wrong-type":
+                link=link.replace('type="'+CATALOG_TYPE+'"','type="application/json"')
+                html=html.replace('type="'+CATALOG_TYPE+'"','type="application/json"')
+            if mode=="link-service":
+                html = html.replace('</head>', '<link rel="service-doc" href="/agents" type="text/html"></head>')
+                link+=', </agents>; rel="service-doc"; type="text/html"'
+            vary = "User-Agent" if mode=="wrong-vary-html" else "*" if mode=="wild-vary" else "Accept"
+            self.respond(html, "text/html", 404 if mode=="html-404" else 200, Link=link, Vary=vary)
         elif self.path == "/.well-known/ai-catalog.json":
             entries = [{"identifier": "urn:bakery:mcp", "type": "application/mcp-server-card+json", "url": base + "/card"}]
             if mode == "other-media":
@@ -200,6 +240,10 @@ class Peer(BaseHTTPRequestHandler):
                 self.respond({}, status=403)
                 return
             result = {"supportedVersions": [MODERN], "capabilities": {"tools": {}}, "resultType": "complete"}
+            if self.server.mode == "server-info":
+                result["serverInfo"] = {"name": "Mentor Shop", "version": "2.1.0"}
+            if self.server.mode == "server-meta":
+                result["_meta"] = {"io.modelcontextprotocol/serverInfo": {"name": "Mentor Shop", "version": "2.1.0"}}
             if self.server.mode == "mixed-success":
                 result["supportedVersions"].append(None)
             if self.server.mode == "no-tools":
@@ -389,7 +433,9 @@ def check(language):
                 if mode not in ("catalog", "other-media", "two-cards"):
                     flags += ["--front-door", "--storefront"]
                 result = run(peer.base, *flags)
-                assert ("GET", "/unrelated") not in peer.events
+                # Validate the declared media type once. It must never be selected as a connection card.
+                assert peer.events.count(("GET", "/unrelated")) == int(mode == "other-media")
+                assert not any(method == "POST" and path == "/unrelated" for method, path in peer.events)
                 if mode.startswith("legacy"):
                     assert [m for verb, m in peer.events if verb == "POST"] == [
                         "server/discover", "initialize", "notifications/initialized", "tools/list"]
@@ -445,9 +491,12 @@ def check(language):
                                  ("bad-alt", "--storefront"), ("wrong-root", "--domain-root")):
                 peer.mode = mode
                 run(peer.base, option, "--bearer-env", "DOCTOR_KEY", status=1)
-            for mode in ("denied", "drift", "redirect"):
+            for mode in ("denied", "drift"):
                 peer.mode = mode
                 run(peer.base, "--bearer-env", "DOCTOR_KEY", status=1)
+            peer.mode = "redirect"
+            redirected = run(peer.base, "--bearer-env", "DOCTOR_KEY", status=2)
+            assert redirected["incomplete"] and any(c["id"] == "network.origin-bound" for c in redirected["checks"])
             peer.mode, peer.requests = "foreign", []
             result = run(peer.base, "--bearer-env", "DOCTOR_KEY")
             assert result["assessments"]["connection"]["outcome"] == "off-origin"

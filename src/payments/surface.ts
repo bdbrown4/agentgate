@@ -21,7 +21,8 @@
 import { json } from '../types.ts';
 import type { AgentGateway } from '../gateway.ts';
 import { requirePaymentScope, type PaymentAction } from './money.ts';
-import { money } from './money.ts';
+import { assertMoney, money } from './money.ts';
+import type { PaymentReceipt } from './contracts.ts';
 import type { PaymentsEngine } from './engine.ts';
 
 export interface PaymentsSurfaceOptions {
@@ -36,6 +37,9 @@ export interface PaymentsSurfaceOptions {
 
 const badRequest = (message: string) => json({ error: message }, 400);
 const forbidden = (message: string) => json({ error: message }, 403);
+function visibleReceipt({ principalId: _owner, ...visible }: PaymentReceipt) {
+  return visible;
+}
 
 export class PaymentsSurface {
   readonly engine: PaymentsEngine;
@@ -58,10 +62,11 @@ export class PaymentsSurface {
 
   async quote(itemId: string, quantity: number): Promise<{ unit: import('./money.ts').Money; total: import('./money.ts').Money; revision: string }> {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) throw new Error('quantity must be an integer 1-1000');
-    const unit = await this.options.price.price(itemId, 1);
-    const total = await this.options.price.price(itemId, quantity);
+    const unit = assertMoney(await this.options.price.price(itemId, 1), { allowZero: true });
+    const total = assertMoney(await this.options.price.price(itemId, quantity), { allowZero: true });
     // The total must equal unit x quantity exactly - a host that rounds is a bug.
-    if (total.minor !== unit.minor * quantity || total.format.code !== unit.format.code) {
+    if (total.minor !== unit.minor * quantity || total.format.code !== unit.format.code ||
+        total.format.decimals !== unit.format.decimals || total.format.network !== unit.format.network) {
       throw new Error('price resolver returned a total that is not unit x quantity (no rounding allowed)');
     }
     return { unit, total, revision: String(await this.options.price.revision()) };
@@ -100,11 +105,15 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     } catch {
       return badRequest('Expected a JSON body');
     }
-    if (!body.item || !body.idempotencyKey) return badRequest('item and idempotencyKey are required');
+    if (typeof body?.item !== 'string' || !body.item.trim() ||
+        typeof body.idempotencyKey !== 'string' || !body.idempotencyKey.trim()) return badRequest('item and idempotencyKey are required');
+    if (body.method !== undefined && (typeof body.method !== 'string' || !body.method.trim())) return badRequest('Invalid payment method');
     const quantity = body.quantity ?? 1;
     let quote;
     try {
       quote = await surface.quote(body.item, quantity);
+      assertMoney(quote.total);
+      if (body.method !== undefined) surface.engine.method(body.method);
     } catch (error) {
       return badRequest((error as Error).message);
     }
@@ -125,7 +134,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
       : outcome.result === 'declined' ? 403
       : 502;
     gateway.emit({ type: 'tool_call', tool: 'payments__pay', agent: auth.principal.name, ok: outcome.result === 'paid' || outcome.result === 'already-paid' });
-    return json(outcome, status);
+    return json('receipt' in outcome ? { ...outcome, receipt: visibleReceipt(outcome.receipt) } : outcome, status);
   });
 
   gateway.authRoute('GET', gateway.path('/payments/receipts/*'), async (req, resolveAuth) => {
@@ -135,7 +144,12 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     if (denied) return denied;
     const prefix = gateway.path('/payments/receipts/');
     const pathname = new URL(req.url).pathname;
-    const operationId = decodeURIComponent(pathname.slice(pathname.indexOf(prefix) + prefix.length).replace(/^\/+/, ''));
+    let operationId: string;
+    try {
+      operationId = decodeURIComponent(pathname.slice(pathname.indexOf(prefix) + prefix.length).replace(/^\/+/, ''));
+    } catch {
+      return badRequest('Invalid operationId');
+    }
     if (!operationId) return badRequest('operationId is required');
     // Entitlement is proven, never assumed: the journal record's owner, or
     // the receipt's own owner when the journal is unavailable or expired.
@@ -145,8 +159,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     const owner = record?.principalId ?? receipt?.principalId;
     if (!owner || owner !== auth.principal.id) return forbidden('This receipt belongs to another user');
     if (!receipt) return json({ error: 'No receipt for that operation' }, 404);
-    const { principalId: _owner, ...visible } = receipt;
-    return json(visible);
+    return json(visibleReceipt(receipt));
   });
 
   gateway.authRoute('POST', gateway.path('/payments/reconcile'), async (req, resolveAuth) => {
@@ -160,14 +173,14 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
     } catch {
       return badRequest('Expected a JSON body');
     }
-    if (!body.operationId) return badRequest('operationId is required');
+    if (typeof body?.operationId !== 'string' || !body.operationId.trim()) return badRequest('operationId is required');
     // Reconciliation needs the operation itself: an id with no record is not
     // reconciled on a stranger's say-so.
     const record = await surface.engine['journal'].get(body.operationId);
     if (!record) return json({ error: 'Unknown operation' }, 404);
     if (record.principalId !== auth.principal.id) return forbidden('This operation belongs to another user');
     const outcome = await surface.engine.reconcile(body.operationId);
-    return json(outcome, outcome.result === 'still-unknown' ? 202 : 200);
+    return json(outcome.receipt ? { ...outcome, receipt: visibleReceipt(outcome.receipt) } : outcome, outcome.result === 'still-unknown' ? 202 : 200);
   });
 
   if (options.mcpTool !== false) {
@@ -210,7 +223,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
             if (outcome.result === 'paid' || outcome.result === 'already-paid') {
               return {
                 content: [{ type: 'text', text: `${outcome.result === 'paid' ? 'Paid' : 'Already paid'}: ${outcome.receipt.total.minor} ${outcome.receipt.total.format.code} to ${outcome.receipt.payee}. Receipt ${outcome.receipt.supportReference}.` }],
-                _meta: { 'org.paymentauth/receipt': outcome.receipt },
+                _meta: { 'org.paymentauth/receipt': visibleReceipt(outcome.receipt) },
               };
             }
             if (outcome.result === 'needs-approval') {

@@ -10,7 +10,13 @@ Choose the check that matches how your client connects.
 | A command and arguments in your MCP client | [Check a local stdio server](#check-a-local-stdio-server) with the CLI |
 | An expected result from a local tool | [Run functional cases over stdio](#run-functional-cases-over-stdio) with CLI 3.11.0 or later |
 
-The rest of this guide covers the TypeScript CLI and hosted checker.
+The command examples below use the TypeScript CLI and hosted checker.
+You can replace `npx @bdbrown4/agentgate doctor` with
+`agentgate-doctor-py`, `agentgate-doctor-dotnet`, `agentgate-doctor-go` or
+`agentgate-doctor-rs` for a local URL check. These [native previews](native-doctor.md)
+also implement stdio cases, cross-origin checks, storefront and UCP
+inspection, registry lookups and release baselines in their own languages.
+The hosted browser form is a separate service with stricter limits.
 Website checks, the hosted browser form and `probeSite` only inspect
 discovery and metadata. The local stdio CLI also defaults to zero tool calls.
 Only the combination of `--stdio`, `--cases` and `--allow-tools` enables calls.
@@ -580,8 +586,9 @@ npx @bdbrown4/agentgate doctor https://shop.example.com/api/ --registry com.exam
   that the listing is active and includes the selected Streamable HTTP
   URL. Missing or inconsistent records fail this opt-in check. The
   lookup sends no site credentials, follows no redirects and never
-  chooses the MCP endpoint. It requires Node and works independently
-  of `--allow-cross-origin`.
+  chooses the MCP endpoint. The npm CLI uses Node for this request. Every
+  [native Doctor](native-doctor.md) uses its own HTTP client. The registry
+  lookup works independently of `--allow-cross-origin`.
 
 Combine both flags for a deployment check. Disabling MCP skips these
 checks. See [MCP Registry](mcp-registry.md) to generate and review a

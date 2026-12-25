@@ -531,3 +531,127 @@ test('the payment token never appears in a response or in stored state', async (
     assert.ok(!JSON.stringify(value).includes(tok), `the token leaked into ${key}`);
   }
 });
+
+test('a mutation key cannot replay an unrelated session and canonical reordered input replays correctly', async () => {
+  const {create,auth,post,get}=setup();
+  const headers=auth('ben-key');
+  const a=(await create(headers)).body;
+  const b=(await create(headers,undefined,'other')).body;
+  const first=await post('/'+a.id,{buyer:{name:'a',phone:'123'}},headers,'edit');
+  assert.equal(first.status,200);
+  const replay=await post('/'+a.id,{buyer:{phone:'123',name:'a'}},headers,'edit');
+  assert.equal(replay.headers.get('idempotent-replayed'),'true');
+  const canceled=await post('/'+a.id+'/cancel',{},headers,'cancel-shared');
+  assert.equal((await canceled.json()).id,a.id);
+  const second=await post('/'+b.id+'/cancel',{},headers,'cancel-shared');
+  assert.equal((await second.json()).id,b.id);
+  assert.equal((await (await get(b.id,headers)).json()).status,'canceled');
+});
+
+test('a checkout without scopes neither sees replay data nor modifies a session after losing access',async()=>{
+  const store=new MemoryStore();
+  const actor={id:'a',name:'a',scopes:['payments:pay'],anonymous:false};
+  const gateway=createAgentGateway({site:{name:'Test',url:'https://shop.example'},mcp:{tools:[]},state:store,
+    auth:{verify:()=>({...actor})}});
+  const merchant=sandboxAcpMerchant({catalog:{bread:{name:'Bread',price:money(100,USD)}}});
+  mountAcp(gateway,{merchant,store,engine:new PaymentsEngine({store,journal:new OperationJournal({store}),host:{methods:[new SandboxMethod()]}})});
+  const submit=(path:string,body:unknown)=>gateway.handle(new Request('https://shop.example/checkout_sessions'+path,{
+    method:'POST',headers:{authorization:'Bearer token','content-type':'application/json','idempotency-key':'retry','api-version':ACP_SNAPSHOT},
+    body:JSON.stringify(body)}));
+  const data={line_items:[{id:'bread',quantity:1}]};
+  const created=await submit('',data);
+  assert.equal(created.status,201);
+  const {id}=await created.json();
+  actor.scopes=[];
+  for(const reply of [await submit('',data),await submit('/'+id,{}),await submit('/'+id+'/cancel',{})]){
+    assert.equal(reply.status,403);
+    assert.equal((await reply.json()).code,'insufficient_scope');
+  }
+});
+
+test('a session-bound sandbox token is refused before any operation on another checkout',async()=>{
+  const {auth,create,merchant,post,dispatchCalls}=setup();
+  const headers=auth('ben-key');
+  const {body}=await create(headers);
+  const token=merchant.issueToken('key:'+createHash('sha256').update('ben-key').digest('hex').slice(0,8),'another');
+  const res=await post('/'+body.id+'/complete',{payment_data:{handler_id:'sandbox_token',token}},headers);
+  assert.equal(res.status,400);
+  assert.equal(dispatchCalls(),0);
+});
+
+test('a merchant fault cannot echo a payment token back into error JSON or session state',async()=>{
+  const {auth,create,merchant,post,store,token}=setup();
+  const headers=auth('ben-key');
+  const {body}=await create(headers);
+  const secret=token();
+  merchant.redeemToken=async()=>{throw Error('processor rejected '+secret);};
+  const res=await post('/'+body.id+'/complete',{payment_data:{handler_id:'sandbox_token',token:secret}},headers);
+  assert.equal(res.status,500);
+  assert.ok(!(await res.text()).includes(secret));
+  for(const k of await store.list())assert.ok(!JSON.stringify(await store.get(k)).includes(secret));
+});
+
+test('a session mutation is serialized even across distinct request keys',async()=>{
+  const {auth,create,merchant,post,get,orderCalls,dispatchCalls}=setup();
+  const headers=auth('ben-key');
+  const {body}=await create(headers);
+  const latch = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const entered = latch();
+  const unblock = latch();
+  const read=merchant.lineItems;
+  merchant.lineItems=async lines=>{entered.resolve();await unblock.promise;return read(lines);};
+  const edit=post('/'+body.id,{line_items:[{id:'gadget',quantity:1}]},headers,'a');
+  await entered.promise;
+  const cancel=await post('/'+body.id+'/cancel',{},headers,'b');
+  unblock.resolve();
+  assert.equal((await edit).status,200);
+  assert.equal(cancel.status,409);
+  assert.equal((await cancel.json()).code,'payment_in_progress');
+  assert.equal((await (await get(body.id,headers)).json()).line_items[0].id,'gadget');
+  assert.equal(orderCalls()+dispatchCalls(),0);
+});
+
+test('payment entry points refuse non-object JSON and ignore client fields when asking for prices',async()=>{
+  const {auth,post,merchant}=setup();
+  const headers=auth('ben-key');
+  assert.equal((await post('',null,headers,'obj')).status,400);
+  let received:unknown;
+  const read=merchant.lineItems;
+  merchant.lineItems=items=>{received=items;return read(items);};
+  const res=await post('',{line_items:[{id:'widget',quantity:1,unit_amount:1,discount:1299}]},headers,'fields');
+  assert.equal(res.status,201);
+  assert.deepEqual(received,[{id:'widget',quantity:1}]);
+});
+test('a merchant cannot change the order silently by returning different quantities or a mixed asset', async () => {
+  const { create, auth, merchant } = setup();
+  const price = merchant.lineItems;
+  merchant.lineItems = async (lines) => (await price(lines)).map((line) => ({ ...line, quantity: 3 }));
+  assert.equal((await create(auth('ben-key'))).res.status, 400);
+  const catalog = { bread: { name: 'Bread', price: money(600, USD) } };
+  assert.throws(() => sandboxAcpMerchant({ catalog, currency: 'EUR' }), /currency/);
+  assert.throws(() => sandboxAcpMerchant({ catalog, shipping: money(500, moneyFormat('JPY', 0)) }), /currency/);
+});
+
+test('a malformed session id is rejected without an internal error', async () => {
+  const { auth, get, post } = setup();
+  const headers = auth('ben-key');
+  assert.equal((await get('%E1', headers)).status, 400);
+  assert.equal((await post('/%E1', {}, headers)).status, 400);
+  assert.equal((await post('/bad%2Fcancel', {}, headers)).status, 400);
+});
+
+test('merchant pricing diagnostics stay out of checkout errors', async () => {
+  const { auth, merchant, post, create } = setup();
+  const headers = auth('ben-key');
+  const id = (await create(headers)).body.id;
+  merchant.totals = () => { throw Error('private test diagnostic'); };
+  for (const path of ['', '/' + id]) {
+    const res = await post(path, { line_items: [{ id: 'widget', quantity: 1 }] }, headers, 'pricing');
+    assert.equal(res.status, 400);
+    assert.ok(!(await res.text()).includes('private test diagnostic'));
+  }
+});

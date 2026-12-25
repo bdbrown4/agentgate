@@ -19,7 +19,7 @@
 //     (authorized, captured, refunded) - a capture is never invented.
 
 import { createHash } from 'node:crypto';
-import type { OperationJournal, OperationRecord } from '../operations.ts';
+import { interruptPayment, OperationTransitionError, type OperationJournal, type OperationRecord } from '../operations.ts';
 import type { ApprovalGate } from '../approval.ts';
 import { stableStringify } from '../approval.ts';
 import type { PolicyRule, ToolPolicy } from '../policy.ts';
@@ -311,7 +311,7 @@ export class PaymentsEngine {
       try {
         const checkout = await this.ap2.verifyCheckoutMandate(mandates.checkout, {
           checkoutJwt: mandates.checkoutJwt,
-          expected: { merchantId: this.ap2.options.merchant.id, total },
+          expected: { merchantId: this.ap2.options.merchant.id, total, lineItems: input.items },
           openMandates: mandates.openCheckout,
         });
         const payment = await this.ap2.verifyPaymentMandate(mandates.payment, {
@@ -433,34 +433,39 @@ export class PaymentsEngine {
       }
     }
 
-    // 5. Persist the terms BEFORE anything leaves the process, so a lost
+    // 5. Claim the dispatch before touching the shared hold. A delayed
+    // worker that read "pending" cannot overwrite terms or release a
+    // reservation belonging to the winner.
+    const method = this.method(input.method);
+    const methodName = method.capabilities().name;
+    let claim: OperationRecord;
+    try {
+      claim = await this.journal.start(operationId);
+    } catch (error) {
+      if (!(error instanceof OperationTransitionError)) throw error;
+      return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
+    }
+    // Persist the terms BEFORE anything leaves the process, so a lost
     //    response can always be reconciled by idempotency key. No TTL: an
     //    operation that is still unresolved (or succeeded) must stay
     //    reconcilable for as long as its journal record exists.
-    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: input.method ?? null, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
-    await this.store.set(this.termsKey(operationId), stored);
-
-    // 6. Reserve money atomically, then dispatch exactly once.
+    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: methodName, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
     let reservation: Reservation | undefined;
-    if (this.budget) {
-      try {
-        reservation = await this.budget.reserve({ id: `${operationId}:${record.attempt}`, principalId: input.principal.id, operationId, amount: total });
-      } catch (error) {
-        if (error instanceof BudgetExceededError) {
-          await this.journal.fail(operationId, `budget: ${error.message}`);
-          return { result: 'declined', note: `Spend limit reached: ${error.message}` };
-        }
-        throw error;
+    try {
+      await this.store.set(this.termsKey(operationId), stored);
+      // 6. Reserve money atomically, then dispatch exactly once.
+      if (this.budget) {
+        reservation = await this.budget.reserve({ id: `${operationId}:${claim.attempt}`, principalId: input.principal.id, operationId, amount: total });
       }
+    } catch (error) {
+      if (error instanceof BudgetExceededError) {
+        await this.journal.fail(operationId, `budget: ${error.message}`);
+        return { result: 'declined', note: `Spend limit reached: ${error.message}` };
+      }
+      await this.journal[interruptPayment](claim, false);
+      throw error;
     }
 
-    try {
-      await this.journal.start(operationId);
-    } catch {
-      // Another worker moved it first: never dispatch twice.
-      if (reservation) await this.budget?.release(reservation.id).catch(() => {});
-      return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
-    }
     // Once the dispatch is committed, the call counts as a use: bounded and
     // per-principal policy rules must tick down, or they never expire. The
     // consume ticks only the effective rule and re-checks its limit, so a
@@ -472,7 +477,6 @@ export class PaymentsEngine {
       return { result: 'declined', note: 'Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched' };
     }
 
-    const method = this.method(input.method);
     let dispatched;
     try {
       dispatched = await method.dispatch({
@@ -502,7 +506,6 @@ export class PaymentsEngine {
 
     // 7. Record the success once, settle the budget once, receipt for the user.
     stored.providerReference = dispatched.providerReference;
-    await this.store.set(this.termsKey(operationId), stored, 86400);
     const receipt: PaymentReceipt = {
       operationId,
       principalId: input.principal.id,
@@ -516,8 +519,14 @@ export class PaymentsEngine {
     };
     // The outcome is durable before the journal says 'succeeded', so a
     // settled record always has the exact status the provider reported.
-    await this.saveOutcome(receipt, providerKey, input.method);
-    await this.journal.succeed(operationId, dispatched.providerReference);
+    try {
+      await this.store.set(this.termsKey(operationId), stored, 86400);
+      await this.saveOutcome(receipt, providerKey, methodName);
+      await this.journal.succeed(operationId, dispatched.providerReference);
+    } catch {
+      await this.journal[interruptPayment](claim, true);
+      return { result: 'needs-reconcile', operationId, note: 'Payment evidence could not be saved. Check the provider before paying again.' };
+    }
     if (reservation) await this.budget?.settle(reservation.id).catch(() => {});
     await this.host.receipts?.save(receipt);
     return { result: 'paid', receipt };

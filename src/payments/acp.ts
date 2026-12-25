@@ -25,6 +25,9 @@
 // checkout. An ordinary ACP request never silently bypasses that.
 
 import { json } from '../types.ts';
+import { hashArguments, stableStringify } from '../approval.ts';
+import { parseJsonObject } from '../strict-json.ts';
+import { randomUUID } from 'node:crypto';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
 import { assertMoney, money, moneyFormat, type Money } from './money.ts';
@@ -249,7 +252,6 @@ export class AcpSurface {
   readonly options: AcpSurfaceOptions;
   private readonly store: StateStore;
   private readonly prefix: string;
-  private counter = 0;
 
   constructor(options: AcpSurfaceOptions) {
     this.options = options;
@@ -282,13 +284,20 @@ export class AcpSurface {
       if (!item || typeof item.id !== 'string' || !item.id) throw new Error('each line item needs an id');
       if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 1000) throw new Error('each line item needs an integer quantity 1-1000');
     }
-    const lineItems = await this.options.merchant.lineItems(items);
+    const lineItems = await this.options.merchant.lineItems(items.map(({ id, quantity }) => ({ id, quantity })));
     if (!Array.isArray(lineItems) || lineItems.length === 0) throw new Error('the merchant priced no line items');
+    const basket = (lines: AcpItem[]) => lines.map(({ id, quantity }) => JSON.stringify([id, quantity])).sort();
+    if (JSON.stringify(basket(items)) !== JSON.stringify(basket(lineItems))) {
+      throw new Error('the merchant priced different line items');
+    }
     for (const line of lineItems) {
-      if (!Number.isInteger(line.unit_amount) || line.unit_amount < 0) throw new Error('unit_amount must be a non-negative integer in minor units');
+      if (!Number.isSafeInteger(line.unit_amount) || line.unit_amount < 0) throw new Error('unit_amount must be a non-negative integer in minor units');
     }
     const totals = await this.options.merchant.totals(lineItems);
     assertMoney(money(totals.total, moneyFormat(totals.currency, 2)));
+    for (const amount of [totals.subtotal, totals.tax ?? 0, totals.shipping ?? 0, totals.discount ?? 0]) {
+      if (!Number.isSafeInteger(amount) || amount < 0) throw new Error('invalid total component');
+    }
     const subtotalOf = (line: AcpPricedItem) => line.unit_amount * line.quantity;
     const subtotal = lineItems.reduce((sum, line) => sum + subtotalOf(line), 0);
     if (totals.subtotal !== subtotal) throw new Error('totals.subtotal does not equal the sum of the line items');
@@ -343,8 +352,7 @@ export class AcpSurface {
   }
 
   private newId(prefix: string): string {
-    this.counter += 1;
-    return `${prefix}_${this.now().toString(36)}${this.counter.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    return `${prefix}_${randomUUID()}`;
   }
 }
 
@@ -363,6 +371,11 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   // ── request plumbing ──
   interface AcpContext { principal: { id: string; name: string; scopes: string[] }; body: Record<string, unknown>; idem: string; replay?: Response }
 
+  const sessionTail = (req: Request) => {
+    const raw = new URL(req.url).pathname.slice(gateway.path(prefix).length).replace(/^\/+/, '');
+    if (/%2f/i.test(raw)) return undefined;
+    try { return decodeURIComponent(raw); } catch { return undefined; }
+  };
   const versionCheck = (req: Request): Response | undefined => {
     const version = req.headers.get('api-version');
     if (!version) return acpError(400, 'invalid_request', 'api_version_required', 'API-Version header is required');
@@ -372,28 +385,39 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     return undefined;
   };
 
-  const idemKey = (principalId: string, endpoint: string, idem: string) => `acp:idem:${principalId}:${endpoint}:${idem}`;
-  // A digest, never the body itself: the idempotency record must not keep a
-  // payment token (or any other credential) in stored state.
-  const hashBody = (body: unknown) => sha256b64(JSON.stringify(body ?? null));
-  // Records written before the digest change hold the raw body; still replay them.
-  const sameBody = (stored: string, body: unknown) => stored === hashBody(body) || stored === JSON.stringify(body ?? null);
+  // Bind retries to the caller and the exact session. Encode client keys so
+  // they cannot overlap the claim suffix. JSON object order is immaterial.
+  const idemKey = (principalId: string, endpoint: string, idem: string, id = '') =>
+    `acp:v2:idem:${hashArguments([principalId,endpoint,id])}:${encodeURIComponent(idem)}`;
+  const hashBody = (body: unknown) => hashArguments(body);
+  const sameBody = (stored: string, body: unknown) =>
+    stored === hashBody(body) || stored === sha256b64(JSON.stringify(body)) || stored === JSON.stringify(body);
+  type Marker = { processing: true; requestHash: string; at: number; owner: string };
+  const busy = () => json({ type: 'invalid_request', code: 'idempotency_in_flight', message: 'A request with this Idempotency-Key is currently being processed' }, 409, { 'Retry-After': '1' });
 
   /** Begin an idempotent POST: replay a cached response or claim the key. */
-  const beginIdempotent = async (principalId: string, endpoint: string, idem: string, body: unknown): Promise<{ replay?: IdempotencyRecord; key: string; requestHash: string } | Response> => {
-    const key = idemKey(principalId, endpoint, idem);
+  const beginIdempotent = async (principalId: string, endpoint: string, idem: string, body: unknown, id: string): Promise<{ replay?: IdempotencyRecord; key: string; requestHash: string } | Response> => {
+    const key = idemKey(principalId, endpoint, idem, id);
     const requestHash = hashBody(body);
-    const existing = await store.get<IdempotencyRecord | { processing: true; requestHash: string; at: number }>(key);
-    if (existing) {
-      if ('processing' in existing) {
-        return json({ type: 'invalid_request', code: 'idempotency_in_flight', message: 'A request with this Idempotency-Key is currently being processed' }, 409, { 'Retry-After': '1' });
-      }
-      if (!sameBody(existing.requestHash, body)) {
+    const read = (record: IdempotencyRecord | Marker) => {
+      if ('processing' in record) return busy();
+      if (!sameBody(record.requestHash, body)) {
         return acpError(422, 'invalid_request', 'idempotency_conflict', 'Idempotency-Key has already been used with a different request body');
       }
-      return { replay: existing, key, requestHash };
+      return { replay: record, key, requestHash };
+    };
+    const existing = await store.get<IdempotencyRecord | Marker>(key);
+    if (existing) return read(existing);
+    // Earlier releases used a delimiter-separated key without a session.
+    // Reuse a cached success only after checking its authoritative owner.
+    const prior = await store.get<IdempotencyRecord | Marker>(`acp:idem:${principalId}:${endpoint}:${idem}`);
+    if (prior && typeof prior === 'object') {
+      if ('processing' in prior) return busy();
+      const oldId = (prior.body as { id?: string } | null)?.id;
+      if (typeof oldId === 'string' && (!id || oldId === id) &&
+          (await surface.load(oldId))?.principalId === principalId) return read(prior);
     }
-    const marker = { processing: true as const, requestHash, at: now(), owner: Math.random().toString(36).slice(2) };
+    const marker: Marker = { processing: true, requestHash, at: now(), owner: randomUUID() };
     const ttl = options.idempotencyTtlSeconds ?? 24 * 3600;
     // Atomic claim: incr has exactly one winner across workers, so two
     // workers can never both execute one Idempotency-Key (a write-then-read
@@ -402,16 +426,13 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     // the financial step, but the idempotency layer itself no longer races.
     const won = (await store.incr(`${key}:claim`, ttl)) === 1;
     if (!won) {
-      const raced = await store.get<IdempotencyRecord>(key);
-      if (raced) {
-        if (!sameBody(raced.requestHash, body)) {
-          return acpError(422, 'invalid_request', 'idempotency_conflict', 'Idempotency-Key has already been used with a different request body');
-        }
-        return { replay: raced, key, requestHash };
-      }
-      return json({ type: 'invalid_request', code: 'idempotency_in_flight', message: 'A request with this Idempotency-Key is currently being processed' }, 409, { 'Retry-After': '1' });
+      const raced = await store.get<IdempotencyRecord | Marker>(key);
+      return raced ? read(raced) : busy();
     }
-    // The marker stays for visibility (older instances read it as in-flight).
+    // A delayed reader may have missed a result that finished before it
+    // acquired a new claim. Never overwrite that result.
+    const latest = await store.get<IdempotencyRecord | Marker>(key);
+    if (latest) return read(latest);
     await store.set(key, marker, ttl);
     return { key, requestHash };
   };
@@ -424,7 +445,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     json(record.body, record.status, { ...record.headers, 'Idempotent-Replayed': 'true' });
 
   /** Common auth + version + idempotency for a POST. */
-  const preparePost = async (req: Request, endpoint: string, resolveAuth: () => ReturnType<AgentGateway['requireAuth']>): Promise<AcpContext | Response> => {
+  const preparePost = async (req: Request, endpoint: string, resolveAuth: () => ReturnType<AgentGateway['requireAuth']>, id = ''): Promise<AcpContext | Response> => {
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     const versionError = versionCheck(req);
@@ -434,11 +455,13 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (idem.length > 255) return acpError(400, 'invalid_request', 'idempotency_key_invalid', 'Idempotency-Key is longer than 255 characters');
     let body: Record<string, unknown>;
     try {
-      body = (await req.json()) as Record<string, unknown>;
+      body = parseJsonObject(new Uint8Array(await req.arrayBuffer()));
     } catch {
       return acpError(400, 'invalid_request', 'invalid_json', 'Expected a JSON body');
     }
-    const begun = await beginIdempotent(auth.principal.id, endpoint, idem, body);
+    const denied = requireScope(auth.principal, endpoint === 'complete' ? 'pay' : 'read');
+    if (denied) return denied;
+    const begun = await beginIdempotent(auth.principal.id, endpoint, idem, body, id);
     if (begun instanceof Response) return begun;
     if (begun.replay) return { principal: auth.principal as AcpContext['principal'], body, idem, replay: replayOf(begun.replay) };
     return { principal: auth.principal as AcpContext['principal'], body, idem };
@@ -470,8 +493,6 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (ctx.replay) return ctx.replay;
     const createKey = idemKey(ctx.principal.id, 'create', ctx.idem);
     try {
-    const denied = requireScope(ctx.principal, 'read');
-    if (denied) return denied;
     const body = ctx.body;
     try {
       const rawItems = body.line_items;
@@ -504,7 +525,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       await finishIdempotent(createKey, hashBody(body), 201, sessionResponse(record), { 'Idempotency-Key': ctx.idem, 'Request-Id': req.headers.get('request-id') ?? '' });
       return json(sessionResponse(record), 201, { 'Idempotency-Key': ctx.idem, ...(req.headers.get('request-id') ? { 'Request-Id': req.headers.get('request-id')! } : {}) });
     } catch (error) {
-      return acpError(400, 'invalid_request', 'invalid_checkout', (error as Error).message);
+      return acpError(400, 'invalid_request', 'invalid_checkout', 'The merchant could not price or sign the requested checkout');
     }
     } finally {
       const current = await store.get(createKey);
@@ -525,8 +546,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (versionError) return versionError;
     const denied = requireScope(auth.principal, 'read');
     if (denied) return denied;
-    const pathname = new URL(req.url).pathname;
-    const id = decodeURIComponent(pathname.slice(pathname.indexOf(prefix) + prefix.length).replace(/^\/+/, ''));
+    const id = sessionTail(req);
     if (!id || id.includes('/')) return acpError(400, 'invalid_request', 'invalid_session_id', 'A single checkout session id is required');
     const record = await surface.load(id);
     // Another principal's session does not exist for us.
@@ -536,18 +556,31 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
 
   // ── POST /checkout_sessions/{id}[ /complete | /cancel ] ──
   gateway.authRoute('POST', gateway.path(`${prefix}/*`), async (req, resolveAuth) => {
-    const pathname = new URL(req.url).pathname;
-    const tail = decodeURIComponent(pathname.slice(pathname.indexOf(prefix) + prefix.length).replace(/^\/+/, ''));
+    const tail = sessionTail(req);
+    if (tail === undefined) return acpError(400, 'invalid_request', 'invalid_session_id', 'Malformed session id');
     const [id, action, extra] = tail.split('/');
     if (!id || extra !== undefined || (action !== undefined && action !== 'complete' && action !== 'cancel')) {
       return acpError(404, 'invalid_request', 'unknown_endpoint', `Unknown checkout session endpoint '${tail}'`);
     }
     const endpoint = action ?? 'update';
-    const ctx = await preparePost(req, endpoint, resolveAuth);
+    const ctx = await preparePost(req, endpoint, resolveAuth, id);
     if (ctx instanceof Response) return ctx;
     if (ctx.replay) return ctx.replay;
-    const idemStoreKey = idemKey(ctx.principal.id, endpoint, ctx.idem);
+    const idemStoreKey = idemKey(ctx.principal.id, endpoint, ctx.idem, id);
+    // A single checkout can receive concurrent DELETE-like cancels, edits
+    // and completions with unrelated request keys. Serialize by session.
+    const mutationKey = `acp:mutation:${id}`;
+    const lease = { active: true, owner: randomUUID() };
+    const ttl = options.sessionTtlSeconds ?? 86400;
+    let claimed = false;
     try {
+    const initial = await surface.load(id);
+    if (initial?.principalId !== ctx.principal.id) return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
+    if (!store.add || !store.compareAndSet) throw new Error('ACP mutations require atomic shared state');
+    const currentLease = await store.get<{ active: boolean }>(mutationKey);
+    claimed = currentLease === undefined ? await store.add(mutationKey, lease, ttl) :
+      currentLease.active === false && await store.compareAndSet(mutationKey, currentLease, lease, ttl);
+    if (!claimed) return acpError(409, 'invalid_request', 'payment_in_progress', 'Another operation on this checkout is in progress');
     const record = await surface.load(id);
     if (!record || record.principalId !== ctx.principal.id) {
       return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
@@ -595,7 +628,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       const rawItems = body.line_items ?? session.line_items.map((line) => ({ id: line.id, quantity: line.quantity }));
       try {
         const { lineItems, totals } = await surface['price'](rawItems as AcpItem[]);
-        const changed = surface['totalOf'](session) !== surface['totalOf']({ ...session, totals }) || JSON.stringify(lineItems) !== JSON.stringify(session.line_items);
+        const changed = surface['totalOf'](session) !== surface['totalOf']({ ...session, totals }) || stableStringify(lineItems) !== stableStringify(session.line_items);
         session.line_items = lineItems;
         session.totals = totals;
         if (body.buyer !== undefined) session.buyer = body.buyer as Record<string, unknown>;
@@ -604,6 +637,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         if (changed) {
           record.revision += 1;
           record.order = undefined;
+        session.links = [];
           session.messages = [{ type: 'warning', code: 'price_change', content_type: 'plain', content: 'The total changed: a previous approval or payment attempt no longer applies to these terms.' }];
         }
         session.status = surface['initialStatus'](record);
@@ -614,7 +648,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
         return json(responseBody, 200);
       } catch (error) {
-        return acpError(400, 'invalid_request', 'invalid_checkout', (error as Error).message);
+        return acpError(400, 'invalid_request', 'invalid_checkout', 'The merchant could not price or sign the requested checkout');
       }
     }
 
@@ -626,8 +660,6 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     }
     if (session.status === 'canceled') return acpError(409, 'invalid_request', 'session_canceled', 'The checkout was canceled');
 
-    const denied = requireScope(ctx.principal, 'pay');
-    if (denied) return denied;
 
     const paymentData = body.payment_data as { handler_id?: string; token?: string } | undefined;
     if (!paymentData || typeof paymentData.handler_id !== 'string' || typeof paymentData.token !== 'string' || !paymentData.handler_id || !paymentData.token) {
@@ -665,11 +697,12 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       try {
         await merchant.validateToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
       } catch (error) {
-        return acpError(400, 'invalid_request', 'invalid_payment_token', (error as Error).message);
+        return acpError(400, 'invalid_request', 'invalid_payment_token', 'The payment token is invalid for this checkout');
       }
     }
 
 
+    const recovering = session.status === 'complete_in_progress';
     session.status = 'complete_in_progress';
     session.updated_at = iso(now());
     await surface.save(record);
@@ -692,15 +725,14 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         description: `ACP checkout ${session.id} revision ${record.revision}`,
         mandates,
       });
-    } catch (error) {
-      session.status = 'ready_for_payment';
-      session.updated_at = iso(now());
-      await surface.save(record);
-      return acpError(502, 'processing_error', 'payment_engine_error', (error as Error).message);
+    } catch {
+      // Dispatch may already have happened. Edits and cancellation must
+      // stay locked until the same payment has a definitive result.
+      return acpError(502, 'processing_error', 'payment_engine_error', 'The payment could not be processed');
     }
 
     if (outcome.result === 'needs-approval') {
-      session.status = 'pending_approval';
+      session.status = recovering ? 'complete_in_progress' : 'pending_approval';
       session.links = [{ type: 'approval', url: outcome.approvalUrl }];
       session.messages = [{ type: 'error', code: 'approval_required', resolution: 'requires_buyer_review', content_type: 'plain', content: `A human must approve this payment at ${outcome.approvalUrl} - then retry complete with the same Idempotency-Key.` }];
       session.updated_at = iso(now());
@@ -717,7 +749,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     }
 
     if (outcome.result === 'declined') {
-      session.status = 'ready_for_payment';
+      session.status = recovering ? 'complete_in_progress' : 'ready_for_payment';
       session.messages = [{ type: 'error', code: 'payment_declined', content_type: 'plain', content: outcome.note }];
       session.updated_at = iso(now());
       await surface.save(record);
@@ -740,20 +772,20 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         record.redemption = await merchant.redeemToken({ handlerId: handler.id, token: paymentData.token, principalId: ctx.principal.id, amount: total, session });
         await surface.save(record);
       } catch (error) {
-        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the payment token could not be redeemed: ${(error as Error).message}. Retry complete to recover.` }];
+        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the payment token could not be redeemed. Retry complete to recover.` }];
         session.updated_at = iso(now());
         await surface.save(record);
-        return acpError(500, 'processing_error', 'redemption_failed', (error as Error).message);
+        return acpError(500, 'processing_error', 'redemption_failed', 'The payment token could not be redeemed');
       }
     }
     if (!record.order) {
       try {
         record.order = await merchant.createOrder({ session, payment: { reference: record.redemption.reference, operationId: outcome.receipt.operationId } });
       } catch (error) {
-        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the order could not be created: ${(error as Error).message}. Recover with the same Idempotency-Key.` }];
+        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the order could not be created. Recover with the same Idempotency-Key.` }];
         session.updated_at = iso(now());
         await surface.save(record);
-        return acpError(500, 'processing_error', 'order_failed', (error as Error).message);
+        return acpError(500, 'processing_error', 'order_failed', 'The order could not be created');
       }
     }
     session.status = 'completed';
@@ -766,6 +798,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     gateway.emit({ type: 'tool_call', tool: 'acp__checkout_complete', agent: ctx.principal.name, ok: true });
     return json(responseBody, 200);
     } finally {
+      if (claimed) await store.compareAndSet!(mutationKey, lease, { ...lease, active: false }, 1);
       const current = await store.get(idemStoreKey);
       if (!current || (current as Record<string, unknown>).processing) {
         await store.delete(idemStoreKey);
@@ -803,6 +836,14 @@ export interface SandboxAcpOptions {
 export function sandboxAcpMerchant(options: SandboxAcpOptions) {
   const currency = options.currency ?? 'USD';
   const format = moneyFormat(currency, 2);
+  const checkPrice = (price: Money) => {
+    assertMoney(price, { allowZero: true });
+    if (price.format.code !== format.code || price.format.decimals !== 2 || price.format.network !== undefined) {
+      throw new Error('Sandbox checkout needs one currency with two decimal places');
+    }
+  };
+  for (const entry of Object.values(options.catalog)) checkPrice(entry.price);
+  if (options.shipping) checkPrice(options.shipping);
   const tokens = new Map<string, { principalId: string; sessionId?: string }>();
   const orders = new Map<string, AcpOrder>();
   let orderCounter = 0;
@@ -815,12 +856,14 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
     lineItems(items) {
       return items.map((item) => {
         const entry = options.catalog[item.id];
-        if (!entry) throw new Error(`Unknown item '${item.id}'`);
+        if (!entry || !Object.hasOwn(options.catalog, item.id)) throw new Error('Unknown item');
+        checkPrice(entry.price);
         return { id: item.id, name: entry.name, quantity: item.quantity, unit_amount: entry.price.minor };
       });
     },
     totals(lineItems) {
       const subtotal = lineItems.reduce((sum, line) => sum + line.unit_amount * line.quantity, 0);
+      if (options.shipping) checkPrice(options.shipping);
       const shipping = options.shipping?.minor ?? 0;
       return { currency, subtotal, tax: 0, shipping, discount: 0, total: subtotal + shipping };
     },
@@ -848,17 +891,17 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       tokens.set(token, { principalId, sessionId });
       return token;
     },
-    validateToken({ token, principalId, handlerId }) {
+    validateToken({ token, principalId, handlerId, session }) {
       if (handlerId !== 'sandbox_token') throw new Error(`Unsupported handler '${handlerId}'`);
       const entry = tokens.get(token);
       // A token is scoped to the principal it was issued to. Check only - never burn it here.
-      if (!entry || entry.principalId !== principalId) throw new Error('The payment token is invalid for this user');
+      if (!entry || entry.principalId !== principalId || (entry.sessionId !== undefined && entry.sessionId !== session.id)) throw new Error('The payment token is invalid for this user');
     },
-    async redeemToken({ token, principalId, amount, handlerId }) {
+    async redeemToken({ token, principalId, amount, handlerId, session }) {
       if (handlerId !== 'sandbox_token') throw new Error(`Unsupported handler '${handlerId}'`);
       const entry = tokens.get(token);
       // A token is scoped to the principal it was issued to and is single-use.
-      if (!entry || entry.principalId !== principalId) throw new Error('The payment token is invalid for this user');
+      if (!entry || entry.principalId !== principalId || (entry.sessionId !== undefined && entry.sessionId !== session.id)) throw new Error('The payment token is invalid for this user');
       tokens.delete(token);
       assertMoney(amount);
       return { reference: `tok_ref_${createTokenDigest(secret, token).slice(0, 24)}` };

@@ -8,8 +8,16 @@ The [changelog](../CHANGELOG.md) records release changes.
 
 The 3.x version identifies the TypeScript gateway and npm CLI. The Python,
 .NET, Go and Rust Connect SDKs and their native Doctors start at 0.1.0
-preview. Each ships separately. [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
-for source instructions and the boundary between the gateway and a private service.
+preview. Each package ships separately. A new runtime does not change the
+version required by existing TypeScript applications. [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
+for source instructions, or use the [side-by-side reference](language-reference.md)
+to find a counterpart for a particular export.
+
+The table describes the TypeScript 3.x contract. All four new gateways and
+their Doctors remain previews while they accumulate deployment experience.
+Within those packages, the optional shopping and payment integrations retain
+their experimental status. A shared test outcome is evidence about behavior.
+Package maturity also depends on operational use and upgrade history.
 
 ## Maturity in 3.x
 
@@ -19,8 +27,8 @@ for source instructions and the boundary between the gateway and a private servi
 | MCP, discovery helpers and public guides | Stable | SDK APIs and advertised contracts for the [tested revisions](compatibility.md). Draft document formats may gain fields. |
 | Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
 | TypeScript Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
-| [AgentGate Connect](connect.md) | Preview | Standalone Node gateway, JSON configuration v1, Docker build and private typed Python, .NET, Go and Rust services. Pin and review each native package separately. |
-| [Native Doctor](native-doctor.md) | Preview | Independent website and stdio checks, report schema 1 and explicitly permitted local cases. Check coverage differs from TypeScript. |
+| [AgentGate Connect](connect.md) | Preview | In-process public gateways and separate private services in all five languages. Each CLI accepts Connect JSON configuration v1. The supplied Docker image uses Node. Pin and review each package separately. |
+| [Native Doctor](native-doctor.md) | Preview | Independent website and stdio checks, report schema 1, authorized functional cases, cross-origin and UCP checks, and release baselines. See the [comparison](native-doctor.md#how-this-compares-with-the-typescript-doctor) for the tested behavior. |
 | [Release review](release-review.md) | Preview | Opt-in Doctor baselines, private policy reports and federation inventory. Pin the CLI and report format used for a release decision. |
 | A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |
 | [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |

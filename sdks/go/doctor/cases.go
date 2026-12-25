@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/bdbrown4/agentgate/sdks/go/gateway"
 )
 
 func obj(v any) object                  { m, _ := v.(object); return m }
@@ -226,84 +228,11 @@ func validSchema(v any, nested bool) bool {
 	return true
 }
 
-// Functional testing uses a closed subset. It never evaluates server-supplied
-// regular expressions or follows references.
+// Use the same bounded validator as the server. Only an explicit case plan
+// can enter this path. Discovery never runs a supplied constraint.
 func accepts(schema, v any) bool {
-	if b, ok := schema.(bool); ok {
-		return b
-	}
-	m := obj(schema)
-	if m == nil {
-		return false
-	}
-	for k := range m {
-		switch k {
-		case "$schema", "$id", "title", "description", "default", "examples", "type", "properties", "required", "additionalProperties", "enum", "const", "items", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties":
-		default:
-			return false
-		}
-	}
-	if has(m, "const") && !reflect.DeepEqual(v, m["const"]) {
-		return false
-	}
-	if has(m, "enum") && !slices.ContainsFunc(arr(m["enum"]), func(x any) bool { return reflect.DeepEqual(v, x) }) {
-		return false
-	}
-	kind, unit, size := "null", "", 0
-	switch x := v.(type) {
-	case object:
-		kind, unit, size = "object", "Properties", len(x)
-		for _, name := range arr(m["required"]) {
-			if !has(x, str(name)) {
-				return false
-			}
-		}
-		for k, child := range x {
-			rule, ok := obj(m["properties"])[k]
-			if !ok {
-				rule, ok = m["additionalProperties"]
-			}
-			if ok && !accepts(rule, child) {
-				return false
-			}
-		}
-	case []any:
-		kind, unit, size = "array", "Items", len(x)
-		if has(m, "items") {
-			for _, child := range x {
-				if !accepts(m["items"], child) {
-					return false
-				}
-			}
-		}
-	case string:
-		kind, unit, size = "string", "Length", utf8.RuneCountInString(x)
-	case float64:
-		kind = "number"
-		if n, ok := m["minimum"].(float64); ok && x < n {
-			return false
-		}
-		if n, ok := m["maximum"].(float64); ok && x > n {
-			return false
-		}
-		if n, ok := m["exclusiveMinimum"].(float64); ok && x <= n {
-			return false
-		}
-		if n, ok := m["exclusiveMaximum"].(float64); ok && x >= n {
-			return false
-		}
-	case bool:
-		kind = "boolean"
-	}
-	if unit != "" {
-		if n, ok := m["min"+unit].(float64); ok && float64(size) < n {
-			return false
-		}
-		if n, ok := m["max"+unit].(float64); ok && float64(size) > n {
-			return false
-		}
-	}
-	return !has(m, "type") || slices.ContainsFunc(schemaTypes(m["type"]), func(t any) bool { return t == kind || t == "integer" && integer(v) })
+	s := obj(schema)
+	return s != nil && gateway.Validate(s, v, false) == nil
 }
 
 func validPart(part object) bool {

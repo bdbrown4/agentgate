@@ -39,6 +39,27 @@ test('language choices agree across the homepage, Markdown and discovery metadat
   assert.match(read('reference/index.md'), /TypeScript/);
 });
 
+test('Each native preview links to a first public gateway and an independent check', () => {
+  const choose = read('docs/languages/index.md');
+  const lookup = read('docs/language-reference/index.md');
+  for (const name of ['python', 'dotnet', 'go', 'rust']) {
+    const path = 'docs/native-' + name + '/';
+    const quickstart = read(path + 'index.md');
+    assert.ok(choose.includes(path), name + ' has an embedded path');
+    assert.ok(read('docs/index.md').includes(path));
+    assert.ok(read('llms.txt').includes(path));
+    assert.ok(search.some(entry => entry.path === path));
+    assert.match(quickstart, /--expect-tools quote_cart --json/);
+    assert.match(quickstart, /"quantity": 2, "sliced": true/);
+    assert.match(quickstart, /assessments\.connection\.outcome/);
+    assert.match(quickstart, /totalCents/);
+  }
+  assert.ok(choose.includes('docs/language-reference/'));
+  for (const name of ['createAgentGateway', 'probeSite', 'selectResponse', 'webMcpScript']) {
+    assert.ok(lookup.includes(name), name + ' is indexed');
+  }
+});
+
 test('Connect and native Doctor guide readers to all four language packages', () => {
   for (const slug of ['connect', 'native-doctor']) {
     const page = read('docs/' + slug + '/index.md');

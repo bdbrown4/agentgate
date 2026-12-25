@@ -101,15 +101,17 @@ function resolvePointer(root: unknown, ref: string): unknown {
   let current: unknown = root;
   for (const raw of ref.replace(/^#\//, '').split('/')) {
     const key = raw.replace(/~1/g, '/').replace(/~0/g, '~');
-    if (!current || typeof current !== 'object') return undefined;
+    if (!current || typeof current !== 'object' || !Object.hasOwn(current, key)) return undefined;
     current = (current as Record<string, unknown>)[key];
   }
   return current;
 }
 
 /** Inline every local $ref, breaking cycles with an empty schema. */
-function inlineRefs(value: unknown, root: unknown, stack: string[] = []): unknown {
-  if (Array.isArray(value)) return value.map((entry) => inlineRefs(entry, root, stack));
+function inlineRefs(value: unknown, root: unknown, stack: string[] = [], depth = 0, budget = { left: 100_000 }): unknown {
+  if (depth > 64 || --budget.left < 0) throw new Error('OpenAPI reference expansion exceeds the import limit');
+  const child = (entry: unknown) => inlineRefs(entry, root, stack, depth + 1, budget);
+  if (Array.isArray(value)) return value.map(child);
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
   if (typeof record.$ref === 'string' && record.$ref.startsWith('#/')) {
@@ -117,9 +119,9 @@ function inlineRefs(value: unknown, root: unknown, stack: string[] = []): unknow
     const target = resolvePointer(root, record.$ref);
     if (target === undefined) return record;
     const { $ref: _ref, ...siblings } = record;
-    return inlineRefs({ ...(target as Record<string, unknown>), ...siblings }, root, [...stack, record.$ref]);
+    return inlineRefs({ ...(target as Record<string, unknown>), ...siblings }, root, [...stack, record.$ref], depth + 1, budget);
   }
-  return Object.fromEntries(Object.entries(record).map(([key, entry]) => [key, inlineRefs(entry, root, stack)]));
+  return Object.fromEntries(Object.entries(record).map(([key, entry]) => [key, child(entry)]));
 }
 
 // Convert schema nodes only. Property names and literal example, default,
@@ -228,16 +230,14 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
       names.add(name);
 
       // Parameters: operation-level wins over path-level, refs inlined.
-      const seenParams = new Set<string>();
-      const parameters = [...sharedParameters, ...(operation.parameters ?? [])]
-        .map((parameter) => inlineRefs(parameter, document) as OpenApiParameter)
-        .filter((parameter) => parameter && typeof parameter.name === 'string')
-        .filter((parameter) => {
-          const key = `${parameter.in}:${parameter.name}`;
-          if (seenParams.has(key)) return false;
-          seenParams.add(key);
-          return true;
-        })
+      const byLocation = new Map<string, OpenApiParameter>();
+      for (const input of [...sharedParameters, ...(operation.parameters ?? [])]) {
+        const parameter = inlineRefs(input, document) as OpenApiParameter;
+        if (!parameter || typeof parameter.name !== 'string') continue;
+        const key = parameter.in === 'header' ? parameter.name.toLowerCase() : parameter.name;
+        byLocation.set(`${parameter.in}:${key}`, parameter);
+      }
+      const parameters = [...byLocation.values()]
         .filter((parameter) => parameter.in !== 'cookie')
         .filter(
           (parameter) =>
@@ -245,12 +245,12 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
             options.includeSensitiveHeaders === true,
         );
 
-      const properties: Record<string, JsonSchema> = {};
+      const properties: Record<string, JsonSchema> = Object.create(null);
       const required: string[] = [];
       for (const parameter of parameters) {
         checkSerialization(parameter);
         properties[parameter.name] = {
-          ...(inlineRefs(parameter.schema ?? { type: 'string' }, document) as JsonSchema),
+          ...(parameter.schema ?? { type: 'string' }),
           ...(parameter.description ? { description: parameter.description } : {}),
         } as JsonSchema;
         if (parameter.required || parameter.in === 'path') required.push(parameter.name);
@@ -266,7 +266,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
         : undefined;
       const media = requestBody?.content?.['application/json'] ?? Object.values(requestBody?.content ?? {})[0];
       if (media) {
-        properties.body = inlineRefs(media.schema ?? { type: 'object' }, document) as JsonSchema;
+        properties.body = media.schema ?? { type: 'object' };
         if (requestBody?.required) required.push('body');
       }
 
@@ -286,7 +286,7 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
         handler: async (args: Record<string, unknown>, context) => {
           let resolvedPath = path;
           const query = new URLSearchParams();
-          const parameterHeaders: Record<string, string> = {};
+          const parameterHeaders: Record<string, string> = Object.create(null);
           for (const parameter of parameters) {
             if (!Object.hasOwn(args, parameter.name)) continue;
             const value = args[parameter.name];
@@ -324,10 +324,9 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
           }
           // Host-configured headers win over document-declared parameters:
           // upstream routes and credentials stay under host control.
-          const headers: Record<string, string> = {
-            ...parameterHeaders,
-            ...(typeof options.headers === 'function' ? options.headers({ method, path }) : options.headers),
-          };
+          const headers = parameterHeaders;
+          const configured = typeof options.headers === 'function' ? options.headers({ method, path }) : options.headers;
+          for (const [key, value] of Object.entries(configured ?? {})) headers[key.toLowerCase()] = value;
           const qs = query.toString();
           if (options.upstreamAuth) {
             const upstream = options.upstreamAuth;
@@ -335,8 +334,8 @@ export function importOpenApiTools(options: OpenApiImportOptions): McpTool[] {
             headers[(upstream.header ?? 'authorization').toLowerCase()] = value;
           }
           const url = `${base}${resolvedPath}${qs ? `?${qs}` : ''}`;
-          const init: RequestInit = { method: method.toUpperCase(), headers, signal: context.signal };
-          if (Object.hasOwn(args, 'body') && args.body !== undefined) {
+          const init: RequestInit = { method: method.toUpperCase(), headers, signal: context.signal, redirect: 'error', credentials: 'omit' };
+          if (media && Object.hasOwn(args, 'body') && args.body !== undefined) {
             headers['content-type'] ??= 'application/json';
             init.body = typeof args.body === 'string' ? args.body : JSON.stringify(args.body);
           }

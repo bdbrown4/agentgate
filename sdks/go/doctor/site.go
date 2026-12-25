@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/bdbrown4/agentgate/sdks/go/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -121,29 +123,7 @@ func view(text, endpoint string, link, markdown bool) string {
 
 // Preserve keyword context. An object inside const, or a property called
 // "required", does not turn every nested array into a set.
-func contractContext(parent, key string) string {
-	switch parent {
-	case "map":
-		return "schema"
-	case "dependentRequired":
-		return "values"
-	case "schema":
-		switch key {
-		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
-			return "map"
-		case "dependentRequired":
-			return key
-		case "allOf", "anyOf", "oneOf":
-			return "schemas"
-		case "required", "type", "enum":
-			return "values"
-		case "additionalProperties", "unevaluatedProperties", "propertyNames", "items", "prefixItems",
-			"additionalItems", "unevaluatedItems", "contains", "not", "if", "then", "else", "contentSchema":
-			return "schema"
-		}
-	}
-	return "data"
-}
+var contractContext = jsonwire.ContractContext
 
 func contractValue(v any, kind string) any {
 	switch value := v.(type) {
@@ -223,15 +203,80 @@ func (s *site) cors(r *Report, ref, label string) {
 	comparison, _ := s.fetch(resolve(s.base, ref), "GET", http.Header{"Origin": {s.options.Origin}}, true, false, nil, 0)
 	allow := comparison.headers.Values("Access-Control-Allow-Origin")
 	readable := origin(s.options.Origin) == origin(s.base) || len(allow) == 1 && (allow[0] == s.options.Origin || allow[0] == "*")
-	r.add("origin."+label, result(plain.status == 200 && comparison.status == 200 && plain.media == comparison.media && len(plain.body) > 0 && bytes.Equal(plain.body, comparison.body) && readable, "fail"), "")
+	r.add("origin."+label, result(validDocument(plain, label) && validDocument(comparison, label) && bytes.Equal(plain.body, comparison.body) && readable, "fail"), "")
 }
 
-func (s *site) front(r *Report, d *document, signals []string, home page) string {
+func variesByAccept(p page) bool {
+	for _, field := range p.headers.Values("Vary") {
+		for _, v := range strings.Split(field, ",") {
+			name := strings.TrimSpace(v)
+			if name == "*" || strings.EqualFold(name, "accept") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *site) linkParity(home, head page, d *document) bool {
+	if home.media != "text/html" || head.status != 200 || head.media != "text/html" || !variesByAccept(home) || !variesByAccept(head) {
+		return false
+	}
+	areas := map[string]string{"ai-catalog": "aiCatalog", "llms-txt": "llmsTxt", "service-doc": "guides", "mcp": "mcp", "a2a": "a2a"}
+	type entry struct{ rel, media, target string }
+	records := func(links []link, source string) map[entry]bool {
+		all := map[entry]bool{}
+		for _, l := range links {
+			if l.source != source {
+				continue
+			}
+			if l.rel == "alternate" {
+				if l.media != "text/markdown" {
+					continue
+				}
+			} else if area, known := areas[l.rel]; !known || s.disabled(area) {
+				continue
+			}
+			if target := resolve(s.base, l.href); target != "" {
+				all[entry{l.rel, l.media, target}] = true
+			}
+		}
+		return all
+	}
+	initial := records(d.links, "head-metadata")
+	alternates := 0
+	for l := range initial {
+		if l.rel == "alternate" {
+			alternates++
+		}
+	}
+	if alternates != 1 || !reflect.DeepEqual(initial, records(d.links, "http-header")) || !reflect.DeepEqual(initial, records(headerLinks(head.headers), "http-header")) {
+		return false
+	}
+	for _, item := range []entry{
+		{"ai-catalog", "application/ai-catalog+json", catalogPath}, {"llms-txt", "text/markdown", "/llms.txt"},
+		{"service-doc", "text/html", "/agents"}, {"service-doc", "text/markdown", "/agents.md"}, {"mcp", "", "/mcp"},
+	} {
+		if s.disabled(areas[item.rel]) {
+			continue
+		}
+		rel := item.rel
+		if rel == "service-doc" {
+			rel = "-"
+		}
+		if ref := d.find(rel, item.target, "").href; ref != "" && !initial[entry{item.rel, item.media, resolve(s.base, ref)}] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *site) front(r *Report, d *document, home page) string {
 	if s.options.Storefront {
 		ref := d.find("alternate", "", "text/markdown").href
-		alt := s.get(ref, true)
+		alt, _ := s.fetch(resolve(s.base, ref), "GET", http.Header{"Accept": {"text/markdown"}}, true, false, nil, 0)
 		linked := ""
-		if alt.status == 200 && alt.media == "text/markdown" {
+		if validDocument(alt, "guides.agents-md") {
 			linked = string(alt.body)
 		}
 		d.storefront(r, linked, ref != "" && strings.TrimSpace(linked) == "")
@@ -242,44 +287,68 @@ func (s *site) front(r *Report, d *document, signals []string, home page) string
 	md, _ := s.fetch(s.base, "GET", http.Header{"Accept": {"text/markdown"}}, false, false, nil, 0)
 	head, _ := s.fetch(s.base, "HEAD", http.Header{"Accept": {"text/html"}}, false, false, nil, 0)
 	text := ""
-	if md.media == "text/markdown" {
+	if validDocument(md, "guides.agents-md") {
 		text = string(md.body)
 	}
-	headLinks := headerLinks(head.headers)
-	endpoint := resolve(s.base, d.find("mcp", "", "").href)
-	headMCP := slices.ContainsFunc(headLinks, func(l link) bool { return l.rel == "mcp" })
-	allMatch := endpoint != "" && !slices.ContainsFunc(append(headLinks, d.links...), func(l link) bool {
-		return l.rel == "mcp" && l.source != "body-link" && resolve(s.base, l.href) != endpoint
-	})
-	r.add("front-door.links", result(head.status == 200 && head.headers.Get("Link") != "" && (s.disabled("mcp") || headMCP && allMatch && slices.Contains(signals, "head-metadata") && slices.Contains(signals, "http-header")), "fail"), "")
+	r.add("front-door.links", result(s.linkParity(home, head, d), "fail"), "")
 	mdHead, _ := s.fetch(s.base, "HEAD", http.Header{"Accept": {"text/markdown"}}, false, false, nil, 0)
-	varies := true
-	for _, p := range []page{home, head, md, mdHead} {
-		vary := strings.Split(strings.ToLower(strings.Join(p.headers.Values("Vary"), ",")), ",")
-		varies = varies && slices.ContainsFunc(vary, func(v string) bool { return strings.TrimSpace(v) == "accept" })
-	}
-	r.add("front-door.markdown", result(md.status == 200 && mdHead.status == 200 && mdHead.media == "text/markdown" && strings.TrimSpace(comments.ReplaceAllString(text, "")) != "" && varies, "fail"), "")
-	count, other := md.headers.Get("X-Markdown-Tokens"), mdHead.headers.Get("X-Markdown-Tokens")
-	state := "warn"
-	if count != "" || other != "" {
-		state = result(count == other && tokens.MatchString(count), "fail")
-	}
-	r.add("front-door.tokens", state, "")
-	if !s.disabled("ucp") {
-		profile := s.get(ucpPath, true)
-		check := "skip"
-		if profile.status == 200 && profile.media != "text/html" {
-			u := obj(profile.document()["ucp"])
-			check = result(date.MatchString(str(u["version"])) && obj(u["services"]) != nil && obj(u["payment_handlers"]) != nil, "fail")
-		} else if d.find("ucp", ucpPath, "").href != "" {
-			check = "fail"
+	ok := text != "" && mdHead.status == 200 && mdHead.media == "text/markdown" && variesByAccept(md) && variesByAccept(mdHead)
+	r.add("front-door.markdown", result(ok, "fail"), "")
+	if ok {
+		count, other := md.headers.Get("X-Markdown-Tokens"), mdHead.headers.Get("X-Markdown-Tokens")
+		state := "warn"
+		if len(md.headers.Values("X-Markdown-Tokens")) != 0 || len(mdHead.headers.Values("X-Markdown-Tokens")) != 0 {
+			_, err := strconv.ParseUint(count, 10, 53)
+			state = result(err == nil && count == other && tokens.MatchString(count) && len(md.headers.Values("X-Markdown-Tokens")) == 1 && len(mdHead.headers.Values("X-Markdown-Tokens")) == 1, "fail")
 		}
-		r.add("front-door.ucp", check, "Profile shape only")
+		r.add("front-door.tokens", state, "")
 	}
 	return text
 }
 
-func (s *site) guides(r *Report, d *document) string {
+// A document that answers on the conventional route is reachable, but a
+// text-only reader still cannot find it unless the page includes a body link.
+func (r *Report) discovery(label, source string, p page, via string) {
+	if source == "" {
+		if p.status > 0 && p.status < 400 {
+			source = "conventional-fallback"
+		} else {
+			source = via
+		}
+	}
+	if source == "" {
+		r.add("discovery."+label, "skip", "")
+		return
+	}
+	r.add("discovery."+label, result(source == "body-link", "warn"), source)
+	ok := p.status == 200
+	switch label {
+	case "guides.agents":
+		ok = ok && (p.media == "text/html" || p.media == "application/xhtml+xml")
+	case "mcp.endpoint":
+		ok = ok || p.status >= 400 && p.status < 500 && p.status != 404
+	}
+	r.add("fetch."+label, result(ok, "fail"), fmt.Sprintf("HTTP %d", p.status))
+}
+
+var htmlGuide = regexp.MustCompile(`<li><code>([^<\s(]+)`)
+var mdGuide = regexp.MustCompile(`(?m)^[ \t]*-[ \t]+([A-Za-z0-9_.-]+)(?:[ \t]+\([^\n)]*\))?:`)
+
+func guideMatches(p page, tools map[string]object) bool {
+	pattern := mdGuide
+	if strings.Contains(p.media, "html") {
+		pattern = htmlGuide
+	}
+	for _, match := range pattern.FindAllSubmatch(p.body, -1) {
+		if _, ok := tools[string(match[1])]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *site) guides(r *Report, d *document) (string, page) {
+	var guide page
 	llms := ""
 	for _, f := range []struct{ area, path, label, rel string }{
 		{"llmsTxt", "/llms.txt", "llms-txt", "llms-txt"},
@@ -288,9 +357,11 @@ func (s *site) guides(r *Report, d *document) string {
 		{"a2a", "/.well-known/agent-card.json", "a2a.agent-card", ""},
 	} {
 		if s.disabled(f.area) {
+			r.add("discovery."+f.label, "skip", "Surface disabled")
 			continue
 		}
-		ref := d.find(f.rel, f.path, "").href
+		linked := d.find(f.rel, f.path, "")
+		ref := linked.href
 		missing := "fail"
 		if ref == "" {
 			ref = f.path
@@ -306,7 +377,11 @@ func (s *site) guides(r *Report, d *document) string {
 		default:
 			valid = valid && (p.media == "text/plain" || p.media == "text/markdown")
 		}
-		r.add("fetch."+f.label, result(valid, missing), "")
+		s.inspectDocument(r, p, f.label, missing == "fail")
+		r.discovery(f.label, linked.source, p, "")
+		if f.area == "guides" && p.status == 200 {
+			guide = p
+		}
 		if f.area == "llmsTxt" && valid {
 			llms = string(p.body)
 		}
@@ -314,7 +389,7 @@ func (s *site) guides(r *Report, d *document) string {
 			s.cors(r, ref, f.label)
 		}
 	}
-	return llms
+	return llms, guide
 }
 
 func hasRemote(card object, endpoint string) bool {
@@ -374,44 +449,70 @@ func (s *site) domain(r *Report, alias page) {
 }
 
 func (s *site) inspect(r *Report) {
-	home, e := s.fetch(s.base, "GET", http.Header{"Accept": {"text/html"}}, false, false, nil, 0)
-	if e != nil {
-		r.Incomplete = e != errProtocol
+	defer func() {
+		hasCheck := func(name string) bool {
+			return slices.ContainsFunc(r.Checks, func(c Finding) bool { return c.ID == name })
+		}
+		if s.options.DomainRoot && !hasCheck("domain-root.mcp") {
+			r.add("domain-root.mcp", "skip", "")
+			r.add("domain-root.alias", "skip", "")
+		}
+		if s.options.Registry != "" && !hasCheck("registry.mcp") {
+			r.add("registry.mcp", "skip", "")
+		}
+		r.add("doctor.never-calls-tools", "pass", "No business tools called")
+		if s.originViolation {
+			r.add("network.origin-bound", "fail", "Redirect left the allowed origin")
+		}
+	}()
+	home, e := s.fetch(s.base, "GET", http.Header{"Accept": {"text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"}}, false, false, nil, 0)
+	if e != nil || home.status >= 300 && home.status < 400 && home.headers.Get("Location") != "" {
+		r.Incomplete = true
 		r.add("home.reachable", "fail", "Unable to read a bounded response")
 		return
 	}
 	r.add("home.reachable", "pass", "")
 	r.add("home.status", result(home.status == 200, "fail"), fmt.Sprintf("HTTP %d", home.status))
-	r.add("home.content-type", result(home.media == "text/html" || home.media == "application/xhtml+xml", "fail"), "")
-	if home.status != 200 {
-		return
-	}
+	r.add("home.content-type", result(strings.Contains(home.media, "html"), "warn"), "")
 	d := parse(home)
-	signals := []string{}
-	for _, l := range d.links {
-		if l.rel == "mcp" && l.source != "body-link" && !slices.Contains(signals, l.source) {
-			signals = append(signals, l.source)
-		}
-	}
-	llms := s.guides(r, d)
-	markdown := s.front(r, d, signals, home)
+	llms, guide := s.guides(r, d)
+	markdown := s.front(r, d, home)
 	var catalog object
-	catalogLink := d.find("ai-catalog", catalogPath, "").href
-	if !s.disabled("aiCatalog") {
+	var cards map[string]page
+	var advertisedProfile bool
+	catalogItem := d.find("ai-catalog", catalogPath, "")
+	catalogLink := catalogItem.href
+	if s.disabled("aiCatalog") {
+		r.add("discovery.ai-catalog", "skip", "Surface disabled")
+	} else {
 		path := catalogLink
 		missing := "fail"
 		if path == "" {
 			path = catalogPath
 			missing = "warn"
 		}
-		catalog = s.get(path, false).document()
-		if catalog != nil {
-			s.cors(r, path, "catalog")
+		doc := s.get(path, false)
+		r.discovery("ai-catalog", catalogItem.source, doc, "")
+		catalog = doc.document()
+		s.inspectDocument(r, doc, "ai-catalog", missing == "fail")
+		if doc.status == 200 || catalogLink != "" {
+			s.cors(r, path, "ai-catalog")
+			r.add("catalog.entries", result(len(arr(catalog["entries"])) > 0, "fail"), "")
 		}
-		r.add("catalog.entries", result(arr(catalog["entries"]) != nil, missing), "")
+		cards, advertisedProfile = s.checkEntries(r, catalog, path)
+	}
+	if s.options.FrontDoor && !s.disabled("ucp") && slices.ContainsFunc([]string{"llmsTxt", "guides", "aiCatalog", "mcp", "a2a"}, func(k string) bool { return !s.disabled(k) }) {
+		target := resolve(s.base, ucpPath)
+		advertised := advertisedProfile || d.find("ucp", ucpPath, "").href != ""
+		profile, _ := s.fetch(target, "GET", http.Header{"Accept": {"application/json"}}, true, false, nil, 0)
+		state, detail := checkProfile(profile, advertised, s.base)
+		r.add("front-door.ucp", state, detail)
 	}
 	if s.disabled("mcp") {
+		r.add("discovery.mcp.endpoint", "skip", "Surface disabled")
+		r.add("discovery.mcp.tool-card", "skip", "Surface disabled")
 		r.add("mcp.handshake", "skip", "")
+		r.assess("disabled", nil, "", "", "", false)
 		return
 	}
 	direct := d.find("mcp", "/mcp", "")
@@ -423,10 +524,7 @@ func (s *site) inspect(r *Report) {
 		card := obj(entry["data"])
 		if ref := str(entry["url"]); ref != "" {
 			cardRef = ref
-			card = s.get(ref, false).document()
-			if card != nil {
-				s.cors(r, ref, "connection-card")
-			}
+			card = cards[ref].document()
 		}
 		candidate, supported := remote(card, s.base, direct.href)
 		if candidate == "" {
@@ -439,28 +537,27 @@ func (s *site) inspect(r *Report) {
 			break
 		}
 	}
-	if address != "" && catalogLink != "" {
-		signals = append(signals, "ai-catalog")
-	}
+	catalogRemote := address
 	aliasPage := s.get(aliasPath, true)
 	alias, aliasVersions := remote(aliasPage.document(), s.base, direct.href)
 	if address == "" && cardRef == "" {
 		address, versions = alias, aliasVersions
 	}
-	toolLink := d.find("", toolPath, "").href
+	toolItem := d.find("", toolPath, "")
+	toolLink := toolItem.href
 	path := toolLink
 	if path == "" {
 		path = toolPath
 	}
-	toolCard := s.get(path, false).document()
+	toolPage := s.get(path, false)
+	r.discovery("mcp.tool-card", toolItem.source, toolPage, "")
+	s.inspectDocument(r, toolPage, "mcp.tool-card", toolLink != "")
+	toolCard := toolPage.document()
 	target := direct.href
 	if target == "" {
 		target = address
 	}
 	toolRemote, _ := remote(toolCard, s.base, target)
-	if toolLink != "" && toolRemote != "" {
-		signals = append(signals, "server-card")
-	}
 	choice := target
 	if choice == "" {
 		choice = toolRemote
@@ -469,16 +566,55 @@ func (s *site) inspect(r *Report) {
 		choice = "/mcp"
 	}
 	s.endpoint = resolve(s.base, choice)
+	signals := []string{}
+	for _, source := range []string{"head-metadata", "http-header"} {
+		if slices.ContainsFunc(d.links, func(l link) bool {
+			return l.rel == "mcp" && l.source == source && resolve(s.base, l.href) == s.endpoint
+		}) {
+			signals = append(signals, source)
+		}
+	}
+	if catalogRemote != "" && catalogRemote == s.endpoint && catalogLink != "" {
+		signals = append(signals, "ai-catalog")
+	} else if catalogRemote == "" && toolLink != "" && toolRemote != "" && resolve(s.base, toolRemote) == s.endpoint {
+		signals = append(signals, "server-card")
+	}
+	via := ""
+	if catalogRemote != "" {
+		via = "ai-catalog"
+	} else if address != "" || toolRemote != "" {
+		via = toolItem.source
+		if via == "" {
+			via = "conventional-fallback"
+		}
+	}
+	missing := false
+	if s.endpoint != "" && (origin(s.endpoint) == origin(s.base) || s.options.AllowCrossOrigin) {
+		probe := s.get(s.endpoint, false)
+		r.discovery("mcp.endpoint", direct.source, probe, via)
+		missing = direct.source == "" && via == "" && (probe.status == 0 || probe.status >= 400)
+	} else {
+		r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
+	}
 	if s.options.DomainRoot {
 		s.domain(r, aliasPage)
 	}
-	outcome, state := "handshake-failed", "fail"
+	outcome := "handshake-failed"
 	switch {
 	case s.endpoint == "" || direct.href == "" && cardRef != "" && address == "":
 		r.add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint")
-	case origin(s.endpoint) != origin(s.base):
+	case missing:
+		r.add("mcp.handshake", "skip", "No MCP endpoint advertised or found")
+		outcome = "no-endpoint"
+		if len(s.options.ExpectTools) > 0 {
+			r.add("mcp.expected-tools", "fail", "")
+		}
+	case origin(s.endpoint) != origin(s.base) && !s.options.AllowCrossOrigin:
+		if address != "" || toolRemote != "" {
+			r.add("mcp.connection-card", "warn", "Off-origin endpoint")
+		}
 		r.add("mcp.handshake", "skip", "Off-origin endpoint")
-		outcome, state = "off-origin", "skip"
+		outcome = "off-origin"
 		if s.options.Registry != "" {
 			r.add("registry.mcp", "fail", "Cannot verify an off-origin endpoint")
 		}
@@ -490,12 +626,9 @@ func (s *site) inspect(r *Report) {
 		listed := slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && (f.Status == "pass" || f.Status == "warn") })
 		switch {
 		case listed:
-			outcome, state = "ready", "pass"
+			outcome = "ready"
 		case slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && f.Status == "skip" }):
 			outcome = "no-tools"
-			if len(s.options.ExpectTools) == 0 {
-				state = "skip"
-			}
 		case s.denied == 401:
 			outcome = "unauthorized"
 		case s.denied == 403:
@@ -509,6 +642,9 @@ func (s *site) inspect(r *Report) {
 			r.add("mcp.connection-card", result(ok, "fail"), "")
 		}
 
+		if listed && guide.status == 200 {
+			r.add("guide.tools-match", result(guideMatches(guide, tools), "fail"), "")
+		}
 		if listed && (toolCard != nil || toolLink != "") {
 			match := toolsEqual(arr(toolCard["tools"]), tools) && (toolRemote == "" || resolve(s.base, toolRemote) == s.endpoint)
 			r.add("mcp.tool-card-matches", result(match, "fail"), "")
@@ -519,16 +655,18 @@ func (s *site) inspect(r *Report) {
 		}
 	}
 	html, md := view(d.text, s.endpoint, direct.source == "body-link", false), "skip"
+	if home.status != 200 {
+		signals = []string{}
+	}
+	if home.status != 200 || !strings.Contains(home.media, "html") {
+		html = "unavailable"
+	}
 	if s.options.FrontDoor {
 		md = view(markdown, s.endpoint, false, true)
 	}
-	machine := result(len(signals) > 0, "warn")
-	r.Assessments = object{
-		"machineReadable": object{"signals": signals, "status": machine},
-		"textOnly":        object{"html": html, "markdown": md, "llmsTxt": view(llms, s.endpoint, false, true), "status": result(html == "url" || md == "url", "warn")},
-		"connection":      object{"outcome": outcome, "status": state},
-		"clientNote":      "Discovery cannot prove a client will use a tool.",
+	llmsView := view(llms, s.endpoint, false, true)
+	if s.disabled("llmsTxt") {
+		llmsView = "skip"
 	}
-	r.add("discovery.mcp.endpoint", machine, "")
-	r.add("doctor.never-calls-tools", "pass", "No business tools called")
+	r.assess(outcome, signals, html, md, llmsView, len(s.options.ExpectTools) > 0)
 }

@@ -1,7 +1,18 @@
-//! AgentGate Connect for Rust. Register typed, explicitly authorized tools on a private Axum router.
+//! AgentGate Connect for Rust. Host native Axum gateways, private tool servers and independent Doctor checks.
 #![forbid(unsafe_code)]
 
 pub mod doctor;
+pub mod efficiency;
+pub mod gateway;
+pub mod operations;
+pub mod payments;
+pub mod policy;
+pub mod registry;
+pub mod standalone;
+pub mod state;
+pub mod storefront;
+pub use gateway::AgentGateway;
+mod public_https;
 pub use doctor::Doctor;
 
 use axum::{

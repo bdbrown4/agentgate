@@ -9,7 +9,7 @@
     <PackageId>AgentGate.Connect.Doctor</PackageId>
     <Authors>Ben Brown</Authors>
     <Version>0.1.0</Version>
-    <Description>Inspect website discovery and local MCP servers with the native AgentGate Connect .NET Doctor.</Description>
+    <Description>Run the native .NET gateway CLI, check websites and local MCP servers, and compare release baselines.</Description>
     <PackageTags>agentgate;mcp;dotnet-tool;doctor</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -20,6 +20,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Condition="'$(UsePackedConnect)' != 'true'" Include="../AgentGate.Connect/AgentGate.Connect.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
     <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[0.1.0]" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

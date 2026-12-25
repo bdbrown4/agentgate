@@ -69,7 +69,7 @@ test('a valid direct checkout mandate verifies and yields a verifiable receipt',
   });
   assert.equal(result.mode, 'direct');
   assert.equal(result.checkoutHash, sha256b64(jwt));
-  const receipt = verifier().verifyReceipt(result.receipt, { keys: [publicOf(receiptKey)], kind: 'checkout', mandateHash: sha256b64(mandate.split('~')[0] + '~' + mandate.split('~').slice(1).join('~')) === undefined ? undefined : undefined });
+  const receipt = verifier().verifyReceipt(result.receipt, { keys: [publicOf(receiptKey)], kind: 'checkout', mandateHash: sha256b64(mandate) });
   assert.equal(receipt.status, 'Success');
   assert.equal(receipt.iss, 'merchant_1');
 });
@@ -282,4 +282,97 @@ test('a mandate with no expiry is rejected - credentials must expire', async () 
     () => verifier().verifyCheckoutMandate(mandate, { checkoutJwt: jwt, expected: { merchantId: merchant.id, total: money(2598, USD) } }),
     (error: Error) => error instanceof Ap2Error && error.code === 'invalid_credential' && /must expire/.test(error.message),
   );
+});
+
+test('checking expected checkout lines and revision is independent of checking its total', async () => {
+  const jwt = checkoutJwt();
+  const view = { checkoutJwt: jwt, expected: { total: money(2598, USD), merchantId: merchant.id } };
+  const check = (extra: object) => verifier().verifyCheckoutMandate(checkoutMandate(jwt), {
+    ...view, expected: { ...view.expected, ...extra },
+  });
+  await check({ lineItems: [{ id: 'widget', quantity: 2 }] });
+  await assert.rejects(() => check({ lineItems: [{ id: 'gadget', quantity: 2 }] }), /line items/i);
+  await assert.rejects(() => check({ revision: '7' }), /revision/i);
+  await assert.rejects(() => check({ total: money(2598, moneyFormat('USD', 3)) }), /total/i);
+});
+
+test('requested holder proof and a nonce must be satisfied, with the supplied verifier clock', async () => {
+  const jwt = checkoutJwt();
+  const expected = { merchantId: merchant.id, total: money(2598, USD) };
+  await assert.rejects(() => verifier().verifyCheckoutMandate(checkoutMandate(jwt), {
+    checkoutJwt: jwt, expected, nonce: 'buyer',
+  }), /binding/i);
+  const t = Math.floor(Date.now() / 1000);
+  const holder = ecKey('known-holder');
+  const closed = buildSdJwt({ iat: t, exp: t + 600, cnf: { jwk: publicOf(holder) } },
+    [['vct', 'mandate.checkout.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]], surfaceKey);
+  const bound = withKeyBinding(closed, holder, { aud: merchant.id, nonce: 'buyer', iat: t });
+  await assert.rejects(() => verifier({ now: () => (t + 400) * 1000 }).verifyCheckoutMandate(bound, {
+    checkoutJwt: jwt, expected, nonce: 'buyer',
+  }), /expired/);
+});
+
+test('the declared disclosure algorithm, membership and unique claim names are enforced', async () => {
+  const jwt = checkoutJwt();
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const claims = { exp, vct: 'mandate.checkout.1', checkout_jwt: jwt, checkout_hash: sha256b64(jwt) };
+  const verify = (token: string) => verifier().verifyCheckoutMandate(token, {
+    checkoutJwt: jwt, expected: { merchantId: merchant.id, total: money(2598, USD) },
+  });
+  await assert.rejects(() => verify(signJwt({ ...claims, _sd_alg: 'unsupported' }, surfaceKey) + '~'));
+  await assert.rejects(() => verify(buildSdJwt(claims, [['vct', claims.vct]], surfaceKey).compact));
+  const extra = buildSdJwt({}, [['unused', 'claim']], surfaceKey).disclosures[0];
+  await assert.rejects(() => verify(checkoutMandate(jwt) + extra + '~'));
+});
+
+test('incomplete delegation evidence and invalid constraint values fail closed', async () => {
+  const jwt = checkoutJwt();
+  const holder = ecKey('known-holder');
+  const t = Math.floor(Date.now() / 1000);
+  const closed = buildSdJwt({ iat: t, exp: t + 600 },
+    [['vct', 'mandate.checkout.1'], ['checkout_jwt', jwt], ['checkout_hash', sha256b64(jwt)]], holder);
+  const bound = withKeyBinding(closed, holder, { aud: merchant.id, nonce: 'buyer' });
+  for (const constraint of [
+    { type: 'payment.amount_range', max: '120', currency: 'USD' },
+    { type: 'payment.execution_date', not_after: 'not a date' },
+    { type: 'checkout.line_items', items: [] },
+  ]) {
+    const open = buildSdJwt({ exp: t + 600, vct: 'mandate.checkout.open.1', cnf: { jwk: publicOf(holder) } },
+      [['constraints', [constraint]]], surfaceKey);
+    for (const presentation of [open.compact, open.issuer + '~']) {
+      await assert.rejects(() => verifier().verifyCheckoutMandate(bound, {
+        checkoutJwt: jwt, expected: { merchantId: merchant.id, total: money(2598, USD) },
+        nonce: 'buyer', openMandates: [presentation],
+      }), /constraint|undisclosed/);
+    }
+  }
+});
+
+test('receipt verification checks reference, kind, and configured issuer', () => {
+  const v = verifier();
+  const receipt = v.issueReceipt('payment', { status: 'Success', payment_id: 'p', reference: 'expected' });
+  const keys = [publicOf(receiptKey)];
+  assert.equal(v.verifyReceipt(receipt, { keys, kind: 'payment', mandateHash: 'expected' }).payment_id, 'p');
+  assert.throws(() => v.verifyReceipt(receipt, { keys, kind: 'checkout' }), /payment/i);
+  assert.throws(() => verifier({ receiptIssuer: 'some-other-merchant' }).verifyReceipt(receipt, { keys, kind: 'payment' }), /issuer/i);
+});
+
+test('a checkout payload has valid positive quantities, a single currency, and exact minor units', () => {
+  for (const quantity of [-1, 0, 1.1, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => checkoutPayload({ merchant, items: [{ id: 'x', quantity, unit: money(2, USD) }] }));
+  }
+  assert.throws(() => checkoutPayload({ merchant, currency: 'EUR', items: [{ id: 'x', quantity: 1, unit: money(2, USD) }] }));
+  assert.equal(readCheckoutTotal({ total_price: 0.29, currency: 'USD' }).minor, 29);
+});
+
+test('receipt metadata comes from the issuer and the clock, never the caller', () => {
+  const v = verifier({ now: () => 1730000000000 });
+  const fields = { status: 'Success' as const, reference: 'ok', iat: 100, iss: 'caller', unknown: 'drop' };
+  const token = v.issueReceipt('checkout', fields);
+  const checked = v.verifyReceipt(token, { keys: [publicOf(receiptKey)], kind: 'checkout' });
+  assert.equal(checked.iat, 1730000000);
+  assert.equal(checked.iss, merchant.id);
+  assert.equal(checked.unknown, undefined);
+  const empty = signJwt({ iss: merchant.id, iat: 1730000000, status: 'Success', reference: 'ok', payment_id: '' }, receiptKey);
+  assert.throws(() => v.verifyReceipt(empty, { keys: [publicOf(receiptKey)], kind: 'payment' }), /payment_id/);
 });

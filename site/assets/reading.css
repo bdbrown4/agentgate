@@ -65,6 +65,18 @@
 .prose td:first-child code{overflow-wrap:normal}
 .prose td a code{border:0;background:transparent;padding:0}
 .prose td p{margin:0}
+.sdk-view{display:flex;align-items:center;gap:10px;font:540 13px/1.5 var(--sans);color:var(--muted);margin:18px 0 8px}
+.sdk-view select{background:var(--panel);color:var(--ink);border:1px solid var(--border);padding:7px 9px;border-radius:8px;max-width:100%;cursor:pointer}
+.sdk-view select:hover{border-color:var(--muted)}
+.sdk-view+.table-scroll{margin-top:0}
+.prose table.sdk-columns :is(th,td){min-width:132px;padding:11px 10px;overflow-wrap:anywhere}
+.prose table.sdk-columns td code{background:transparent;border:0;padding:0;overflow-wrap:anywhere}
+.prose table.sdk-pair{table-layout:fixed}
+.prose table.sdk-pair :is(th,td){min-width:0;width:50%}
+@media(max-width:560px){
+  .sdk-view select{min-height:40px;font-size:14px}
+  .prose table.sdk-pair :is(th,td){padding:10px 8px}
+}
 .snippet{font:13.5px/1.7 var(--mono);border:1px solid var(--border);border-radius:11px;background:var(--soft);margin:21px 0;overflow:hidden}
 .snippet-top{color:var(--muted);display:flex;gap:8px;align-items:center;padding:6px 8px 6px 17px;background:var(--soft);border-bottom:1px solid var(--border);font:500 12.5px/1.35 var(--sans)}
 .snippet-top .copy{margin-left:auto;width:29px;height:28px;color:var(--muted)}

@@ -46,7 +46,7 @@ export function moneyFormat(code: string, decimals: number, network?: string): M
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
     throw new Error(`Invalid decimals for ${code}: ${decimals} (expected an integer 0-18)`);
   }
-  if (network !== undefined && !/^[a-z0-9][a-z0-9:._-]*$/i.test(network)) {
+  if (network !== undefined && (typeof network !== 'string' || !/^[a-z0-9][a-z0-9:._-]*$/i.test(network))) {
     throw new Error(`Invalid network '${network}' for ${code}`);
   }
   return network ? { code, decimals, network } : { code, decimals };
@@ -87,7 +87,7 @@ export function assertMoney(value: unknown, options: { maxMinor?: number; allowZ
   if (typeof format.decimals !== 'number' || !Number.isInteger(format.decimals) || format.decimals < 0 || format.decimals > 18) {
     throw new Error(`Invalid Money.format.decimals: ${String(format?.decimals)}`);
   }
-  return { minor, format: { code: format.code, decimals: format.decimals, ...(format.network ? { network: format.network } : {}) } };
+  return { minor, format: moneyFormat(format.code, format.decimals, format.network) };
 }
 
 /**

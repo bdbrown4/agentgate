@@ -30,3 +30,7 @@ sdks/dotnet/**/bin/
 sdks/dotnet/**/obj/
 sdks/rust/target/
 connect/artifacts/
+connect/**/__pycache__/
+connect/clients/dotnet/bin/
+connect/clients/dotnet/obj/
+connect/clients/rust/target/

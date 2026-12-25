@@ -83,6 +83,17 @@ test('an explicit server identity is kept as the card name and version', async (
   }
 });
 
+test('the description limit preserves complete Unicode code points', () => {
+  const expected = 'a'.repeat(99) + '🥞';
+  const gw = createAgentGateway({
+    site: { name: 'Kitchen', url: 'https://kitchen.example', description: expected + ' after' },
+  });
+  const card = buildMcpConnectionCard(gw);
+  assertValid(card);
+  assert.equal(card.description, expected);
+  assert.equal(Array.from(card.description as string).length, 100);
+});
+
 test('ordinary site defaults still produce a conforming card', () => {
   const gw = createAgentGateway({
     site: { name: 'Kitchen', url: 'https://kitchen.example', description: `${'A kitchen gateway. '.repeat(10)}` },

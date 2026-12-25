@@ -7,7 +7,7 @@ pub(super) struct Link {
     pub rel: String,
     pub href: String,
     pub source: &'static str,
-    media: String,
+    pub media: String,
 }
 
 #[derive(Default)]
@@ -272,20 +272,43 @@ impl Document {
     }
 
     pub fn find(&self, rel: &str, ending: &str) -> Option<&str> {
-        self.links
-            .iter()
-            .find(|l| !rel.is_empty() && l.rel == rel)
-            .or_else(|| {
-                self.links
-                    .iter()
-                    .find(|l| !ending.is_empty() && l.href.ends_with(ending))
-            })
-            .map(|l| l.href.as_str())
+        for source in ["body-link", "head-metadata", "http-header"] {
+            for l in &self.links {
+                if l.source != source {
+                    continue;
+                }
+                let path = l
+                    .href
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches('/');
+                if !rel.is_empty() && l.rel == rel
+                    || !ending.is_empty() && path.ends_with(ending)
+                    || ending == "/.well-known/agent-card.json"
+                        && path.ends_with("/.well-known/agent.json")
+                {
+                    return Some(&l.href);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn source(&self, target: Option<&str>) -> Option<&'static str> {
+        let href = target?;
+        ["body-link", "head-metadata", "http-header"]
+            .into_iter()
+            .find(|s| self.links.iter().any(|l| l.href == href && l.source == *s))
     }
     pub fn alternate(&self) -> &str {
-        self.links
+        ["head-metadata", "http-header", "body-link"]
             .iter()
-            .find(|l| l.rel == "alternate" && l.media == "text/markdown")
+            .find_map(|s| {
+                self.links
+                    .iter()
+                    .find(|l| l.source == *s && l.rel == "alternate" && l.media == "text/markdown")
+            })
             .map_or("", |l| l.href.as_str())
     }
     pub fn storefront(&self, r: &mut Report, md: &str, broken: bool) {
@@ -331,18 +354,13 @@ impl Document {
                 "",
             );
         }
+        static CHECKOUT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\b(?:before (?:you )?check ?out|check ?out (?:requires?|requirements|prerequisites)|to check out|before (?:you )?(?:place|placing) (?:an |your )?order)\b.{0,240}\b(?:cart|account|sign in|log in|stock|e-?mail|address|payment|pickup|delivery|shipping|confirm|review|minimum)\b").unwrap()
+        });
+        let visible = body.split_whitespace().collect::<Vec<_>>().join(" ");
         r.add(
             "storefront.checkout",
-            advisory(
-                [
-                    "before checkout",
-                    "to check out",
-                    "before you pay",
-                    "before you check out",
-                ]
-                .iter()
-                .any(|s| body.contains(s)),
-            ),
+            advisory(CHECKOUT.is_match(&visible)),
             "",
         );
         r.add(

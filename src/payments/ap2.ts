@@ -15,7 +15,7 @@
 
 import { fromBase64url, parseJws, parseSdJwt, expandSdJwt, sdHash, sha256b64, signJws, verifyJws, checkTimeClaims, publicKey, privateKey, thumbprint, jcs, type Jwk, type SdJwt } from './jose.ts';
 import type { Money } from './money.ts';
-import { addMoney, assertMoney } from './money.ts';
+import { addMoney, assertMoney, parseMoney, money } from './money.ts';
 
 export const AP2_VERSIONS = {
   checkoutClosed: 'mandate.checkout.1',
@@ -108,59 +108,85 @@ const decodeJwtPayload = (jwt: string): Record<string, unknown> => {
 const sameMerchant = (a: { id?: string; name?: string }, b: Ap2Merchant): boolean =>
   a.id !== undefined ? a.id === b.id : a.name === b.name;
 
-function trustKey(jws: ReturnType<typeof parseJws>, keys: Jwk[]): void {
-  const errors: string[] = [];
-  for (const jwk of keys) {
-    if (jws.header.kid && jwk.kid && jws.header.kid !== jwk.kid) continue;
-    try {
-      verifyJws(jws, publicKey(jwk));
-      return;
-    } catch (error) {
-      errors.push((error as Error).message);
-    }
-  }
-  throw new Ap2Error('invalid_credential', `No trusted key verifies this JWS (${errors.join('; ') || 'no candidate keys'})`);
-}
-
-function allowedAlgorithms(keys: Jwk[]): string[] {
-  const algs = new Set<string>();
-  for (const key of keys) {
-    if (key.kty === 'EC' && key.crv === 'P-256') algs.add('ES256');
-    else if (key.kty === 'OKP' && key.crv === 'Ed25519') algs.add('EdDSA');
-    else if (key.kty === 'RSA') algs.add('RS256');
-  }
-  return [...algs];
+function keyAlgorithm(key: Jwk, role: 'sign' | 'verify'): string | undefined {
+  const alg = key.kty === 'EC' && key.crv === 'P-256' ? 'ES256'
+    : key.kty === 'OKP' && key.crv === 'Ed25519' ? 'EdDSA'
+    : key.kty === 'RSA' ? 'RS256' : undefined;
+  const ops = (key as Jwk & { key_ops?: string[] }).key_ops;
+  if ((key.alg !== undefined && key.alg !== alg) || (key.use !== undefined && key.use !== 'sig') ||
+      (ops !== undefined && (!Array.isArray(ops) || !ops.includes(role)))) return undefined;
+  return alg;
 }
 
 function verifyIssuer(jws: ReturnType<typeof parseJws>, keys: Jwk[]): void {
-  const allowed = allowedAlgorithms(keys);
-  const errors: string[] = [];
   for (const jwk of keys) {
     if (jws.header.kid && jwk.kid && jws.header.kid !== jwk.kid) continue;
+    const alg = keyAlgorithm(jwk, 'verify');
+    if (!alg || alg !== jws.header.alg) continue;
     try {
-      verifyJws(jws, publicKey(jwk), { algorithms: allowed });
+      verifyJws(jws, publicKey(jwk), { algorithms: [alg] });
       return;
-    } catch (error) {
-      errors.push((error as Error).message);
-    }
+    } catch { /* A trust set may hold both sides of a rotation. */ }
   }
-  throw new Ap2Error('invalid_credential', `No trusted key verifies this JWS (${errors.join('; ') || 'no candidate keys'})`);
+  throw new Ap2Error('invalid_credential', 'No trusted key verifies this JWS');
 }
 
-/** Verify a key-binding JWT against the holder key the chain endorses. */
-function verifyKeyBinding(sd: SdJwt, holderKey: Jwk, options: { audience: string; nonce?: string }): void {
+function verifyKeyBinding(sd: SdJwt, holderKey: Jwk, options: { audience: string; nonce?: string; now: number; clockSkewSeconds?: number }): void {
   const binding = sd.keyBinding;
-  if (!binding) throw new Ap2Error('invalid_credential', 'The mandate presentation has no key-binding JWT');
-  verifyJws(binding, publicKey(holderKey), { algorithms: allowedAlgorithms([holderKey]) });
-  const expected = sdHash(sd);
-  if (binding.payload.sd_hash !== expected) throw new Ap2Error('invalid_credential', 'The key-binding sd_hash does not match this presentation');
-  if (binding.payload.aud !== options.audience) throw new Ap2Error('invalid_credential', `The key-binding audience is not '${options.audience}'`);
-  if (options.nonce !== undefined && binding.payload.nonce !== options.nonce) throw new Ap2Error('invalid_credential', 'The key-binding nonce does not match');
-  checkTimeClaims(binding.payload, { clockSkewSeconds: 60, requireExp: true });
+  if (!binding || binding.header.typ !== 'kb+jwt') throw new Ap2Error('invalid_credential', 'The mandate needs a key-binding JWT');
+  verifyIssuer(binding, [holderKey]);
+  if (binding.payload.sd_hash !== sdHash(sd)) throw new Ap2Error('invalid_credential', 'Key-binding sd_hash mismatch');
+  if (binding.payload.aud !== options.audience) throw new Ap2Error('invalid_credential', 'Key-binding audience mismatch');
+  if (typeof binding.payload.iat !== 'number' || typeof binding.payload.nonce !== 'string' || !binding.payload.nonce ||
+      (options.nonce !== undefined && binding.payload.nonce !== options.nonce)) {
+    throw new Ap2Error('invalid_credential', 'Invalid or missing key-binding timestamp or nonce');
+  }
+  checkTimeClaims(binding.payload, { now: options.now, clockSkewSeconds: options.clockSkewSeconds, requireExp: true });
 }
 
-/** Evaluate the open-mandate constraints this implementation knows, against the closed mandate. */
-function evaluateConstraints(kind: 'checkout' | 'payment', constraints: unknown[], closed: Record<string, unknown>, checkoutHash: string): void {
+function dateValue(date: unknown): number {
+  if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d))?$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) || new Date(date.slice(0, 10)).toISOString().slice(0, 10) !== date.slice(0, 10)) {
+    throw new Ap2Error('unresolved_constraint', 'Invalid date constraint');
+  }
+  return Date.parse(date);
+}
+
+function delegation(sd: SdJwt, vct: string) {
+  const { claims, undisclosed } = expandSdJwt(sd);
+  if (claims.vct !== vct) throw new Ap2Error('invalid_mandate', 'Open mandate has the wrong vct');
+  if (undisclosed.length || (claims.constraints !== undefined && !Array.isArray(claims.constraints))) {
+    throw new Ap2Error('unresolved_constraint', 'Open mandate constraints must be disclosed');
+  }
+  const holder = (claims.cnf as { jwk?: Jwk })?.jwk;
+  if (!holder || !keyAlgorithm(holder, 'verify')) throw new Ap2Error('invalid_credential', 'Missing holder key');
+  return { holder, constraints: (claims.constraints ?? []) as unknown[] };
+}
+
+function verifyView(expected: Ap2CheckoutView, checkout: Record<string, unknown>) {
+  const total = readCheckoutTotal(checkout);
+  assertMoney(expected.total);
+  if (expected.total.minor !== total.minor || expected.total.format.code !== total.format.code ||
+      expected.total.format.decimals !== total.format.decimals || expected.total.format.network !== undefined) {
+    throw new Ap2Error('mismatched_terms', 'The signed checkout total is not the expected total');
+  }
+  if (expected.revision !== undefined && (checkout.revision == null || String(checkout.revision) !== expected.revision)) {
+    throw new Ap2Error('mismatched_terms', 'The signed checkout revision changed');
+  }
+  if (expected.lineItems !== undefined) {
+    const items = (raw: unknown) => {
+      if (!Array.isArray(raw) || !raw.length) throw new Ap2Error('mismatched_terms', 'Missing line items');
+      return raw.map((v) => {
+        if (typeof v?.id !== 'string' || !v.id || !Number.isSafeInteger(v.quantity) || v.quantity <= 0)
+          throw new Ap2Error('mismatched_terms', 'Invalid line items');
+        return JSON.stringify([v.id, v.quantity]);
+      }).sort();
+    };
+    if (jcs(items(checkout.line_items)) !== jcs(items(expected.lineItems))) throw new Ap2Error('mismatched_terms', 'Checkout line items differ');
+  }
+}
+
+function evaluateConstraints(kind: 'checkout' | 'payment', constraints: unknown[], closed: Record<string, unknown>, checkoutHash: string, now: number): void {
   if (!Array.isArray(constraints)) throw new Ap2Error('unresolved_constraint', 'constraints must be an array');
   for (const constraint of constraints) {
     const entry = constraint as Record<string, unknown>;
@@ -168,6 +194,10 @@ function evaluateConstraints(kind: 'checkout' | 'payment', constraints: unknown[
     if (type === 'payment.amount_range') {
       // In the merchant role the relevant amount is the checkout total; in the
       // credential-provider role it is the payment mandate's amount.
+      if ((entry.min === undefined && entry.max === undefined) ||
+          [entry.min, entry.max].some((v) => v !== undefined && (!Number.isSafeInteger(v) || (v as number) < 0))) {
+        throw new Ap2Error('unresolved_constraint', 'Invalid amount constraint');
+      }
       let amountMinor: number | undefined;
       let currency: string | undefined;
       if (kind === 'checkout') {
@@ -192,9 +222,10 @@ function evaluateConstraints(kind: 'checkout' | 'payment', constraints: unknown[
     } else if (type === 'payment.reference') {
       if (entry.conditional_transaction_id !== checkoutHash) throw new Ap2Error('unresolved_constraint', 'payment.reference does not match this checkout');
     } else if (type === 'payment.execution_date') {
-      const date = closed.execution_date ? Date.parse(String(closed.execution_date)) : Date.now();
-      if (typeof entry.not_before === 'string' && date < Date.parse(entry.not_before)) throw new Ap2Error('unresolved_constraint', 'execution date before not_before');
-      if (typeof entry.not_after === 'string' && date > Date.parse(entry.not_after)) throw new Ap2Error('unresolved_constraint', 'execution date after not_after');
+      const date = closed.execution_date === undefined ? now : dateValue(closed.execution_date);
+      if (entry.not_before === undefined && entry.not_after === undefined) throw new Ap2Error('unresolved_constraint', 'Empty date constraint');
+      if (entry.not_before !== undefined && date < dateValue(entry.not_before)) throw new Ap2Error('unresolved_constraint', 'execution date before not_before');
+      if (entry.not_after !== undefined && date > dateValue(entry.not_after)) throw new Ap2Error('unresolved_constraint', 'execution date after not_after');
     } else if (type === 'checkout.allowed_merchants') {
       const merchant = closed.merchant as { id?: string; name?: string } | undefined;
       const allowed = Array.isArray(entry.allowed) ? entry.allowed as { id?: string; name?: string }[] : [];
@@ -206,14 +237,23 @@ function evaluateConstraints(kind: 'checkout' | 'payment', constraints: unknown[
       // checkout's line items (greedy match; documented in docs/payments.md).
       const items = Array.isArray(closed.line_items) ? closed.line_items as { id?: string; quantity?: number }[] : [];
       const requirements = Array.isArray(entry.items) ? entry.items as { acceptable_items?: { id?: string }[]; quantity?: number }[] : [];
-      const pool = items.map((item) => ({ id: item.id, quantity: item.quantity ?? 1 }));
+      const pool = new Map<string, number>();
+      if (!requirements.length) throw new Ap2Error('unresolved_constraint', 'Empty item constraint');
+      for (const item of items) {
+        const n = item?.quantity === undefined ? 1 : item.quantity;
+        if (!item?.id || typeof item.id !== 'string' || !Number.isSafeInteger(n) || n <= 0) throw new Ap2Error('unresolved_constraint', 'Invalid item constraint');
+        pool.set(item.id, (pool.get(item.id) ?? 0) + n);
+      }
       for (const requirement of requirements) {
-        let need = requirement.quantity ?? 1;
-        for (const candidate of requirement.acceptable_items ?? []) {
-          const slot = pool.find((item) => item.id === candidate.id && item.quantity > 0);
-          if (!slot) continue;
-          const take = Math.min(need, slot.quantity);
-          slot.quantity -= take;
+        let need = requirement?.quantity === undefined ? 1 : requirement.quantity;
+        if (!Number.isSafeInteger(need) || need <= 0 || !Array.isArray(requirement?.acceptable_items)) {
+          throw new Ap2Error('unresolved_constraint', 'Invalid quantity constraint');
+        }
+        for (const candidate of requirement.acceptable_items) {
+          if (typeof candidate?.id !== 'string' || !candidate.id) throw new Ap2Error('unresolved_constraint', 'Invalid candidate constraint');
+          const available = pool.get(candidate.id) ?? 0;
+          const take = Math.min(need, available);
+          pool.set(candidate.id, available - take);
           need -= take;
           if (need === 0) break;
         }
@@ -277,12 +317,9 @@ export class Ap2Verifier {
         const openSd = parseSdJwt(open);
         verifyIssuer(openSd.issuer, this.options.trustedCheckoutKeys);
         this.verifyTimes(openSd.issuer.payload);
-        const openClaims = expandSdJwt(openSd).claims;
-        if (openClaims.vct !== AP2_VERSIONS.checkoutOpen) throw new Ap2Error('invalid_mandate', 'An open mandate has the wrong vct');
-        const cnf = openClaims.cnf as { jwk?: Jwk } | undefined;
-        if (!cnf?.jwk) throw new Ap2Error('invalid_credential', 'The open mandate endorses no holder key');
-        chainKeys.push(cnf.jwk);
-        chainConstraints.push(...((openClaims.constraints as unknown[]) ?? []));
+        const openEvidence = delegation(openSd, AP2_VERSIONS.checkoutOpen);
+        chainKeys.push(openEvidence.holder);
+        chainConstraints.push(...openEvidence.constraints);
       }
     }
 
@@ -305,7 +342,7 @@ export class Ap2Verifier {
       throw new Ap2Error('unsupported_mode', 'This mandate needs its open-mandate chain; delegated verification is not optional');
     }
     // The merchant must have signed this checkout itself.
-    trustKey(parseJws(options.checkoutJwt), this.options.trustedCheckoutKeys);
+    verifyIssuer(parseJws(options.checkoutJwt), this.options.trustedCheckoutKeys);
     const checkout = decodeJwtPayload(options.checkoutJwt);
     this.verifyTimes(checkout);
 
@@ -317,21 +354,21 @@ export class Ap2Verifier {
     if (options.expected.merchantId !== this.options.merchant.id) {
       throw new Ap2Error('mismatched_terms', 'The expected view names a different merchant');
     }
-    const checkoutTotal = readCheckoutTotal(checkout);
-    if (checkoutTotal.minor !== options.expected.total.minor || checkoutTotal.format.code !== options.expected.total.format.code) {
-      throw new Ap2Error('mismatched_terms', `The signed checkout total ${checkoutTotal.minor} ${checkoutTotal.format.code} is not the expected ${options.expected.total.minor} ${options.expected.total.format.code}`);
-    }
+    verifyView(options.expected, checkout);
 
     const cnfKey = (claims.cnf as { jwk?: Jwk } | undefined)?.jwk;
+    if (!sd.keyBinding && (options.nonce !== undefined || claims.cnf !== undefined)) {
+      throw new Ap2Error('invalid_credential', 'A holder key or expected nonce requires key binding');
+    }
     const holderKey = mode === 'delegated' ? chainKeys[chainKeys.length - 1] : cnfKey;
     if (mode === 'delegated') {
       if (!sd.keyBinding) throw new Ap2Error('invalid_credential', 'A delegated mandate needs its key-binding JWT');
       if (!holderKey) throw new Ap2Error('invalid_credential', 'The mandate chain has no cnf key to bind');
-      verifyKeyBinding(sd, holderKey, { audience: this.options.merchant.id, nonce: options.nonce });
-      evaluateConstraints('checkout', chainConstraints, checkout, expectedHash);
+      verifyKeyBinding(sd, holderKey, { audience: this.options.merchant.id, nonce: options.nonce, now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds });
+      evaluateConstraints('checkout', chainConstraints, checkout, expectedHash, this.now());
     } else if (sd.keyBinding) {
       if (!holderKey) throw new Ap2Error('invalid_credential', 'The mandate has a key-binding JWT but no cnf key to bind it');
-      verifyKeyBinding(sd, holderKey, { audience: this.options.merchant.id, nonce: options.nonce });
+      verifyKeyBinding(sd, holderKey, { audience: this.options.merchant.id, nonce: options.nonce, now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds });
     }
 
     const receipt = this.issueReceipt('checkout', {
@@ -354,6 +391,10 @@ export class Ap2Verifier {
     nonce?: string;
   }): Promise<PaymentVerification> {
     assertMoney(options.amount);
+    if (!sameMerchant(options.payee, this.options.merchant) || options.amount.format.network !== undefined ||
+        options.amount.format.decimals !== decimalsFor(options.amount.format.code)) {
+      throw new Ap2Error('mismatched_terms', 'The configured payee or currency precision differs');
+    }
     const sd = parseSdJwt(presentation);
     const keys = this.options.trustedPaymentKeys ?? this.options.trustedCheckoutKeys;
 
@@ -366,12 +407,9 @@ export class Ap2Verifier {
         const openSd = parseSdJwt(open);
         verifyIssuer(openSd.issuer, keys);
         this.verifyTimes(openSd.issuer.payload);
-        const openClaims = expandSdJwt(openSd).claims;
-        if (openClaims.vct !== AP2_VERSIONS.paymentOpen) throw new Ap2Error('invalid_mandate', 'An open payment mandate has the wrong vct');
-        const cnf = openClaims.cnf as { jwk?: Jwk } | undefined;
-        if (!cnf?.jwk) throw new Ap2Error('invalid_credential', 'The open mandate endorses no holder key');
-        chainKeys.push(cnf.jwk);
-        chainConstraints.push(...((openClaims.constraints as unknown[]) ?? []));
+        const openEvidence = delegation(openSd, AP2_VERSIONS.paymentOpen);
+        chainKeys.push(openEvidence.holder);
+        chainConstraints.push(...openEvidence.constraints);
       }
     }
 
@@ -381,6 +419,9 @@ export class Ap2Verifier {
     const claims = expanded.claims;
     if (claims.vct !== AP2_VERSIONS.paymentClosed) {
       throw new Ap2Error('invalid_mandate', `Not a closed payment mandate (vct '${String(claims.vct)}')`);
+    }
+    if (mode === 'direct' && !sd.keyBinding && claims.aud !== undefined) {
+      throw new Ap2Error('unsupported_mode', 'This mandate needs its open-mandate chain');
     }
     if (claims.transaction_id !== options.checkoutHash) {
       throw new Ap2Error('mismatched_terms', 'The payment mandate is bound to a different checkout');
@@ -393,15 +434,18 @@ export class Ap2Verifier {
     }
 
     const cnfKey = (claims.cnf as { jwk?: Jwk } | undefined)?.jwk;
+    if (!sd.keyBinding && (options.nonce !== undefined || claims.cnf !== undefined)) {
+      throw new Ap2Error('invalid_credential', 'A holder key or expected nonce requires key binding');
+    }
     const holderKey = mode === 'delegated' ? chainKeys[chainKeys.length - 1] : cnfKey;
     if (mode === 'delegated') {
       if (!sd.keyBinding) throw new Ap2Error('invalid_credential', 'A delegated mandate needs its key-binding JWT');
       if (!holderKey) throw new Ap2Error('invalid_credential', 'The mandate chain has no cnf key to bind');
-      verifyKeyBinding(sd, holderKey, { audience: 'credential-provider', nonce: options.nonce });
-      evaluateConstraints('payment', chainConstraints, claims, options.checkoutHash);
+      verifyKeyBinding(sd, holderKey, { audience: 'credential-provider', nonce: options.nonce, now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds });
+      evaluateConstraints('payment', chainConstraints, claims, options.checkoutHash, this.now());
     } else if (sd.keyBinding) {
       if (!holderKey) throw new Ap2Error('invalid_credential', 'The mandate has a key-binding JWT but no cnf key to bind it');
-      verifyKeyBinding(sd, holderKey, { audience: 'credential-provider', nonce: options.nonce });
+      verifyKeyBinding(sd, holderKey, { audience: 'credential-provider', nonce: options.nonce, now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds });
     }
 
     // The credential provider / processor boundary, when configured, must
@@ -446,13 +490,21 @@ export class Ap2Verifier {
     const payload: Record<string, unknown> = {
       iss: this.options.receiptIssuer ?? this.options.merchant.id,
       iat: now,
-      ...claims,
+      status: claims.status,
+      reference: claims.reference,
     };
-    if (kind === 'payment' && !payload.payment_id) throw new Ap2Error('invalid_receipt', 'A payment receipt needs a payment_id');
-    for (const field of ['error', 'error_description', 'order_id', 'psp_confirmation_id']) {
-      if (payload[field] === undefined) delete payload[field];
+    if ((kind !== 'checkout' && kind !== 'payment') || (claims.status !== 'Success' && claims.status !== 'Error') ||
+        typeof claims.reference !== 'string' || !claims.reference || (kind === 'checkout' && claims.payment_id !== undefined)) {
+      throw new Ap2Error('invalid_receipt', 'Invalid receipt fields');
     }
-    const alg = jwk.kty === 'EC' ? 'ES256' : jwk.kty === 'OKP' ? 'EdDSA' : 'RS256';
+    if (kind === 'payment' && (typeof claims.payment_id !== 'string' || !claims.payment_id)) {
+      throw new Ap2Error('invalid_receipt', 'A payment receipt needs a payment_id');
+    }
+    for (const field of ['error', 'error_description', 'order_id', 'payment_id', 'psp_confirmation_id'] as const) {
+      if (claims[field] !== undefined) payload[field] = claims[field];
+    }
+    const alg = keyAlgorithm(jwk, 'sign');
+    if (!alg) throw new Ap2Error('invalid_receipt', 'Receipt key is not authorized for signing');
     return signJws(payload, privateKey(jwk), { alg, typ: 'JWT', kid: jwk.kid });
   }
 
@@ -461,9 +513,13 @@ export class Ap2Verifier {
     const jws = parseJws(receipt);
     verifyIssuer(jws, options.keys);
     checkTimeClaims(jws.payload, { now: this.now(), clockSkewSeconds: this.options.clockSkewSeconds });
+    if (jws.payload.iss !== (this.options.receiptIssuer ?? this.options.merchant.id)) throw new Ap2Error('invalid_receipt', 'The receipt issuer differs');
+    if (options.kind === 'checkout' && jws.payload.payment_id !== undefined) throw new Ap2Error('invalid_receipt', 'A payment receipt cannot stand in for a checkout receipt');
+    if (typeof jws.payload.iat !== 'number' || typeof jws.payload.reference !== 'string' || !jws.payload.reference) throw new Ap2Error('invalid_receipt', 'Invalid receipt metadata');
     if (jws.payload.status !== 'Success' && jws.payload.status !== 'Error') throw new Ap2Error('invalid_receipt', 'A receipt has status Success or Error');
     if (options.mandateHash && jws.payload.reference !== options.mandateHash) throw new Ap2Error('invalid_receipt', 'The receipt references a different mandate');
-    if (options.kind === 'payment' && typeof jws.payload.payment_id !== 'string') throw new Ap2Error('invalid_receipt', 'A payment receipt needs payment_id');
+    if (options.kind !== 'payment' && options.kind !== 'checkout') throw new Ap2Error('invalid_receipt', 'Invalid receipt kind');
+    if (options.kind === 'payment' && (typeof jws.payload.payment_id !== 'string' || !jws.payload.payment_id)) throw new Ap2Error('invalid_receipt', 'A payment receipt needs payment_id');
     return jws.payload;
   }
 }
@@ -472,14 +528,15 @@ export class Ap2Verifier {
 export function readCheckoutTotal(checkout: Record<string, unknown>): Money {
   const totals = checkout.totals as { total?: number; currency?: string } | undefined;
   if (totals && typeof totals.total === 'number' && typeof totals.currency === 'string') {
-    return { minor: totals.total, format: { code: totals.currency.toUpperCase(), decimals: decimalsFor(totals.currency) } };
+    if (checkout.currency !== undefined && checkout.currency !== totals.currency) throw new Ap2Error('mismatched_terms', 'Conflicting checkout currencies');
+    return assertMoney(money(totals.total, { code: totals.currency.toUpperCase(), decimals: decimalsFor(totals.currency) }));
   }
   const currency = checkout.currency;
   const major = checkout.total_price;
   if (typeof major === 'number' && typeof currency === 'string') {
     const decimals = decimalsFor(currency);
-    if (!Number.isInteger(major * 10 ** decimals)) throw new Ap2Error('mismatched_terms', 'total_price has more precision than the currency allows');
-    return { minor: Math.round(major * 10 ** decimals), format: { code: currency.toUpperCase(), decimals } };
+    try { return assertMoney(parseMoney(String(major), { code: currency.toUpperCase(), decimals })); }
+    catch { throw new Ap2Error('mismatched_terms', 'total_price has invalid precision or amount for the currency'); }
   }
   throw new Ap2Error('mismatched_terms', 'The checkout has no readable total');
 }
@@ -495,8 +552,17 @@ function decimalsFor(code: string): number {
 export function checkoutPayload(input: { merchant: Ap2Merchant; orderId?: string; items: { id: string; title?: string; quantity: number; unit: Money }[]; currency?: string }): Record<string, unknown> {
   const currency = input.currency ?? input.items[0]?.unit.format.code ?? 'USD';
   let total: Money | undefined;
-  for (const item of input.items) total = total ? addMoney(total, { minor: item.unit.minor * item.quantity, format: item.unit.format }) : { minor: item.unit.minor * item.quantity, format: item.unit.format };
+  for (const item of input.items) {
+    const unit = assertMoney(item.unit, { allowZero: true });
+    if (!item.id || !Number.isSafeInteger(item.quantity) || item.quantity <= 0 || unit.format.code !== currency ||
+        unit.format.network !== undefined || unit.format.decimals !== decimalsFor(currency)) {
+      throw new Ap2Error('mismatched_terms', 'The checkout requires valid items in one currency');
+    }
+    const line = money(unit.minor * item.quantity, unit.format);
+    total = total ? addMoney(total, line) : line;
+  }
   if (!total) throw new Ap2Error('mismatched_terms', 'A checkout needs at least one item');
+  assertMoney(total);
   return {
     order_id: input.orderId,
     merchant: input.merchant,

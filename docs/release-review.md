@@ -2,7 +2,7 @@
 
 Your shop still lists one public tool, `hours`. A staff-only refund tool just lost its human approval requirement. Would your release check catch that?
 
-AgentGate 3.8 adds three opt-in checks. Choose the evidence that answers your question.
+AgentGate 3.8 introduced three opt-in checks. The Python, .NET, Go and Rust previews implement them in each runtime. Use the [native Doctor guide](native-doctor.md#capture-and-compare-a-contract) to compare a baseline across languages, the [SDK reference](language-reference.md) to find the host report API and the [native federation guide](native-federation.md) to inspect an import plan.
 
 | Question | Evidence | Where it runs |
 | --- | --- | --- |

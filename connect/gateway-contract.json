@@ -1,0 +1,874 @@
+{
+  "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+    "name": "1.0.0.127/bakery",
+    "description": "Pickup quotes for a local bakery.",
+    "version": "1.0.0",
+    "remotes": [
+      {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:PORT/mcp",
+        "supportedProtocolVersions": [
+          "2026-07-28",
+          "2025-11-25",
+          "2025-06-18",
+          "2025-03-26",
+          "2024-11-05"
+        ]
+      }
+    ],
+    "protocolVersion": "2026-07-28",
+    "supportedProtocolVersions": [
+      "2026-07-28",
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "transport": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:PORT/mcp"
+    },
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      },
+      "resources": {
+        "listChanged": false,
+        "subscribe": false
+      },
+      "prompts": {
+        "listChanged": false
+      }
+    }
+  },
+  "tools": {
+    "name": "bakery",
+    "description": "Pickup quotes for a local bakery.",
+    "version": "1.0.0",
+    "protocolVersion": "2026-07-28",
+    "supportedProtocolVersions": [
+      "2026-07-28",
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "transport": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:PORT/mcp"
+    },
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      },
+      "resources": {
+        "listChanged": false,
+        "subscribe": false
+      },
+      "prompts": {
+        "listChanged": false
+      }
+    },
+    "tools": [
+      {
+        "name": "quote_cart",
+        "title": "Quote a basket",
+        "description": "Price a basket of sourdough loaves. Use responseMode: \"compact\" for a smaller result. Omit it for the full result.",
+        "public": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "quantity"
+          ],
+          "properties": {
+            "quantity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            "sliced": {
+              "type": "boolean",
+              "default": false
+            },
+            "responseMode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "compact"
+              ],
+              "default": "full",
+              "description": "Choose compact to omit optional detail. Full is the default."
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "resources": [
+      {
+        "name": "Pickup policy",
+        "uri": "bakery://policy",
+        "mimeType": "text/plain"
+      }
+    ],
+    "prompts": [
+      {
+        "name": "plan",
+        "description": "Plan pickup.",
+        "arguments": [
+          {
+            "name": "day",
+            "required": true
+          }
+        ]
+      }
+    ]
+  },
+  "reader": {
+    "name": "bakery",
+    "description": "Pickup quotes for a local bakery.",
+    "version": "1.0.0",
+    "protocolVersion": "2026-07-28",
+    "supportedProtocolVersions": [
+      "2026-07-28",
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "transport": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:PORT/mcp"
+    },
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      },
+      "resources": {
+        "listChanged": false,
+        "subscribe": false
+      },
+      "prompts": {
+        "listChanged": false
+      }
+    },
+    "tools": [
+      {
+        "name": "quote_cart",
+        "title": "Quote a basket",
+        "description": "Price a basket of sourdough loaves. Use responseMode: \"compact\" for a smaller result. Omit it for the full result.",
+        "public": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "quantity"
+          ],
+          "properties": {
+            "quantity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            "sliced": {
+              "type": "boolean",
+              "default": false
+            },
+            "responseMode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "compact"
+              ],
+              "default": "full",
+              "description": "Choose compact to omit optional detail. Full is the default."
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "stock",
+        "description": "Read internal stock.",
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "scopes": [
+          "inventory:read"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      }
+    ],
+    "resources": [
+      {
+        "name": "Pickup policy",
+        "uri": "bakery://policy",
+        "mimeType": "text/plain"
+      },
+      {
+        "name": "Order instructions",
+        "uri": "bakery://orders",
+        "mimeType": "text/plain"
+      }
+    ],
+    "prompts": [
+      {
+        "name": "plan",
+        "description": "Plan pickup.",
+        "arguments": [
+          {
+            "name": "day",
+            "required": true
+          }
+        ]
+      },
+      {
+        "name": "staff",
+        "description": "Plan pickup.",
+        "arguments": [
+          {
+            "name": "day",
+            "required": true
+          }
+        ]
+      }
+    ]
+  },
+  "catalog": {
+    "specVersion": "0.9",
+    "host": {
+      "displayName": "Example Bakery",
+      "identifier": "127.0.0.1"
+    },
+    "entries": [
+      {
+        "identifier": "urn:air:127.0.0.1:gateway:mcp",
+        "displayName": "Example Bakery MCP server",
+        "description": "Model Context Protocol server (Streamable HTTP) exposing this site's tools.",
+        "type": "application/mcp-server-card+json",
+        "url": "http://127.0.0.1:PORT/mcp/server-card"
+      },
+      {
+        "identifier": "urn:air:127.0.0.1:gateway:a2a",
+        "displayName": "Example Bakery A2A agent",
+        "description": "Agent-to-Agent endpoint for delegated tasks.",
+        "type": "application/a2a-agent-card+json",
+        "url": "http://127.0.0.1:PORT/.well-known/agent-card.json"
+      },
+      {
+        "identifier": "urn:air:127.0.0.1:gateway:llms-txt",
+        "displayName": "llms.txt",
+        "description": "Markdown map of this site for language models.",
+        "type": "text/markdown",
+        "url": "http://127.0.0.1:PORT/llms.txt"
+      }
+    ]
+  },
+  "agent": {
+    "name": "Example Bakery",
+    "description": "Pickup quotes for a local bakery.",
+    "url": "http://127.0.0.1:PORT/a2a",
+    "provider": {
+      "organization": "Example Bakery",
+      "url": "http://127.0.0.1:PORT"
+    },
+    "documentationUrl": "http://127.0.0.1:PORT/agents",
+    "version": "1.0.0",
+    "protocolVersion": "0.3.0",
+    "capabilities": {
+      "streaming": true,
+      "pushNotifications": false
+    },
+    "skills": [
+      {
+        "id": "plan",
+        "name": "Plan pickup",
+        "description": "Check pickup details.",
+        "tags": []
+      }
+    ],
+    "defaultInputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "defaultOutputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "securitySchemes": {
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Bearer <api key>"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "security": [
+      {
+        "apiKey": []
+      },
+      {
+        "bearer": []
+      }
+    ]
+  },
+  "modernAgent": {
+    "name": "Example Bakery",
+    "description": "Pickup quotes for a local bakery.",
+    "provider": {
+      "organization": "Example Bakery",
+      "url": "http://127.0.0.1:PORT"
+    },
+    "documentationUrl": "http://127.0.0.1:PORT/agents",
+    "supportedInterfaces": [
+      {
+        "url": "http://127.0.0.1:PORT/a2a",
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "1.0"
+      },
+      {
+        "url": "http://127.0.0.1:PORT/a2a",
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "0.3"
+      }
+    ],
+    "version": "1.0.0",
+    "capabilities": {
+      "streaming": true,
+      "pushNotifications": false
+    },
+    "defaultInputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "defaultOutputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "skills": [
+      {
+        "id": "plan",
+        "name": "Plan pickup",
+        "description": "Check pickup details.",
+        "tags": [],
+        "examples": [],
+        "inputModes": [],
+        "outputModes": [],
+        "securityRequirements": []
+      }
+    ],
+    "securitySchemes": {
+      "apiKey": {
+        "type": "apiKey",
+        "name": "X-API-Key",
+        "in": "header"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "securityRequirements": [
+      {
+        "apiKey": []
+      },
+      {
+        "bearer": []
+      }
+    ]
+  },
+  "server/discover": {
+    "resultType": "complete",
+    "supportedVersions": [
+      "2026-07-28",
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      },
+      "resources": {
+        "listChanged": false,
+        "subscribe": false
+      },
+      "prompts": {
+        "listChanged": false
+      }
+    },
+    "instructions": "Use quote_cart for an estimate. No inventory is held and no payment is taken.\nFor quote_cart, use responseMode: \"compact\" for a smaller result or omit it for full details.",
+    "ttlMs": 3600000,
+    "cacheScope": "public",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "server/discover+reader": {
+    "resultType": "complete",
+    "supportedVersions": [
+      "2026-07-28",
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      },
+      "resources": {
+        "listChanged": false,
+        "subscribe": false
+      },
+      "prompts": {
+        "listChanged": false
+      }
+    },
+    "instructions": "Use quote_cart for an estimate. No inventory is held and no payment is taken.\nFor quote_cart, use responseMode: \"compact\" for a smaller result or omit it for full details.",
+    "ttlMs": 3600000,
+    "cacheScope": "public",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "tools/list": {
+    "resultType": "complete",
+    "tools": [
+      {
+        "name": "quote_cart",
+        "title": "Quote a basket",
+        "description": "Price a basket of sourdough loaves. Use responseMode: \"compact\" for a smaller result. Omit it for the full result.",
+        "public": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "quantity"
+          ],
+          "properties": {
+            "quantity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            "sliced": {
+              "type": "boolean",
+              "default": false
+            },
+            "responseMode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "compact"
+              ],
+              "default": "full",
+              "description": "Choose compact to omit optional detail. Full is the default."
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "ttlMs": 60000,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "tools/list+reader": {
+    "resultType": "complete",
+    "tools": [
+      {
+        "name": "quote_cart",
+        "title": "Quote a basket",
+        "description": "Price a basket of sourdough loaves. Use responseMode: \"compact\" for a smaller result. Omit it for the full result.",
+        "public": true,
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "quantity"
+          ],
+          "properties": {
+            "quantity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            "sliced": {
+              "type": "boolean",
+              "default": false
+            },
+            "responseMode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "compact"
+              ],
+              "default": "full",
+              "description": "Choose compact to omit optional detail. Full is the default."
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "totalCents",
+                "currency",
+                "sliced"
+              ],
+              "properties": {
+                "totalCents": {
+                  "type": "integer"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "sliced": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "stock",
+        "description": "Read internal stock.",
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "scopes": [
+          "inventory:read"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      }
+    ],
+    "ttlMs": 60000,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "resources/list": {
+    "resultType": "complete",
+    "resources": [
+      {
+        "name": "Pickup policy",
+        "uri": "bakery://policy",
+        "mimeType": "text/plain"
+      }
+    ],
+    "ttlMs": 60000,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "resources/list+reader": {
+    "resultType": "complete",
+    "resources": [
+      {
+        "name": "Pickup policy",
+        "uri": "bakery://policy",
+        "mimeType": "text/plain"
+      },
+      {
+        "name": "Order instructions",
+        "uri": "bakery://orders",
+        "mimeType": "text/plain"
+      }
+    ],
+    "ttlMs": 60000,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "prompts/list": {
+    "resultType": "complete",
+    "prompts": [
+      {
+        "name": "plan",
+        "description": "Plan pickup.",
+        "arguments": [
+          {
+            "name": "day",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "ttlMs": 60000,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  },
+  "prompts/list+reader": {
+    "resultType": "complete",
+    "prompts": [
+      {
+        "name": "plan",
+        "description": "Plan pickup.",
+        "arguments": [
+          {
+            "name": "day",
+            "required": true
+          }
+        ]
+      },
+      {
+        "name": "staff",
+        "description": "Plan pickup.",
+        "arguments": [
+          {
+            "name": "day",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "ttlMs": 60000,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "bakery",
+        "version": "1.0.0"
+      }
+    }
+  }
+}

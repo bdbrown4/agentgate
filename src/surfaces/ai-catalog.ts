@@ -100,8 +100,15 @@ function connectionCardName(gateway: AgentGateway): string {
 /** A description the Server Card schema accepts: 1-100 characters. */
 function connectionCardDescription(gateway: AgentGateway): string {
   const site = gateway.options.site;
-  const text = (site.description ?? `MCP server for ${site.name}.`).trim().slice(0, 100).trim();
-  return text || 'MCP server.';
+  // JSON Schema counts Unicode code points. Slicing UTF-16 at 100 can
+  // introduce a lone surrogate where the last character was an emoji.
+  const source = (site.description ?? `MCP server for ${site.name}.`).trim();
+  const points: string[] = [];
+  for (const point of source) {
+    if (points.length === 100) break;
+    points.push(point);
+  }
+  return points.join('').trim() || 'MCP server.';
 }
 
 /**
@@ -147,7 +154,11 @@ export function buildMcpConnectionCard(gateway: AgentGateway): Record<string, un
 export function mcpServerCardUrl(gateway: AgentGateway): string {
   const configured = gateway.options.mcp?.serverCardUrl;
   if (!configured) return gateway.absolutePath(documentPaths['mcp-connection-card']);
-  return /^[a-z][a-z0-9+.-]*:/i.test(configured) ? configured : new URL(configured, gateway.absolutePath('/')).toString();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(configured)) return configured;
+  // path() normalizes a non-empty base path without a trailing slash. Treat
+  // that prefix as a directory when resolving an operator's relative card.
+  const root = gateway.absolutePath('/').replace(/\/+$/, '') + '/';
+  return new URL(configured, root).toString();
 }
 
 /** Build the AI Catalog document from everything the gateway exposes. */

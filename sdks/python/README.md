@@ -1,6 +1,56 @@
 # AgentGate Connect for Python
 
-Use a typed Python function as a tool in an [AgentGate](https://github.com/bdbrown4/agentgate) deployment. This preview uses the official MCP Python SDK and serves a private ASGI endpoint. Python 3.11 or newer is required.
+Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway inside a Python 3.11+ ASGI application. The `agentgate-connect` distribution includes an independent Python Doctor and an optional private server built on the MCP Python SDK. All three run without a Node process.
+
+This is a **0.1.0 preview**. Pin the checkout or candidate you review. The [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/) maps the TypeScript APIs to their Python counterparts.
+
+## Serve a public gateway
+
+Import `AgentGateway` from `agentgate_connect`, create one instance per worker and register an async function with `@gateway.tool(...)`. Run the instance as an ASGI app. The [Python walkthrough](https://bdbrown4.github.io/agentgate/docs/native-python/) covers input and output types, Starlette routing, Uvicorn and request cancellation. Use `python -m pip install "./sdks/python[storage]"` from the repository root for the optional PostgreSQL and Redis clients.
+
+Try the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/gateway.py) on loopback. The example has one public tool, `quote_cart`, and one private inventory tool, `stock`. Two sliced loaves cost $20. The quote uses fixed data and takes no payment.
+
+From the root of an [AgentGate checkout](https://github.com/bdbrown4/agentgate) run these steps in a POSIX shell with OpenSSL. Activate a fresh virtual environment first. Use a fresh reader key for the example.
+
+```sh
+python -m pip install "./sdks/python[example]"
+export PORT=8000
+export AGENTGATE_PREVIEW_TOKEN="$(openssl rand -hex 32)"
+python sdks/python/examples/gateway.py
+```
+
+In another terminal with the same virtual environment active, inspect the gateway and then call the local quote yourself.
+
+```sh
+python -m agentgate_connect doctor http://127.0.0.1:8000 --front-door --domain-root --expect-tools quote_cart --json
+curl -sS http://127.0.0.1:8000/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quote_cart","arguments":{"quantity":2,"sliced":true}}}'
+```
+
+Look for `toolCalls` equal to `0` in Doctor and `result.structuredContent.totalCents` equal to `2000` in the curl response. Add `--bearer-env AGENTGATE_PREVIEW_TOKEN` in a shell with the same key to include `stock` in the inspection. Stop the application with Ctrl+C and clear the temporary variables. The [five-language guide](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) includes PowerShell setup.
+
+## Native Doctor
+
+Inspect a site you operate with `python -m agentgate_connect https://shop.example --front-door` or the installed command `agentgate-doctor-py`. The Python engine uses asyncio and HTTPX. It runs independently of Node and of the gateway.
+
+```python
+import asyncio
+from agentgate_connect import Doctor
+
+doctor = Doctor(domain_root=True, expect_tools=("quote_cart",))
+report = asyncio.run(doctor.check("http://127.0.0.1:8000"))
+print(report.to_dict()["summary"])
+raise SystemExit(report.exit_code)
+```
+
+`await Doctor().check_stdio(["./server"])` launches a trusted local executable and lists tools without invoking them. See [native Doctor](https://bdbrown4.github.io/agentgate/docs/native-doctor/) for explicit functional cases, limitations and the report format.
+
+The executable `agentgate-doctor-py` also supports `init`, `check`, `simulate` and `serve` for [portable JSON projects](https://bdbrown4.github.io/agentgate/docs/native-cli/), `connect` for separate services and `baseline` for comparing the contract a caller can see. Use `--help` for the full list. The [release review guide](https://bdbrown4.github.io/agentgate/docs/release-review/) explains why policy reports and baselines stay private.
+
+## Optional private MCP service
+
+Use `Connect` only when a separate gateway will call this application's private tools.
 
 ```python
 from agentgate_connect import Connect
@@ -18,26 +68,19 @@ source = service.source(8001)
 app = service.asgi()
 ```
 
-From this directory, install with `python -m pip install ".[example,test]"`. Use `python examples/bakery.py --source 8001` to generate a source file for review. Set a fresh random service token in the environment and run `python examples/bakery.py 8001`. Use `python -m pytest` for the unit tests.
+From `sdks/python`, install with `python -m pip install ".[example,test]"`. Use `python examples/bakery.py --source 8001` to generate a source file for review. Set a fresh random service token in the environment and run `python examples/bakery.py 8001`. Use `python -m pytest` for the unit tests.
 
 Each function requires either `public=True` or nonempty `scopes=["inventory:read"]`. The first export or ASGI build closes registration. Return a typed object. The gateway checks caller access against the **reviewed** source. Replace it and restart the gateway whenever policy changes. The service credential has access to all handlers. Bind to loopback, keep this credential separate from caller keys and run the ASGI lifespan when integrating with a framework.
 
 Pass `reject_unknown_arguments=True` to `@service.tool` for a fixed set of named inputs. It advertises `additionalProperties: false` and rejects unexpected top-level arguments before calling your function. The default keeps the MCP SDK's normal argument handling.
 
-## Native Doctor
+See [Connect configuration](https://bdbrown4.github.io/agentgate/docs/connect/) for the gateway and client keys. For the [full private bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/bakery.py) the gateway namespace changes `quote_cart` to `bakery__quote_cart`. Keep separate credentials for callers and backend services.
 
-Inspect a site you operate with `python -m agentgate_connect https://shop.example --front-door` or the installed command `agentgate-doctor-py`. The Python engine uses asyncio and HTTPX. It runs independently of Node and of the gateway.
+## Next steps
 
-```python
-import asyncio
-from agentgate_connect import Doctor
+- [Tools and parsers](https://bdbrown4.github.io/agentgate/docs/native-tools/) and [identity and approvals](https://bdbrown4.github.io/agentgate/docs/native-identity/)
+- [Discovery, WebMCP and Markdown](https://bdbrown4.github.io/agentgate/docs/native-discovery/)
+- [Federation](https://bdbrown4.github.io/agentgate/docs/native-federation/) and [OpenAPI import](https://bdbrown4.github.io/agentgate/docs/native-openapi/)
+- [UCP shopping](https://bdbrown4.github.io/agentgate/docs/native-ucp/) and [experimental payments](https://bdbrown4.github.io/agentgate/docs/native-payments/)
 
-doctor = Doctor(domain_root=True, expect_tools=("bakery__quote_cart",))
-report = asyncio.run(doctor.check("http://127.0.0.1:3000"))
-print(report.to_dict()["summary"])
-raise SystemExit(report.exit_code)
-```
-
-`await Doctor().check_stdio(["./server"])` launches a trusted local executable and lists tools without invoking them. See [native Doctor](https://bdbrown4.github.io/agentgate/docs/native-doctor/) for explicit functional cases, limitations and the report format.
-
-[Gateway setup, scopes and verification](https://bdbrown4.github.io/agentgate/docs/connect/) · [Complete example](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/bakery.py) · MIT
+[MIT license](https://github.com/bdbrown4/agentgate/blob/main/LICENSE)

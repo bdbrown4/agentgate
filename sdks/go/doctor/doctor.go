@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/bdbrown4/agentgate/sdks/go/registry"
 )
 
 const Version = "0.1.0"
@@ -19,7 +21,6 @@ const modern = "2026-07-28"
 
 var revisions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_.-][a-zA-Z0-9_./:-]{0,127}$`)
-var registryName = regexp.MustCompile(`^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var errUsage = errors.New("check Doctor options, target, environment and local case plan")
 var errProtocol = errors.New("invalid or rejected MCP exchange")
@@ -43,6 +44,12 @@ type SiteOptions struct {
 	// Credentials are only used on the requested origin. Domain-root and
 	// registry probes are always anonymous.
 	Headers http.Header
+	// Optional public HTTPS probes never receive caller credentials.
+	AllowCrossOrigin bool
+	// A nil redirect limit permits three hops. Set zero explicitly to disable.
+	MaxRedirects     *int
+	MaxResponseBytes int
+	MaxDuration      time.Duration
 }
 
 type StdioOptions struct {
@@ -54,10 +61,13 @@ type StdioOptions struct {
 }
 
 type Finding struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	Title    string `json:"title"`
-	Observed string `json:"observed"`
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	Title           string `json:"title"`
+	Observed        string `json:"observed"`
+	Expected        string `json:"expected"`
+	DiscoverySource string `json:"discoverySource,omitempty"`
+	Remediation     string `json:"remediation,omitempty"`
 }
 
 type Inventory struct {
@@ -65,13 +75,16 @@ type Inventory struct {
 	Listed []string `json:"listed"`
 }
 
-// Report omits URLs, headers, session IDs, child stderr, arguments and results.
+// Report includes the requested HTTP target but omits discovered URLs, headers,
+// session IDs, child stderr, arguments and results.
 type Report struct {
 	SchemaVersion int            `json:"schemaVersion"`
 	Tool          string         `json:"tool"`
 	Engine        string         `json:"engine"`
 	AgentGate     string         `json:"agentgate"`
 	Transport     string         `json:"transport"`
+	URL           string         `json:"url,omitempty"`
+	Origin        string         `json:"origin,omitempty"`
 	OK            bool           `json:"ok"`
 	Incomplete    bool           `json:"incomplete"`
 	Checks        []Finding      `json:"checks"`
@@ -100,7 +113,26 @@ func (r *Report) add(id, status, detail string) {
 	if detail == "" {
 		detail = status
 	}
-	r.Checks = append(r.Checks, Finding{id, status, strings.NewReplacer(".", " ", "-", " ").Replace(id), detail})
+	message := guidance["fallback"]
+	for key := id; ; {
+		if m, ok := guidance[key]; ok {
+			message = m
+			break
+		}
+		i := strings.LastIndexByte(key, '.')
+		if i < 0 {
+			break
+		}
+		key = key[:i]
+	}
+	check := Finding{ID: id, Status: status, Title: message[0], Observed: detail, Expected: message[1]}
+	if strings.HasPrefix(id, "discovery.") && slices.Contains([]string{"body-link", "head-metadata", "http-header", "conventional-fallback", "ai-catalog"}, detail) {
+		check.DiscoverySource = detail
+	}
+	if status == "fail" || status == "warn" {
+		check.Remediation = message[2]
+	}
+	r.Checks = append(r.Checks, check)
 	r.Summary[status]++
 }
 
@@ -111,7 +143,7 @@ func result(pass bool, otherwise string) string {
 	return otherwise
 }
 
-func (o *Options) init(ctx context.Context, transport string) (context.Context, func(), *Report, error) {
+func (o *Options) init(ctx context.Context, transport string, duration time.Duration) (context.Context, func(), *Report, error) {
 	if o.Timeout == 0 {
 		o.Timeout = 5 * time.Second
 	}
@@ -124,7 +156,12 @@ func (o *Options) init(ctx context.Context, transport string) (context.Context, 
 		}
 	}
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, max(30*time.Second, 2*o.Timeout))
+	if transport == "stdio" {
+		duration = max(30*time.Second, 2*o.Timeout)
+	} else if duration == 0 {
+		duration = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, duration)
 	r := &Report{SchemaVersion: 1, Tool: "agentgate-doctor", Engine: "go", AgentGate: Version, Transport: transport, OK: true, Tools: Inventory{Listed: []string{}}, Summary: map[string]int{"pass": 0, "warn": 0, "fail": 0, "skip": 0}}
 	return ctx, func() {
 		if ctx.Err() != nil && !r.Incomplete {
@@ -136,11 +173,15 @@ func (o *Options) init(ctx context.Context, transport string) (context.Context, 
 	}, r, nil
 }
 
-// Check inspects a trusted starting URL without following redirects or
-// cross-origin references. This is a local CLI/library, not a public URL proxy.
+// Check inspects an operator-selected URL with bounded redirects. Off-origin
+// public HTTPS reads require explicit opt-in and never carry caller headers.
 func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
+	return inspectSite(ctx, target, o, nil)
+}
+
+func inspectSite(ctx context.Context, target string, o SiteOptions, contract *evidence) (*Report, error) {
 	u := resolve("", target)
-	if u == "" || (o.Registry != "" && !registryName.MatchString(o.Registry)) {
+	if u == "" || (o.Registry != "" && !registry.IsName(o.Registry)) {
 		return nil, errUsage
 	}
 	if o.Origin != "" {
@@ -167,14 +208,34 @@ func Check(ctx context.Context, target string, o SiteOptions) (*Report, error) {
 		}
 		headers.Set(k, v[0])
 	}
-	ctx, done, r, err := o.init(ctx, "http")
+	if o.MaxResponseBytes == 0 {
+		o.MaxResponseBytes = 512 * 1024
+	}
+	if o.MaxResponseBytes < 1 || o.MaxResponseBytes > 16<<20 || o.MaxRedirects != nil && (*o.MaxRedirects < 0 || *o.MaxRedirects > 10) || o.MaxDuration < 0 || o.MaxDuration > 10*time.Minute {
+		return nil, errUsage
+	}
+	ctx, done, r, err := o.init(ctx, "http", o.MaxDuration)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
+	r.URL, r.Origin = u, origin(u)
 	h := newSite(ctx, u, o, headers)
+	h.contract = contract
 	defer h.client.CloseIdleConnections()
+	defer h.public.CloseIdleConnections()
 	h.inspect(r)
+	if r.Assessments == nil {
+		outcome := "no-endpoint"
+		if r.Incomplete {
+			outcome = "incomplete"
+		}
+		r.assess(outcome, nil, "", "", "", false)
+	}
+	if contract != nil {
+		contract.endpoint = h.endpoint
+		contract.session = h.session
+	}
 	return r, nil
 }
 
@@ -193,12 +254,15 @@ func CheckStdio(ctx context.Context, command []string, o StdioOptions) (*Report,
 	if err != nil {
 		return nil, err
 	}
-	ctx, done, r, err := o.init(ctx, "stdio")
+	ctx, done, r, err := o.init(ctx, "stdio", 0)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	p, err := launch(ctx, command, o.Env, o.Timeout)
+	if err == errUsage {
+		return nil, err
+	}
 	if err != nil {
 		r.Incomplete = true
 		r.add("doctor.transport", "fail", "Could not start local server")

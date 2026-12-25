@@ -185,7 +185,7 @@ export function buildAgentCardV1(gateway: AgentGateway, skills: AgentSkill[] = [
       name: skill.name ?? skill.id,
       description: skill.description ?? '',
       tags: skill.tags ?? [],
-      examples: [],
+      examples: skill.examples ?? [],
       inputModes: [],
       outputModes: [],
       securityRequirements: [],
@@ -220,7 +220,9 @@ export function buildAgentCard(gateway: AgentGateway, skills: AgentSkill[] = [])
     version: '1.0.0',
     protocolVersion: PROTOCOL_VERSION,
     capabilities: { streaming: true, pushNotifications: false },
-    skills,
+    // The 0.3 schema and strict clients require an array even when a host
+    // omitted this optional SDK field. Do not modify the registry entries.
+    skills: skills.map((skill) => ({ ...skill, tags: skill.tags ?? [] })),
     defaultInputModes: ['text/plain', 'application/json'],
     defaultOutputModes: ['text/plain', 'application/json'],
     ...(gateway.options.auth?.keys?.length

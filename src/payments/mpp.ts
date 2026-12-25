@@ -21,7 +21,9 @@
 // labels itself simulated or real; a local receipt is never presented as
 // settlement.
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { parseJsonObject } from '../strict-json.ts';
+import type { Principal } from '../types.ts';
 import { json } from '../types.ts';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
@@ -80,9 +82,18 @@ export class MppError extends Error {
 
 // ── wire format ─────────────────────────────────────────────────────
 
+const validField = (value: string) => typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value);
+const equal = (a: string, b: string): boolean => {
+  const first = Buffer.from(a), second = Buffer.from(b);
+  return first.length === second.length && timingSafeEqual(first, second);
+};
 const quote = (value: string): string => `"${value.replace(/["\\]/g, (c) => `\\${c}`)}"`;
 
 export function serializeChallenge(challenge: MppChallenge): string {
+  if (Object.values(challenge).some((v) => v !== undefined && !validField(v)) ||
+      (challenge.header !== undefined && challenge.header !== 'Payment-Authorization')) {
+    throw new MppError('malformed', 'Invalid challenge fields');
+  }
   const params = [
     `realm=${quote(challenge.realm)}`,
     `id=${quote(challenge.id)}`,
@@ -100,25 +111,27 @@ export function serializeChallenge(challenge: MppChallenge): string {
 
 /** Parse an auth-param list (challenge or credential scheme parameters). */
 export function parseAuthParams(value: string): { scheme: string; params: Record<string, string> } {
+  if (typeof value !== 'string' || value.length > 65536 || /[\x00-\x08\x0a-\x1f\x7f]/.test(value)) throw new MppError('malformed', 'Invalid challenge');
   const match = /^([A-Za-z][A-Za-z0-9_-]*)\s+(.*)$/s.exec(value.trim());
   if (!match) throw new MppError('malformed', 'Expected a scheme and parameters');
   const scheme = match[1];
-  const params: Record<string, string> = {};
+  const params: Record<string, string> = Object.create(null);
   const rest = match[2];
-  const re = /([A-Za-z0-9_-]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:,\s*|$)/g;
+  const re = /([A-Za-z0-9_-]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:,\s*(?=\S)|$)/y;
   let consumed = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(rest)) !== null) {
+    if (!validField(m[2]) || Object.hasOwn(params, m[1].toLowerCase())) throw new MppError('malformed', 'Invalid or repeated parameter');
     params[m[1].toLowerCase()] = m[2].replace(/\\(.)/g, '$1');
     consumed = m.index + m[0].length;
   }
   if (consumed !== rest.length && rest.slice(consumed).trim() !== '') throw new MppError('malformed', 'Unparsed challenge parameters');
-  return { scheme, params };
+  return { scheme, params: { ...params } };
 }
 
 export function parseChallenge(value: string): MppChallenge {
   const { scheme, params } = parseAuthParams(value);
-  if (scheme !== 'Payment') throw new MppError('malformed', `Unsupported scheme '${scheme}'`);
+  if (scheme.toLowerCase() !== 'payment') throw new MppError('malformed', `Unsupported scheme '${scheme}'`);
   if (!params.id || !params.realm || !params.method || !params.intent || !params.request) {
     throw new MppError('malformed', 'A challenge needs realm, id, method, intent and request');
   }
@@ -133,6 +146,7 @@ export function parseChallenge(value: string): MppChallenge {
   if (params.digest) challenge.digest = params.digest;
   if (params.description) challenge.description = params.description;
   if (params.opaque) challenge.opaque = params.opaque;
+  if (params.header !== undefined && params.header !== 'Payment-Authorization') throw new MppError('malformed', 'Invalid payment header');
   if (params.header === 'Payment-Authorization') challenge.header = 'Payment-Authorization';
   return challenge;
 }
@@ -142,15 +156,23 @@ export function encodeCredential(credential: MppCredential): string {
 }
 
 export function decodeCredential(value: string): MppCredential {
+  if (typeof value !== 'string' || value.length > 1048576) throw new MppError('malformed', 'Invalid credential');
   const raw = value.replace(/^Payment\s+/i, '').trim();
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fromBase64url(raw).toString('utf8'));
+    const bytes = fromBase64url(raw);
+    if (!bytes.length || base64url(bytes) !== raw) throw new Error('Invalid base64url');
+    const doc = parseJsonObject(bytes);
+    // Accept the draft's echoed object and AgentGate's earlier string form.
+    if (doc.challenge && typeof doc.challenge === 'object' && !Array.isArray(doc.challenge)) {
+      doc.challenge = serializeChallenge(doc.challenge as MppChallenge);
+    }
+    parsed = doc;
   } catch {
     throw new MppError('malformed', 'The payment credential is not base64url JSON');
   }
   const credential = parsed as MppCredential;
-  if (!credential || typeof credential.challenge !== 'string' || typeof credential.payload !== 'object' || credential.payload === null) {
+  if (!credential || typeof credential.challenge !== 'string' || Array.isArray(credential.payload) || typeof credential.payload !== 'object' || credential.payload === null) {
     throw new MppError('malformed', 'A credential needs a challenge and a payload object');
   }
   return credential;
@@ -236,6 +258,10 @@ export class Mpp {
   };
   constructor(options: MppOptions) {
     this.options = options;
+    if (!options.challengeKey || !options.realm || !validField(options.realm) ||
+        ![options.ttlSeconds ?? 300, options.leaseSeconds ?? 30].every((n) => Number.isFinite(n) && n > 0)) {
+      throw new Error('MPP requires a challenge key, realm and positive lifetime and lease');
+    }
     if (!options.methods.some((m) => m.capabilities().name === options.defaultMethod)) {
       throw new Error(`defaultMethod '${options.defaultMethod}' is not among the configured methods`);
     }
@@ -435,7 +461,8 @@ export class Mpp {
     const presented = await this.options.store.get<string>(payloadKey);
     // Strict when the hash is still stored; when it has expired the challenge
     // and request binding already prove this is the same request.
-    if (presented !== undefined && presented !== payloadHash) throw new MppError('verification_failed', 'This challenge was already used with different evidence');
+    if (presented === undefined) throw new MppError('in_progress', 'Payment evidence unavailable');
+    if (!equal(presented, payloadHash)) throw new MppError('verification_failed', 'This challenge was already used with different evidence');
     let prior = await this.options.store.get<StoredOutcome>(outcomeKey);
     if (!prior) {
       // Accepted, but the outcome write was interrupted (the process died in
@@ -470,8 +497,11 @@ export class Mpp {
   }
 
   /** The binding id: an HMAC over every challenge field that matters. */
-  private idFor(fields: { realm: string; method: string; intent: string; request: string; expires: string; digest: string; opaque: string }): string {
-    const mac = hmac(['mpp1', fields.realm, fields.method, fields.intent, fields.request, fields.expires, fields.digest, fields.opaque].join('|'), this.options.challengeKey);
+  private idFor(fields: { realm: string; method: string; intent: string; request: string; expires: string; digest: string; opaque: string; header?: string }): string {
+    const slots = ['mpp1', fields.realm, fields.method, fields.intent, fields.request, fields.expires, fields.digest, fields.opaque];
+    if (fields.header !== undefined) slots.push(fields.header);
+    if (slots.some((s) => !validField(s) || s.includes('|'))) throw new MppError('malformed', 'Invalid challenge field');
+    const mac = hmac(slots.join('|'), this.options.challengeKey);
     return fromBase64url(mac).toString('hex').slice(0, 32);
   }
 
@@ -483,8 +513,8 @@ export class Mpp {
     const intent = this.options.intent ?? 'charge';
     const expires = new Date(this.now() + this.ttl() * 1000).toISOString();
     const digest = `sha-256=${sha256b64(jcs(request))}`;
-    const opaque = options.opaque ?? '';
-    const id = this.idFor({ realm: this.options.realm, method, intent, request: requestB64, expires, digest, opaque });
+    const opaque = options.opaque ?? base64url(jcs({ nonce: randomUUID() }));
+    const id = this.idFor({ realm: this.options.realm, method, intent, request: requestB64, expires, digest, opaque, header: options.header });
     return {
       id, realm: this.options.realm, method, intent, request: requestB64, expires, digest,
       description: options.description,
@@ -508,9 +538,9 @@ export class Mpp {
     if (input.method !== undefined && challenge.method !== input.method) throw new MppError('method_mismatch', `The challenge is for method '${challenge.method}'`);
     const expectedId = this.idFor({
       realm: challenge.realm, method: challenge.method, intent: challenge.intent,
-      request: challenge.request, expires: challenge.expires ?? '', digest: challenge.digest ?? '', opaque: challenge.opaque ?? '',
+      request: challenge.request, expires: challenge.expires ?? '', digest: challenge.digest ?? '', opaque: challenge.opaque ?? '', header: challenge.header,
     });
-    if (challenge.id !== expectedId) throw new MppError('invalid_challenge', 'The challenge was not issued by this gateway');
+    if (!equal(challenge.id, expectedId) || challenge.intent !== (this.options.intent ?? 'charge')) throw new MppError('invalid_challenge', 'The challenge was not issued by this gateway');
     const expectedRequest = base64url(jcs(input.request));
     if (challenge.request !== expectedRequest) throw new MppError('request_mismatch', 'The challenge was issued for a different request');
     if (challenge.realm !== this.options.realm) throw new MppError('invalid_challenge', 'The challenge is for another realm');
@@ -520,18 +550,21 @@ export class Mpp {
     const outcomeKey = `mpp:outcome:${challenge.id}`;
     const payloadKey = `mpp:payload:${challenge.id}`;
     const payloadHash = sha256b64(jcs(credential.payload));
-    const used = await this.options.store.get<boolean>(usedKey);
-    if (used) return this.recover(challenge, payloadHash);
+    const method = this.method(challenge.method);
     // Claim the challenge BEFORE the payment method runs: concurrent first
     // presentations can never reach the provider twice. A failed method call
     // releases the claim (nothing was charged) so a corrected credential works.
-    const claim = await this.options.store.incr(usedKey, this.ttl() + 60);
-    if (claim > 1) return this.recover(challenge, payloadHash);
+    if (!(await this.atomic.add(usedKey, payloadHash, this.ttl() + 60))) {
+      const owner = await this.options.store.get<unknown>(usedKey);
+      if (typeof owner === 'string' && !equal(owner, payloadHash)) {
+        throw new MppError('verification_failed', 'This challenge was used with different evidence');
+      }
+      return this.recover(challenge, payloadHash);
+    }
     // A used-key can expire a moment before the outcome it guards: never run
     // the payment method for a challenge that already has an outcome.
-    if (await this.options.store.get<StoredOutcome>(outcomeKey)) return this.recover(challenge, payloadHash);
+    if (await this.options.store.get<StoredOutcome>(outcomeKey) || await this.options.store.get('mpp:accepted:' + challenge.id)) return this.recover(challenge, payloadHash);
     await this.options.store.set(payloadKey, payloadHash, this.ttl() + 60);
-    const method = this.method(challenge.method);
     let reference: string;
     try {
       ({ reference } = await method.verify({ challenge, payload: credential.payload }));
@@ -645,19 +678,38 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
     // A priced write is bound to what it writes: the body is part of the terms.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const body = await req.clone().text();
-      if (body) bound.body = body;
+      if (body) bound.bodyHash = sha256b64(body);
     }
     return bound;
   };
 
+  // Do not expose the key, account ID or raw body to the payer. A public
+  // resource is a bearer capability. Bind account-specific deliveries too.
+  const bind = (request: Record<string, unknown>, p?: Principal): Record<string, unknown> => {
+    const value = { ...request };
+    delete value.agAccount;
+    if (p && !p.anonymous) value.agAccount = hmac(jcs(['subject', p.tenant ?? '', p.id]), mpp.options.challengeKey);
+    return boundRequest(value);
+  };
+  const verifyAt = async (credential: string, request: Record<string, unknown>, alternate = false) => {
+    const echo = decodeCredential(credential);
+    let supplied: MppChallenge;
+    try { supplied = parseChallenge(echo.challenge); }
+    catch { throw new MppError('invalid_challenge', 'Invalid payment challenge'); }
+    if (supplied.header !== (alternate ? 'Payment-Authorization' : undefined)) {
+      throw new MppError('invalid_challenge', 'Payment credential in the wrong field');
+    }
+    return mpp.verify(credential, { request });
+  };
   // The exact object a payment is bound to: the request plus its price.
   const boundRequest = (request: Record<string, unknown>): Record<string, unknown> => ({
     ...request,
-    amount: { minor: price.minor, currency: price.format.code, decimals: price.format.decimals },
+    amount: { minor: price.minor, currency: price.format.code, decimals: price.format.decimals,
+      ...(price.format.network ? { network: price.format.network } : {}) },
   });
 
   const challengeFor = (req: Request, request: Record<string, unknown>, header?: 'Payment-Authorization'): MppChallenge =>
-    mpp.issue(boundRequest(request), {
+    mpp.issue(request, {
       description: options.description ?? `${method} ${new URL(req.url).pathname} for ${price.minor} ${price.format.code}`,
       header,
     });
@@ -750,30 +802,32 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
 
   gateway.authRoute(method, gateway.path(options.path), async (req, resolveAuth) => {
     // Authenticate the application identity first, where required.
-    const authConfigured = (gateway.options.auth?.keys?.length ?? 0) > 0;
+    let account: Principal | undefined;
+    const authConfigured = options.auth === true || (gateway.options.auth?.keys?.length ?? 0) > 0;
     if (options.auth !== false) {
       const auth = await resolveAuth();
       if ('response' in auth) return auth.response;
+      account = auth.principal;
       if (authConfigured && auth.principal.anonymous) {
         return json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'private, no-store' });
       }
     }
-    const bearer = (req.headers.get('authorization') ?? '').startsWith('Bearer ');
+    const bearer = /^Bearer\s+/i.test(req.headers.get('authorization') ?? '');
     // Never let payment share the field the application uses.
     const paymentHeader = bearer ? 'Payment-Authorization' : 'Authorization';
     const credential = req.headers.get(paymentHeader);
-    const request = await requestOf(req);
+    const request = bind(await requestOf(req), account);
     const challenge = challengeFor(req, request, bearer ? 'Payment-Authorization' : undefined);
     if (!credential) return unauthorizedChallenge(req, challenge, 'payment_required');
     try {
-      const verification = await mpp.verify(credential, { request: boundRequest(request) });
+      const verification = await verifyAt(credential, request, bearer);
       const prior = verification.recovered ? await mpp.outcome(verification.challenge.id) : undefined;
       const served = (prior?.status === 'delivered' || (prior && prior.status === undefined && prior.delivered.body !== undefined));
       if (served && prior) {
         const headers = new Headers((prior.delivered.headers as Record<string, string>) ?? {});
         headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
         headers.set('Cache-Control', 'private, no-store');
-        return new Response((prior.delivered.body as string) ?? '', { status: prior.receipt ? (prior.delivered.status as number) : 200, headers });
+        return new Response([204, 205, 304].includes(Number(prior.delivered.status)) ? null : (prior.delivered.body as string) ?? '', { status: prior.receipt ? (prior.delivered.status as number) : 200, headers });
       }
       // Serve what the durable outcome holds, for a worker that lost its
       // claim before finishing: it must never return content the stored
@@ -785,7 +839,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
           const headers = new Headers((stored.delivered.headers as Record<string, string>) ?? {});
           headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
           headers.set('Cache-Control', 'private, no-store');
-          return new Response((stored.delivered.body as string) ?? '', { status: (stored.delivered.status as number) ?? 200, headers });
+          return new Response([204, 205, 304].includes(Number(stored.delivered.status)) ? null : (stored.delivered.body as string) ?? '', { status: (stored.delivered.status as number) ?? 200, headers });
         }
         if (stored?.status === 'refund-review') {
           return json({ error: 'refund_review', detail: 'Payment accepted but delivery failed. It is under refund review - do not pay again.', receipt: verification.receipt }, 502, receiptHeaders);
@@ -797,7 +851,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       };
       // A recovered worker without a claim does not own the delivery: never
       // run the service beside the worker that does.
-      if (!verification.claim && prior?.status === 'pending') return await serveOutcome();
+      if (!verification.claim) return await serveOutcome();
       // Accepted but never delivered (interrupted) or delivered failed: run
       // the service again under the SAME challenge - the payment is not repeated.
       // The claim stays renewed until the result is durably recorded: a slow
@@ -859,6 +913,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
           }, 502, { 'Payment-Receipt': encodeReceipt(verification.receipt), 'Cache-Control': 'private, no-store' });
         }
         const headers = new Headers(response.headers);
+        for (const sensitive of ['authorization','payment-authorization','set-cookie','proxy-authorization']) headers.delete(sensitive);
         headers.set('Payment-Receipt', encodeReceipt(verification.receipt));
         headers.set('Cache-Control', 'private, no-store');
         // The record is written while the claim is still renewed; its
@@ -870,7 +925,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
           recorded = false;
         }
         if (!recorded) return await safeOutcome();
-        return new Response(body, { status: response.status, headers });
+        return new Response([204, 205, 304].includes(response.status) ? null : body, { status: response.status, headers });
       } catch {
         // Everything else - response construction, serialization, the store -
         // is answered from the durable outcome, never with internal details.
@@ -884,8 +939,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       // A payment parked for refund review must never read as "retry with a
       // valid credential": that would invite paying again. The stored outcome
       // is the only source for the distinction.
-      const parked = receipt ? await mpp.outcome(challenge.id).catch(() => undefined) : undefined;
-      const detail = parked?.status === 'refund-review'
+      const detail = receipt && code === 'verification_failed'
         ? 'Payment accepted but delivery failed. It is under refund review - do not pay again.'
         : undefined;
       const describe = (value: string) => ({ ...problem(value), ...(detail ? { detail } : {}) });
@@ -924,7 +978,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
             const meta = (ctx?.meta ?? {}) as Record<string, unknown>;
             const credential = meta['org.paymentauth/credential'] as string | undefined;
             // Credentials never travel in tool arguments.
-            const request = boundRequest({ tool: tool.name, arguments: args });
+            const request = bind({ tool: tool.name, arguments: args }, ctx.principal);
             const challenge = mpp.issue(request, {
               description: `One-time ${tool.name} for ${price.minor} ${price.format.code}`,
             });
@@ -935,7 +989,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
               };
             }
             try {
-              const verification = await mpp.verify(credential, { request });
+              const verification = await verifyAt(credential, request);
               const prior = verification.recovered ? await mpp.outcome(verification.challenge.id) : undefined;
               const served = prior?.status === 'delivered' || (prior && prior.status === undefined && Object.keys(prior.delivered).length > 0);
               // What the durable outcome holds, for a worker that lost its
@@ -979,7 +1033,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
               };
               // A recovered worker without a claim does not own the delivery:
               // never run the tool beside the worker that does.
-              if (!verification.claim && prior?.status === 'pending') return await safeOutcome();
+              if (!verification.claim && !served) return await safeOutcome();
               let delivered: Record<string, unknown>;
               if (served && prior) {
                 delivered = prior.delivered;
@@ -1045,8 +1099,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
               const receipt = error instanceof MppError ? error.receipt : undefined;
               // Same rule as HTTP: never invite a second payment for one that
               // was already accepted - a refund-review outcome says so.
-              const parked = receipt ? await mpp.outcome(challenge.id).catch(() => undefined) : undefined;
-              const detail = parked?.status === 'refund-review'
+              const detail = receipt && code === 'verification_failed'
                 ? 'Payment accepted but delivery failed. It is under refund review - do not pay again.'
                 : publicDetail(code);
               // Same rule as HTTP: a stable public explanation, never the
@@ -1085,7 +1138,7 @@ export class SandboxMppMethod implements MppMethod {
   }
   verify({ challenge, payload }: { challenge: MppChallenge; payload: Record<string, unknown> }): { reference: string } {
     const expected = hmac(challenge.id, this.secret);
-    if (typeof payload.proof !== 'string' || payload.proof !== expected) throw new Error('The sandbox proof does not match this challenge');
+    if (typeof payload.proof !== 'string' || !equal(payload.proof, expected)) throw new Error('The sandbox proof does not match this challenge');
     return { reference: `mpp_sbx_${challenge.id.slice(0, 16)}` };
   }
 }

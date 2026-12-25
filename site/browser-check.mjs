@@ -153,6 +153,38 @@ try{
       }
     }
     console.log('PASS no page overflow at five viewport widths, mobile menu and sidebar');
+    for(const width of [320,1440]){
+      await page.setViewportSize({width,height:848});
+      for(const guide of ['language-reference','native-configuration']){
+        await open('docs/'+guide+'/');
+        const selects=page.locator('.sdk-view select');
+        assert.ok(await selects.count()>=4,guide+' comparison tables');
+        const target=selects.nth(2);
+        await target.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+        const all=['TypeScript','Python','.NET','Go','Rust'];
+        const text=await page.locator('.sdk-columns td code').allTextContents();
+        for(const name of [...all.slice(1),'all']){
+          const before=(await target.boundingBox()).y;
+          await target.selectOption({value:name});
+          const after=(await target.boundingBox()).y;
+          assert.ok(Math.abs(after-before)<3,guide+' comparison moved the active selector');
+          const rows=await page.locator('.sdk-columns').evaluateAll(tables=>tables.map(table=>({
+            cols:[...table.tHead.rows[0].cells].filter(c=>!c.hidden).map(c=>c.textContent.trim()),
+            overflow:table.parentElement.scrollWidth-table.parentElement.clientWidth,
+            clipped:[...table.querySelectorAll('td:not([hidden])')].some(c=>c.scrollWidth>c.clientWidth+1),
+          })));
+          for(const row of rows){
+            assert.deepEqual(row.cols,name==='all'?all:['TypeScript',name]);
+            if(name!=='all'||width===1440)assert.ok(row.overflow<=1&&!row.clipped,guide+' clipped at '+width);
+          }
+          assert.deepEqual(await selects.evaluateAll(els=>[...new Set(els.map(el=>el.value))]),[name]);
+          await fit();
+        }
+        assert.deepEqual(await page.locator('.sdk-columns td code').allTextContents(),text);
+      }
+    }
+    console.log('PASS narrow and wide SDK comparisons, synchronized language selection and intact code');
+    await page.setViewportSize({width:1440,height:848});
     await open('demo/');
     await has('#grid','Kosher Salt');
     await page.waitForSelector('#chips button');

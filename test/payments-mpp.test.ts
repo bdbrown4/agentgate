@@ -2063,3 +2063,71 @@ test('MPP-3 R: a stale failed snapshot cannot displace a successor lease (MCP)',
   assert.equal(replay.result?.sample, 'sample 2');
   assert.equal(calls, 2);
 });
+
+test('MPP gives each shopper a separate challenge even in one clock tick', async () => {
+  const { get } = setup({ clock: { now: 1000 } });
+  const challenge = async () => parseChallenge((await get()).headers.get('www-authenticate')!);
+  const a = await challenge(), b = await challenge();
+  assert.notEqual(a.id, b.id);
+});
+
+test('MPP authenticates the selected field and rejects ambiguous proof shapes', async () => {
+  const { mpp, sandbox } = setup();
+  const request = { item: 'tea' };
+  const c = mpp.issue(request, { header: 'Payment-Authorization' });
+  const value = { challenge: serializeChallenge(c), payload: sandbox.issue(c.id) };
+  const changed = { ...c, header: undefined };
+  await assert.rejects(mpp.verify(encodeCredential({ ...value, challenge: serializeChallenge(changed) }), { request }), MppError);
+  assert.throws(() => parseChallenge(value.challenge + ', ID="duplicate"'), MppError);
+  assert.throws(() => parseChallenge(value.challenge.replace('realm=', 'unparsed realm=')), MppError);
+  assert.throws(() => serializeChallenge({ ...c, description: 'invalid\r\nline' }), MppError);
+  const raw = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  assert.throws(() => decodeCredential(raw({ ...value, payload: [] })), MppError);
+  const fromObject = decodeCredential(raw({ ...value, challenge: c }));
+  assert.equal(fromObject.challenge, value.challenge);
+  await mpp.verify(encodeCredential(fromObject), { request });
+});
+
+test('MPP binds a signed-in resource and its cached delivery to the same account', async () => {
+  const store = testStore();
+  const method = new SandboxMppMethod('fixture');
+  const mpp = new Mpp({ store, realm: 'pay.example', challengeKey: 'key', methods: [method], defaultMethod: 'sandbox' });
+  const g = createAgentGateway({ site: { name: 'Pay Co', url: 'https://pay.example' }, state: store,
+    auth: { keys: [{key:'key-a'}, {key:'key-b'}] } });
+  let deliveries = 0;
+  mountMpp(g, { mpp, store, path: '/private', price: money(5, USD),
+    deliver: () => { deliveries++; return new Response('report'); } });
+  const get = (authorization: string, token?: string) => g.handle(new Request('https://pay.example/private', {
+    headers: { authorization, ...(token ? { 'Payment-Authorization': token } : {}) },
+  }));
+  const header = (await get('bearer key-a')).headers.get('www-authenticate')!;
+  const challenge = parseChallenge(header);
+  assert.equal(challenge.header, 'Payment-Authorization');
+  assert.doesNotMatch(Buffer.from(challenge.request, 'base64url').toString(), /key-a/);
+  const token = encodeCredential({ challenge: header, payload: method.issue(challenge.id) });
+  assert.equal((await get('Bearer key-b',token)).status, 402);
+  assert.equal((await get('Bearer key-a',token)).status, 200);
+  assert.equal((await get('Bearer key-b',token)).status, 402);
+  assert.equal(deliveries, 1);
+});
+
+test('MPP identifies a parked payment even if the clock moved', async () => {
+  const { get, clock, credentialFor } = setup({ deliver: () => { throw new Error('fixture'); }, onDeliveryFailure: () => 'refund-review' });
+  const auth = { authorization: credentialFor((await get()).headers.get('www-authenticate')!) };
+  assert.equal((await get(auth)).status, 502);
+  clock.now += 1000;
+  const retry = await get(auth);
+  assert.match((await retry.json()).detail, /refund review/i);
+});
+
+test('MPP keeps a used credential closed when its evidence has expired', async () => {
+  const { get, credentialFor, store } = setup();
+  const header = (await get()).headers.get('www-authenticate')!;
+  const auth = {authorization: credentialFor(header)};
+  assert.equal((await get(auth)).status, 200);
+  await store.delete('mpp:payload:' + parseChallenge(header).id);
+  const c = decodeCredential(auth.authorization);
+  const retry = await get({authorization: encodeCredential({...c,payload:{wrong:true}})});
+  assert.equal(retry.status, 402);
+  assert.equal(retry.headers.get('payment-receipt'), null);
+});

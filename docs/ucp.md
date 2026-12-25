@@ -12,6 +12,8 @@ and [MCP](https://ucp.dev/2026-08-25/specification/shopping/catalog/mcp/) bindin
 The regular `/mcp` server, its tools, and the [payment adapters](payments.md)
 stay independent of this mount.
 
+For Python, .NET, Go and Rust, follow [Native UCP shopping](native-ucp.md) for the equivalent setup, callbacks and verification steps.
+
 ## Serve a public catalog
 
 This example implements a one-product shop. In production, use the same

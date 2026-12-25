@@ -22,27 +22,56 @@ type message struct {
 	err  error
 }
 type pipe struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	child    *exec.Cmd
-	input    io.WriteCloser
-	output   io.ReadCloser
-	messages chan message
-	timeout  time.Duration
+	ctx          context.Context
+	cancel       context.CancelFunc
+	child        *exec.Cmd
+	input        io.WriteCloser
+	output       io.ReadCloser
+	messages     chan message
+	timeout      time.Duration
+	expiredProbe int
+}
+
+// Windows npm shims run through the shell. Resolve the JS entry next to the
+// first Node installation on an explicit, absolute PATH instead.
+func npx(args []string) ([]string, error) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		node := filepath.Join(dir, "node.exe")
+		if info, err := os.Stat(node); err == nil && info.Mode().IsRegular() {
+			script := filepath.Join(dir, "node_modules", "npm", "bin", "npx-cli.js")
+			if info, err := os.Stat(script); err == nil && info.Mode().IsRegular() {
+				return append([]string{node, script}, args...), nil
+			}
+			break
+		}
+	}
+	return nil, errTransport
 }
 
 func launch(ctx context.Context, command, extra []string, timeout time.Duration) (*pipe, error) {
+	keep := []string{"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER"}
 	if runtime.GOOS == "windows" {
+		keep = []string{"APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT",
+			"PROGRAMFILES", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"}
 		ext := strings.ToLower(filepath.Ext(command[0]))
-		if ext == ".cmd" || ext == ".bat" {
+		if strings.EqualFold(command[0], "npx") || strings.EqualFold(command[0], "npx.cmd") {
+			resolved, err := npx(command[1:])
+			if err != nil {
+				return nil, err
+			}
+			command = resolved
+		} else if ext == ".cmd" || ext == ".bat" {
 			return nil, errUsage
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Env = []string{}
-	for _, name := range []string{"HOME", "PATH", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SystemRoot", "WINDIR", "LANG", "PATHEXT"} {
-		if v, ok := os.LookupEnv(name); ok {
+	for _, name := range keep {
+		if v, ok := os.LookupEnv(name); ok && !strings.HasPrefix(v, "()") {
 			cmd.Env = append(cmd.Env, name+"="+v)
 		}
 	}
@@ -52,7 +81,9 @@ func launch(ctx context.Context, command, extra []string, timeout time.Duration)
 			cancel()
 			return nil, errUsage
 		}
-		cmd.Env = append(cmd.Env, name+"="+v)
+		if !strings.HasPrefix(v, "()") {
+			cmd.Env = append(cmd.Env, name+"="+v)
+		}
 	}
 	input, e := cmd.StdinPipe()
 	if e != nil {
@@ -71,7 +102,7 @@ func launch(ctx context.Context, command, extra []string, timeout time.Duration)
 		output.Close()
 		return nil, errTransport
 	}
-	p := &pipe{ctx, cancel, cmd, input, output, make(chan message), timeout}
+	p := &pipe{ctx: ctx, cancel: cancel, child: cmd, input: input, output: output, messages: make(chan message), timeout: timeout}
 	go p.read()
 	return p, nil
 }
@@ -140,11 +171,20 @@ func (p *pipe) send(data object, version string) (object, error) {
 			if m.err != nil {
 				return nil, m.err
 			}
-			if msg := obj(m.data); has(msg, "method") && has(msg, "id") {
+			msg := obj(m.data)
+			if msg["jsonrpc"] != "2.0" {
+				return nil, errProtocol
+			}
+			if has(msg, "method") {
+				if str(msg["method"]) == "" || has(msg, "result") || has(msg, "error") ||
+					(has(msg, "params") && obj(msg["params"]) == nil) {
+					return nil, errProtocol
+				}
+				if !has(msg, "id") {
+					continue
+				}
 				validID := integer(msg["id"]) || (hasString(msg, "id") && len(utf16.Encode([]rune(str(msg["id"])))) <= 256)
-				if data["method"] == "server/discover" || version == modern || !validID ||
-					msg["jsonrpc"] != "2.0" || str(msg["method"]) == "" || has(msg, "result") ||
-					has(msg, "error") || (has(msg, "params") && obj(msg["params"]) == nil) {
+				if data["method"] == "server/discover" || version == modern || !validID {
 					return nil, errProtocol
 				}
 				reply := object{"jsonrpc": "2.0", "id": msg["id"]}
@@ -158,11 +198,29 @@ func (p *pipe) send(data object, version string) (object, error) {
 				}
 				continue
 			}
-			out, err := unpack(m.data, id)
-			if err != nil || out != nil {
-				return out, err
+			// Only one delayed reply to a timed-out discovery probe may
+			// precede the outstanding response on this dedicated pipe.
+			if p.expiredProbe != 0 && msg["id"] == float64(p.expiredProbe) {
+				p.expiredProbe = 0
+				continue
 			}
+			if msg["id"] != float64(id) {
+				return nil, errProtocol
+			}
+			if has(msg, "error") {
+				rpcError := obj(msg["error"])
+				if has(msg, "result") || !integer(rpcError["code"]) || !hasString(rpcError, "message") {
+					return nil, errProtocol
+				}
+				if data["method"] == "server/discover" && rpcError["code"] != float64(-32022) {
+					return nil, errLegacy
+				}
+			}
+			return unpack(m.data, id)
 		case <-timer.C:
+			if data["method"] == "server/discover" {
+				p.expiredProbe = id
+			}
 			return nil, errTimeout
 		case <-p.ctx.Done():
 			return nil, errTransport

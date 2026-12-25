@@ -4,6 +4,79 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Python, .NET, Go and Rust previews can each run a public gateway, application tools and Doctor in their own runtime. Compare the [SDK APIs](docs/language-reference.md) and the [test matrix](docs/compatibility.md). Private services remain an optional deployment mode.
+- The [portable starter](docs/native-cli.md) gives all five CLIs the same JSON project. The TypeScript CLI keeps its existing starter by default.
+
+### Upgrade notes
+
+- [Upgrade approval workers together](docs/migration.md#upgrading-shared-approval-workers) when sharing persistent state. Each pending approval now has an independent deadline. A withdrawal or expiry can no longer free the slot occupied by a newer request.
+
+### Fixed
+
+- The native public gateways match the TypeScript Node adapter’s default 1 MiB request limit and JSON response for an oversized body. See [gateway settings](docs/native-configuration.md) for per-host configuration.
+- Recovery distinguishes evidence writes before and after a payment is dispatched. An interrupted, undispatched attempt can be retried under the same key. A possible provider commit requires reconciliation. Whole JSON quantities such as `2.0` and `2e0` select the same basket as `2`.
+- The Python ASGI gateway observes client disconnects during MCP tool execution. Python and Rust preserve the ability to reconcile an interrupted dispatch.
+- Native Doctors check local notification envelopes, reply IDs and blank version entries before falling back to an older protocol. Valid notifications can still precede a reply.
+- A2A cards include skill tags in both response formats. Custom MCP names, versions and instructions survive discovery. A long Unicode card description ends at a complete code point.
+
+- The experimental AP2 verifier now checks the requested line items,
+  revision, precision and holder proof. Delegation constraints must be
+  fully disclosed. Receipt verification checks its issuer and purpose.
+  The engine compares the signed basket to the requested payment.
+  Reviewers can use the shared [payment checks](connect/ap2-conformance.py)
+  with locally generated test keys. No processor account is needed.
+
+- Experimental ACP checks the current scope on retries and binds each
+  idempotency key to its principal, action and checkout. Mutations share a
+  session lock across workers. Merchant pricing receives only item IDs
+  and quantities. Sandbox tokens honor the checkout they were issued for.
+  Use a store with atomic add and compare-and-set for shared checkouts.
+
+- Payment HTTP and MCP receipts keep ownership metadata private. Quotes
+  require a consistent currency, precision and network. Malformed fields
+  fail before an operation starts.
+
+- Payments claim the dispatch before reserving funds. Delayed duplicates
+  cannot release a winning worker's hold. A reservation checks the owner
+  and exact asset. Each currency uses its own accounting window, and
+  reconciliation remembers which method an implicit default selected.
+
+- Authentication errors now give callers the two supported credential headers
+  without the malformed placeholder in the previous message.
+
+- Browser clients can send the required `Mcp-Method` and `Mcp-Name` headers
+  through the gateway's CORS preflight for stateless MCP requests. The configured
+  host and origin checks still apply.
+
+- OpenAPI operation parameters now override path defaults after local reference
+  resolution. Imported tools preserve special property names, bound reference
+  expansion, apply host headers case-insensitively and only send declared bodies.
+  Set the final upstream URL directly. Requests omit ambient credentials and
+  refuse redirects to keep host-provided headers on their intended endpoint.
+
+- The discovery parser now distinguishes relation parameters from quoted
+  titles and handles escaped quotes and commas without losing later links.
+  The gateway includes the catalog media type so merging the default
+  advertisement with page links preserves agreement between HTML, GET and HEAD.
+
+- Human approval grants stay bound to the tenant that requested them.
+  Replacing superseded terms and simultaneously cancelling requests now
+  release their pending slots. Workers replace only the index entry
+  they read when recording the next approval.
+
+- A delayed operation claim now preserves records created while it waited.
+  Conditional updates accept equivalent JSON across SDKs even when object
+  fields or Unicode escapes are serialized differently. Array order and
+  primitive types still matter.
+
+- The Redis adapter now uses millisecond expiry for fixed counter windows
+  with both node-redis and ioredis. A conditional update at the expiry
+  boundary can no longer turn an expiring record into a permanent one.
+
 ## [3.12.2] - 2026-12-24
 
 ### Fixed

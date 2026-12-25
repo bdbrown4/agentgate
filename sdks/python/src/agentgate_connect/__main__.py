@@ -10,9 +10,48 @@ from .doctor import Doctor
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="agentgate-doctor-py", allow_abbrev=False)
+    if sys.argv[1:2] in (["--version"], ["version"], ["-v"]):
+        from importlib.metadata import version
+        print("agentgate-doctor-py", version("agentgate-connect"))
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] in ("init", "check", "serve", "simulate"):
+        from ._starter_cli import run
+        return asyncio.run(run(sys.argv[1], sys.argv[2:]))
+    if sys.argv[1:2] == ["efficiency"]:
+        from ._efficiency_cli import run
+        return run(sys.argv[2:])
+    if sys.argv[1:2] == ["registry"]:
+        from ._registry_cli import run
+        return run(sys.argv[2:])
+    if sys.argv[1:2] == ["governance"]:
+        from ._governance_cli import run
+        return run(sys.argv[2:])
+    if sys.argv[1:2] == ["operations-migrate"]:
+        from ._migration_cli import run
+        return asyncio.run(run(sys.argv[2:]))
+    if sys.argv[1:2] == ["connect"]:
+        from ._connect_cli import run
+        return asyncio.run(run(sys.argv[2:]))
+    if sys.argv[1:2] == ["baseline"]:
+        from ._baseline_cli import run
+        return asyncio.run(run(sys.argv[2:]))
+    parser = argparse.ArgumentParser(prog="agentgate-doctor-py", allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""AgentGate Connect commands
+  init [dir] [--guided]   Create agentgate.config.json without overwriting an existing file.
+  check [dir]             Inspect this starter and its access policies.
+  simulate [dir]          Call a public starter on loopback over MCP and A2A.
+  serve [dir]             Serve the starter on 127.0.0.1:3000. Accepts --host IP and --port N.
+  --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
+  connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
+  doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+  baseline capture|compare    Capture or compare one caller's tool listing.
+  registry export|validate    Prepare local MCP Registry files without submitting.
+  governance summary|diff     Inspect private policy reports offline.
+  efficiency FILE|-           Measure serialized responses. Add --max-bytes N for CI.
+  operations-migrate          Review journal migration. Writes require --apply.
+  --version                   Display this package's version.""")
     parser.add_argument("url", nargs="?")
-    for flag in ("front-door", "storefront", "domain-root", "stdio", "legacy", "json"):
+    for flag in ("front-door", "storefront", "domain-root", "allow-cross-origin", "stdio", "legacy", "json"):
         parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--timeout", type=int, default=5000)
     parser.add_argument("--expect-tools", default="")
@@ -21,18 +60,22 @@ def main():
     parser.add_argument("--registry")
     parser.add_argument("--env", action="append", default=[])
     parser.add_argument("--bearer-env")
+    parser.add_argument("--header", action="append", default=[])
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--allow-tools", default="")
-    argv = sys.argv[1:]
+    argv = sys.argv[2:] if sys.argv[1:2] == ["doctor"] else sys.argv[1:]
+    if argv == ["help"] or len(sys.argv) == 1:
+        parser.print_help()
+        return 0
     split = argv.index("--") if "--" in argv else len(argv)
     seen = set()
     for token in argv[:split]:
         flag, separator, value = token.partition("=")
         if not token or (flag.startswith("--") and separator and not value):
             parser.error("Doctor options cannot be empty")
-        if flag.startswith("--") and flag != "--env":
+        if flag.startswith("--") and flag not in ("--env", "--header"):
             if flag in seen:
-                parser.error("Only --env may be repeated")
+                parser.error("Only --env and --header may be repeated")
             seen.add(flag)
     args, rest = parser.parse_known_args(argv[:split])
     if rest or split == len(argv) - 1:
@@ -41,9 +84,10 @@ def main():
     try:
         doctor = Doctor(timeout_ms=args.timeout, front_door=args.front_door, storefront=args.storefront,
                         domain_root=args.domain_root, registry=args.registry, origin=args.origin,
+                        allow_cross_origin=args.allow_cross_origin,
                         expect_tools=tuple(args.expect_tools.split(",")) if args.expect_tools else (),
                         disable=tuple(args.disable.split(",")) if args.disable else ())
-        if args.stdio and command and not args.url and not args.bearer_env:
+        if args.stdio and command and not args.url and not args.bearer_env and not args.header:
             report = asyncio.run(doctor.check_stdio(command, env_names=tuple(args.env), legacy=args.legacy,
                                  cases=args.cases, allow_tools=tuple(args.allow_tools.split(",")) if args.allow_tools else ()))
         elif args.url and not (args.stdio or command or args.cases or args.allow_tools or args.env or args.legacy):
@@ -53,6 +97,12 @@ def main():
                 if not token.strip():
                     raise ValueError()
                 headers["Authorization"] = "Bearer " + token
+            for raw in args.header:
+                key, separator, value = raw.partition(":")
+                key = key.strip().lower()
+                if not separator or not value.strip() or any(k.lower() == key for k in headers):
+                    raise ValueError()
+                headers[key] = value.strip()
             report = asyncio.run(doctor.check(args.url, headers=headers))
         else:
             raise ValueError()
@@ -61,9 +111,7 @@ def main():
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=True))
     else:
-        for c in report.checks:
-            print(c.status, c.id, c.observed)
-        print(f"{len(report.listed)} tools listed, {report.tool_calls} calls")
+        print(report.format())
     return report.exit_code
 
 

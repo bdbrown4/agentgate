@@ -1,0 +1,31 @@
+{
+  "kind": "agentgate-baseline",
+  "schemaVersion": 1,
+  "normalizationVersion": 1,
+  "agentgate": "3.12.2",
+  "siteUrl": "https://example.test/",
+  "endpoint": "https://example.test/rpc/custom",
+  "profile": "shop-readers",
+  "auth": "anonymous",
+  "serverName": "bakery",
+  "serverVersion": "1.2.3",
+  "registryVersion": null,
+  "protocolVersion": "2026-07-28",
+  "instructions": "sha256:6bd06aae63c670660d26f897c350172c1ab7504f10794bc9c89ee7abb97fddc9",
+  "tools": [
+    {
+      "name": "lookup",
+      "inputSchema": "sha256:cbad72620121902123c283b8084f1ddcbcb7c2e6b91e4fe74f78f6fbed68b579",
+      "outputSchema": "sha256:3fd5ee9b7dfcc4697b91721163be18209e51118a02698eacb8cbc42867607769",
+      "title": "sha256:7125fe21797123924c3e3e1686ef45315508373234e4659223a17d68d3166891",
+      "description": "sha256:ceb1ff76e03f0beec589928cfaf6e990c08403feed2a0570080c4b5432a2e76a",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": null,
+        "openWorldHint": null,
+        "other": "sha256:a70ff0cc250e5e54f4500e68e93acefedba30c03242bfaa236af04b89a918e5f"
+      }
+    }
+  ]
+}

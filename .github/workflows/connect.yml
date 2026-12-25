@@ -12,12 +12,32 @@ jobs:
   native:
     name: Native packages and cross-language checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: conformance
+          POSTGRES_USER: conformance
+          POSTGRES_PASSWORD: local-tests-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U conformance"
+          --health-interval 5s --health-timeout 4s --health-retries 10
+      redis:
+        image: redis:8
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 4s --health-retries 10
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
       GOTOOLCHAIN: local
       CARGO_TERM_COLOR: never
+      CARGO_TARGET_DIR: ${{ github.workspace }}/sdks/rust/target
+      AGENTGATE_TEST_POSTGRES_URL: postgres://conformance:local-tests-only@127.0.0.1:5432/conformance
+      AGENTGATE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +59,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+          node connect/check-sdk-reference.mjs
           mkdir -p connect/artifacts
           npm pack --ignore-scripts --pack-destination connect/artifacts
           npm install --prefix connect/artifacts/installed --no-package-lock --offline \
@@ -52,7 +73,7 @@ jobs:
           python -m build
           python -m twine check --strict dist/*
           wheel=$(realpath dist/*.whl)
-          python -m pip install "$wheel[example,test]"
+          python -m pip install "$wheel[example,test,storage]"
           python -m pip check
           python -m pytest -q
           echo "AGENTGATE_DOCTOR_PYTHON=$(command -v agentgate-doctor-py)" >> "$GITHUB_ENV"
@@ -63,8 +84,10 @@ jobs:
           dotnet run --project Checks -c Release
           dotnet pack AgentGate.Connect -c Release -o "$feed" -warnaserror
           dotnet build Bakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          dotnet build PublicBakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
+          dotnet build ../../connect/clients/dotnet -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
-          node -e 'for (const name of ["Bakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
+          node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/0.1.0"].type!=="package") throw Error("Missing NuGet reference")'
           dotnet tool install AgentGate.Connect.Doctor --version 0.1.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
           echo "AGENTGATE_DOCTOR_DOTNET=$RUNNER_TEMP/tools/agentgate-doctor-dotnet" >> "$GITHUB_ENV"
       - name: Verify the Go module from a temporary file proxy
@@ -79,18 +102,121 @@ jobs:
           rustup component add rustfmt clippy
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          cargo clippy --locked --all-features --all-targets -- -D warnings
+          cargo test --locked --all-features
           cargo package --locked
           export CARGO_TARGET_DIR="$PWD/target"
           manifest="$CARGO_TARGET_DIR/package/agentgate-connect-0.1.0/Cargo.toml"
           cargo test --manifest-path "$manifest" --locked
-          cargo build --manifest-path "$manifest" --locked --bin agentgate-doctor-rs --example bakery
+          cargo build --manifest-path "$manifest" --locked --all-features --bin agentgate-doctor-rs --example bakery --example gateway
+          client="$RUNNER_TEMP/rust-client"
+          cp -r ../../connect/clients/rust "$client"
+          sed -i "s|../../../sdks/rust|$(dirname "$manifest")|" "$client/Cargo.toml"
+          cargo build --locked --manifest-path "$client/Cargo.toml"
+      - name: Test atomics and expiry across all five installed consumers
+        run: python connect/state-conformance.py --external
+      - name: Verify journal ownership and single-winner transitions across workers
+        run: python connect/operations-conformance.py --external
+      - name: Compare policy decisions against the TypeScript package
+        run: python connect/policy-conformance.py
+      - name: Check approval handoff, revision binding and single-use decisions
+        run: python connect/approval-conformance.py --external
+      - name: Check anonymous, failed and verified rate limit windows
+        run: python connect/rate-conformance.py --external
+      - name: Compare ten signature algorithms, JWKS rotation and token introspection
+        run: python connect/auth-conformance.py
+      - name: Compile all native guides against candidate packages
+        run: python connect/doc-snippets.py --packed
+      - name: Check cross-runtime consent, single-use code redemption and refresh rotation
+        run: python connect/oauth-conformance.py --external
+      - name: Check task owners and history across mixed A2A workers
+        run: python connect/tasks-conformance.py --external
+      - name: Compare all five efficiency commands including privacy and byte limits
+        run: python connect/efficiency-conformance.py
+      - name: Compare public catalog projection, declarative forms and manual response mode
+        run: python connect/markup-conformance.py
+      - name: Check host page discovery headers and negotiation
+        run: python connect/links-conformance.py
+      - name: Check fixed-label counters and anonymous public documents
+        run: python connect/traffic-conformance.py
+      - name: Compare public guides and anonymous metadata
+        run: python connect/guides-conformance.py
+      - name: Exercise offline MCP Registry exports and validation in all languages
+        run: python connect/registry-conformance.py
+      - name: Test filter, access and dispatch through real OpenAPI upstream fixtures
+        run: python connect/openapi-conformance.py
+      - name: Compare dynamic plugin ownership, namespace and replacement rules
+        run: python connect/plugin-conformance.py
+      - name: Check embedded governance contracts
+        run: python connect/governance-schema.py --check
+      - name: Check embedded experimental shopping schemas
+        run: node connect/ucp-schema.mjs --check
+      - name: Verify route precedence, HEAD, host policy and browser preflight
+        run: python connect/routing-conformance.py
+      - name: Compare private governance reports, redactions and CLI exit codes
+        run: python connect/governance-conformance.py
+      - name: Verify private federation plans, real HTTP imports and cross-worker A2A bindings
+        run: python connect/federation-conformance.py --external
+      - name: Verify isolated UCP shopping, public projections, consent and journal replays
+        run: python connect/ucp-conformance.py
+      - name: Verify exact amounts, single dispatch and receipt recovery on shared stores
+        run: python connect/payments-conformance.py --external
+      - name: Check ACP ownership, retries and server pricing
+        run: python connect/acp-conformance.py --external
+      - name: Verify AP2 mandates and independently check receipts
+        run: python connect/ap2-conformance.py --external
+      - name: Check paid HTTP and MCP resource recovery and renewal between SDKs
+        run: python connect/mpp-conformance.py --external
+      - name: Verify journal migration commands, replay and refused rollbacks
+        run: python connect/migration-conformance.py --external
+      - name: Exercise standalone Connect with MCP, A2A and OpenAPI
+        run: python connect/standalone-conformance.py
+      - name: Run first-use portable projects with all installed commands
+        run: python connect/starter-conformance.py
+      - name: Compare native schema decisions with the installed TypeScript validator
+        run: |
+          node connect/schema-unicode.mjs --check
+          python connect/schema-conformance.py
+      - name: Match findings, assessments and discovery evidence across all five Doctors
+        run: python connect/doctor-matrix.py
+      - name: Compare tool registration, parsing, hooks, projections and error envelopes
+        run: python connect/tool-conformance.py
+      - name: Compare host-route policy and MCP discovery across all five gateways
+        run: python connect/host-conformance.py
+      - name: Exercise cancellation across asynchronous parser, approval, hook and handler boundaries
+        run: python connect/cancel-conformance.py
+      - name: Compare default and custom MCP and A2A card identities, revisions and non-ASCII descriptions
+        run: python connect/card-conformance.py
       - name: Inspect local HTTP and stdio fixtures without Node on PATH
         run: python connect/doctor-conformance.py
       - name: Exercise the installed npm reference against the same peers
         run: python connect/doctor-conformance.py typescript
+      - name: Compare discovery documents, UCP and baseline interoperability
+        run: |
+          python connect/generate-guidance.py --check
+          for lang in typescript python go dotnet rust; do
+            python connect/doctor-advanced.py "$lang"
+          done
+      - name: Check standalone public gateways and all 25 Doctor pairings
+        run: |
+          node connect/browser-asset.mjs --check
+          for lang in typescript python go dotnet rust; do
+            python connect/gateway-conformance.py "$lang"
+            python connect/gateway-matrix.py "$lang"
+          done
+      - name: Connect official MCP and A2A clients to each standalone gateway
+        run: python connect/client-interop.py
+      - name: Exercise installed WebMCP assets in a clean browser against each local gateway
+        run: |
+          npm ci --prefix site --ignore-scripts
+          if command -v google-chrome > /dev/null; then
+            export AGENTGATE_DOCS_CHROME=1
+          else
+            npm exec --prefix site -- playwright install --with-deps chromium
+          fi
+          python connect/browser-conformance.py
       - name: Verify all five services under both access policies
-        run: node connect/conformance.mjs --doctors --installed
+        run: node connect/conformance.mjs --doctors --installed --gateway=all
       - name: Check archive members and SHA-256 for review
         run: |
           git diff --exit-code -- sdks connect

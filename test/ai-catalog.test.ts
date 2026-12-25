@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentGateway } from '../src/gateway.ts';
+import { agentDiscoveryHeaders, parseLinkHeader } from '../src/discovery.ts';
 
 const gateway = () => createAgentGateway({
   site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example', description: 'Commercial kitchen supplies.' },
@@ -45,6 +46,15 @@ test('a configured serverCardUrl is the card URL the catalog advertises', async 
   const relative = createAgentGateway({ site: { name: 'Kitchen', url: 'https://kitchen.example' }, mcp: { serverCardUrl: 'cards/mcp.json', tools: [] } });
   const relativeCatalog = await (await relative.handle(new Request('http://localhost/.well-known/ai-catalog.json'))).json();
   assert.equal(relativeCatalog.entries.find((e: any) => e.type === 'application/mcp-server-card+json').url, 'https://kitchen.example/cards/mcp.json');
+  const site = { name: 'Kitchen', url: 'https://kitchen.example' };
+  for (const [serverCardUrl, expected] of [
+    ['cards/mcp.json', '/shop/api/cards/mcp.json'], ['/cards/mcp.json', '/cards/mcp.json'],
+  ]) {
+    const mounted = createAgentGateway({ site, basePath: '/shop/api/', mcp: { serverCardUrl } });
+    const response = await mounted.handle(new Request('http://localhost/shop/api/.well-known/ai-catalog.json'));
+    const published = (await response.json()).entries.find((e: any) => e.type === 'application/mcp-server-card+json');
+    assert.equal(published.url, new URL(expected, site.url).href);
+  }
 });
 
 test('GET /mcp/server-card is the standard connection card: public facts only', async () => {
@@ -103,4 +113,15 @@ test('the slash card aliases the mounted connection card even when the catalog p
 test('every response advertises the catalog with a Link rel=ai-catalog header', async () => {
   const res = await gateway().handle(new Request('http://localhost/health'));
   assert.match(res.headers.get('link') ?? '', /rel="ai-catalog"/);
+});
+
+test('merging a gateway advertisement into a host page preserves the typed AI Catalog link', async () => {
+  const g = gateway();
+  const res = await g.handle(new Request('http://localhost/health'));
+  const merged = agentDiscoveryHeaders(g, {
+    absolute: true, link: res.headers.get('link'), page: {markdownUrl: '/index.md'},
+  });
+  const links = parseLinkHeader(merged.link).filter(item => item.rel === 'ai-catalog');
+  assert.equal(links.length, 1);
+  assert.equal(links[0]?.type, 'application/ai-catalog+json');
 });

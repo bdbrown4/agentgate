@@ -16,8 +16,22 @@ import (
 	"github.com/bdbrown4/agentgate/sdks/go/doctor"
 )
 
-const usage = `agentgate-doctor-go URL [--front-door] [--domain-root] [--storefront]
-  [--registry namespace/name] [--disable areas] [--origin URL] [--bearer-env NAME]
+const usage = `AgentGate Connect commands
+  init [dir] [--guided]   Create agentgate.config.json without overwriting an existing file.
+  check [dir]             Inspect this starter and its access policies.
+  simulate [dir]          Call a public starter on loopback over MCP and A2A.
+  serve [dir]             Serve the starter on 127.0.0.1:3000. Accepts --host IP and --port N.
+  --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
+  connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
+  doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+  baseline capture|compare    Capture or compare one caller's tool listing.
+  registry export|validate    Prepare local MCP Registry files without submitting.
+  governance summary|diff     Inspect private policy reports offline.
+  efficiency FILE|-           Measure serialized responses. Add --max-bytes N for CI.
+  operations-migrate          Review journal migration. Writes require --apply.
+  --version                   Display this package's version.
+agentgate-doctor-go URL [--front-door] [--domain-root] [--storefront]
+  [--registry namespace/name] [--disable areas] [--origin URL] [--bearer-env NAME] [--header "X-Api-Key: ..."] [--allow-cross-origin]
 agentgate-doctor-go --stdio [--legacy] [--env NAME] [--cases FILE --allow-tools a,b] -- command [args...]
 Both modes accept --json, --expect-tools a,b and --timeout MS (default 5000).
 Only launch trusted programs. Only reviewed local cases execute tools.`
@@ -25,6 +39,38 @@ Only launch trusted programs. Only reviewed local cases execute tools.`
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	if len(args) == 0 || args[0] == "help" {
+		fmt.Println(usage)
+		return 0
+	}
+	switch args[0] {
+	case "-v", "--version", "version":
+		fmt.Println("agentgate-doctor-go", doctor.Version)
+		return 0
+	case "init", "serve", "check", "simulate":
+		return starterCommand(args[0], args[1:])
+	}
+	if len(args) > 0 && args[0] == "efficiency" {
+		return efficiencyCommand(args[1:])
+	}
+	if len(args) > 0 && args[0] == "registry" {
+		return registryCommand(args[1:])
+	}
+	if len(args) > 0 && args[0] == "governance" {
+		return governanceCommand(args[1:])
+	}
+	if len(args) > 0 && args[0] == "operations-migrate" {
+		return migrationCommand(args[1:])
+	}
+	if len(args) > 0 && args[0] == "connect" {
+		return connectCommand(args[1:])
+	}
+	if len(args) > 0 && args[0] == "baseline" {
+		return baseline(args[1:])
+	}
+	if len(args) > 0 && args[0] == "doctor" {
+		args = args[1:]
+	}
 	invalid := func() int {
 		fmt.Fprintln(os.Stderr, "Invalid Doctor options, environment, target or case plan. Use --help.")
 		return 2
@@ -51,7 +97,7 @@ func run(args []string) int {
 			target = k
 			continue
 		}
-		if seen[k] && k != "--env" {
+		if seen[k] && k != "--env" && k != "--header" {
 			return invalid()
 		}
 		seen[k] = true
@@ -62,6 +108,8 @@ func run(args []string) int {
 		case "--json", "--stdio":
 		case "--legacy":
 			local.Legacy = true
+		case "--allow-cross-origin":
+			web.AllowCrossOrigin = true
 		case "--front-door":
 			web.FrontDoor = true
 		case "--domain-root":
@@ -95,12 +143,28 @@ func run(args []string) int {
 				web.Origin = v
 			case "--registry":
 				web.Registry = v
+			case "--header":
+				key, value, ok := strings.Cut(v, ":")
+				key = http.CanonicalHeaderKey(strings.TrimSpace(key))
+				if !ok || web.Headers.Get(key) != "" || strings.TrimSpace(value) == "" {
+					return invalid()
+				}
+				if web.Headers == nil {
+					web.Headers = http.Header{}
+				}
+				web.Headers.Set(key, strings.TrimSpace(value))
 			case "--bearer-env":
 				token := os.Getenv(v)
 				if strings.TrimSpace(token) == "" {
 					return invalid()
 				}
-				web.Headers = http.Header{"Authorization": {"Bearer " + token}}
+				if web.Headers.Get("Authorization") != "" {
+					return invalid()
+				}
+				if web.Headers == nil {
+					web.Headers = http.Header{}
+				}
+				web.Headers.Set("Authorization", "Bearer "+token)
 			default:
 				return invalid()
 			}
@@ -111,7 +175,7 @@ func run(args []string) int {
 	var r *doctor.Report
 	var e error
 	if seen["--stdio"] {
-		if target != "" || len(cmd) == 0 || web.Headers != nil || web.DomainRoot || web.FrontDoor || web.Storefront || len(web.Disable) != 0 || web.Origin != "" || web.Registry != "" {
+		if target != "" || len(cmd) == 0 || web.Headers != nil || web.AllowCrossOrigin || web.DomainRoot || web.FrontDoor || web.Storefront || len(web.Disable) != 0 || web.Origin != "" || web.Registry != "" {
 			return invalid()
 		}
 		local.Options = common
@@ -132,10 +196,7 @@ func run(args []string) int {
 			return 2
 		}
 	} else {
-		for _, f := range r.Checks {
-			fmt.Println(f.Status, f.ID, f.Observed)
-		}
-		fmt.Printf("%d tools listed, %d calls\n", r.Tools.Count, r.ToolCalls)
+		fmt.Println(r.String())
 	}
 	return r.ExitCode()
 }

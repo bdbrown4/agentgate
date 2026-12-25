@@ -8,6 +8,7 @@
 // This module verifies signature, algorithm allow-lists and digests. It
 // never decides whether a mandate is *authorized* - that is ap2.ts.
 
+import { parseJsonObject } from '../strict-json.ts';
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign as cryptoSign, verify as cryptoVerify, type JsonWebKey as NodeJsonWebKey, type KeyObject } from 'node:crypto';
 
 export const ALGORITHMS = ['ES256', 'EdDSA', 'RS256'] as const;
@@ -70,8 +71,9 @@ export interface Jwk {
 }
 
 export function publicJwk(jwk: Jwk): Jwk {
-  const { d: _private, ...rest } = jwk;
-  return rest;
+  const copy = { ...jwk };
+  for (const name of ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']) delete (copy as unknown as Record<string, unknown>)[name];
+  return copy;
 }
 
 /** RFC 7638 JWK thumbprint (sha-256, base64url). */
@@ -129,14 +131,18 @@ const nodeAlgorithm = (alg: string): { name: string | null } => {
 };
 
 export function parseJws(compact: string): Jws {
+  if (typeof compact !== 'string' || compact.length > 1048576) throw new JoseError('malformed', 'Invalid JWS length');
   const parts = compact.split('.');
   if (parts.length !== 3) throw new JoseError('malformed', 'A JWS compact serialization has three parts');
   const [rawHeader, rawPayload, signature] = parts;
   let header: JwsHeader;
   let payload: Record<string, unknown>;
   try {
-    header = JSON.parse(fromBase64url(rawHeader).toString('utf8'));
-    payload = JSON.parse(fromBase64url(rawPayload).toString('utf8'));
+    if (!parts.every((s) => s && base64url(fromBase64url(s)) === s)) throw new Error('Invalid JWS encoding');
+    header = parseJsonObject(fromBase64url(rawHeader)) as JwsHeader;
+    payload = parseJsonObject(fromBase64url(rawPayload));
+    if (header.crit !== undefined || header.b64 === false ||
+        (header.kid !== undefined && (typeof header.kid !== 'string' || !header.kid))) throw new Error('Invalid JWS header');
   } catch {
     throw new JoseError('malformed', 'The JWS header or payload is not base64url JSON');
   }
@@ -176,6 +182,9 @@ export function signJws(payload: Record<string, unknown>, key: KeyObject, header
 export function checkTimeClaims(payload: Record<string, unknown>, options: { now?: number; clockSkewSeconds?: number; requireExp?: boolean } = {}): void {
   const now = Math.floor((options.now ?? Date.now()) / 1000);
   const skew = options.clockSkewSeconds ?? 60;
+  for (const key of ['exp', 'nbf', 'iat']) {
+    if (payload[key] !== undefined && !Number.isFinite(payload[key])) throw new JoseError('invalid_time', 'Invalid token time');
+  }
   if (typeof payload.exp === 'number' && now > payload.exp + skew) throw new JoseError('expired', 'The token has expired');
   if (options.requireExp && typeof payload.exp !== 'number') throw new JoseError('missing_claim', 'The token must expire (exp)');
   if (typeof payload.nbf === 'number' && now + skew < payload.nbf) throw new JoseError('not_yet_valid', 'The token is not valid yet');
@@ -203,11 +212,14 @@ export interface SdJwtResult {
 }
 
 export function parseSdJwt(compact: string): SdJwt {
+  if (typeof compact !== 'string' || compact.length > 1048576) throw new JoseError('malformed', 'Invalid presentation length');
   const parts = compact.split('~');
+  if (parts.length < 2 || parts.length > 258 || parts.slice(0, -1).some((v) => !v)) throw new JoseError('malformed', 'Invalid presentation');
   const issuer = parts[0];
   const trailing = parts.slice(1);
   const last = trailing[trailing.length - 1];
   const hasKeyBinding = trailing.length > 0 && last !== '' && last.split('.').length === 3;
+  if (!hasKeyBinding && last !== '') throw new JoseError('malformed', 'Missing final SD-JWT delimiter');
   const disclosures = trailing.filter((entry, index) => entry !== '' && !(hasKeyBinding && index === trailing.length - 1));
   const result: SdJwt = { issuer: parseJws(issuer), disclosures };
   if (hasKeyBinding) result.keyBinding = parseJws(last);
@@ -216,89 +228,80 @@ export function parseSdJwt(compact: string): SdJwt {
 
 /** Expand an SD-JWT: verify the digest of each disclosure against the presented payload. */
 export function expandSdJwt(sd: SdJwt, options: { hashAlg?: string } = {}): SdJwtResult {
-  if (options.hashAlg && options.hashAlg !== 'sha-256') throw new JoseError('unsupported_hash', `Unsupported _sd_alg '${options.hashAlg}'`);
-  const claims: Record<string, unknown> = JSON.parse(JSON.stringify(sd.issuer.payload));
-  const disclosed = new Map<string, unknown>();
-  const known = new Set<string>();
-  for (const entry of sd.disclosures) {
-    let decoded: unknown[];
-    try {
-      decoded = JSON.parse(fromBase64url(entry).toString('utf8'));
-    } catch {
-      throw new JoseError('malformed', 'A disclosure is not base64url JSON');
-    }
-    if (!Array.isArray(decoded) || (decoded.length !== 2 && decoded.length !== 3)) {
-      throw new JoseError('malformed', 'A disclosure must be [salt, name, value] or [salt, value]');
-    }
-    const digest = sha256b64(entry);
-    known.add(digest);
-    const name = decoded.length === 3 ? decoded[1] as string : undefined;
-    const value = decoded[decoded.length - 1];
-    mergeDigest(claims, digest, name, value, disclosed);
+  const payload = sd.issuer.payload;
+  const invalid = (reason: string): never => { throw new JoseError('malformed', reason); };
+  for (const alg of [options.hashAlg, payload._sd_alg]) {
+    if (alg !== undefined && alg !== 'sha-256') throw new JoseError('unsupported_hash', 'Unsupported _sd_alg');
   }
+  // Resolve by digest, so children may be supplied before the parent.
+  // Every disclosure must have exactly one signed slot. RFC 9901 §7.1.
+  const parts = new Map<string, unknown[]>();
+  for (const encoded of sd.disclosures) {
+    const hash = sha256b64(encoded);
+    if (parts.has(hash)) invalid('Duplicate disclosure');
+    const bytes = fromBase64url(encoded);
+    if (base64url(bytes) !== encoded) invalid('Invalid disclosure encoding');
+    const wrapper = parseJsonObject(Buffer.concat([Buffer.from('{"d":'), bytes, Buffer.from('}')]));
+    if (Object.keys(wrapper).length !== 1) invalid('Invalid disclosure tuple');
+    const tuple = wrapper.d;
+    if (!Array.isArray(tuple) || ![2, 3].includes(tuple.length) || typeof tuple[0] !== 'string' ||
+        (tuple.length === 3 && typeof tuple[1] !== 'string')) return invalid('Malformed disclosure');
+    parts.set(hash, tuple);
+  }
+  const disclosed = new Map<string, unknown>();
+  const seen = new Set<string>();
   const undisclosed: string[] = [];
-  collectUndisclosed(claims, known, undisclosed);
+  const take = (hash: unknown, count: number) => {
+    if (typeof hash !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(hash) || base64url(fromBase64url(hash)) !== hash || seen.has(hash)) return invalid('Invalid or repeated disclosure digest');
+    seen.add(hash);
+    const tuple = parts.get(hash);
+    if (!tuple) undisclosed.push(hash);
+    else if (tuple.length !== count) invalid('Wrong disclosure kind');
+    parts.delete(hash);
+    return tuple;
+  };
+  function expand(value: unknown, depth: number): unknown {
+    if (depth > 48) return invalid('Excessive disclosure nesting');
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (const child of value) {
+        if (child && typeof child === 'object' && Object.hasOwn(child, '...')) {
+          if (Object.keys(child).length !== 1) invalid('Malformed array disclosure');
+          const part = take(child['...'], 2);
+          if (part) {
+            const entry = expand(part[1], depth + 1);
+            disclosed.set(String(out.length), entry);
+            out.push(entry);
+          }
+        } else out.push(expand(child, depth + 1));
+      }
+      return out;
+    }
+    if (value === null || typeof value !== 'object') return value;
+    const raw = value as Record<string, unknown>;
+    const result = Object.create(null) as Record<string, unknown>;
+    for (const [key, entry] of Object.entries(raw)) {
+      if (key === '...' || (key === '_sd_alg' && depth > 0)) invalid('Misplaced disclosure marker');
+      if (key !== '_sd' && key !== '_sd_alg') result[key] = expand(entry, depth + 1);
+    }
+    if (raw._sd !== undefined) {
+      if (!Array.isArray(raw._sd)) return invalid('Invalid disclosure slots');
+      for (const hash of raw._sd) {
+        const part = take(hash, 3);
+        if (!part) continue;
+        const name = part[1] as string;
+        if (['_sd', '_sd_alg', '...', '__proto__'].includes(name) || Object.hasOwn(result, name)) invalid('Duplicate or reserved disclosure name');
+        result[name] = expand(part[2], depth + 1);
+        disclosed.set(name, result[name]);
+      }
+    }
+    return result;
+  }
+  const claims = expand(payload, 0) as Record<string, unknown>;
+  if (parts.size) invalid('Disclosure has no signed slot');
   return { claims, disclosed, undisclosed };
 }
 
-function mergeDigest(
-  node: unknown,
-  digest: string,
-  name: string | undefined,
-  value: unknown,
-  disclosed: Map<string, unknown>,
-): boolean {
-  if (Array.isArray(node)) {
-    for (let index = 0; index < node.length; index++) {
-      if (node[index] === digest && name === undefined) {
-        node[index] = value;
-        disclosed.set(String(index), value);
-        return true;
-      }
-      if (mergeDigest(node[index], digest, name, value, disclosed)) return true;
-    }
-    return false;
-  }
-  if (node !== null && typeof node === 'object') {
-    const record = node as Record<string, unknown>;
-    const list = record._sd;
-    if (Array.isArray(list)) {
-      const position = list.indexOf(digest);
-      if (position >= 0 && name !== undefined) {
-        list.splice(position, 1);
-        if (list.length === 0) delete record._sd;
-        record[name] = value;
-        disclosed.set(name, value);
-        return true;
-      }
-    }
-    for (const key of Object.keys(record)) {
-      if (mergeDigest(record[key], digest, name, value, disclosed)) return true;
-    }
-  }
-  return false;
-}
-
-function collectUndisclosed(node: unknown, known: Set<string>, out: string[]): void {
-  if (Array.isArray(node)) {
-    for (const entry of node) collectUndisclosed(entry, known, out);
-    return;
-  }
-  if (node !== null && typeof node === 'object') {
-    const record = node as Record<string, unknown>;
-    if (Array.isArray(record._sd)) {
-      for (const digest of record._sd as string[]) {
-        if (!known.has(digest)) out.push(digest);
-      }
-    }
-    for (const key of Object.keys(record)) collectUndisclosed(record[key], known, out);
-  }
-}
-
-/**
- * The SD-JWT presentation hash (`sd_hash`): sha-256 over the issuer JWT,
- * the disclosures and the trailing '~', base64url.
- */
 export function sdHash(sd: SdJwt, options: { withKeyBinding?: boolean } = {}): string {
   const parts = [sd.issuer.compact, ...sd.disclosures];
   let joined = parts.join('~') + '~';

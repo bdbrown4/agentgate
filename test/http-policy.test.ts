@@ -73,6 +73,19 @@ test('an app with MCP disabled retains control of its own routes', async () => {
   assert.equal((await gateway.handle(list(url, { origin: reader }))).status, 404);
 });
 
+test('browser preflight permits the headers required by stateless MCP calls', async () => {
+  const g = createAgentGateway({ site, basePath: '/api', cors: { origins: [reader] } });
+  const fields = ['content-type', 'mcp-protocol-version', 'mcp-method', 'mcp-name'];
+  const res = await g.handle(preflight(site.url + '/api/mcp/', {
+    origin: reader, 'access-control-request-headers': fields.join(', '),
+  }));
+  assert.equal(res.status, 204);
+  const allowed = res.headers.get('access-control-allow-headers')?.toLowerCase().split(/, */);
+  for (const key of fields) assert.ok(allowed?.includes(key), key);
+  assert.equal(res.headers.get('access-control-allow-origin'), reader);
+  assert.equal(res.headers.has('access-control-allow-credentials'), false);
+});
+
 test('private-network access requires a preflight, opt-in and an exact origin', async () => {
   const header = 'access-control-allow-private-network';
   const headers = { origin: reader, 'access-control-request-private-network': 'true' };

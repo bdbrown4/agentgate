@@ -1,94 +1,155 @@
 # Choose your language
 
-Where does your application already calculate a price or check inventory? Keep that code there. The public gateway controls which tools agents can discover and call.
+Start with the application that knows your prices and access rules. It can host its own public gateway, publish discovery links and run a tool handler in the same process. Each language also has a Doctor library and command that can check a gateway written in any of the five languages.
 
-| Starting point | What runs in your application | What faces the client |
+| Walkthrough | Public gateway | Doctor command |
 | --- | --- | --- |
-| [TypeScript](#typescript) | Embed the gateway or serve a private tool | The embedded gateway or the standalone gateway |
-| [Python](#python), [.NET](#net), [Go](#go) or [Rust](#rust) | A private MCP service built with a Connect SDK | The [Connect gateway](/docs/connect/) on Node.js or in Docker |
-| Existing MCP, A2A or OpenAPI endpoint | Keep your existing service | Select tools, skills or operations in a [JSON configuration](/docs/connect/) |
-| [Doctor only](#doctor-only) | A CLI or library in any of the five languages | No gateway required |
+| [TypeScript](/docs/quickstart/) | Fetch, Node HTTP, Express or Next.js | `agentgate doctor` |
+| [Python](/docs/native-python/) | `AgentGateway` as an ASGI app | `agentgate-doctor-py` |
+| [.NET](/docs/native-dotnet/) | `AgentGateway.Map` with ASP.NET Core | `agentgate-doctor-dotnet` |
+| [Go](/docs/native-go/) | `*gateway.Gateway` as an `http.Handler` | `agentgate-doctor-go` |
+| [Rust](/docs/native-rust/) | `AgentGateway::router` with Axum and Tokio | `agentgate-doctor-rs` |
 
-The TypeScript SDK implements the full gateway. The four native SDKs and the standalone Connect command are [previews](/docs/support/). The gateway publishes discovery documents and WebMCP tools, checks caller access and routes A2A messages when configured. A Connect SDK serves the selected MCP handlers with a separate service credential.
+The four AgentGate Connect packages are independently versioned [previews](/docs/support/). They run without Node.js, npm, a container or a call back to TypeScript. A browser still executes JavaScript for WebMCP. For an existing private process, see [Read the declaration](#read-the-declaration).
+
+Porting an application? Start with [Gateway settings](/docs/native-configuration/) or [SDKs side by side](/docs/language-reference/). The **Compare** menu pairs TypeScript with your chosen SDK throughout the page. Choose **All five SDKs** to restore every column.
 
 ## Try the same quote
 
-The [bakery exercise](/docs/connect/#run-a-two-loaf-quote) uses fixed data. Two sliced loaves cost $20. A public caller can ask for the quote. Only a reader with `inventory:read` sees the stock tool. You can inspect the configuration without starting a service, supplying credentials or placing an order.
+**How much for two loaves, both sliced?** Each server below answers `$20.00` using fixed data. It exposes one public tool, `quote_cart`. A caller with `inventory:read` can also see `stock`. Nothing reserves inventory, creates an order or requests a payment.
 
-Choose **one** language. These examples use a checkout of [AgentGate](https://github.com/bdbrown4/agentgate) so you can try the SDKs before registry publication.
+Choose **one** example below. These are the full applications used in the [public gateway tests](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-conformance.py). The individual walkthroughs above show how to build a smaller application from scratch. They use port 8010. This comparison uses port **8000** throughout.
+
+Clone the repository and create a fresh token for the stock tool. Keep this test credential local. In a POSIX shell with OpenSSL run
 
 ```sh
 git clone https://github.com/bdbrown4/agentgate.git
 cd agentgate
+export PORT=8000
+export AGENTGATE_PREVIEW_TOKEN="$(openssl rand -hex 32)"
 ```
 
-The commands below print the [service declaration](#read-the-declaration) for a private tool. To run the quote and check permissions, continue to the [Connect walkthrough](/docs/connect/#run-a-two-loaf-quote).
+In PowerShell 7 on .NET 6 or later, after cloning the project and entering its directory, set the variables with
+
+```powershell
+$env:PORT = "8000"
+$env:AGENTGATE_PREVIEW_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+```
+
+Start the server in that same terminal. Then [request the quote](#request-the-quote) in a second one.
 
 ## TypeScript
 
-Use the [quickstart](/docs/quickstart/) to embed the gateway in a Node.js, Express, Next.js or Fetch application. The npm package has zero runtime dependencies. Use the [TypeScript API reference](/reference/) for its exports.
-
-```sh
-npm install @bdbrown4/agentgate
-```
-
-For the [private TypeScript example](https://github.com/bdbrown4/agentgate/blob/main/connect/examples/bakery.ts), use Node.js 22.6 or later. Build from the [repository root](#try-the-same-quote) and print the service declaration with `--source`.
+The [TypeScript gateway](/docs/quickstart/) has zero runtime dependencies. Use the [API reference](/reference/) for exported symbols. For the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs), build the checkout with Node.js 22.6+ and npm, then select the compiled entry point.
 
 ```sh
 npm ci
 npm run build
-node --experimental-strip-types connect/examples/bakery.ts --source 8001
+AGENTGATE_REFERENCE=dist/index.js node connect/gateway-reference.mjs
 ```
+
+In PowerShell set `$env:AGENTGATE_REFERENCE = "dist/index.js"` before running `node connect/gateway-reference.mjs`. For your own project, install `@bdbrown4/agentgate` from npm.
 
 ## Python
 
-The [Python SDK](https://github.com/bdbrown4/agentgate/tree/main/sdks/python) turns a decorated function into a tool served through ASGI. The [bakery example](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/bakery.py) uses type annotations to describe the input. Use Python 3.11 or later in an active virtual environment. Run from the [repository root](#try-the-same-quote).
+[Build a Python gateway](/docs/native-python/) with a decorated async handler, a JSON input schema and an ASGI application. For the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/gateway.py), use Python 3.11+ in an active virtual environment from the repository root.
 
 ```sh
 python -m pip install "./sdks/python[example]"
-python sdks/python/examples/bakery.py --source 8001
+python sdks/python/examples/gateway.py
 ```
 
-To inspect a site without running the example, see [Doctor for Python](/docs/native-doctor/#python).
+The same package contains [Python Doctor](/docs/native-doctor/#python). Use `python -m agentgate_connect` if the console script is outside your path.
 
 ## .NET
 
-The [.NET SDK](https://github.com/bdbrown4/agentgate/tree/main/sdks/dotnet) registers typed C# delegates and maps a private MCP route in ASP.NET Core. The [bakery example](https://github.com/bdbrown4/agentgate/blob/main/sdks/dotnet/Bakery/Program.cs) uses `Access.Public` and `Access.Scoped`. Run from the [repository root](#try-the-same-quote) with the .NET 10 SDK.
+[Build a .NET gateway](/docs/native-dotnet/) with a C# handler and ASP.NET Core. For the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/dotnet/PublicBakery/Program.cs), use the .NET 10 SDK from the repository root.
 
 ```sh
-dotnet run --project sdks/dotnet/Bakery -- --source 8001
+dotnet run --project sdks/dotnet/PublicBakery --no-launch-profile
 ```
 
-The library includes the [C# Doctor API](/docs/native-doctor/#c-and-net). Its CLI has a separate .NET tool package, `AgentGate.Connect.Doctor`.
+The library contains the [C# Doctor API](/docs/native-doctor/#c-and-net). The CLI is also packaged as the `AgentGate.Connect.Doctor` .NET tool.
 
 ## Go
 
-The [Go module](https://github.com/bdbrown4/agentgate/tree/main/sdks/go) registers typed handlers and serves them with `net/http`. The [bakery example](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/bakery/main.go) uses structs for the basket and result. Start in `sdks/go` inside the [checkout](#try-the-same-quote) with Go 1.26 or later.
+[Build a Go gateway](/docs/native-go/) and mount it with `net/http`. Use Go 1.26+ for the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/gateway/main.go). Start at the repository root.
 
 ```sh
-go run ./examples/bakery --source 8001
+cd sdks/go
+go run ./examples/gateway
 ```
 
-See [Doctor for Go](/docs/native-doctor/#go) to inspect a service from a CLI or use the `doctor` subpackage.
+Use the [Go Doctor](/docs/native-doctor/#go) executable or call `doctor.Check` with your own context and deadline.
 
 ## Rust
 
-The [Rust crate](https://github.com/bdbrown4/agentgate/tree/main/sdks/rust) maps typed tools onto an Axum router. The [bakery example](https://github.com/bdbrown4/agentgate/blob/main/sdks/rust/examples/bakery.rs) registers separate policies for quotes and inventory. Run from the [repository root](#try-the-same-quote) with stable Rust.
+[Build a Rust gateway](/docs/native-rust/) as an Axum router with Tokio. Use current stable Rust for the [complete bakery](https://github.com/bdbrown4/agentgate/blob/main/sdks/rust/examples/gateway.rs) from the repository root.
 
 ```sh
-cargo run --locked --manifest-path sdks/rust/Cargo.toml --example bakery -- --source 8001
+cargo run --locked --manifest-path sdks/rust/Cargo.toml --example gateway
 ```
 
-See [Doctor for Rust](/docs/native-doctor/#rust) for the Tokio API and command.
+The crate contains the [Rust Doctor](/docs/native-doctor/#rust) API and the `agentgate-doctor-rs` binary.
+
+## Request the quote
+
+Open `http://127.0.0.1:8000/` to see the public links. Follow `/.well-known/ai-catalog.json` to `/mcp/server-card` and check the remote URL. The gateway also serves the Markdown home page at `/index.md`.
+
+Save this request as `quote.json`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "quote_cart",
+    "arguments": { "quantity": 2, "sliced": true }
+  }
+}
+```
+
+```sh
+curl -sS -H "Content-Type: application/json" -H "Accept: application/json" --data-binary "@quote.json" http://127.0.0.1:8000/mcp
+```
+
+On Windows PowerShell use `curl.exe`. Read `result.structuredContent`. Check that `totalCents` is `2000`, `currency` is `"USD"` and `sliced` is `true`. Try `13` instead of `2`. The server rejects the request before the quote handler runs. These examples accept a single stateless request. A reusable MCP client should negotiate the protocol and keep any issued session ID.
+
+[Replay 13 HTTP examples](/docs/native-protocols/) on this same server. Follow the two-loaf quote, read a scoped tool, negotiate a session, watch progress events and send an A2A message.
+
+## Check what each caller sees
+
+Run a [Doctor command](#doctor-only) in the second terminal. Use the same flags with any runtime. This example uses the built Go binary.
+
+```sh
+agentgate-doctor-go http://127.0.0.1:8000 --front-door --domain-root --expect-tools quote_cart --json
+```
+
+Check `assessments.connection.outcome` for `ready`, and `toolCalls` for `0`. To compare roles, run the next command from a shell that has the same temporary token as the server. You can start the server in the background from the first shell before doing this. Keep secrets out of command arguments.
+
+```sh
+agentgate-doctor-go http://127.0.0.1:8000 --bearer-env AGENTGATE_PREVIEW_TOKEN --expect-tools quote_cart,stock --json
+```
+
+The public list has one tool. The authenticated list has two. The public stock call gets the same unknown-tool error as a missing name. Stop the test process and clear `PORT`, `AGENTGATE_PREVIEW_TOKEN` and any example-specific variables when finished.
 
 ## Read the declaration
 
-Each `--source` command prints the same [private service declaration](https://github.com/bdbrown4/agentgate/blob/main/connect/examples/bakery.json) for port 8001. Review the names, access rules and upstream address. The declaration contains the **name** of the token variable. Supply its value separately when starting the service.
+A second deployment option keeps a tool service private and puts a separate gateway in front of it. Choose this when different teams own public policy and private business logic, or when several services share a domain. The public gateway can run in **any** supported runtime. Its [JSON configuration](/docs/connect/#configuration-reference) selects operations and names their credentials.
 
-Continue with [the full quote walkthrough](/docs/connect/#run-a-two-loaf-quote) to connect the service, start the gateway and compare access levels. Keep the service private. Its token grants access to all its handlers. Use an embedded [TypeScript gateway](/docs/permissions/) when you need custom approval, identity or shared storage hooks.
+These optional commands print the [same service declaration](https://github.com/bdbrown4/agentgate/blob/main/connect/examples/bakery.json) without starting a server. Use the setup steps above, then run one command from the repository root, except for Go where you start in `sdks/go`.
+
+```sh
+node --experimental-strip-types connect/examples/bakery.ts --source 8001
+python sdks/python/examples/bakery.py --source 8001
+dotnet run --project sdks/dotnet/Bakery -- --source 8001
+go run ./examples/bakery --source 8001
+cargo run --locked --manifest-path sdks/rust/Cargo.toml --example bakery -- --source 8001
+```
+
+Review the service address, tool names, scopes and token variable name. The separate gateway prefixes tool names with a namespace, for example `bakery__quote_cart`. Use the [two-process walkthrough](/docs/connect/#run-a-two-loaf-quote) for the access checks and cleanup.
 
 ## Doctor only
 
-Each runtime has an independent inspection engine. To check a website or trusted local MCP server, choose the [Node CLI](/doctor/) or a [native Doctor](/docs/native-doctor/). Website checks never call a business tool. Stdio inspection starts a local executable. Only explicitly authorized [functional cases](/docs/native-doctor/#verify-a-result-on-purpose) request tool calls.
-
-Use TypeScript for detailed UCP validation, public cross-origin checks and [release baselines](/docs/release-review/). The native tools inspect the selected origin and report discovery, text visibility and connection readiness.
+Use the [Node CLI](/doctor/) or a [native Doctor](/docs/native-doctor/) on a site, a public gateway in another language, or a trusted local MCP executable. A website inspection reads documents, negotiates MCP and lists tools without executing business logic. Stdio inspection starts a real process. Only explicitly authorized [functional cases](/docs/native-doctor/#verify-a-result-on-purpose) request tool calls. [Release baselines](/docs/release-review/) let you compare the visible contract before and after a deployment.

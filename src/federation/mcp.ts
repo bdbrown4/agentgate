@@ -40,6 +40,15 @@ async function withConnection<T>(
   const session = init.headers.get('mcp-session-id');
   const headers: Record<string, string> = {};
   if (session) headers['mcp-session-id'] = session;
+  // The host can finish an interrupted call before the upstream RPC unwinds.
+  // Start a single, separately bounded DELETE as soon as that happens.
+  let closing = false;
+  function close() {
+    if (!session || closing) return;
+    closing = true;
+    void closeSession(source, headers).catch(() => {});
+  }
+  signal.addEventListener('abort', close, { once: true });
   try {
     const version = init.result?.protocolVersion;
     if (!MCP_PROTOCOL_VERSIONS.includes(version) || version === MCP_MODERN_VERSION) {
@@ -51,7 +60,8 @@ async function withConnection<T>(
     return await run(async (method, params) => (await rpc(source, method, params, { headers, signal })).result);
   } finally {
     // A slow DELETE must not make a completed operation look like a timeout.
-    if (session) void closeSession(source, headers).catch(() => {});
+    signal.removeEventListener('abort', close);
+    close();
   }
 }
 

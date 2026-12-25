@@ -8,6 +8,7 @@
  *   const store = createSqliteStore(new DatabaseSync('gateway.db'));
  */
 import type { StateStore } from '../state.ts';
+import { sameStateJson } from './json.ts';
 
 /** The subset of a SQLite client the adapter needs (node:sqlite or better-sqlite3). */
 export interface SqliteLike {
@@ -122,11 +123,17 @@ export function createSqliteStore(client: SqliteLike, options: SqliteStoreOption
     },
 
     async compareAndSet<T = unknown>(key: string, expected: T, next: T, ttlSeconds?: number): Promise<boolean> {
-      const t = now();
-      const result = ttlSeconds !== undefined
-        ? casTtl.run(JSON.stringify(next), t + ttlSeconds * 1000, key, jsonOrNull(expected), t)
-        : cas.run(JSON.stringify(next), key, jsonOrNull(expected), t);
-      return Number((result as { changes?: number }).changes ?? 0) > 0;
+      const write = (expectedJson: string | null) => {
+        const t = now();
+        const result = ttlSeconds !== undefined
+          ? casTtl.run(JSON.stringify(next), t + ttlSeconds * 1000, key, expectedJson, t)
+          : cas.run(JSON.stringify(next), key, expectedJson, t);
+        return Number((result as { changes?: number }).changes ?? 0) > 0;
+      };
+      const before = jsonOrNull(expected);
+      if (write(before)) return true;
+      const raw = get.get(key)?.value;
+      return typeof raw === 'string' && raw !== before && sameStateJson(raw, before) && write(raw);
     },
   };
 }

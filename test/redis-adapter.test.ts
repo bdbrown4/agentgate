@@ -92,6 +92,22 @@ test('compareAndSet works with an ioredis-shaped client (positional SET/EVAL)', 
   assert.equal(await store.compareAndSet!('key', { a: 1 }, { a: 3 }), false);
 });
 
+test('counter windows use the millisecond command once with either Redis client', async () => {
+  for (const [client, key] of [[nodeRedisLike(), 'pExpire'], [ioredisLike(), 'pexpire']] as const) {
+    const calls: unknown[][] = [];
+    client.expire = async () => assert.fail('a millisecond window was rounded to whole seconds');
+    client[key] = async function (name, ms) {
+      assert.equal(this, client);
+      calls.push([name, ms]);
+      return 1;
+    };
+    const store = createRedisStore(client);
+    assert.equal(await store.incr('window', 0.24), 1);
+    assert.equal(await store.incr('window', 3), 2);
+    assert.deepEqual(calls, [['agentgate:window', 240]]);
+  }
+});
+
 test('take is single-use through both native get-and-delete methods', async () => {
   for (const [name, make] of [['node-redis', nodeRedisLike], ['ioredis', ioredisLike]] as const) {
     const store = createRedisStore(make());

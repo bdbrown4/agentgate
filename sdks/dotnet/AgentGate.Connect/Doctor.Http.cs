@@ -35,15 +35,19 @@ public sealed partial class Doctor
     private sealed class Site(Uri target, int timeout, Dictionary<string, string> auth) : Channel, IDisposable
     {
         internal Uri Base { get; } = target;
+        internal bool OriginViolation { get; private set; }
+        internal Evidence? Contract { get; init; }
         internal Uri? Endpoint { get; set; }
         private readonly HttpClient client = new(new SocketsHttpHandler
         {
             UseCookies = false, UseProxy = false, AllowAutoRedirect = false, MaxResponseHeadersLength = 64
         }) { Timeout = Timeout.InfiniteTimeSpan };
 
-        public void Dispose() => client.Dispose();
+        internal SiteOptions Limits { get; init; } = new();
+        private readonly HttpClient anonymousClient = PublicHttps.Create();
+        public void Dispose() { client.Dispose(); anonymousClient.Dispose(); }
 
-        private static async Task<string> Read(Stream stream, int? sseId, CancellationToken token)
+        private async Task<string> Read(Stream stream, int? sseId, CancellationToken token)
         {
             byte[] buffer = new byte[8192];
             using var output = new MemoryStream();
@@ -55,7 +59,7 @@ public sealed partial class Doctor
                 int n = await stream.ReadAsync(buffer, token);
                 if (n == 0) break;
                 count += n;
-                Require(count <= 524288);
+                Require(count <= Limits.MaxResponseBytes);
                 if (sseId == null)
                 {
                     output.Write(buffer, 0, n);
@@ -86,14 +90,26 @@ public sealed partial class Doctor
 
         private async Task<Page> Fetch(Uri? uri, CancellationToken stop, bool anonymous = false,
             string? accept = null, string? origin = null, bool head = false, bool registry = false,
-            JsonObject? rpc = null, int? id = null)
+            JsonObject? rpc = null, int? id = null, int hops = 0)
         {
-            if (uri == null || !Same(uri, Base) && !(anonymous && registry && rpc == null
-                && uri.Scheme == "https" && uri.IdnHost == "registry.modelcontextprotocol.io" && uri.IsDefaultPort))
+            if (uri == null) throw new InvalidDataException();
+            bool remote = !Same(uri, Base);
+            if (remote && (uri.Scheme != "https" || !Limits.AllowCrossOrigin && !(anonymous && registry && rpc == null
+                && uri.IdnHost == "registry.modelcontextprotocol.io" && uri.IsDefaultPort)))
                 throw new InvalidDataException();
+            anonymous |= remote;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
             limit.CancelAfter(timeout);
             using var request = new HttpRequestMessage(rpc != null ? HttpMethod.Post : head ? HttpMethod.Head : HttpMethod.Get, uri);
+            if (Contract is { } contract)
+            {
+                if (rpc != null && contract.Pin != null && uri.AbsoluteUri != contract.Pin)
+                {
+                    contract.Blocked = "MCP endpoint changed";
+                    throw new InvalidDataException();
+                }
+                anonymous |= head || uri.AbsoluteUri != (rpc == null ? contract.Card : contract.Pin);
+            }
             if (!anonymous)
                 foreach (var (key, value) in auth) request.Headers.Add(key, value);
             request.Headers.Add("Accept-Encoding", "identity");
@@ -113,10 +129,29 @@ public sealed partial class Doctor
                 else if (Protocol != null) request.Headers.Add("Mcp-Protocol-Version", Protocol);
                 if (Session != null) request.Headers.Add("Mcp-Session-Id", Session);
             }
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+            using var response = await (remote ? anonymousClient : client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+            if (Contract == null && !registry && hops < Limits.MaxRedirects && uri.AbsolutePath != Ucp &&
+                (int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location)
+            {
+                var next = Resolve(uri, location.OriginalString) ?? throw new InvalidDataException();
+                if (!Same(next, Base) && !Limits.AllowCrossOrigin)
+                {
+                    OriginViolation = true;
+                    return new();
+                }
+                if (rpc != null && Session != null && !Same(uri, next)) throw new InvalidDataException();
+                response.Dispose();
+                return await Fetch(next, stop, anonymous, accept, origin, head, registry, rpc, id, hops + 1);
+            }
+            if (rpc != null && Contract != null && (int)response.StatusCode is >= 300 and < 400)
+            {
+                Contract.Blocked = "MCP endpoint redirected";
+                throw new InvalidDataException();
+            }
             var media = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
             string body = "";
-            if (!head && (int)response.StatusCode == 200 && (rpc == null || id != null))
+            bool htmlError = rpc == null && media.Contains("html", StringComparison.Ordinal) && (int)response.StatusCode >= 400;
+            if (!head && ((int)response.StatusCode == 200 || htmlError) && (rpc == null || id != null))
             {
                 using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
                 body = await Read(stream, media == "text/event-stream" ? id : null, limit.Token);
@@ -147,6 +182,15 @@ public sealed partial class Doctor
             {
                 Session = ids.Single();
                 Require(Session.Length is > 0 and <= 2048 && Session.All(c => c >= '!' && c <= '~'));
+            }
+            if (Contract != null)
+            {
+                if (method is "initialize" or "server/discover") Contract.Info = response;
+                if (method == "tools/list" && response["tools"] is JsonArray entries)
+                {
+                    Contract.Tools ??= [];
+                    Contract.Tools.AddRange(entries.OfType<JsonObject>());
+                }
             }
             return response;
         }

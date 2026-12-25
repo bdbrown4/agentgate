@@ -42,7 +42,7 @@ public sealed partial class Doctor
                 if (Number(error["code"]) is -32601 or -32600 ||
                     Number(error["code"]) == -32022 && error["data"] is JsonObject dataObject &&
                     dataObject["supported"] is JsonArray versions &&
-                    versions.All(v => Text(v) is string s && string.CompareOrdinal(s, Modern) < 0) &&
+                    versions.All(v => Nonblank(v) && string.CompareOrdinal(Text(v), Modern) < 0) &&
                     versions.Any(v => Revisions.Contains(Text(v))))
                     throw new DiscoveryUnsupported();
                 throw new InvalidDataException();
@@ -115,13 +115,19 @@ public sealed partial class Doctor
         List<JsonObject> raw, bool modern)
     {
         var tools = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        bool schemas = true, descriptions = true, missing = false, hints = true, conflict = false, compact = true;
+        bool schemas = true, descriptions = true, missing = false, hints = true, conflict = false, names = true;
+        bool stdio = report.Transport == "stdio";
         int read = 0, other = 0;
         string[] hintNames = ["readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint"];
         foreach (var t in raw)
         {
             var name = Text(t["name"]) ?? "";
-            Require(ToolName.IsMatch(name) && tools.TryAdd(name, t));
+            bool valid = stdio ? ToolName.IsMatch(name) : name.Length != 0 && !name.Any(c => char.IsWhiteSpace(c) || c < ' ' || c == 127);
+            if (!valid || !tools.TryAdd(name, t))
+            {
+                names = false;
+                continue;
+            }
             schemas &= t["inputSchema"] is JsonObject input && Text(input["type"]) == "object" && Schema(input);
             if (t.ContainsKey("outputSchema"))
                 schemas &= t["outputSchema"] is JsonObject output && (modern || Text(output["type"]) == "object") && Schema(output);
@@ -140,22 +146,20 @@ public sealed partial class Doctor
                 else if (hintNames.Any(a.ContainsKey)) other++;
             }
             else if (t.ContainsKey("annotations")) hints = false;
-            if ((t["inputSchema"] as JsonObject)?["properties"] is JsonObject props &&
-                props["responseMode"] is JsonObject mode && Contains(mode["enum"], "compact"))
-                compact &= $"{Text(info["instructions"])} {Text(t["description"])}".Contains("compact", StringComparison.OrdinalIgnoreCase);
         }
+        Require(stdio || (schemas && descriptions && hints && names));
         report.Listed = tools.Keys.ToArray();
-        var listing = schemas && descriptions && hints
-            ? Status(!tools.Keys.Any(n => n.Contains('/') || n.Contains(':')), "warn") : "fail";
+        var listing = names ? Status(!stdio || !tools.Keys.Any(n => n.Contains('/') || n.Contains(':')), "warn") : "fail";
         report.Add("mcp.tools-list", listing, $"{tools.Count} tools");
-        if (tools.Count > 0)
+        if (tools.Count > 0 && report.Transport == "stdio")
         {
             report.Add("mcp.schemas", Status(schemas));
             report.Add("mcp.descriptions", descriptions ? Status(!missing, "warn") : "fail");
             report.Add("mcp.annotations", hints ? Status(!conflict, "warn") : "fail",
                 $"{read} marked read-only, {other} with other hints, {tools.Count - read - other} using MCP defaults");
-            report.Add("mcp.compact-guidance", Status(compact, "warn"));
         }
+        if (CompactGuidance(tools, Text(info["instructions"]) ?? "") is bool compact)
+            report.Add("mcp.compact-guidance", Status(compact, "warn"));
         if (expected.Length > 0) report.Add("mcp.expected-tools", Status(expected.All(tools.ContainsKey)));
         return tools;
     }
@@ -171,8 +175,17 @@ public sealed partial class Doctor
             report.Handshake = new JsonObject
             {
                 ["method"] = modern ? "server/discover" : "initialize",
-                ["protocolVersion"] = channel.Protocol, ["session"] = channel.Session != null
+                ["protocolVersion"] = channel.Protocol
             };
+            if (report.Transport != "stdio")
+            {
+                report.Handshake["session"] = channel.Session != null;
+                var server = info["serverInfo"] ?? info["_meta"]?["io.modelcontextprotocol/serverInfo"];
+                if (Text(server?["name"]) is { Length: > 0 and <= 128 } name &&
+                    !name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format
+                        or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator))
+                    report.Handshake["serverName"] = name;
+            }
             report.Add(stage, "pass", channel.Protocol);
             stage = "mcp.tools-list";
             if (info["capabilities"]?["tools"] == null)
@@ -182,14 +195,13 @@ public sealed partial class Doctor
                 return [];
             }
             var tools = InspectTools(report, info, await ListTools(channel, token), modern);
-            if (plan.Count == 0) return tools;
+            if (plan.Count == 0 || !report.Ok) return tools;
             stage = "mcp.preflight";
-            if (!report.Ok || !plan.All(c => tools.TryGetValue(c.Name, out var t) && Accepts(t["inputSchema"], c.Args)))
+            if (!plan.All(c => tools.TryGetValue(c.Name, out var t) && Accepts(t["inputSchema"], c.Args)))
             {
                 report.Add(stage, "fail", "No calls sent");
                 return tools;
             }
-            report.Add(stage, "pass", "All cases validated");
             foreach (var c in plan)
             {
                 stage = "mcp.case." + ++report.ToolCalls;

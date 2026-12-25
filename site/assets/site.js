@@ -42,6 +42,60 @@ for(const button of $$('.tablist button'))button.onclick=()=>{
     document.getElementById(other.getAttribute('aria-controls')).hidden=button!==other;
   }
 };
+
+// Enhance only the five-language comparison tables. Leave the source,
+// no-script HTML, Markdown, search index and copy-page payload complete.
+function sdkComparisons(){
+  const names=['TypeScript','Python','.NET','Go','Rust'];
+  const tables=$$('.prose .table-scroll table').filter(table=>
+    [...(table.tHead?.rows[0]?.cells??[])].map(cell=>cell.textContent.trim()).join('|')===names.join('|'));
+  if(!tables.length)return;
+  const controls=[];
+  function show(index,anchor){
+    // A shorter table above the current section must not move it out of view.
+    const top=anchor.getBoundingClientRect().top;
+    for(const [i,table] of tables.entries()){
+      controls[i].selectedIndex=index;
+      table.classList.toggle('sdk-pair',index!==0);
+      for(const row of table.rows)for(const cell of row.cells){
+        cell.hidden=Boolean(index&&cell.cellIndex&&cell.cellIndex!==index);
+      }
+      table.parentElement.scrollLeft=0;
+    }
+    window.scrollBy({top:anchor.getBoundingClientRect().top-top,behavior:'instant'});
+  }
+  for(const table of tables){
+    const picker=document.createElement('select');
+    picker.add(new Option('All five SDKs','all'));
+    for(const name of names.slice(1))picker.add(new Option('TypeScript + '+name,name));
+    const label=document.createElement('label');
+    label.className='sdk-view';
+    label.append('Compare',picker);
+    picker.setAttribute('aria-label','Compare SDKs in all tables on this page');
+    picker.onchange=()=>show(picker.selectedIndex,picker);
+    controls.push(picker);
+    table.parentElement.before(label);
+    table.classList.add('sdk-columns');
+    for(const header of table.tHead.rows[0].cells)header.scope='col';
+    // Keep identifiers intact for copy/paste while allowing breaks at word boundaries.
+    for(const code of $$('td code',table)){
+      if(code.childElementCount)continue;
+      const value=code.textContent;
+      const words=[];
+      let start=0;
+      for(const match of value.matchAll(/::|[._]|[a-z0-9](?=[A-Z])|(?=\[)/g)){
+        const end=match.index+match[0].length;
+        if(end>start&&end<value.length){
+          words.push(value.slice(start,end),document.createElement('wbr'));
+          start=end;
+        }
+      }
+      if(words.length)code.replaceChildren(...words,value.slice(start));
+    }
+  }
+}
+sdkComparisons();
+
 const dialog=$('.palette'),input=$('#query'), results=$('#results');
 if(/Mac|iPhone|iPad/.test(navigator.platform))$('.search kbd').textContent='⌘ K';
 let selected=0, request=0;

@@ -1,5 +1,18 @@
 # Payments (experimental, opt-in)
 
+This page uses TypeScript. For Python, .NET, Go and Rust start with the
+[sandbox retry](native-payments.md), [checkout and signed consent](native-checkout.md)
+or [paid HTTP and MCP resources](native-mpp.md). Each example uses the
+language's own gateway or payment engine and runs against a simulated method.
+
+**Upgrading an existing integration.** Use a store with atomic create and
+compare-and-set for checkout mutations and MPP delivery. Drain older workers
+before switching the checkout replay layout. Require the exact approved item
+IDs and quantities in the signed checkout. For paid resources, let outstanding
+challenges expire before rolling out changes to account, request body or
+payment header binding. Reconcile accepted payments first. A receipt or
+delivery still in doubt belongs in manual recovery until you have evidence.
+
 ACP, AP2 and MPP track the specific revisions below. Test each provider
 against your checkout requirements and keep a human approval path. See the
 [protocol adoption policy](protocol-adoption.md#commerce-and-payments) for

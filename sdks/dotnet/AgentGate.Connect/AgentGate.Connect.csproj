@@ -6,11 +6,11 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Version>0.1.0</Version>
     <Authors>Ben Brown</Authors>
-    <Description>Serve typed ASP.NET Core tools privately over MCP and run native Doctor website and stdio checks.</Description>
+    <Description>Host an ASP.NET Core gateway, private MCP tools and native Doctor checks.</Description>
     <PackageTags>agentgate;mcp;aspnetcore;webmcp</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageProjectUrl>https://bdbrown4.github.io/agentgate/docs/connect/</PackageProjectUrl>
+    <PackageProjectUrl>https://bdbrown4.github.io/agentgate/docs/native-dotnet/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/bdbrown4/agentgate</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <Deterministic>true</Deterministic>
@@ -20,6 +20,14 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="[2.5.0,3.0.0)" />
     <PackageReference Include="AngleSharp" Version="[1.11.3,2.0.0)" />
+    <PackageReference Include="StackExchange.Redis" Version="[3.6.0,4.0.0)" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="[2.7.0,3.0.0)" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="[8.26.0,9.0.0)" />
+    <EmbeddedResource Include="WebMcp.mjs" LogicalName="AgentGate.WebMcp.mjs" />
+    <EmbeddedResource Include="unicode-17.json" LogicalName="AgentGate.Unicode.17.json" />
+    <EmbeddedResource Include="WebMcp.js" LogicalName="AgentGate.WebMcp.js" />
+    <EmbeddedResource Include="governance.schema.json" LogicalName="AgentGate.Governance.schema.json" />
+    <EmbeddedResource Include="ucp.schema.json" LogicalName="AgentGate.Ucp.schema.json" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

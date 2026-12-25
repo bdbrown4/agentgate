@@ -23,6 +23,7 @@ test('GET /.well-known/agent-card.json serves a valid Agent Card', async () => {
   assert.equal(card.protocolVersion, '0.3.0');
   assert.equal(card.url, 'https://kitchen.example/a2a');
   assert.equal(card.skills[0].id, 'catalog-lookup');
+  assert.deepEqual(card.skills[0].tags, []);
   assert.equal(card.security, undefined);
   assert.equal(card.provider, undefined);
 });
@@ -30,6 +31,24 @@ test('GET /.well-known/agent-card.json serves a valid Agent Card', async () => {
 const site = { name: 'Bakery', url: 'https://bakery.example' };
 const cardPath = '/.well-known/agent-card.json';
 const cardType = 'application/a2a-agent-card+json';
+
+test('both A2A card generations emit required tags and preserve supplied examples', async () => {
+  const skills = [
+    { id: 'pickup', name: 'Pickup', description: 'Find a date.' },
+    { id: 'stock', name: 'Stock', description: 'Read stock.', tags: ['catalog'], examples: ['Any bread?'] },
+  ];
+  const gateway = createAgentGateway({ site, a2a: { skills } });
+  for (const [path, modern] of [['/.well-known/agent.json', false], [cardPath, false], [cardPath, true]] as const) {
+    const headers = new Headers();
+    if (modern) headers.set('A2A-Version', '1.0');
+    const response = await gateway.handle(new Request(site.url + path, { headers }));
+    const card = await response.json();
+    assert.deepEqual(card.skills[0].tags, []);
+    assert.deepEqual(card.skills[1].tags, ['catalog']);
+    assert.deepEqual(card.skills[1].examples, ['Any bread?']);
+  }
+  assert.equal('tags' in skills[0], false);
+});
 
 test('A2A cards negotiate media type and protocol independently, preserving anonymous metadata', async () => {
   const provider = { organization: site.name, url: site.url };

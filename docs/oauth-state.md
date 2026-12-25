@@ -1,5 +1,10 @@
 # Sharing built-in OAuth state
 
+To run the complete flow with a local client, use the
+[native OAuth walkthrough](native-oauth.md). It includes separate Python,
+.NET, Go and Rust servers with a protected MCP tool and a shared example of
+the HTTP exchange.
+
 Pass a shared `StateStore` in `auth.oauth.store`. With the built-in
 OAuth server enabled, a client can register on one worker, authorize on another
 and exchange or refresh a token on any worker.
@@ -27,7 +32,7 @@ from the issuer URL. Use a different issuer or separate store for independent
 environments. See [multi-instance deployment](multi-instance.md) for adapters
 and the routing requirements of process-local MCP sessions and streams.
 
-By default each OAuth server creates a private `MemoryStore`, even when the
+By default each TypeScript OAuth server creates a private `MemoryStore`, even when the
 gateway has a top-level `state` adapter. Its data
 disappears on restart. Sharing a single `MemoryStore` between gateways works
 for local tests. To share quota counters as well, set `rateLimit.store` separately.

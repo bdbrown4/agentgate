@@ -1,0 +1,128 @@
+"""Process-local or atomic shared quotas, with a bounded verifier queue."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import hmac
+import re
+from threading import Lock
+import time
+
+from starlette.responses import JSONResponse
+
+from .state import StateStore
+
+
+def _now():
+    return time.time_ns() // 1_000_000
+
+
+def credential(request) -> str:
+    bearer = re.fullmatch(r"Bearer\s+(.+)", request.headers.get("authorization", "").strip(), re.I)
+    return bearer[1] if bearer else request.headers.get("x-api-key", "").strip()
+
+
+@dataclass(frozen=True)
+class RateDecision:
+    ok: bool
+    limit: int
+    remaining: int
+    reset_at: int
+
+    def headers(self):
+        return {"x-ratelimit-limit": str(self.limit), "x-ratelimit-remaining": str(self.remaining),
+                "x-ratelimit-reset": str((self.reset_at + 999) // 1000)}
+
+    def refused(self):
+        delay = max(0, self.reset_at - _now())
+        return JSONResponse({"error": "rate_limited", "message": "Too many requests", "retryAfterMs": delay},
+                            429, headers={**self.headers(), "retry-after": str(max(1, (delay + 999) // 1000))})
+
+
+class RateLimiter:
+    """Sliding start per local bucket, aligned boundaries with a shared store.
+
+    The last address in X-Forwarded-For is trusted only with trust_proxy. A
+    failed credential never spends the verified caller's allowance. The
+    in-flight work cap cannot limit the total number of sequential lookups.
+    """
+    def __init__(self, max_requests: int = 120, window_ms: int = 60_000,
+                 store: StateStore | None = None, trust_proxy: bool = False):
+        if any(type(n) is not int or n < 1 for n in (max_requests, window_ms)):
+            raise ValueError("Expected a positive integer quota and window")
+        self.max_requests, self.window_ms = max_requests, window_ms
+        self.store, self.trust_proxy = store, trust_proxy
+        self._lock = Lock()
+        self._buckets: dict[str, tuple[int, int]] = {}
+        self._verifying: dict[str, int] = {}
+
+    def _decision(self, count, reset):
+        return RateDecision(count <= self.max_requests, self.max_requests, max(0, self.max_requests - count), reset)
+
+    def check(self, key: str) -> RateDecision:
+        now = _now()
+        with self._lock:
+            count, reset = self._buckets.get(key, (0, 0))
+            if reset <= now:
+                count, reset = 0, now + self.window_ms
+                self._buckets.pop(key, None)
+            count += 1
+            self._buckets[key] = count, reset
+            if len(self._buckets) > 10_000:
+                self._buckets = {k: v for k, v in self._buckets.items() if v[1] > now}
+                while len(self._buckets) > 10_000:
+                    del self._buckets[next(iter(self._buckets))]
+        return self._decision(count, reset)
+
+    async def check_shared(self, key: str) -> RateDecision:
+        if self.store is not None:
+            now = _now()
+            start = now - now % self.window_ms
+            reset = start + self.window_ms
+            try:
+                count = await self.store.incr(f"rate:{key}:{start}", (reset - now + 999) // 1000 + 1)
+                return self._decision(count, reset)
+            except Exception:
+                # Keep enforcing a local limit during a shared-store outage.
+                pass
+        return self.check(key)
+
+    def _address(self, req):
+        address = None
+        if self.trust_proxy:
+            forwarded = ",".join(req.headers.getlist("x-forwarded-for"))
+            address = (next((v.strip() for v in reversed(forwarded.split(",")) if v.strip()), "")
+                       or req.headers.get("x-real-ip", "").strip())
+        address = address or (req.client.host if req.client else None)
+        return "ip:" + address if address else "unattributed"
+
+    async def _admit(self, gateway, req, gated):
+        token = credential(req)
+        digest = hashlib.sha256(token.encode()).digest()
+        static = token and any(hmac.compare_digest(expected, digest) for expected, _ in gateway.keys)
+        address = self._address(req)
+        if static or not (gated and token):
+            quota = await self.check_shared("key:" + digest.hex()[:16] if static else address)
+            return (await gateway.identify(req) if quota.ok and gated else None), quota
+        capacity = 64 if address == "unattributed" else min(64, self.max_requests)
+        with self._lock:
+            pending = self._verifying.get(address, 0)
+            if pending >= capacity:
+                return None, RateDecision(False, self.max_requests, 0, _now() + 1000)
+            self._verifying[address] = pending + 1
+        try:
+            try:
+                p = await gateway.identify(req)
+            except Exception:
+                denied = await self.check_shared("failed:" + address)
+                if denied.ok:
+                    raise
+                return None, denied
+            key = ("principal:" + hashlib.sha256(p.id.encode()).hexdigest()
+                   if p and not p.anonymous and p.id else "failed:" + address)
+            return p, await self.check_shared(key)
+        finally:
+            with self._lock:
+                self._verifying[address] -= 1
+                if not self._verifying[address]:
+                    del self._verifying[address]

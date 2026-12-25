@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type transport interface {
@@ -38,7 +40,7 @@ func unpack(v any, id int) (object, error) {
 			compatible := false
 			for _, v := range arr(obj(rpcError["data"])["supported"]) {
 				s, ok := v.(string)
-				if !ok || s >= modern {
+				if !ok || !nonblank(s) || s >= modern {
 					return nil, errProtocol
 				}
 				compatible = compatible || slices.Contains(revisions, s)
@@ -142,14 +144,19 @@ func (p *rpc) list() ([]any, error) {
 
 func inspectTools(r *Report, raw []any, info object, v string, expected []string) (map[string]object, error) {
 	tools := map[string]object{}
-	badSchema, badDesc, missingDesc, invalid, conflict, compact, legacyName := false, false, false, false, false, false, false
+	badSchema, badDesc, missingDesc, invalid, conflict, badName, legacyName := false, false, false, false, false, false, false
 	read, other := 0, 0
 	names := []string{}
 	for _, x := range raw {
 		t := obj(x)
 		name := str(t["name"])
-		if !toolName.MatchString(name) || tools[name] != nil {
-			return nil, errProtocol
+		valid := name != "" && strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r <= 31 || r == 127 }) < 0
+		if r.Transport == "stdio" {
+			valid = toolName.MatchString(name)
+		}
+		if !valid || tools[name] != nil {
+			badName = true
+			continue
 		}
 		tools[name] = t
 		names = append(names, name)
@@ -185,18 +192,17 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 		} else if marked {
 			other++
 		}
-		prop := obj(obj(obj(t["inputSchema"])["properties"])["responseMode"])
-		if slices.Contains(arr(prop["enum"]), any("compact")) && !strings.Contains(strings.ToLower(str(t["description"])+" "+str(info["instructions"])), "compact") {
-			compact = true
-		}
+	}
+	if r.Transport != "stdio" && (badName || badSchema || badDesc || invalid) {
+		return nil, errProtocol
 	}
 	r.Tools = Inventory{len(names), names}
-	listStatus := result(!legacyName, "warn")
-	if badSchema || badDesc || invalid {
+	listStatus := result(r.Transport != "stdio" || !legacyName, "warn")
+	if badName {
 		listStatus = "fail"
 	}
 	r.add("mcp.tools-list", listStatus, fmt.Sprintf("%d tools", len(names)))
-	if len(names) > 0 {
+	if len(names) > 0 && r.Transport == "stdio" {
 		r.add("mcp.schemas", result(!badSchema, "fail"), "")
 		desc := result(!missingDesc, "warn")
 		if badDesc {
@@ -208,7 +214,9 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 			hints = "fail"
 		}
 		r.add("mcp.annotations", hints, fmt.Sprintf("%d marked read-only, %d with other hints, %d using MCP defaults", read, other, len(names)-read-other))
-		r.add("mcp.compact-guidance", result(!compact, "warn"), "")
+	}
+	if eligible, ok := compactGuidance(tools, str(info["instructions"])); eligible {
+		r.add("mcp.compact-guidance", result(ok, "warn"), "")
 	}
 	if len(expected) > 0 {
 		r.add("mcp.expected-tools", result(!slices.ContainsFunc(expected, func(s string) bool { return tools[s] == nil }), "fail"), "")
@@ -240,7 +248,17 @@ func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testC
 	if p.version == modern {
 		method = "server/discover"
 	}
-	r.Handshake = object{"method": method, "protocolVersion": p.version, "session": p.wire.sessionID() != ""}
+	r.Handshake = object{"method": method, "protocolVersion": p.version}
+	if r.Transport != "stdio" {
+		r.Handshake["session"] = p.wire.sessionID() != ""
+		server := obj(info["serverInfo"])
+		if server == nil {
+			server = obj(obj(info["_meta"])["io.modelcontextprotocol/serverInfo"])
+		}
+		if name, ok := server["name"].(string); ok && utf8.RuneCountInString(name) <= 128 && strings.IndexFunc(name, func(c rune) bool { return !unicode.IsPrint(c) }) == -1 {
+			r.Handshake["serverName"] = name
+		}
+	}
 	r.add(stage, "pass", p.version)
 	stage = "mcp.tools-list"
 	if !has(obj(info["capabilities"]), "tools") {
@@ -260,16 +278,19 @@ func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testC
 		fail(err)
 		return nil
 	}
-	if len(cases) == 0 {
+	if h, ok := p.wire.(*site); ok && h.contract != nil {
+		h.contract.tools = tools
+		h.contract.info = info
+	}
+	if len(cases) == 0 || !r.OK {
 		return tools
 	}
 	for _, c := range cases {
-		if !r.OK || tools[c.name] == nil || !accepts(tools[c.name]["inputSchema"], c.args) {
+		if tools[c.name] == nil || !accepts(tools[c.name]["inputSchema"], c.args) {
 			r.add("mcp.preflight", "fail", "No calls sent")
 			return tools
 		}
 	}
-	r.add("mcp.preflight", "pass", "All cases validated")
 	for i, c := range cases {
 		stage = fmt.Sprintf("mcp.case.%d", i+1)
 		r.ToolCalls++

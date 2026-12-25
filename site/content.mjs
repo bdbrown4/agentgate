@@ -6,31 +6,53 @@ import { referencePages } from './reference.mjs';
 import { playground } from './playground.mjs';
 
 const list = [
-  ['Getting started', ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.']],
+  ['Getting started',
+    ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.'],
+    ['native-configuration','Gateway settings','Compare gateway options in five languages, including access defaults, address settings, shared stores and callbacks.'],
+    ['native-cli','CLI and portable projects','Use one JSON starter with all five CLIs. Check policies, exercise a local tool and serve a test catalog.'],
+    ['language-reference','SDKs side by side','Look up a TypeScript API and find the Python, .NET, Go and Rust counterparts, import paths and framework conventions.']],
+  ['Frameworks',
+    ['native-python','Python and ASGI','Run the Python gateway with Uvicorn, send a two-loaf MCP quote and inspect the endpoint with Python Doctor.'],
+    ['native-dotnet','.NET and ASP.NET Core','Map an AgentGateway in C#, call a local MCP tool and verify the response with the .NET SDK.'],
+    ['native-go','Go and net/http','Register a Go handler, serve it with net/http and check a real local quote.'],
+    ['native-rust','Rust and Axum','Serve an MCP tool with a native Axum router on Tokio. Run Rust Doctor against it.']],
   ['Protocols',
+    ['native-protocols','Trace a live quote','Follow a price request through MCP, WebMCP and A2A. Compare anonymous and scoped responses, progress events and sessions.'],
     ['protocol-adoption','Protocol adoption policy','Compare MCP, A2A, WebMCP, AI Catalog and commerce integrations. See the evidence behind each classification and how to propose a protocol.'],
     ['a2a-reply','A2A reply formats','Respond with text, structured data or both based on client preferences.'],
     ['federation','Federation','Publish selected tools and skills from external MCP and A2A services.'],
     ['guides','Discovery links','Announce endpoints through links and HTTP headers.'],
+    ['native-discovery','Native discovery','Publish guides, negotiate Markdown and count public requests from ASGI, ASP.NET Core, Go and Axum.'],
     ['public-documents','Public documents','Serve Markdown, express content preferences and count requests.'],
     ['storefront','Catalogs & forms','Publish product metadata and shopper-reviewed forms.']],
   ['Security',
     ['permissions','Permissions','Define what each caller can discover and execute.'],
+    ['native-tools','Tool inputs and results','Parse and approve canonical arguments, test a quote in four languages and follow hook and result handling.'],
+    ['native-oauth','Native OAuth walkthrough','Protect an inventory tool and exercise public client registration, PKCE, a scope check and token rotation on loopback.'],
+    ['native-identity','Identity in native SDKs','Validate signed and opaque tokens, share quotas, and require a human decision in Python, .NET, Go and Rust.'],
     ['approver-integration','Human approvals','Connect human decisions to your identity provider.'],
     ['oauth-state','OAuth state','Share OAuth state across processes and plan for restarts.'],
     ['data-boundaries','Data boundaries','Understand outbound requests and which data leaves the application.'],
     ['validation','Schema validation','Check inputs and structured tool results.']],
   ['Integrations',
-    ['connect','AgentGate Connect','Keep typed handlers in Python, .NET, Go or Rust. Run a public gateway with JSON configuration and a local two-loaf example.'],
+    ['native-openapi','Native OpenAPI import','Turn an existing API into selected MCP tools and export a reviewed registry listing.'],
+    ['native-federation','Native federation','Plan and import external MCP tools and A2A skills. Check drift and resume tasks on another worker.'],
+    ['connect','AgentGate Connect','Choose an embedded gateway or a separate service. Route a local quote across languages and check permissions.'],
     ['ucp','Universal Commerce Protocol','Expose a versioned shopping catalog over REST and MCP. Gate cart, checkout and order operations separately.'],
+    ['native-ucp','Native UCP shopping','Offer the same catalog, cart transfer, checkout and order operations from a native application.'],
+    ['native-payments','Native payments','Retry a $20 sandbox payment, read the receipt and recover from an uncertain provider outcome.'],
+    ['native-checkout','Checkout and consent','Create an ACP session, handle retries and require signed AP2 mandates before dispatch.'],
+    ['native-mpp','Paid resource delivery','Verify an MPP credential once and recover a purchased report across HTTP or MCP retries.'],
     ['mcp-registry','MCP Registry','Export a remote server manifest, verify the publisher and compare the listing with the live endpoint.'],
     ['payments','Payments','Explore experimental ACP, AP2 and MPP integration paths.'],
     ['openapi','OpenAPI import','Map selected API operations to tools.'],
+    ['native-plugins','Plugin lifecycle','Register a tool under a namespace, identify the owner and change access on a running gateway.'],
     ['extending','Extensions','Connect plugins and hooks to your gateway.']],
   ['Production',
     ['multi-instance','State & storage','Choose between memory, Redis, PostgreSQL and SQLite.'],
     ['deployment','Deployment','Prepare a release and plan recovery.'],
     ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
+    ['native-operations','Native state & recovery','Recover an uncertain operation in four native runtimes. Move from a local SQLite exercise to shared storage.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
     ['doctor','AgentGate Doctor','Check website discovery and MCP connections. Use the CLI to inspect local stdio servers or run explicitly authorized tool tests.'],
     ['native-doctor','Native Doctor','Inspect websites and stdio servers with independent Python, .NET, Go and Rust engines.'],
@@ -55,7 +77,8 @@ ${overview}
 
 - [Choose your language](/docs/languages/) to find the example, runtime and first command for each SDK.
 - [Embed the TypeScript gateway](/docs/quickstart/) with the npm package.
-- [Connect Python, .NET, Go or Rust](/docs/connect/) using a private MCP service and the Node.js or Docker gateway. These SDKs are previews.
+- Host a gateway directly in [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/) or [Rust](/docs/native-rust/) with the native previews.
+- [Compare the five SDKs](/docs/language-reference/) or [run a separate gateway](/docs/connect/) to connect services.
 - [Run native Doctor](/docs/native-doctor/) independently of the gateway.
 
 ## Learn more
@@ -112,7 +135,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({connect:'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({'native-configuration':'Preview','native-cli':'Preview','language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-operations':'Preview','native-oauth':'Preview','native-protocols':'Preview','native-plugins':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();

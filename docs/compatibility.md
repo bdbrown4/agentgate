@@ -7,11 +7,34 @@ integrations. This page records the clients and revisions we test. See the
 
 ## AgentGate Connect preview
 
-The [3.12 gateway](connect.md) and four native 0.1.0 SDKs share a [bakery contract](../connect/contract.json).
-The test exercises the TypeScript, Python, ASP.NET Core, Go and Rust services behind the same gateway.
-It checks caller-specific tool visibility, quotes, rejected inputs and a generated WebMCP script.
-Each [native Doctor](native-doctor.md) checks the five deployments with both public and scoped access.
-This is a controlled interoperability test. It makes no claim of adoption by third-party clients.
+Each SDK can host its own public HTTP gateway and run its own Doctor. The
+[SDK reference](language-reference.md) maps the TypeScript entry points to
+the Python, .NET, Go and Rust APIs. The four new 0.1.0 packages are previews.
+The language versions, application interfaces and release schedules differ.
+The following comparisons use the same checkout and local fixtures.
+
+| Comparison | Evidence |
+| --- | --- |
+| Embedded public gateways | The [wire contract](../connect/gateway-conformance.py) covers discovery, scoped tools, resource and prompt visibility, sessions, revisions, event streams, errors, WebMCP and A2A. It also [replays](../connect/guide_wire.py) the 13 requests from [Trace a live quote](native-protocols.md) and checks the 1 MiB request limit on fixed-length and chunked bodies. |
+| Discovery defaults | The [card comparison](../connect/card-conformance.py) checks 208 responses per SDK for an empty configuration and custom identities, Unicode descriptions, revision lists, instructions and skills. Each package reports its own version unless the host sets one. |
+| Independent MCP and A2A clients | The [client tests](../connect/client-interop.mjs) use the official JavaScript clients against all five [live local processes](../connect/client-interop.py). Both MCP client generations list tools, resources and prompts, call a compact and a full quote, and verify access with and without a key. Both A2A client modes resolve the card and consume single and streamed replies. |
+| Website and stdio Doctors | The [report matrix](../connect/doctor-matrix.py) compares the five engines on identical responses. The [advanced suite](../connect/doctor-advanced.py) checks UCP, media types, redirects, credential boundaries and cross-runtime baselines. |
+| Every Doctor against every public gateway | The [pairing test](../connect/gateway-matrix.py) checks three caller or surface configurations for all 25 pairs. |
+| Optional two-process hosting | The [private bakery contract](../connect/contract.json) covers anonymous and scoped calls across all gateway and service combinations. A service token identifies the gateway to the private application. |
+| Application code | The [guide checks](../connect/doc-snippets.py) build the examples from Markdown. The first-server exercises run a real quote, reject invalid inputs and verify the result of a separate Doctor inspection. The [OAuth exercise](native-oauth.md) registers, exchanges and rotates a test grant over loopback. The [state exercise](native-operations.md) reopens SQLite and verifies a reconciled operation. |
+| Interrupted operations | The [payment tests](../connect/payments-conformance.py) interrupt evidence writes before and after the provider boundary, including a lost acknowledgement. [Python](../sdks/python/tests/test_interruption.py) and [Rust](../sdks/rust/src/payments/engine.rs) tests drop a request after a simulated commit. The [approval tests](../connect/approval-conformance.py) mix deadlines, revoke and replace requests and migrate numeric counters. |
+| Shared state | The [package workflow](../.github/workflows/connect.yml) runs concurrent clients with memory, SQLite, Redis and PostgreSQL. Tests check expiration, ownership, idempotency, code redemption, approvals and task access. |
+
+The [0.3 AgentSkill schema](https://a2a-protocol.org/v0.3.0/specification/#554-agentskill-object) and the [current specification](https://a2a-protocol.org/latest/specification/#445-agentskill) require an array of tags for each skill. A skill declaration may omit `tags` locally. Both Agent Card formats then emit `tags: []`. The client tests cover this case because strict clients can reject the whole card before sending a message.
+
+Browser JavaScript is delivered to the browser by each SDK. Test the browser’s
+provider support independently. Server-side WebMCP code generation does not
+make an unsupported browser register tools. The [browser fixture](../connect/browser-conformance.py)
+supplies controlled providers for repeatable tests.
+
+These tests do not establish independent adoption, production capacity or
+certification by an external platform. Run real integration tests against
+your own data, identity provider, proxy, browser and payment sandbox.
 
 ## AgentGate 3.9 shopping
 

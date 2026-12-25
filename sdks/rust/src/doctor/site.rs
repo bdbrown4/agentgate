@@ -1,6 +1,7 @@
+mod documents;
 use super::{
-    Fault, Probe, Report, SiteOptions, Value, advisory, contains, inspect, json,
-    markup::{Document, header_links},
+    Fault, Probe, Report, SiteOptions, Value, advisory, contains, inspect,
+    markup::{Document, Link, header_links},
     protocol::Tools,
     status,
     transport::{Http, Page},
@@ -14,6 +15,43 @@ const CATALOG: &str = "/.well-known/ai-catalog.json";
 const ALIAS: &str = "/.well-known/mcp/server-card.json";
 const CARD: &str = "/.well-known/mcp-server-card.json";
 const UCP: &str = "/.well-known/ucp";
+
+fn discovery(r: &mut Report, label: &str, source: Option<&str>, p: &Page, via: Option<&str>) {
+    let src = source.or(if (1..400).contains(&p.status) {
+        Some("conventional-fallback")
+    } else {
+        via
+    });
+    let id = format!("discovery.{label}");
+    let Some(src) = src else {
+        r.add(&id, "skip", "");
+        return;
+    };
+    r.add(&id, advisory(src == "body-link"), src);
+    let ok = match label {
+        "mcp.endpoint" => p.status == 200 || (400..500).contains(&p.status) && p.status != 404,
+        "guides.agents" => {
+            p.status == 200 && matches!(p.media.as_str(), "text/html" | "application/xhtml+xml")
+        }
+        _ => p.status == 200,
+    };
+    r.add(
+        &format!("fetch.{label}"),
+        status(ok),
+        &format!("HTTP {}", p.status),
+    );
+}
+
+fn guide_matches(p: &Page, tools: &Tools) -> bool {
+    static HTML: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<li><code>([^<\s(]+)").unwrap());
+    static MD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[ \t]*-[ \t]+([A-Za-z0-9_.-]+)(?:[ \t]+\([^\n)]*\))?:").unwrap()
+    });
+    let pattern = if p.media.contains("html") { &HTML } else { &MD };
+    pattern
+        .captures_iter(&p.body)
+        .all(|c| tools.contains_key(&c[1]))
+}
 
 fn remote<'a>(
     card: &'a Value,
@@ -122,7 +160,7 @@ fn view(text: &str, endpoint: Option<&Url>, mut linked: bool, markdown: bool) ->
 
 // Normalize only known schema sets. The same key inside literal JSON or
 // a property-name map isn't a schema keyword.
-fn contract_context(parent: &str, key: &str) -> &'static str {
+pub(super) fn contract_context(parent: &str, key: &str) -> &'static str {
     match (parent, key) {
         ("map", _) => "schema",
         ("dependentRequired", _) => "values",
@@ -224,14 +262,6 @@ fn matches_card(card: &Value, tools: &Tools) -> bool {
 fn enabled(o: &SiteOptions, area: &str) -> bool {
     !o.disable.iter().any(|v| v == area)
 }
-fn markdown(p: &Page) -> &str {
-    if p.status == 200 && p.media == "text/markdown" {
-        &p.body
-    } else {
-        ""
-    }
-}
-
 fn has_remote(v: &Value, endpoint: Option<&Url>) -> bool {
     endpoint.is_some()
         && v["remotes"].as_array().is_some_and(|remotes| {
@@ -309,28 +339,92 @@ async fn compare(r: &mut Report, h: &Http, o: &SiteOptions, path: &str, label: &
         &format!("origin.{label}"),
         status(
             readable
-                && baseline.status == 200
-                && cors.status == 200
-                && baseline.media == cors.media
-                && !baseline.body.is_empty()
+                && documents::valid(&baseline, label)
+                && documents::valid(&cors, label)
                 && baseline.body == cors.body,
         ),
         "",
     )
 }
 
-async fn front(
-    r: &mut Report,
-    h: &Http,
-    d: &Document,
-    o: &SiteOptions,
-    signals: &[&str],
-    home: &Page,
-) -> String {
+fn varies_by_accept(p: &Page) -> bool {
+    p.headers.get_all("vary").iter().any(|v| {
+        v.to_str().is_ok_and(|s| {
+            s.split(',')
+                .any(|t| t.trim() == "*" || t.trim().eq_ignore_ascii_case("accept"))
+        })
+    })
+}
+fn link_parity(h: &Http, home: &Page, head: &Page, d: &Document, o: &SiteOptions) -> bool {
+    if home.media != "text/html"
+        || head.status != 200
+        || head.media != "text/html"
+        || !varies_by_accept(home)
+        || !varies_by_accept(head)
+    {
+        return false;
+    }
+    let active = |rel: &str| match rel {
+        "ai-catalog" => enabled(o, "aiCatalog"),
+        "llms-txt" => enabled(o, "llmsTxt"),
+        "service-doc" => enabled(o, "guides"),
+        "mcp" => enabled(o, "mcp"),
+        "a2a" => enabled(o, "a2a"),
+        _ => false,
+    };
+    let records = |links: &[Link], source: &str| {
+        links
+            .iter()
+            .filter(|l| {
+                l.source == source
+                    && (active(&l.rel) || l.rel == "alternate" && l.media == "text/markdown")
+            })
+            .filter_map(|l| {
+                h.resolve(&l.href)
+                    .map(|u| (l.rel.clone(), l.media.clone(), u))
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let initial = records(&d.links, "head-metadata");
+    if initial
+        .iter()
+        .filter(|(rel, _, _)| rel == "alternate")
+        .count()
+        != 1
+        || initial != records(&d.links, "http-header")
+        || initial != records(&header_links(head), "http-header")
+    {
+        return false;
+    }
+    for (rel, path, mime) in [
+        ("ai-catalog", CATALOG, "application/ai-catalog+json"),
+        ("llms-txt", "/llms.txt", "text/markdown"),
+        ("service-doc", "/agents", "text/html"),
+        ("service-doc", "/agents.md", "text/markdown"),
+        ("mcp", "/mcp", ""),
+    ] {
+        let key = if rel == "service-doc" { "-" } else { rel };
+        if active(rel)
+            && let Some(href) = d.find(key, path)
+            && !h
+                .resolve(href)
+                .is_some_and(|url| initial.contains(&(rel.to_owned(), mime.to_owned(), url)))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+async fn front(r: &mut Report, h: &Http, d: &Document, o: &SiteOptions, home: &Page) -> String {
     if o.storefront {
         let alt = d.alternate();
-        let linked = h.get(alt, true).await;
-        let content = markdown(&linked);
+        let linked = h.page(alt, true, false, Some("text/markdown"), None).await;
+        let content = if documents::valid(&linked, "guides.agents-md") {
+            linked.body.as_str()
+        } else {
+            ""
+        };
         d.storefront(r, content, !alt.is_empty() && content.trim().is_empty());
     }
     if !o.front_door {
@@ -342,84 +436,41 @@ async fn front(
     let head = h
         .page(h.base.as_str(), false, true, Some("text/html"), None)
         .await;
-    let text = markdown(&md);
-    let address = d.find("mcp", "").and_then(|v| h.resolve(v));
-    let links = header_links(&head);
-    let consistent = address.is_some()
-        && links
-            .iter()
-            .chain(d.links.iter())
-            .filter(|l| l.rel == "mcp" && l.source != "body-link")
-            .all(|l| h.resolve(&l.href) == address);
-    let exposed = consistent
-        && signals.contains(&"head-metadata")
-        && signals.contains(&"http-header")
-        && links.iter().any(|l| l.rel == "mcp");
+    let text = if documents::valid(&md, "guides.agents-md") {
+        md.body.as_str()
+    } else {
+        ""
+    };
     r.add(
         "front-door.links",
-        status(
-            head.status == 200
-                && !head.header("link").is_empty()
-                && (!enabled(o, "mcp") || exposed),
-        ),
+        status(link_parity(h, home, &head, d, o)),
         "",
     );
     let md_head = h
         .page(h.base.as_str(), false, true, Some("text/markdown"), None)
         .await;
-    let vary = [home, &head, &md, &md_head].iter().all(|p| {
-        p.headers.get_all("vary").iter().any(|v| {
-            v.to_str().is_ok_and(|s| {
-                s.split(',')
-                    .any(|t| t.trim().eq_ignore_ascii_case("accept"))
-            })
-        })
-    });
-    r.add(
-        "front-door.markdown",
-        status(
-            !COMMENTS.replace_all(text, "").trim().is_empty()
-                && vary
-                && md_head.status == 200
-                && md_head.media == "text/markdown",
-        ),
-        "",
-    );
-    let count = md.header("x-markdown-tokens");
-    let other = md_head.header("x-markdown-tokens");
-    r.add(
-        "front-door.tokens",
-        if count.is_empty() && other.is_empty() {
-            "warn"
-        } else {
-            status(
-                !count.is_empty()
-                    && count == other
+    let valid = !text.is_empty()
+        && md_head.status == 200
+        && md_head.media == "text/markdown"
+        && varies_by_accept(&md)
+        && varies_by_accept(&md_head);
+    r.add("front-door.markdown", status(valid), "");
+    if valid {
+        let count = md.header("x-markdown-tokens");
+        let other = md_head.header("x-markdown-tokens");
+        let counts = |p: &Page| p.headers.get_all("x-markdown-tokens").iter().count();
+        let state = match (counts(&md), counts(&md_head)) {
+            (0, 0) => "warn",
+            (1, 1) => status(
+                count == other
                     && !count.starts_with('0')
-                    && count.bytes().all(|b| b.is_ascii_digit()),
-            )
-        },
-        "",
-    );
-    if enabled(o, "ucp") {
-        static DATE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap());
-        let page = h.get(UCP, true).await;
-        let check = if page.status == 200 && page.media != "text/html" {
-            let u = &page.document()["ucp"];
-            status(
-                u["version"].as_str().is_some_and(|v| DATE.is_match(v))
-                    && u["services"].is_object()
-                    && u["payment_handlers"].is_object(),
-            )
-        } else if d.find("ucp", UCP).is_some() {
-            "fail"
-        } else {
-            "skip"
+                    && count.bytes().all(|b| b.is_ascii_digit())
+                    && count.parse::<u64>().is_ok_and(|n| n < 1 << 53),
+            ),
+            _ => "fail",
         };
-        r.add("front-door.ucp", check, "Profile shape only")
+        r.add("front-door.tokens", state, "");
     }
-
     text.to_string()
 }
 
@@ -430,10 +481,19 @@ pub(super) async fn inspect_site(
     expected: &[String],
 ) -> Probe<()> {
     let home = h
-        .page(h.base.as_str(), false, false, Some("text/html"), None)
+        .page(
+            h.base.as_str(),
+            false,
+            false,
+            Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"),
+            None,
+        )
         .await;
-    if home.status == 0 {
-        return Err(Fault::Transport);
+    if home.status == 0
+        || ((300..400).contains(&home.status) && !home.header("location").is_empty())
+    {
+        r.failure("home.reachable", Fault::Transport);
+        return Ok(());
     }
     r.add("home.reachable", "pass", "");
     r.add(
@@ -443,23 +503,12 @@ pub(super) async fn inspect_site(
     );
     r.add(
         "home.content-type",
-        status(matches!(
-            home.media.as_str(),
-            "text/html" | "application/xhtml+xml"
-        )),
+        advisory(home.media.contains("html")),
         "",
     );
-    if home.status != 200 {
-        return Ok(());
-    }
     let doc = Document::parse(&home);
-    let mut signals = vec![];
-    for l in &doc.links {
-        if l.rel == "mcp" && l.source != "body-link" && !signals.contains(&l.source) {
-            signals.push(l.source)
-        }
-    }
     let mut llms = String::new();
+    let mut guide = None;
     for (area, path, label) in [
         ("llmsTxt", "/llms.txt", "llms-txt"),
         ("guides", "/agents", "guides.agents"),
@@ -467,6 +516,7 @@ pub(super) async fn inspect_site(
         ("a2a", "/.well-known/agent-card.json", "a2a.agent-card"),
     ] {
         if !enabled(o, area) {
+            r.add(&format!("discovery.{label}"), "skip", "Surface disabled");
             continue;
         }
         let link = doc.find(if area == "llmsTxt" { "llms-txt" } else { "" }, path);
@@ -480,46 +530,57 @@ pub(super) async fn inspect_site(
                 }
                 _ => matches!(page.media.as_str(), "text/plain" | "text/markdown"),
             };
-        r.add(
-            &format!("fetch.{label}"),
-            if link.is_some() {
-                status(valid)
-            } else {
-                advisory(valid)
-            },
-            "",
-        );
-        if valid && area == "llmsTxt" {
+        documents::record(r, o, &page, label, link.is_some());
+        discovery(r, label, doc.source(link), &page, None);
+        if area == "guides" && page.status == 200 {
+            guide = Some(page);
+        } else if valid && area == "llmsTxt" {
             llms = page.body
         }
         if valid && path != "/agents" {
             compare(r, h, o, link.unwrap_or(path), label).await
         }
     }
-    let md = front(r, h, &doc, o, &signals, &home).await;
+    let md = front(r, h, &doc, o, &home).await;
     let catalog_link = doc.find("ai-catalog", CATALOG);
     let mut catalog = Value::Null;
     if enabled(o, "aiCatalog") {
-        catalog = h
-            .get(catalog_link.unwrap_or(CATALOG), false)
-            .await
-            .document();
-        let valid = catalog["entries"].is_array();
-        if valid {
-            compare(r, h, o, catalog_link.unwrap_or(CATALOG), "catalog").await
+        let path = catalog_link.unwrap_or(CATALOG);
+        let page = h.get(path, false).await;
+        discovery(r, "ai-catalog", doc.source(catalog_link), &page, None);
+        catalog = page.document();
+        documents::record(r, o, &page, "ai-catalog", catalog_link.is_some());
+        if page.status == 200 || catalog_link.is_some() {
+            compare(r, h, o, path, "ai-catalog").await;
+            r.add(
+                "catalog.entries",
+                status(catalog["entries"].as_array().is_some_and(|a| !a.is_empty())),
+                "",
+            );
         }
-        r.add(
-            "catalog.entries",
-            if catalog_link.is_some() {
-                status(valid)
-            } else {
-                advisory(valid)
-            },
-            "",
-        )
+    } else {
+        r.add("discovery.ai-catalog", "skip", "Surface disabled");
+    }
+    let (cards, advertised_profile) =
+        documents::entries(r, h, o, &catalog, catalog_link.unwrap_or(CATALOG)).await;
+    if o.front_door
+        && enabled(o, "ucp")
+        && ["aiCatalog", "llmsTxt", "guides", "mcp", "a2a"]
+            .iter()
+            .any(|k| enabled(o, k))
+    {
+        let advertised = advertised_profile || doc.find("ucp", UCP).is_some();
+        let profile = h
+            .page(UCP, true, false, Some("application/json"), None)
+            .await;
+        let (state, detail) = super::ucp::check(&profile, advertised, &h.base);
+        r.add("front-door.ucp", state, &detail);
     }
     if !enabled(o, "mcp") {
+        r.add("discovery.mcp.endpoint", "skip", "Surface disabled");
+        r.add("discovery.mcp.tool-card", "skip", "Surface disabled");
         r.add("mcp.handshake", "skip", "");
+        r.assess("disabled", &[], "", "", "", false);
         return Ok(());
     }
     let direct = doc.find("mcp", "/mcp");
@@ -531,11 +592,7 @@ pub(super) async fn inspect_site(
     for item in catalog_cards(&catalog) {
         let candidate = if let Some(path) = item["url"].as_str().filter(|s| !s.is_empty()) {
             card_ref = Some(path);
-            let document = h.get(path, false).await.document();
-            if document.is_object() {
-                compare(r, h, o, path, "connection-card").await;
-            }
-            document
+            cards.get(path).cloned().unwrap_or_default()
         } else {
             item["data"].clone()
         };
@@ -553,9 +610,7 @@ pub(super) async fn inspect_site(
         }
     }
     let mut address = remote(&card, h, direct);
-    if address.is_some() && catalog_link.is_some() {
-        signals.push("ai-catalog")
-    }
+    let catalog_remote = address.and_then(|(url, _)| h.resolve(url));
     let alias_page = h.get(ALIAS, true).await;
     let alias = alias_page.document();
     let alias_url = remote(&alias, h, direct);
@@ -563,17 +618,53 @@ pub(super) async fn inspect_site(
         address = alias_url
     }
     let tool_link = doc.find("", CARD);
-    let tool_card = h.get(tool_link.unwrap_or(CARD), false).await.document();
+    let tool_page = h.get(tool_link.unwrap_or(CARD), false).await;
+    discovery(r, "mcp.tool-card", doc.source(tool_link), &tool_page, None);
+    documents::record(r, o, &tool_page, "mcp.tool-card", tool_link.is_some());
+    let tool_card = tool_page.document();
     let tool_url = remote(&tool_card, h, direct.or(address.map(|p| p.0))).map(|p| p.0);
-    if tool_link.is_some() && tool_url.is_some() {
-        signals.push("server-card")
-    }
     let chosen = direct
         .or(address.map(|p| p.0))
         .or(tool_url)
         .unwrap_or("/mcp");
     let endpoint = h.resolve(chosen);
     h.endpoint = endpoint.clone();
+    let mut signals = vec![];
+    for src in ["head-metadata", "http-header"] {
+        if doc
+            .links
+            .iter()
+            .any(|l| l.rel == "mcp" && l.source == src && h.resolve(&l.href) == endpoint)
+        {
+            signals.push(src)
+        }
+    }
+    if catalog_remote.is_some() && catalog_link.is_some() && catalog_remote == endpoint {
+        signals.push("ai-catalog")
+    } else if catalog_remote.is_none()
+        && tool_link.is_some()
+        && tool_url.is_some_and(|u| h.resolve(u) == endpoint)
+    {
+        signals.push("server-card")
+    }
+    let via = if catalog_remote.is_some() {
+        Some("ai-catalog")
+    } else if address.is_some() || tool_url.is_some() {
+        doc.source(tool_link).or(Some("conventional-fallback"))
+    } else {
+        None
+    };
+    let mut missing = false;
+    if endpoint
+        .as_ref()
+        .is_some_and(|p| p.origin() == h.base.origin() || o.allow_cross_origin)
+    {
+        let probe = h.get(chosen, false).await;
+        missing = direct.is_none() && via.is_none() && !(1..400).contains(&probe.status);
+        discovery(r, "mcp.endpoint", doc.source(direct), &probe, via);
+    } else {
+        r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint");
+    }
     if o.domain_root {
         domain(r, h, &alias_page, enabled(o, "aiCatalog")).await
     }
@@ -586,10 +677,24 @@ pub(super) async fn inspect_site(
             "Invalid or unavailable advertised server card or endpoint",
         );
         "handshake-failed"
-    } else if endpoint
-        .as_ref()
-        .is_some_and(|u| u.origin() != h.base.origin())
+    } else if missing {
+        r.add(
+            "mcp.handshake",
+            "skip",
+            "No MCP endpoint advertised or found",
+        );
+        if !expected.is_empty() {
+            r.add("mcp.expected-tools", "fail", "")
+        }
+        "no-endpoint"
+    } else if !o.allow_cross_origin
+        && endpoint
+            .as_ref()
+            .is_some_and(|u| u.origin() != h.base.origin())
     {
+        if address.is_some() || tool_url.is_some() {
+            r.add("mcp.connection-card", "warn", "Off-origin endpoint");
+        }
         r.add("mcp.handshake", "skip", "Off-origin endpoint");
         if o.registry.is_some() {
             r.add(
@@ -604,6 +709,9 @@ pub(super) async fn inspect_site(
         "off-origin"
     } else {
         let tools = inspect(r, h, expected, false, &[]).await;
+        if let Some(c) = &mut h.contract {
+            c.tools = tools.clone();
+        }
         let listed = r
             .checks
             .iter()
@@ -623,6 +731,13 @@ pub(super) async fn inspect_site(
                     })
             });
             r.add("mcp.connection-card", status(ok), "")
+        }
+        if listed && let Some(ref guide) = guide {
+            r.add(
+                "guide.tools-match",
+                status(guide_matches(guide, &tools)),
+                "",
+            );
         }
         if listed && (tool_card.is_object() || tool_link.is_some()) {
             r.add(
@@ -663,7 +778,7 @@ pub(super) async fn inspect_site(
             "handshake-failed"
         }
     };
-    let html = view(
+    let mut html = view(
         &doc.body,
         endpoint.as_ref(),
         doc.links
@@ -671,23 +786,29 @@ pub(super) async fn inspect_site(
             .any(|l| l.source == "body-link" && Some(l.href.as_str()) == direct),
         false,
     );
+    if home.status != 200 {
+        signals.clear()
+    }
+    if home.status != 200 || !home.media.contains("html") {
+        html = "unavailable"
+    }
     let md_view = if o.front_door {
         view(&md, endpoint.as_ref(), false, true)
     } else {
         "skip"
     };
-    let machine = advisory(!signals.is_empty());
-    r.assessments = json!({
-    "machineReadable":{"signals":signals,"status":machine},
-    "textOnly":{"html":html,"markdown":md_view,"llmsTxt":view(&llms,endpoint.as_ref(),false,true),"status":advisory(html=="url"||md_view=="url")},
-    "connection":{"outcome":outcome,"status":if outcome=="off-origin"||outcome=="no-tools"&&expected.is_empty(){"skip"}else{status(outcome=="ready")}},
-    "clientNote":"Discovery cannot prove a client will use a tool."
-    });
-    r.add("discovery.mcp.endpoint", machine, "");
-    r.add(
-        "doctor.never-calls-tools",
-        "pass",
-        "No business tools called",
+    let llms_view = if enabled(o, "llmsTxt") {
+        view(&llms, endpoint.as_ref(), false, true)
+    } else {
+        "skip"
+    };
+    r.assess(
+        outcome,
+        &signals,
+        html,
+        md_view,
+        llms_view,
+        !expected.is_empty(),
     );
     Ok(())
 }

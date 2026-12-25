@@ -1,5 +1,27 @@
 # Upgrading AgentGate
 
+## Moving from 3.12.x to the native gateway preview
+
+The npm package keeps its name, imports, default TypeScript starter and existing gateway routes. Applications can keep running their current TypeScript gateway. To evaluate a gateway inside another application, start with [the five-language comparison](https://bdbrown4.github.io/agentgate/docs/languages/) and [the API mapping](language-reference.md). The optional `init --portable` starter writes a JSON project. A TypeScript configuration that imports application code still runs in TypeScript.
+
+### Upgrading shared approval workers
+
+For a site using `ApprovalGate` with shared persistent storage, use a coordinated upgrade. The value under `approval-pending:<principal>` changes from an integer to a map of approval IDs and expiry times in milliseconds. The separate approval records keep their IDs and deadlines.
+
+1. Pause new approval requests. Allow in-flight creation and decision requests to finish. For older counters that already expired, wait out the longest configured pending lifetime or decide or withdraw all outstanding requests before cutover.
+2. Take a consistent backup of the application’s namespace. Stop every older writer sharing that namespace, including background workers. Keep the same prefixes, principal identifiers, tenant values and store clocks.
+3. Upgrade all writers together. On first use of a positive numeric counter, a worker lists the `approval:` keys, reads their current records and rebuilds the pending set for that principal. Allow for these extra reads on the first request. Subsequent changes use a conditional update. The bundled stores support the required atomic add, compare-and-set and take operations.
+4. Test a repeated request, a decision from another worker and an expiry with a short-lived test principal. Confirm a second distinct request at the configured limit is refused. Resume traffic.
+
+For a rollback, pause new writes again. Drain pending decisions while all new workers are still available. Stop the new workers and wait until the pending indexes expire before restarting old writers. Avoid restoring an old snapshot over newer grants, consumed approvals or payment outcomes. If preserving live in-flight state is essential, take a separate copy and reconcile it before routing work there.
+
+### Check integration settings
+
+- OpenAPI calls now target the final upstream URL and refuse redirects. Check operation-level parameter overrides and the headers supplied by your host. See [OpenAPI import](native-openapi.md).
+- Verify custom connection card URLs under any non-root base path. Keep MCP request headers on the browser CORS allowlist. Use [Doctor](native-doctor.md) to compare anonymous and credentialed reports.
+- For shared experimental ACP checkout, provide a store with atomic add and compare-and-set. For AP2 match the signed basket, holder, revision, precision and delegated constraints. For MPP check challenge binding, including the submitted body when a digest is required. Use sandbox credentials for [transaction recovery](native-payments.md#recover-from-an-interruption) and [paid resource delivery](native-mpp.md).
+- If testing stdio, correct peers that send unmatched responses, blank protocol revisions or malformed notifications. Test a known executable first. An inspection lists capabilities without calling tools. Explicitly selected functional cases can invoke tools.
+
 ## Upgrade to 3.4
 
 For an existing deployment, review these changes before moving traffic.

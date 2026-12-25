@@ -22,7 +22,14 @@ for line in sys.stdin:
         continue
     out = {"jsonrpc": "2.0", "id": msg["id"]}
     if method == "server/discover":
-        if mode in ("legacy-version", "unsupported", "mixed-revisions", "invalid-revisions"):
+        if mode in ("blank-revision", "space-revision"):
+            versions = ["" if mode == "blank-revision" else " \t ", "2025-11-25"]
+            out["error"] = {"code": -32022, "message": "Unsupported protocol", "data": {"supported": versions}}
+        elif mode == "bad-legacy-error":
+            out["error"] = {"code": -32601}
+        elif mode == "other-legacy-error":
+            out["error"] = {"code": -32001, "message": "Legacy peer"}
+        elif mode in ("legacy-version", "unsupported", "mixed-revisions", "invalid-revisions"):
             supported = {"legacy-version": ["2025-11-25"], "unsupported": ["2023-01-01"],
                          "mixed-revisions": ["2025-11-25", modern], "invalid-revisions": ["2025-11-25", None]}
             out["error"] = {"code": -32022, "message": "Unsupported protocol", "data": {"supported": supported[mode]}}
@@ -31,6 +38,14 @@ for line in sys.stdin:
         else:
             out["result"] = {"supportedVersions": [modern], "capabilities": {"tools": {}},
                              "protocolVersion": modern, "resultType": "complete"}
+            if mode.startswith("compact-"):
+                out["result"]["instructions"] = {
+                    "compact-named": 'For lookup, set responseMode to "compact".',
+                    "compact-unrelated": 'For second, use compact unless you need images.',
+                    "compact-both": 'lookup: prefer compact. For second, use compact when possible.',
+                    "compact-implicit": "Use compact when possible.",
+                    "compact-ambiguous": "Use compact when possible.",
+                }.get(mode, "")
             if mode == "mixed-success":
                 out["result"]["supportedVersions"].append(None)
             if mode == "null-info":
@@ -39,6 +54,25 @@ for line in sys.stdin:
         out["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
                          "serverInfo": {"name": "test", "version": "1"}}
     elif method == "tools/list":
+        # Each malformed line is followed by a correct response. A reader
+        # that silently skips invalid frames will mistakenly report success.
+        notice = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}}
+        frames = {
+            "notice": notice,
+            "notice-array": dict(notice, params=[]),
+            "notice-null": dict(notice, params=None),
+            "notice-result": dict(notice, result={}),
+            "notice-error": dict(notice, error={"code": -32601, "message": "Bad notice"}),
+            "notice-empty": dict(notice, method=""),
+            "notice-typed": dict(notice, method=1),
+            "wrong-id": dict(out, id=29, result={}),
+            "string-id": dict(out, id=str(msg["id"]), result={}),
+            "no-id": {"jsonrpc": "2.0", "result": {}},
+        }
+        if mode in frames:
+            print(json.dumps(frames[mode]), flush=True)
+        if mode == "decimal-id":
+            out["id"] = float(msg["id"])
         if mode in ("modern-request", "long-request", "bad-params"):
             request = {"jsonrpc": "2.0", "method": "ping", "id": "x" * 257 if mode == "long-request" else "health"}
             if mode == "bad-params":
@@ -60,13 +94,54 @@ for line in sys.stdin:
             value["annotations"] = {"readOnlyHint": "true"}
         if mode == "bad-schema":
             value["inputSchema"] = {"type": "object", "properties": {"nested": {"type": "nonsense"}}}
+        if mode.startswith("schema-"):
+            # All cases target the same harmless test peer. A case plan is local;
+            # the listing supplies only its input constraints.
+            identifier = {"type": "string", "pattern": "^[a-z]+-[a-z]+-[a-z]+$"}
+            ref = {"$ref": "#/$defs/id"}
+            variants = {
+                "pattern": identifier,
+                "pattern-reject": dict(identifier, pattern="^number$"),
+                "reference": ref,
+                "bad-reference": {"$ref": "#/$defs/absent"},
+                "reference-reject": {"$ref": "#/$defs/negative"},
+                "reference-cycle": {"$ref": "#/$defs/self"},
+                "choice": {"oneOf": [identifier, {"type": "number"}]},
+                "ambiguous-choice": {"oneOf": [identifier, {"type": "string"}]},
+                "extension": {"type": "string", "x-description": "local"},
+                "date-time": {"type": "string", "format": "date-time"},
+                "annotated-format": {"type": "string", "format": "catalog-id"},
+                "unsupported": {"not": {"const": "absent"}},
+                "unsupported-pattern": {"type": "string", "pattern": "(?=item)"},
+                "combine": {"allOf": [{"minLength": 1}, {"anyOf": [ref, {"type": "null"}]}]},
+                "object-union": {"type": ["string", "null"], "enum": ["private-case-marker", None]},
+                "last-invalid": ref,
+            }
+            value["inputSchema"] = dict(schema, properties={"id": variants[mode[7:]]})
+            value["inputSchema"]["$defs"] = {"id": identifier, "negative": {"type": "number"},
+                                             "self": {"$ref": "#/$defs/self"}}
         if mode == "integer":
             value["inputSchema"] = {"type": "object", "properties": {
                 "id": {"type": "integer", "enum": [1], "const": 1}}}
         if mode == "conflict":
             value["annotations"] = {"readOnlyHint": True, "destructiveHint": True}
-        if mode == "compact":
-            value["inputSchema"] = {"type": "object", "properties": {"responseMode": {"enum": ["compact", "full"]}}}
+        if mode.startswith("compact"):
+            choice = [{"const":"full"}, {"const":"compact"}]
+            spec = {
+                "compact-not-string": {"type":"object","enum":["full","compact"]},
+                "compact-no-choice": {"enum":["compact"]},
+                "compact-named": {"oneOf": choice},
+                "compact-any": {"anyOf": choice},
+            }.get(mode, {"enum": ["compact", "full"]})
+            value["inputSchema"] = {"type": "object", "properties": {"responseMode": spec}}
+            if mode=="compact-unrelated-word":
+                value["description"] = "A drawer for compact cars."
+            if mode=="compact-any":
+                value["description"] = "Choose compact output for smaller replies."
+        if mode=="bad-title":
+            value["title"]=False
+        if mode=="unknown-name":
+            value["name"]="two words"
         result = {"tools": [value], "ttlMs": 10, "cacheScope": "private"}
         if mode in ("integral-values", "fractional-length"):
             value["inputSchema"]["properties"]["id"]["minLength"] = 1.0 if mode == "integral-values" else 1.5
@@ -75,6 +150,8 @@ for line in sys.stdin:
             result["nextCursor"] = "next"
         else:
             result["tools"] = [{"name": "second", "inputSchema": {"type": "object"}, "description": "Another tool."}]
+            if mode in ("compact-both","compact-ambiguous"):
+                result["tools"][0]["inputSchema"] = value["inputSchema"]
             if mode == "loop":
                 result["nextCursor"] = "next"
             if mode == "duplicate":

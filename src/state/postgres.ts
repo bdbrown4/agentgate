@@ -7,6 +7,7 @@
  * expiry timestamps are epoch milliseconds set by the gateway.
  */
 import type { StateStore } from '../state.ts';
+import { sameStateJson } from './json.ts';
 
 /** The subset of a Postgres client the adapter needs. */
 export interface PostgresLike {
@@ -129,8 +130,14 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
         params.push(t + ttlSeconds * 1000);
         sql = `UPDATE ${table} SET value = $3, expires_at = $5 WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > $4)`;
       }
-      const { rows } = await client.query(`${sql} RETURNING key`, params);
-      return rows.length > 0;
+      const write = async () => (await client.query(`${sql} RETURNING key`, params)).rows.length > 0;
+      if (await write()) return true;
+      const { rows } = await client.query(`SELECT value, expires_at FROM ${table} WHERE key = $1`, [key]);
+      const raw = rows[0]?.value;
+      if (typeof raw !== 'string' || raw === params[1] || !sameStateJson(raw, params[1] as string | null)) return false;
+      params[1] = raw;
+      params[3] = now();
+      return write();
     },
   };
 }
