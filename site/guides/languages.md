@@ -114,6 +114,8 @@ curl -sS -H "Content-Type: application/json" -H "Accept: application/json" --dat
 
 On Windows PowerShell use `curl.exe`. Read `result.structuredContent`. Check that `totalCents` is `2000`, `currency` is `"USD"` and `sliced` is `true`. Try `13` instead of `2`. The server rejects the request before the quote handler runs. These examples accept a single stateless request. A reusable MCP client should negotiate the protocol and keep any issued session ID.
 
+[Replay 13 HTTP examples](/docs/native-protocols/) on this same server. Follow the two-loaf quote, read a scoped tool, negotiate a session, watch progress events and send an A2A message.
+
 ## Check what each caller sees
 
 Run a [Doctor command](#doctor-only) in the second terminal. Use the same flags with any runtime. This example uses the built Go binary.

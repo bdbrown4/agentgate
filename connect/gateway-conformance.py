@@ -346,6 +346,8 @@ def agents(a):
 
 
 if __name__ == "__main__":
+    from guide_wire import guide
+
     parser = argparse.ArgumentParser()
     parser.add_argument("language", choices=PROGRAMS)
     parser.add_argument("--record", action="store_true", help="refresh golden response fixture from TypeScript")
@@ -354,6 +356,6 @@ if __name__ == "__main__":
         if args.record:
             assert app.language == "typescript"
             SNAPSHOT.write_text(json.dumps(inventory(app), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        for suite in [discovery, authorization, sessions, tools, agents]:
+        for suite in [discovery, authorization, sessions, tools, agents, guide]:
             suite(app)
         print(f"PASS {app.language} standalone gateway, {app.requests} requests, {app.checks} assertions")

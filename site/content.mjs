@@ -6,8 +6,8 @@ import { referencePages } from './reference.mjs';
 import { playground } from './playground.mjs';
 
 const list = [
-  ['Getting started', ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.']],
   ['Getting started',
+    ['config-reference','Configuration','Configure the gateway, routes, defaults and individual protocol surfaces.'],
     ['native-cli','CLI and portable projects','Use one JSON starter with all five CLIs. Check policies, exercise a local tool and serve a test catalog.'],
     ['language-reference','SDKs side by side','Look up a TypeScript API and find the Python, .NET, Go and Rust counterparts, import paths and framework conventions.']],
   ['Frameworks',
@@ -16,6 +16,7 @@ const list = [
     ['native-go','Go and net/http','Register a Go handler, serve it with net/http and check a real local quote.'],
     ['native-rust','Rust and Axum','Serve an MCP tool with a native Axum router on Tokio. Run Rust Doctor against it.']],
   ['Protocols',
+    ['native-protocols','Trace a live quote','Follow a price request through MCP, WebMCP and A2A. Compare anonymous and scoped responses, progress events and sessions.'],
     ['protocol-adoption','Protocol adoption policy','Compare MCP, A2A, WebMCP, AI Catalog and commerce integrations. See the evidence behind each classification and how to propose a protocol.'],
     ['a2a-reply','A2A reply formats','Respond with text, structured data or both based on client preferences.'],
     ['federation','Federation','Publish selected tools and skills from external MCP and A2A services.'],
@@ -25,8 +26,6 @@ const list = [
     ['storefront','Catalogs & forms','Publish product metadata and shopper-reviewed forms.']],
   ['Security',
     ['permissions','Permissions','Define what each caller can discover and execute.'],
-    ['native-openapi','Native OpenAPI import','Turn an existing API into selected MCP tools and export a reviewed registry listing.'],
-    ['native-federation','Native federation','Plan and import external MCP tools and A2A skills. Check drift and resume tasks on another worker.'],
     ['native-tools','Tool inputs and results','Parse and approve canonical arguments, test a quote in four languages and follow hook and result handling.'],
     ['native-oauth','Native OAuth walkthrough','Protect an inventory tool and exercise public client registration, PKCE, a scope check and token rotation on loopback.'],
     ['native-identity','Identity in native SDKs','Validate signed and opaque tokens, share quotas, and require a human decision in Python, .NET, Go and Rust.'],
@@ -35,6 +34,8 @@ const list = [
     ['data-boundaries','Data boundaries','Understand outbound requests and which data leaves the application.'],
     ['validation','Schema validation','Check inputs and structured tool results.']],
   ['Integrations',
+    ['native-openapi','Native OpenAPI import','Turn an existing API into selected MCP tools and export a reviewed registry listing.'],
+    ['native-federation','Native federation','Plan and import external MCP tools and A2A skills. Check drift and resume tasks on another worker.'],
     ['connect','AgentGate Connect','Choose an embedded gateway or a separate service. Route a local quote across languages and check permissions.'],
     ['ucp','Universal Commerce Protocol','Expose a versioned shopping catalog over REST and MCP. Gate cart, checkout and order operations separately.'],
     ['native-ucp','Native UCP shopping','Offer the same catalog, cart transfer, checkout and order operations from a native application.'],
@@ -132,7 +133,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({'native-cli':'Preview','language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-operations':'Preview','native-oauth':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({'native-cli':'Preview','language-reference':'Preview','native-python':'Preview','native-dotnet':'Preview','native-go':'Preview','native-rust':'Preview',connect:'Preview','native-discovery':'Preview','native-openapi':'Preview','native-federation':'Preview','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Preview','native-operations':'Preview','native-oauth':'Preview','native-protocols':'Preview','native-identity':'Preview','native-doctor':'Preview',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=shell(['tag','--list','v*','--sort=-v:refname']).trim().split('\n').filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1));
   const majors=new Set();

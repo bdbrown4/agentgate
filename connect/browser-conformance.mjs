@@ -2,6 +2,11 @@
 // Never give this fixture an external address or let a fixture page fetch one.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+
+const guide = readFileSync(new URL('../docs/native-protocols.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const snippets = [...guide.matchAll(/^```js\n([\s\S]*?)\n```$/gm)];
+assert.equal(snippets.length, 1, 'Expected the browser module in the protocol guide');
 const { chromium } = createRequire(new URL('../site/package.json', import.meta.url))('playwright');
 const chrome = process.platform === 'win32' || process.env.AGENTGATE_DOCS_CHROME === '1';
 const browser = await chromium.launch({ channel: chrome ? 'chrome' : undefined });
@@ -101,11 +106,33 @@ try {
         }
         return quotes;
       });
+      // Run the exact module from the public walkthrough on a fresh load of the local example.
+      await page.reload();
+      await page.evaluate(() => {
+        const tools = new Map();
+        window.guideTools = tools;
+        Object.defineProperty(window, 'toolManager', {configurable: true, value: {
+          registerTool(tool, {signal}) {
+            if (tools.has(tool.name)) throw Error('duplicate registration');
+            tools.set(tool.name, tool);
+            signal.addEventListener('abort', () => tools.delete(tool.name), {once:true});
+          },
+        }});
+      });
+      await page.addScriptTag({type: 'module', content: snippets[0][1] + '\nwindow.guideReady = true;'});
+      await page.waitForFunction(() => window.guideReady);
+      const walkthrough = await page.evaluate(async () => {
+        const names = [...window.guideTools.keys()].sort();
+        const draft = await window.guideTools.get('get_draft').execute({});
+        window.dispatchEvent(new Event('pagehide'));
+        return {names, draft, left:window.guideTools.size};
+      });
+      assert.deepEqual(walkthrough, {names:['get_draft', 'quote_cart'], draft:{quantity:2}, left:0});
       assert.deepEqual(errors, []);
       assert.deepEqual(results, Array(3).fill([2000, 'USD', true]));
       assert.equal(requests.filter(path => path === '/mcp').length, 3);
-      assert.equal(requests.filter(path => path === '/webmcp.js').length, 6);
-      console.log('PASS', language, 'served WebMCP loader and bridge, three provider APIs, scoped tool isolation, safe quotes, abort and cleanup');
+      assert.equal(requests.filter(path => path === '/webmcp.js').length, 7);
+      console.log('PASS', language, 'served WebMCP loader and bridge, three provider APIs, scoped tool isolation, safe quotes, abort, guide module and cleanup');
     } finally { await context.close(); }
   }
 } finally { await browser.close(); }
