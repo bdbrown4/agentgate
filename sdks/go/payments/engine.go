@@ -363,7 +363,13 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 		return nil, e
 	}
 	name := method.Capabilities().Name
-	if _, e = p.Journal.Start(ctx, id); e != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	claimCtx, stopClaim := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	claim, e := p.Journal.Start(claimCtx, id)
+	stopClaim()
+	if e != nil {
 		if errors.Is(e, ag.ErrOperationTransition) {
 			return uncertain(id, "Another worker is processing this payment"), nil
 		}
@@ -373,19 +379,25 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 	if proof != nil {
 		stored["ap2"] = proof
 	}
-	if e = p.Store.Set(ctx, termsKey(id), stored, 0); e != nil {
-		return nil, e
-	}
-	if p.Budget != nil {
-		_, e = p.Budget.Reserve(ctx, Hold{ID: reservationID(row), PrincipalID: in.Principal.ID, OperationID: id, Amount: in.Total})
+	e = p.Store.Set(ctx, termsKey(id), stored, 0)
+	if e == nil && p.Budget != nil {
+		_, e = p.Budget.Reserve(ctx, Hold{ID: reservationID(claim), PrincipalID: in.Principal.ID, OperationID: id, Amount: in.Total})
 		var limit *BudgetExceededError
 		if errors.As(e, &limit) {
-			_, e = p.Journal.Fail(ctx, id, "budget: "+limit.Error())
+			finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer stop()
+			_, e = p.Journal.Fail(finish, id, "budget: "+limit.Error())
 			return declined("Spend limit reached: " + limit.Error()), e
 		}
-		if e != nil {
-			return nil, e
-		}
+	}
+	if e == nil {
+		e = ctx.Err()
+	}
+	if e != nil {
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer stop()
+		_, recoverErr := p.Journal.InterruptClaim(finish, claim, false)
+		return nil, errors.Join(e, recoverErr)
 	}
 	if p.Policy != nil && !p.Policy.Consume(in.Tool, in.Principal, decision.Rule) {
 		if e = p.close(ctx, row, "released"); e != nil {
@@ -415,19 +427,23 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 		return uncertain(id, "Unverified result: "+reason), e
 	}
 	stored["providerReference"] = result.ProviderReference
-	if e = p.Store.Set(finalize, termsKey(id), stored, 24*time.Hour); e != nil {
-		return nil, e
-	}
 	next := "Nothing further is needed."
 	if result.Status == "authorized" {
 		next = "The payment is authorized; capture completes it."
 	}
 	receipt := object{"operationId": id, "principalId": in.Principal.ID, "status": result.Status, "payee": in.Merchant, "total": in.Total, "at": stamp(instant(p.Now)), "nextAction": next, "supportReference": id, "providerReference": result.ProviderReference}
-	if e = p.save(finalize, receipt, key, name); e != nil {
-		return nil, e
+	e = p.Store.Set(finalize, termsKey(id), stored, 24*time.Hour)
+	if e == nil {
+		e = p.save(finalize, receipt, key, name)
 	}
-	if _, e = p.Journal.Succeed(finalize, id, result.ProviderReference); e != nil {
-		return nil, e
+	if e == nil {
+		_, e = p.Journal.Succeed(finalize, id, result.ProviderReference)
+	}
+	if e != nil {
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer stop()
+		_, recoverErr := p.Journal.InterruptClaim(finish, claim, true)
+		return uncertain(id, "Payment evidence could not be saved. Check the provider before paying again."), recoverErr
 	}
 	if e = p.close(finalize, row, "settled"); e != nil {
 		return nil, e

@@ -156,7 +156,10 @@ impl PaymentsSurface {
         let n = if b["quantity"].is_null() {
             1
         } else {
-            b["quantity"].as_u64().unwrap_or_default()
+            b["quantity"]
+                .as_f64()
+                .filter(|v| (1.0..=1000.0).contains(v) && v.fract() == 0.0)
+                .ok_or("quantity must be an integer 1-1000")? as u64
         };
         let q = self.quote(item, n).await?;
         assert_money(&q["total"], false, None)?;

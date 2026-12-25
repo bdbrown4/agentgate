@@ -67,6 +67,8 @@ class PaymentsSurface:
         self.engine,self.merchant,self.price = engine,merchant,price
 
     async def quote(self, item_id: str, quantity: int):
+        if type(quantity) is float and quantity.is_integer() and 1 <= quantity <= 1000:
+            quantity = int(quantity)
         if type(quantity) is not int or not 1 <= quantity <= 1000:
             raise ValueError("quantity must be an integer 1-1000")
         unit=assert_money(await invoke(self.price.price,item_id,1),allow_zero=True)
@@ -86,6 +88,7 @@ class PaymentsSurface:
             self.engine.method(method)
         n=1 if body.get("quantity") is None else body["quantity"]
         q=await self.quote(item,n)
+        n=int(n)
         return await self.engine.pay(principal,action="checkout:pay",merchant=self.merchant,
                               items=[dict(id=item,quantity=n,unit=q["unit"])],total=q["total"],
                               idempotency_key=key,method=method,tool=tool,description=None if is_mcp else f"{n} x {item}")

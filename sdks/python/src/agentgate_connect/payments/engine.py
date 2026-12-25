@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from copy import deepcopy
+import asyncio
 import os
 from typing import Callable, Iterable, Protocol
 from urllib.parse import quote
@@ -251,20 +252,30 @@ class PaymentsEngine:
                 return _declined("The payment was denied")
         provider=self.method(method)
         provider_name=provider.capabilities()["name"]
+        claiming = asyncio.create_task(self.journal.start(ident))
         try:
-            await self.journal.start(ident)
+            claim = await asyncio.shield(claiming)
+        except asyncio.CancelledError:
+            # A store may commit the CAS while cancellation is in flight.
+            with suppress(Exception):
+                claim = await asyncio.shield(claiming)
+                await asyncio.shield(self.journal._interrupt_payment(claim, False))
+            raise
         except OperationTransitionError:
             return _uncertain(ident,"Another worker is processing this payment")
         terms=dict(merchant=merchant,total=total,fingerprint=fp,method=provider_name,providerKey=key,idempotencyKey=idempotency_key)
         if evidence:
             terms["ap2"]=evidence
-        await self.store.set(self._terms(ident),terms)
-        if self.budget:
-            try:
-                await self.budget.reserve(f"{ident}:{row['attempt']}",principal.id,ident,total)
-            except BudgetExceededError as exc:
-                await self.journal.fail(ident,"budget: "+str(exc))
-                return _declined("Spend limit reached: "+str(exc))
+        try:
+            await self.store.set(self._terms(ident),terms)
+            if self.budget:
+                await self.budget.reserve(f"{ident}:{claim['attempt']}",principal.id,ident,total)
+        except BudgetExceededError as exc:
+            await self.journal.fail(ident,"budget: "+str(exc))
+            return _declined("Spend limit reached: "+str(exc))
+        except (Exception, asyncio.CancelledError):
+            await asyncio.shield(self.journal._interrupt_payment(claim, False))
+            raise
         if self.policy and not self.policy.consume(tool,principal,decision.rule):
             await self._close(row,"released")
             await self.journal.fail(ident,"policy: the permitted use was exhausted by a concurrent call")
@@ -272,9 +283,19 @@ class PaymentsEngine:
         try:
             response=await invoke(provider.dispatch,dict(operationId=ident,idempotencyKey=key,amount=deepcopy(total),
                                   payee=merchant,handlerId=provider.handler_id,description=description))
+        except asyncio.CancelledError:
+            # The provider may already have committed. Keep the hold and
+            # preserve cancellation while enabling status-only recovery.
+            try:
+                await asyncio.shield(self.journal._interrupt_payment(claim, True))
+            finally:
+                raise
         except Exception:
             await self.journal.mark_unknown(ident,"dispatch threw")
             return _uncertain(ident,"The payment result is unknown; it will be reconciled, not retried blindly")
+        if not isinstance(response,dict):
+            await self.journal._interrupt_payment(claim, True)
+            return _uncertain(ident, "Unverified provider response")
         if response.get("ok") is not True or response.get("status") not in ("authorized","captured") or not response.get("providerReference"):
             reason=response.get("reason") or "Unverified dispatch"
             if response.get("ok") is False and response.get("definitive") is True:
@@ -285,12 +306,21 @@ class PaymentsEngine:
             return _uncertain(ident,"Unverified result: "+reason)
         ref=response["providerReference"]
         terms["providerReference"]=ref
-        await self.store.set(self._terms(ident),terms,86400)
         receipt=dict(operationId=ident,principalId=principal.id,status=response["status"],payee=merchant,total=total,
                      at=stamp(self.now()),supportReference=ident,providerReference=ref,
                      nextAction="Nothing further is needed." if response["status"]=="captured" else "The payment is authorized; capture completes it.")
-        await self._save(receipt,key,provider_name)
-        await self.journal.succeed(ident,ref)
+        try:
+            await self.store.set(self._terms(ident),terms,86400)
+            await self._save(receipt,key,provider_name)
+            await self.journal.succeed(ident,ref)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(self.journal._interrupt_payment(claim, True))
+            finally:
+                raise
+        except Exception:
+            await self.journal._interrupt_payment(claim, True)
+            return _uncertain(ident, "Payment evidence could not be saved. Check the provider before paying again.")
         await self._close(row,"settled")
         if self.receipts:
             await invoke(self.receipts.save,deepcopy(receipt))

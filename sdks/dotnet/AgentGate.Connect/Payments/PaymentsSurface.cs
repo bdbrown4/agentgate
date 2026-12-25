@@ -67,7 +67,17 @@ public sealed class PaymentsSurface(PaymentsEngine engine,string merchant,IPrice
             _=engine.Method(method);
         }
         int n=1;
-        if(body["quantity"]!=null&&(body["quantity"] is not JsonValue v||!v.TryGetValue(out n)))throw new ArgumentException("quantity must be an integer 1-1000");
+        if (body["quantity"] != null)
+        {
+            if (body["quantity"] is not JsonValue v)
+                throw new ArgumentException("quantity must be an integer 1-1000");
+            if (!v.TryGetValue(out n))
+            {
+                if (!v.TryGetValue<double>(out var number) || number is < 1 or > 1000 || number != Math.Truncate(number))
+                    throw new ArgumentException("quantity must be an integer 1-1000");
+                n = (int)number;
+            }
+        }
         var quote=await QuoteAsync(item,n,token);
         if(quote.Total.Minor==0)throw new ArgumentException("Amount must be greater than zero");
         return new JsonObject{["action"]="checkout:pay",["merchant"]=merchant,["items"]=new JsonArray(new JsonObject{

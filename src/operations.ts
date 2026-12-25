@@ -118,6 +118,10 @@ export interface OperationJournalOptions {
   adminScope?: string;
 }
 
+// Internal to the payments engine. Only the worker holding the exact
+// running snapshot can unwind a claim, and only before provider dispatch.
+export const interruptPayment = Symbol('interruptPayment');
+
 export class OperationJournal {
   private readonly store: StateStore;
   private readonly prefix: string;
@@ -316,6 +320,17 @@ export class OperationJournal {
   /** pending -> running. Only one caller can win this. */
   async start(id: string): Promise<OperationRecord> {
     return this.transition(id, ['pending'], 'running');
+  }
+
+  async [interruptPayment](claim: OperationRecord, dispatched: boolean): Promise<boolean> {
+    if (claim.status !== 'running') return false;
+    const next: OperationRecord = { ...claim, status: dispatched ? 'unknown' : 'pending', updatedAt: this.stamp() };
+    if (dispatched) next.error = 'Interrupted while recording the provider outcome';
+    // Preserve the attempt and reservation ID. A decision, cancellation or
+    // later retry makes this snapshot stale and must never be overwritten.
+    return this.store.compareAndSet
+      ? this.store.compareAndSet(this.key(claim.id), claim, next)
+      : this.writeWhenSame(claim, next);
   }
 
   /**

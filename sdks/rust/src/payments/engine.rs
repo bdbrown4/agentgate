@@ -194,6 +194,58 @@ pub(super) fn component(key: &str) -> String {
     utf8_percent_encode(key, SET).to_string()
 }
 
+// An Axum request can be dropped at any await. Only the exact running
+// snapshot is eligible for cleanup. Once dispatch starts, recovery can
+// only ask for provider evidence and must never requeue the operation.
+struct PaymentClaim {
+    journal: OperationJournal,
+    snapshot: Value,
+    dispatched: bool,
+    armed: bool,
+}
+impl PaymentClaim {
+    async fn acquire(journal: &OperationJournal, id: &str) -> StoreResult<Self> {
+        let journal = journal.clone();
+        let id = id.to_owned();
+        let acquire = async move {
+            let snapshot = journal.start(&id).await?;
+            Ok(Self {
+                journal,
+                snapshot,
+                dispatched: false,
+                armed: true,
+            })
+        };
+        // Shield the claiming CAS itself. A cancelled waiter drops the
+        // returned guard even if the DB committed just before cancellation.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => handle.spawn(acquire).await?,
+            Err(_) => acquire.await,
+        }
+    }
+    async fn recover(&mut self) -> StoreResult<()> {
+        self.journal
+            .interrupt_payment(&self.snapshot, self.dispatched)
+            .await?;
+        self.armed = false;
+        Ok(())
+    }
+}
+impl Drop for PaymentClaim {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let journal = self.journal.clone();
+            let snapshot = self.snapshot.take();
+            let dispatched = self.dispatched;
+            handle.spawn(async move {
+                let _ = journal.interrupt_payment(&snapshot, dispatched).await;
+            });
+        }
+    }
+}
+
 /// Shared engine for scoped host-priced operations. Never re-dispatch an uncertain result.
 pub struct PaymentsEngine {
     pub store: SharedStore,
@@ -533,21 +585,25 @@ impl PaymentsEngine {
         }
         let method = self.method(input["method"].as_str())?;
         let name = method.capabilities().name;
-        if let Err(e) = self.journal.start(id).await {
-            if e.downcast_ref::<OperationError>() == Some(&OperationError::Transition) {
+        let mut claim = match PaymentClaim::acquire(&self.journal, id).await {
+            Ok(claim) => claim,
+            Err(e) if e.downcast_ref::<OperationError>() == Some(&OperationError::Transition) => {
                 return Ok(uncertain(id, "Another worker is processing this payment"));
             }
-            return Err(e);
-        }
+            Err(e) => return Err(e),
+        };
         let mut record = json!({"merchant":input["merchant"],"total":total,"fingerprint":fingerprint,"method":name,"providerKey":key,"idempotencyKey":raw});
         if let Some(proof) = proof {
             record["ap2"] = proof;
         }
-        self.store.set(&terms(id), record.clone(), None).await?;
+        if let Err(e) = self.store.set(&terms(id), record.clone(), None).await {
+            claim.recover().await?;
+            return Err(e);
+        }
         if let Some(b) = &self.budget
             && let Err(e) = b
                 .reserve(&Hold {
-                    id: hold(&row),
+                    id: hold(&claim.snapshot),
                     principal_id: p.id.clone(),
                     operation_id: ident.clone(),
                     amount: total.clone(),
@@ -556,30 +612,35 @@ impl PaymentsEngine {
                 .await
         {
             if !e.is::<BudgetExceededError>() {
+                claim.recover().await?;
                 return Err(e);
             }
             self.journal.fail(id, &format!("budget: {e}")).await?;
+            claim.armed = false;
             return Ok(declined(&format!("Spend limit reached: {e}")));
         }
         if let Some(policy) = &self.policy
             && !policy.consume(tool, p, decision.as_ref().and_then(|d| d.rule.as_ref()))
         {
-            self.close(&row, "released").await?;
             self.journal
                 .fail(
                     id,
                     "policy: the permitted use was exhausted by a concurrent call",
                 )
                 .await?;
+            claim.armed = false;
+            self.close(&row, "released").await?;
             return Ok(declined(
                 "Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched",
             ));
         }
+        claim.dispatched = true;
         let dispatch=method.dispatch(json!({"operationId":id,"idempotencyKey":key,"amount":total,"payee":input["merchant"],"handlerId":method.handler_id(),"description":input["description"]})).await;
         let Ok(r) = dispatch else {
             self.journal
                 .mark_unknown(id, Some("dispatch threw"))
                 .await?;
+            claim.armed = false;
             return Ok(uncertain(
                 id,
                 "The payment result is unknown; it will be reconciled, not retried blindly",
@@ -588,6 +649,7 @@ impl PaymentsEngine {
         let reason = r["reason"].as_str().unwrap_or("Unverified dispatch");
         if r["ok"] == false && r["definitive"] == true {
             self.journal.fail(id, reason).await?;
+            claim.armed = false;
             self.close(&row, "released").await?;
             return Ok(failed(reason));
         }
@@ -597,20 +659,33 @@ impl PaymentsEngine {
             || !matches!(field(&r, "status"), "captured" | "authorized")
         {
             self.journal.mark_unknown(id, Some(reason)).await?;
+            claim.armed = false;
             return Ok(uncertain(id, &format!("Unverified result: {reason}")));
         }
         record["providerReference"] = reference.into();
-        self.store
-            .set(&terms(id), record, Some(Duration::from_secs(86400)))
-            .await?;
         let next = if r["status"] == "captured" {
             "Nothing further is needed."
         } else {
             "The payment is authorized; capture completes it."
         };
         let receipt = json!({"operationId":id,"principalId":p.id,"status":r["status"],"payee":input["merchant"],"total":total,"at":stamp((self.now)())?,"nextAction":next,"supportReference":id,"providerReference":reference});
-        self.save(&receipt, &key, Some(&name)).await?;
-        self.journal.succeed(id, Some(reference)).await?;
+        let durable: StoreResult<()> = async {
+            self.store
+                .set(&terms(id), record, Some(Duration::from_secs(86400)))
+                .await?;
+            self.save(&receipt, &key, Some(&name)).await?;
+            self.journal.succeed(id, Some(reference)).await?;
+            Ok(())
+        }
+        .await;
+        if durable.is_err() {
+            claim.recover().await?;
+            return Ok(uncertain(
+                id,
+                "Payment evidence could not be saved. Check the provider before paying again.",
+            ));
+        }
+        claim.armed = false;
         self.close(&row, "settled").await?;
         if let Some(host) = &self.receipts {
             host.save(&receipt).await?;
@@ -695,5 +770,91 @@ impl PaymentsEngine {
         Ok(
             json!({"result":"succeeded","note":format!("Provider reports {}",field(&receipt,"status")),"receipt":receipt}),
         )
+    }
+}
+
+#[cfg(test)]
+mod interruption_tests {
+    use super::*;
+    use crate::state::MemoryStore;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Delayed {
+        provider: SandboxMethod,
+        committed: Notify,
+    }
+    #[async_trait]
+    impl PaymentMethod for Delayed {
+        fn capabilities(&self) -> AdapterCapabilities {
+            self.provider.capabilities()
+        }
+        fn handler_id(&self) -> &str {
+            self.provider.handler_id()
+        }
+        fn idempotent(&self) -> bool {
+            true
+        }
+        async fn dispatch(&self, request: Value) -> StoreResult<Value> {
+            self.provider.dispatch(request).await?;
+            self.committed.notify_one();
+            std::future::pending().await
+        }
+        async fn status(&self, key: &str, reference: Option<&str>) -> StoreResult<Value> {
+            self.provider.status(key, reference).await
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_dispatch_is_recovered_by_status_only() -> StoreResult<()> {
+        let mut delayed = Delayed::default();
+        delayed.provider.allow_in_production = true;
+        let method = Arc::new(delayed);
+        let engine = Arc::new(PaymentsEngine::new(
+            Arc::new(MemoryStore::new()),
+            vec![method.clone()],
+        ));
+        let user = Principal {
+            id: "alice".into(),
+            name: "Alice".into(),
+            scopes: vec![],
+            anonymous: false,
+            tenant: None,
+        };
+        let unit = json!({"minor":1000,"format":{"code":"USD","decimals":2}});
+        let input = json!({"action":"checkout:pay","merchant":"Bakery","tool":"buy","idempotencyKey":"one",
+                         "total":unit, "items":[{"id":"loaf","quantity":1,"unit":unit}]});
+        let request = tokio::spawn({
+            let (engine, user, input) = (engine.clone(), user.clone(), input.clone());
+            async move { engine.pay(&user, &input).await }
+        });
+        tokio::time::timeout(Duration::from_secs(3), method.committed.notified()).await?;
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        let (id, _, _) = engine.resolve(&user, "one").await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if engine
+                    .journal
+                    .get(&id, None)
+                    .await?
+                    .is_some_and(|v| v["status"] == "unknown")
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            StoreResult::Ok(())
+        })
+        .await??;
+        assert_eq!(
+            engine.pay(&user, &input).await?["result"],
+            "needs-reconcile"
+        );
+        assert_eq!(engine.reconcile(&id).await?["result"], "succeeded");
+        assert_eq!(engine.pay(&user, &input).await?["result"], "already-paid");
+        assert_eq!(method.provider.dispatches().len(), 1);
+        assert_eq!(method.provider.captures(), 1);
+        Ok(())
     }
 }

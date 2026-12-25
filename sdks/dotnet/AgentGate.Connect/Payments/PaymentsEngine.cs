@@ -253,19 +253,27 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
         }
         var provider=Method(method);
         var name=provider.Capabilities.Name;
-        try{await Journal.StartAsync(id,token);}
+        token.ThrowIfCancellationRequested();
+        JsonObject claim;
+        try{claim=await Journal.StartAsync(id);}
         catch(OperationTransitionException){return Uncertain(id,"Another worker is processing this payment");}
         var terms=new JsonObject{["merchant"]=merchant,["total"]=amount.ToJson(),["fingerprint"]=fp,["method"]=name,["providerKey"]=key,["idempotencyKey"]=raw};
         if(proof!=null)terms["ap2"]=proof.DeepClone();
-        await store.SetAsync(Terms(id),terms,token:token);
-        if(Budget!=null)
+        try
         {
-            try{await Budget.ReserveAsync(Hold(row),principal.Id,id,amount,token:token);}
-            catch(BudgetExceededException ex)
-            {
-                await Journal.FailAsync(id,"budget: "+ex.Message,token);
-                return Declined("Spend limit reached: "+ex.Message);
-            }
+            await store.SetAsync(Terms(id),terms,token:token);
+            if (Budget != null) await Budget.ReserveAsync(Hold(claim),principal.Id,id,amount,token:token);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (BudgetExceededException ex)
+        {
+            await Journal.FailAsync(id,"budget: "+ex.Message);
+            return Declined("Spend limit reached: "+ex.Message);
+        }
+        catch
+        {
+            await Journal.InterruptPaymentAsync(claim, dispatched:false);
+            throw;
         }
         if(Policy!=null&&!Policy.Consume(tool,principal,decision?.Rule))
         {
@@ -294,12 +302,20 @@ public sealed class PaymentsEngine(IStateStore store,IReadOnlyList<IPaymentMetho
             return Uncertain(id,"Unverified result: "+reason);
         }
         terms["providerReference"]=result.ProviderReference;
-        await store.SetAsync(Terms(id),terms,TimeSpan.FromDays(1));
         var receipt=new JsonObject{["operationId"]=id,["principalId"]=principal.Id,["supportReference"]=id,["payee"]=merchant,["status"]=result.Status,
             ["total"]=amount.ToJson(),["at"]=Now(),["providerReference"]=result.ProviderReference,
             ["nextAction"]=result.Status=="captured"?"Nothing further is needed.":"The payment is authorized; capture completes it."};
-        await Save(receipt,key,name,CancellationToken.None);
-        await Journal.SucceedAsync(id,result.ProviderReference);
+        try
+        {
+            await store.SetAsync(Terms(id),terms,TimeSpan.FromDays(1));
+            await Save(receipt,key,name,CancellationToken.None);
+            await Journal.SucceedAsync(id,result.ProviderReference);
+        }
+        catch
+        {
+            await Journal.InterruptPaymentAsync(claim, dispatched:true);
+            return Uncertain(id,"Payment evidence could not be saved. Check the provider before paying again.");
+        }
         await Close(row,"settled");
         if(Receipts!=null)await Receipts.SaveAsync(receipt.DeepClone().AsObject(),CancellationToken.None);
         return new JsonObject{["result"]="paid",["receipt"]=receipt};

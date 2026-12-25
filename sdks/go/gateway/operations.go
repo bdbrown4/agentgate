@@ -211,6 +211,26 @@ func (j *OperationJournal) change(ctx context.Context, id string, caller *Princi
 func (j *OperationJournal) Start(ctx context.Context, id string) (Object, error) {
 	return j.change(ctx, id, nil, "running", nil, "pending")
 }
+
+// InterruptClaim lets the worker that won Start recover its exact snapshot.
+// Pass dispatched=true once a provider may have received the request. Only
+// an undispatched attempt can safely return to pending with the same hold.
+func (j *OperationJournal) InterruptClaim(ctx context.Context, claim Object, dispatched bool) (bool, error) {
+	id, ok := claim["id"].(string)
+	if !ok || claim["status"] != "running" {
+		return false, ErrOperationTransition
+	}
+	next := Object{}
+	for key, value := range claim {
+		next[key] = value
+	}
+	next["status"], next["updatedAt"] = "pending", j.stamp()
+	if dispatched {
+		next["status"] = "unknown"
+		next["error"] = "Interrupted while recording the provider outcome"
+	}
+	return j.Store.CompareAndSet(ctx, j.key(id), claim, next, 0)
+}
 func (j *OperationJournal) Succeed(ctx context.Context, id, ref string) (Object, error) {
 	patch := Object{}
 	if ref != "" {

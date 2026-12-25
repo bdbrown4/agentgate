@@ -118,6 +118,18 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
     public ValueTask<JsonObject> StartAsync(string id, CancellationToken token = default) =>
         Change(id, ["pending"], "running", token);
 
+    internal ValueTask<bool> InterruptPaymentAsync(JsonObject claim, bool dispatched)
+    {
+        if ((string?)claim["status"] != "running") return ValueTask.FromResult(false);
+        // Compare the actual claim, including its attempt, without depending
+        // on the HTTP request's cancellation token for durable cleanup.
+        var next = claim.DeepClone().AsObject();
+        next["status"] = dispatched ? "unknown" : "pending";
+        next["updatedAt"] = Stamp();
+        if (dispatched) next["error"] = "Interrupted while recording the provider outcome";
+        return store.CompareAndSetAsync(Key((string)claim["id"]!), claim, next);
+    }
+
     /// <summary>Record a known effect. A success after cancellation is marked late.</summary>
     public ValueTask<JsonObject> SucceedAsync(string id, string? resultRef = null, CancellationToken token = default) =>
         Change(id, ["pending", "running", "cancelled"], "succeeded", token,

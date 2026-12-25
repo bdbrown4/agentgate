@@ -416,8 +416,57 @@ class AgentGateway:
         if scope["type"] != "http":
             await send({"type": "websocket.close", "code": 1008})
             return
-        reply = await self.handle(Request(scope, receive))
+        if (scope["method"] == "POST" and self.surfaces["mcp"]
+                and self._route_path(scope) == self.path("/mcp")):
+            reply = await self._mcp_request(scope, receive)
+            if reply is None:
+                return
+        else:
+            reply = await self.handle(Request(scope, receive))
         await reply(scope, receive, send)
+
+    @staticmethod
+    def _route_path(scope):
+        raw = scope["path"].rstrip("/") or "/"
+        root = scope.get("root_path", "")
+        return raw[len(root):] if root and raw.startswith(root + "/") else raw
+
+    async def _mcp_request(self, scope, receive) -> Response | None:
+        # ASGI has one receive channel. The body reader owns it through the
+        # last chunk, then a watcher listens while the RPC runs. Stop the
+        # watcher before handing the channel back to a streaming response.
+        complete = asyncio.Event()
+        disconnected = False
+
+        async def read_body():
+            nonlocal disconnected
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                disconnected = True
+                raise asyncio.CancelledError()
+            if not event.get("more_body"):
+                complete.set()
+            return event
+
+        async def watch():
+            nonlocal disconnected
+            await complete.wait()
+            if (await receive())["type"] == "http.disconnect":
+                disconnected = True
+                request.cancel()
+
+        request = asyncio.create_task(self.handle(Request(scope, read_body)))
+        watcher = asyncio.create_task(watch())
+        try:
+            reply = await request
+            return None if disconnected else reply
+        except asyncio.CancelledError:
+            if not disconnected:
+                raise
+            return None
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
 
     def asgi(self):
         return self
@@ -451,10 +500,7 @@ class AgentGateway:
 
     async def _route(self, req, allowed):
         unknown = JSONResponse({"error": "not_found"}, 404)
-        raw = req.scope["path"].rstrip("/") or "/"
-        root = req.scope.get("root_path", "")
-        if root and raw.startswith(root + "/"):
-            raw = raw[len(root):]
+        raw = self._route_path(req.scope)
         if self.base_path and (self.oauth or self.authorization_servers):
             for metadata in ("/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"):
                 if raw == metadata + self.base_path:

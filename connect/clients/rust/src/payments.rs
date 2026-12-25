@@ -1,4 +1,69 @@
 use super::*;
+use agentgate_connect::state::StateStore;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct FaultStore {
+    inner: SharedStore,
+    point: String,
+    after: bool,
+    fired: AtomicBool,
+}
+#[async_trait::async_trait]
+impl StateStore for FaultStore {
+    fn take_is_atomic(&self) -> bool {
+        self.inner.take_is_atomic()
+    }
+    async fn set(&self, key: &str, v: Value, ttl: Option<Duration>) -> StoreResult<()> {
+        let point = if key.starts_with("payments:engine:terms:") {
+            if v["providerReference"].is_string() {
+                "reference"
+            } else {
+                "terms"
+            }
+        } else if key.starts_with("payments:engine:outcome:") {
+            "outcome"
+        } else {
+            ""
+        };
+        if point == self.point && !self.fired.swap(true, Ordering::SeqCst) {
+            if self.after {
+                self.inner.set(key, v, ttl).await?;
+            }
+            return Err("injected record failure".into());
+        }
+        self.inner.set(key, v, ttl).await
+    }
+    async fn get(&self, k: &str) -> StoreResult<Option<Value>> {
+        self.inner.get(k).await
+    }
+    async fn take(&self, k: &str) -> StoreResult<Option<Value>> {
+        self.inner.take(k).await
+    }
+    async fn add(&self, k: &str, v: Value, t: Option<Duration>) -> StoreResult<bool> {
+        self.inner.add(k, v, t).await
+    }
+    async fn compare_and_set(
+        &self,
+        k: &str,
+        e: &Value,
+        v: Value,
+        t: Option<Duration>,
+    ) -> StoreResult<bool> {
+        self.inner.compare_and_set(k, e, v, t).await
+    }
+    async fn delete(&self, k: &str) -> StoreResult<()> {
+        self.inner.delete(k).await
+    }
+    async fn incr(&self, k: &str, t: Option<Duration>) -> StoreResult<i64> {
+        self.inner.incr(k, t).await
+    }
+    async fn list(&self, k: &str) -> StoreResult<Vec<String>> {
+        self.inner.list(k).await
+    }
+    async fn clear(&self) -> StoreResult<()> {
+        self.inner.clear().await
+    }
+}
 
 use super::approval::{SITE, exchange_shared};
 use agentgate_connect::{
@@ -31,7 +96,17 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         store.clone(),
         serde_json::from_value(c["limits"].clone())?,
     ));
-    let mut pay = PaymentsEngine::new(store.clone(), vec![method.clone()]);
+    let state: SharedStore = if let Some(point) = c["fault"].as_str() {
+        Arc::new(FaultStore {
+            inner: store.clone(),
+            point: point.into(),
+            after: c["afterWrite"] == true,
+            fired: AtomicBool::new(false),
+        })
+    } else {
+        store.clone()
+    };
+    let mut pay = PaymentsEngine::new(state, vec![method.clone()]);
     pay.budget = Some(budget.clone());
     if let Some(rule) = c.get("rule") {
         pay.policy = Some(Arc::new(ToolPolicy::new([serde_json::from_value::<
@@ -76,7 +151,13 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     for s in c["steps"].as_array().ok_or("steps")? {
         let result = match text(s, "action") {
             "pay" => {
-                let r = engine.pay(&user(text(s, "caller")), &s["input"]).await?;
+                let r = match engine.pay(&user(text(s, "caller")), &s["input"]).await {
+                    Err(e) if e.to_string() == "injected record failure" => {
+                        steps.push(json!("storage-error"));
+                        continue;
+                    }
+                    result => result?,
+                };
                 if let Some(x) = r["operationId"]
                     .as_str()
                     .or(r["receipt"]["operationId"].as_str())

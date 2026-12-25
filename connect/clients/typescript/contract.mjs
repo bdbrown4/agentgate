@@ -496,11 +496,31 @@ async function moneyTest(c) {
 }
 
 async function paymentTest(c) {
+  // Fail exactly one evidence write, with or without a lost acknowledgement.
+  let fault=c.fault;
+  const state=!fault?store:new Proxy(store,{
+    get(target,member){
+      if(member!=='set'){
+        const value=Reflect.get(target,member);
+        return typeof value==='function'?value.bind(target):value;
+      }
+      return async (key,value,ttl)=>{
+        const point=key.startsWith('payments:engine:outcome:')?'outcome':
+          key.startsWith('payments:engine:terms:')?(value.providerReference?'reference':'terms'):'';
+        if(point && point===fault){
+          fault=undefined;
+          if(c.afterWrite)await target.set(key,value,ttl);
+          throw Error('injected record failure');
+        }
+        await target.set(key,value,ttl);
+      };
+    },
+  });
   const sandbox=new pm.SandboxMethod({behaviors:c.behaviors});
   const policy=c.rule?new sdk.ToolPolicy([c.rule]):undefined;
   const gate=c.approvals?new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/consent/'+id}):undefined;
   const budget=new pm.SpendBudget({store,limits:c.limits});
-  const engine=new pm.PaymentsEngine({store,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox]},budget,policy,approvals:gate});
+  const engine=new pm.PaymentsEngine({store:state,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox]},budget,policy,approvals:gate});
   const user=name=>({...principal(name),scopes:name==='viewer'?['payments:read']:name==='buyer'?['payments:pay']:['payments:read','payments:pay']});
   const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Merchant'},basePath:'/api',state:store,rateLimit:false,
     auth:{verify:key=>['viewer','buyer','alice','bob'].includes(key)?user(key):undefined},mcp:{tools:[]}});
@@ -510,7 +530,13 @@ async function paymentTest(c) {
   for (const s of c.steps) {
     switch(s.action) {
       case 'pay': {
-        const outcome=await engine.pay({...s.input,principal:user(s.caller)});
+        let outcome;
+        try{outcome=await engine.pay({...s.input,principal:user(s.caller)});}
+        catch(err){
+          if(err.message!=='injected record failure') throw err;
+          steps.push('storage-error');
+          break;
+        }
         operationId=outcome.operationId??outcome.receipt?.operationId??operationId;
         approvalId=outcome.approvalId??approvalId;
         steps.push(outcome);

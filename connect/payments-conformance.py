@@ -181,6 +181,14 @@ def engine(c):
     assert r[0]["receipt"]["providerReference"]=="sbx_1"
     assert c("get",key="payments:engine:terms:"+ident)["method"]=="sandbox"
     assert c("get",key="payments:engine:outcome:"+ident)["providerKey"]==ident
+    # Exercise failed writes and lost acknowledgements on both sides of the
+    # provider boundary. The same key must never dispatch twice, including
+    # when the sandbox has committed but the engine is missing its receipt.
+    for after in (False, True):
+        case([p,p,p], ["storage-error","paid","already-paid"], 1,250, fault="terms",afterWrite=after)
+        for point in ("reference", "outcome"):
+            case([p,p,recover,p], ["needs-reconcile","needs-reconcile","succeeded","already-paid"],
+                 1,250,fault=point,afterWrite=after)
     case([p,pay(key="2"),pay(key="3",n=200)],["paid","declined","paid"],2,450)
     r=case([p,pay(caller="bob",n=100)],["paid","paid"],2,350)
     assert r[0]["receipt"]["operationId"]!=r[1]["receipt"]["operationId"]
@@ -233,6 +241,16 @@ def engine(c):
     assert answers[19]["result"]=="succeeded" and answers[25]["result"]=="already-paid"
     assert answers[23]==answers[19]["receipt"],answers[23]
     assert answers[24]["result"]["content"][0]["text"].startswith("Paid:")
+    # JSON numbers with equal integral values must authorize the same
+    # purchase and replay its receipt. Never coerce booleans or strings.
+    c("clear")
+    variants = ("2.0", "2e0", "2", "2.5", "true", '"2"', "1001.0", "0", "-1")
+    payload = '{"item":"茶","quantity":%s,"idempotencyKey":"spelling"}'
+    responses=run(c,[http("payments/pay",raw=payload % n) for n in variants])
+    assert [s["status"] for s in responses["steps"]]==[200]*3+[400]*6,(c.name,responses)
+    assert [s["body"]["result"] for s in responses["steps"][:3]]==["paid","already-paid","already-paid"]
+    assert responses["captures"]==1 and responses["total"]==250 and len(responses["dispatches"])==1
+    count+=len(variants)
     for params,want in ((dict(behaviors=["fail-before"]),502),(dict(behaviors=["fail-ambiguous"]),409),
                         (dict(approvals=True),202)):
         c("clear")
@@ -260,6 +278,24 @@ def interop(clients):
     done=run(clients[len(clients)//2],[p],approvals=True)
     assert done["captures"]==1 and done["steps"][0]["result"]=="paid",done
     clients[0]("clear")
+    # Rotate claim ownership between languages on the same real backend.
+    for i,first in enumerate(clients):
+        peer=clients[(i+1)%len(clients)]
+        for after in (True, False):
+            lost=run(first,[p],fault="terms",afterWrite=after)
+            assert lost["steps"]==["storage-error"] and not lost["dispatches"]
+            second=run(peer,[p,p])
+            assert [s["result"] for s in second["steps"]]==["paid","already-paid"],(first.name,peer.name,second)
+            assert second["captures"]==len(second["dispatches"])==1 and second["total"]==250
+            first("clear")
+            # After dispatch only the same sandbox provider can confirm
+            # the outcome. Other workers must never try a new payment.
+            out=run(first,[p],fault="outcome",afterWrite=after)
+            assert out["captures"]==1 and out["steps"][0]["result"]=="needs-reconcile",out
+            other=run(peer,[p])
+            assert other["steps"][0]["result"]=="needs-reconcile" and not other["dispatches"]
+            assert first("get",key="operations:op:"+out["steps"][0]["operationId"])["status"]=="unknown"
+            first("clear")
 
 
 if __name__ == "__main__":

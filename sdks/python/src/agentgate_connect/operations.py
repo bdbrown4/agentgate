@@ -161,6 +161,15 @@ class OperationJournal:
     async def start(self, ident: str) -> dict:
         return await self._change(ident, {"pending"}, "running")
 
+    async def _interrupt_payment(self, claim: dict, dispatched: bool) -> bool:
+        """Only the winner may return an undispatched claim to pending."""
+        if claim["status"] != "running":
+            return False
+        row = dict(claim, status="unknown" if dispatched else "pending", updatedAt=self._stamp())
+        if dispatched:
+            row["error"] = "Interrupted while recording the provider outcome"
+        return await self.store.compare_and_set(self._key(claim["id"]), claim, row)
+
     async def succeed(self, ident: str, result_ref: str | None = None) -> dict:
         return await self._change(ident, {"pending", "running", "cancelled"}, "succeeded",
                                   **({"resultRef": result_ref} if result_ref else {}))

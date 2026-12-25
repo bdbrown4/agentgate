@@ -186,6 +186,19 @@ For a sandbox payment, the JSON request is `{"item":"sliced","quantity":2,"idemp
 
 The journal coordinates workers. The processor must also deduplicate by the supplied idempotency key and support status queries. A store transaction cannot make an external capture atomic with your database. Simulate `commit-then-drop` with the sandbox to rehearse a lost confirmation. Also test a definitive failure and a provider that cannot yet locate the charge.
 
+## Recover from an interruption
+
+Follow the last durable state for the original key, including when a client times out.
+
+| Where the interruption happens | What the SDK does | What the caller should do |
+| --- | --- | --- |
+| Saving terms or reserving a budget before the provider call | The winning worker can return its exact running claim to pending. Conditional writes protect another worker’s decision. The attempt keeps its reservation identifier. | Once storage is healthy, retry with the original identity, key and terms. A consumed approval can require a new decision. |
+| During dispatch, or while saving the provider reference or outcome | The engine records an unknown outcome when it can. The budget remains held. A retry requests reconciliation. | Ask the original provider for status using the recorded key. A missing receipt never proves failure. |
+| After the journal has recorded success | A later attempt replays the existing outcome. A late cleanup cannot reopen a completed attempt. | Recover the receipt with the same key. Verify the budget settlement if its write was interrupted. |
+| Process loss or sustained storage outage | A process cannot guarantee a cleanup write during termination. A record may still say `running`. | Stop automatic retries. Confirm the worker has stopped and check the provider using the original reference or key. Escalate to a trusted operator if the outcome remains uncertain. |
+
+The [payment checks](../connect/payments-conformance.py) simulate a write that fails and a write that commits but loses its acknowledgement. They also hand the next request to an SDK in another language. For a whole-number quantity, `2`, `2.0` and `2e0` select the same purchase. Strings, booleans and fractional quantities are refused.
+
 ## Before accepting real payments
 
 1. Set the identity and policy boundary first. Register a reviewer channel if policy can ask for approval. Keep confirmation and processor credentials out of tool arguments, logs and receipts.

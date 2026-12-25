@@ -19,7 +19,7 @@
 //     (authorized, captured, refunded) - a capture is never invented.
 
 import { createHash } from 'node:crypto';
-import type { OperationJournal, OperationRecord } from '../operations.ts';
+import { interruptPayment, OperationTransitionError, type OperationJournal, type OperationRecord } from '../operations.ts';
 import type { ApprovalGate } from '../approval.ts';
 import { stableStringify } from '../approval.ts';
 import type { PolicyRule, ToolPolicy } from '../policy.ts';
@@ -438,9 +438,11 @@ export class PaymentsEngine {
     // reservation belonging to the winner.
     const method = this.method(input.method);
     const methodName = method.capabilities().name;
+    let claim: OperationRecord;
     try {
-      await this.journal.start(operationId);
-    } catch {
+      claim = await this.journal.start(operationId);
+    } catch (error) {
+      if (!(error instanceof OperationTransitionError)) throw error;
       return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
     }
     // Persist the terms BEFORE anything leaves the process, so a lost
@@ -448,20 +450,20 @@ export class PaymentsEngine {
     //    operation that is still unresolved (or succeeded) must stay
     //    reconcilable for as long as its journal record exists.
     const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: methodName, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
-    await this.store.set(this.termsKey(operationId), stored);
-
-    // 6. Reserve money atomically, then dispatch exactly once.
     let reservation: Reservation | undefined;
-    if (this.budget) {
-      try {
-        reservation = await this.budget.reserve({ id: `${operationId}:${record.attempt}`, principalId: input.principal.id, operationId, amount: total });
-      } catch (error) {
-        if (error instanceof BudgetExceededError) {
-          await this.journal.fail(operationId, `budget: ${error.message}`);
-          return { result: 'declined', note: `Spend limit reached: ${error.message}` };
-        }
-        throw error;
+    try {
+      await this.store.set(this.termsKey(operationId), stored);
+      // 6. Reserve money atomically, then dispatch exactly once.
+      if (this.budget) {
+        reservation = await this.budget.reserve({ id: `${operationId}:${claim.attempt}`, principalId: input.principal.id, operationId, amount: total });
       }
+    } catch (error) {
+      if (error instanceof BudgetExceededError) {
+        await this.journal.fail(operationId, `budget: ${error.message}`);
+        return { result: 'declined', note: `Spend limit reached: ${error.message}` };
+      }
+      await this.journal[interruptPayment](claim, false);
+      throw error;
     }
 
     // Once the dispatch is committed, the call counts as a use: bounded and
@@ -504,7 +506,6 @@ export class PaymentsEngine {
 
     // 7. Record the success once, settle the budget once, receipt for the user.
     stored.providerReference = dispatched.providerReference;
-    await this.store.set(this.termsKey(operationId), stored, 86400);
     const receipt: PaymentReceipt = {
       operationId,
       principalId: input.principal.id,
@@ -518,8 +519,14 @@ export class PaymentsEngine {
     };
     // The outcome is durable before the journal says 'succeeded', so a
     // settled record always has the exact status the provider reported.
-    await this.saveOutcome(receipt, providerKey, methodName);
-    await this.journal.succeed(operationId, dispatched.providerReference);
+    try {
+      await this.store.set(this.termsKey(operationId), stored, 86400);
+      await this.saveOutcome(receipt, providerKey, methodName);
+      await this.journal.succeed(operationId, dispatched.providerReference);
+    } catch {
+      await this.journal[interruptPayment](claim, true);
+      return { result: 'needs-reconcile', operationId, note: 'Payment evidence could not be saved. Check the provider before paying again.' };
+    }
     if (reservation) await this.budget?.settle(reservation.id).catch(() => {});
     await this.host.receipts?.save(receipt);
     return { result: 'paid', receipt };

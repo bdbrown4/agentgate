@@ -215,6 +215,29 @@ impl OperationJournal {
         self.change(id, None, &["pending"], "running", Value::Null)
             .await
     }
+    pub(crate) async fn interrupt_payment(
+        &self,
+        claim: &Value,
+        dispatched: bool,
+    ) -> StoreResult<bool> {
+        if claim["status"] != "running" {
+            return Ok(false);
+        }
+        let mut next = claim.clone();
+        next["status"] = if dispatched { "unknown" } else { "pending" }.into();
+        next["updatedAt"] = self.stamp()?.into();
+        if dispatched {
+            next["error"] = "Interrupted while recording the provider outcome".into();
+        }
+        self.store
+            .compare_and_set(
+                &self.key(claim["id"].as_str().ok_or(OperationError::Transition)?),
+                claim,
+                next,
+                None,
+            )
+            .await
+    }
     pub async fn succeed(&self, id: &str, result: Option<&str>) -> StoreResult<Value> {
         self.change(
             id,

@@ -3,11 +3,49 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	ag "github.com/bdbrown4/agentgate/sdks/go/gateway"
 	p "github.com/bdbrown4/agentgate/sdks/go/payments"
+	"github.com/bdbrown4/agentgate/sdks/go/state"
 	"net/http"
+	"strings"
+	"time"
 )
 
+var recordFailure = errors.New("injected record failure")
+
+type faultStore struct {
+	state.Store
+	point string
+	after bool
+}
+
+func (s *faultStore) Set(ctx context.Context, key string, v any, ttl time.Duration) error {
+	point := ""
+	if strings.HasPrefix(key, "payments:engine:outcome:") {
+		point = "outcome"
+	}
+	if strings.HasPrefix(key, "payments:engine:terms:") {
+		point = "terms"
+		var row obj
+		if err := parseAs(v, &row); err != nil {
+			return err
+		}
+		if str(row["providerReference"]) != "" {
+			point = "reference"
+		}
+	}
+	if point != "" && point == s.point {
+		s.point = ""
+		if s.after {
+			if err := s.Store.Set(ctx, key, v, ttl); err != nil {
+				return err
+			}
+		}
+		return recordFailure
+	}
+	return s.Store.Set(ctx, key, v, ttl)
+}
 func payUser(name string) *ag.Principal {
 	scopes := []string{"payments:read", "payments:pay"}
 	if name == "buyer" {
@@ -23,7 +61,11 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 		behaviors = stringsOf(v)
 	}
 	sandbox := p.NewSandboxMethod(behaviors...)
-	engine := p.NewPaymentsEngine(c.store, sandbox)
+	store := c.store
+	if point := str(r["fault"]); point != "" {
+		store = &faultStore{store, point, r["afterWrite"] == true}
+	}
+	engine := p.NewPaymentsEngine(store, sandbox)
 	engine.Budget = &p.SpendBudget{Store: c.store}
 	if e := parseAs(r["limits"], &engine.Budget.Limits); e != nil {
 		return nil, e
@@ -71,6 +113,10 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 			}
 			in.Principal = *payUser(str(s["caller"]))
 			v, e := engine.Pay(ctx, in)
+			if errors.Is(e, recordFailure) {
+				out = append(out, "storage-error")
+				continue
+			}
 			if e != nil {
 				return nil, e
 			}
