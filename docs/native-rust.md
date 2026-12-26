@@ -11,14 +11,14 @@ Use stable Rust 1.89 or newer with the 2024 edition. Create a new binary and ins
 ```sh
 cargo new --edition 2024 --bin rust-bakery
 cd rust-bakery
-cargo install agentgate-connect --version 1.0.0 --locked --bin agentgate-doctor-rs
+cargo install agentgate-connect --version 1.1.0 --locked --bin agentgate-doctor-rs
 ```
 
 Replace the empty `[dependencies]` section in `Cargo.toml` with this one. Cargo uses a hyphen in the package name and Rust uses an underscore in the crate name.
 
 ```toml
 [dependencies]
-agentgate-connect = "=1.0.0"
+agentgate-connect = "=1.1.0"
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }

@@ -85,7 +85,8 @@ export { catalogProductJsonLd, catalogMenuJsonLd, serializeJsonLd } from './cata
 export type { CatalogBusiness, CatalogPickup, CatalogProduct } from './catalog-markup.ts';
 export { contentSignal, contentSignalHeaders } from './signals.ts';
 export type { ContentSignals } from './signals.ts';
-export { createAgentCounter } from './traffic.ts';
+export { createAgentCounter, createMcpAnalytics } from './traffic.ts';
+export type { McpAnalytics, McpAnalyticsOptions, McpCount, McpSource, McpOutcome } from './traffic.ts';
 export type { AgentCount, AgentCounterOptions, AgentSurface, CountOptions } from './traffic.ts';
 export { publicDocumentHandler } from './public-documents.ts';
 export type { PublicDocument, PublicDocumentOptions } from './public-documents.ts';

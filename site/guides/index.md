@@ -30,6 +30,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | Expose selected operations from an API specification | [Import OpenAPI operations](/docs/openapi/) |
 | Take a shopper from a quote to a reviewed payment | [Explore experimental payment integrations](/docs/payments/) |
 | Share rate counters, tasks or approvals across workers | [Choose a state store](/docs/multi-instance/) |
+| Count successful MCP connections, tool lists and calls | [Use your application's monitoring system](/docs/mcp-analytics/) |
 | Reduce repeated data in a response | [Measure and shorten results](/docs/efficiency/) |
 | Upgrade a TypeScript deployment from 3.x to 4.0 | [Follow the migration guide](/docs/migration/) |
 | Find a public type, function or import path | [Browse the API reference](/reference/) |

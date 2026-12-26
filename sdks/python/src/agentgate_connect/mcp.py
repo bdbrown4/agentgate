@@ -66,6 +66,10 @@ class Session:
     streams: set[asyncio.Queue] = field(default_factory=set)
 
 
+class _PendingApproval(dict):
+    """Internal marker that cannot be supplied in a tool's JSON data."""
+
+
 class McpServer:
     def __init__(self, gateway):
         self.g = gateway
@@ -295,10 +299,15 @@ class McpServer:
         if session:
             session.in_use += 1
             self._touch(sid, session)
+        outcome = "error"
         try:
-            return await self._message(body, principal, request, sid, modern, progress)
+            response = await self._message(body, principal, request, sid, modern, progress)
+            if self.g.mcp_analytics is not None:
+                outcome = "cancelled" if response.status_code == 202 else getattr(response, "_mcp_outcome", "error")
+            return response
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
+                outcome = "cancelled"
                 raise
             return error(_id(body), -32603, "Internal error")
         except Exception:
@@ -308,6 +317,8 @@ class McpServer:
             if session:
                 session.in_use -= 1
                 self._touch(sid, session)
+            if self.g.mcp_analytics is not None and _id(body) is not None:
+                self.g.mcp_analytics._observe(request, body, modern, outcome)
 
     async def _message(self, body, principal, request, sid, modern, progress):
         g, rid = self.g, _id(body)
@@ -315,9 +326,18 @@ class McpServer:
         method = body.get("method")
         params = body.get("params") if isinstance(body.get("params"), dict) else {}
 
+        def success(value, headers=None):
+            response = result(rid, value, headers)
+            if g.mcp_analytics is not None:
+                if value.get("resultType") == "input_required":
+                    response._mcp_outcome = "pending"
+                else:
+                    response._mcp_outcome = "error" if value.get("isError") or value.get("error") else "success"
+            return response
+
         def reply(value):
             if not modern:
-                return result(rid, value)
+                return success(value)
             output = {"resultType": "complete", **value, "_meta": {**value.get("_meta", {}), INFO_KEY: g.info}}
             headers = {}
             if method == "server/discover":
@@ -325,7 +345,7 @@ class McpServer:
             elif method in ("tools/list", "resources/list", "prompts/list", "resources/read"):
                 output.update(ttlMs=60000, cacheScope="private")
                 headers.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})
-            return result(rid, output, headers)
+            return success(output, headers)
 
         if method == "notifications/cancelled":
             target = params.get("requestId")
@@ -344,7 +364,7 @@ class McpServer:
             if not started:
                 return error(rid, -32000, "Maximum active sessions reached")
             key, version = started
-            return result(rid, {"protocolVersion": version, "serverInfo": g.info, "capabilities": g.capabilities(),
+            return success({"protocolVersion": version, "serverInfo": g.info, "capabilities": g.capabilities(),
                                 "instructions": g.instructions}, {"mcp-session-id": key})
         if not modern and method == "ping":
             return reply({})
@@ -461,7 +481,10 @@ class McpServer:
         if info.get("outputSchema") and value.get("isError") and "structuredContent" in value:
             data = value.pop("structuredContent")
             value.setdefault("_meta", {})["io.github.bdbrown4.agentgate/errorData"] = data
-        return reply(value)
+        response = reply(value)
+        if isinstance(value, _PendingApproval):
+            response._mcp_outcome = "pending"
+        return response
 
     async def _execute(self, entry, args, ctx, compact, params, modern, start_timer):
         g, info = self.g, entry.info
@@ -496,6 +519,11 @@ class McpServer:
             if rejection := refused():
                 return rejection
             if notice is not None:
+                if g.mcp_analytics is not None and isinstance(notice, dict):
+                    data = notice.get("structuredContent")
+                    approval = data.get("approval") if isinstance(data, dict) else None
+                    if isinstance(approval, dict) and approval.get("status") == "pending":
+                        return _PendingApproval(notice)
                 return notice
         start_timer()
         hook = {"tool": info["name"], "args": args, "principal": ctx.principal}

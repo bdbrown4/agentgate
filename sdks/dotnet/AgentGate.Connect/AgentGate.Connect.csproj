@@ -6,12 +6,12 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>AgentGate.Connect</PackageId>
     <Title>AgentGate Connect for .NET</Title>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>Ben Brown</Authors>
     <Copyright>Copyright © 2026 Ben Brown</Copyright>
     <Description>Expose ASP.NET Core operations through MCP, WebMCP and A2A. Register tools with explicit access policies, import OpenAPI operations, connect existing services and verify discovery with the native C# Doctor API.</Description>
     <PackageTags>agentgate;aspnetcore;mcp;model-context-protocol;webmcp;a2a;openapi;agents;discovery;doctor</PackageTags>
-    <PackageReleaseNotes>1.0.0 includes the native .NET gateway and Doctor API. Review migration guidance before sharing storage with older workers. Payment integrations are experimental.</PackageReleaseNotes>
+    <PackageReleaseNotes>1.1.0 adds optional MCP connection analytics. Count negotiation, tool lists, calls and failures through your own monitoring stack.</PackageReleaseNotes>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://bdbrown4.github.io/agentgate/docs/native-dotnet/</PackageProjectUrl>

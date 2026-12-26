@@ -41,24 +41,12 @@ def _path(r):
     return raw.decode("latin-1") if raw else r.scope["path"]
 
 
-class AgentCounter:
-    """Instance-local hourly totals. Record the original request when a host rewrites a public path."""
-
-    def __init__(self, *, base_path="", domain_root=False, hours=24, on_count=None):
+class _HourlyCounter:
+    def __init__(self, hours, on_count):
         if type(hours) is not int or not 1 <= hours <= 24:
             raise ValueError("hours must be 1 through 24")
-        prefix = "/" + base_path.strip("/") if base_path.strip("/") else ""
-        routes = {**DOCUMENT_PATHS, "mcp": "/mcp", "a2a": "/a2a"}
-        self._paths = {prefix + path: key for key, path in routes.items()}
-        self._paths.update(_UCP_ROUTES)
-        if domain_root:
-            self._paths["/"] = "homepage"
-            if prefix:
-                for key in ("catalog", "mcp-connection-alias", "mcp-tool-card"):
-                    self._paths[DOCUMENT_PATHS[key]] = "root-" + key
-        self._root, self._hours, self._sink = domain_root, hours, on_count
+        self._hours, self._sink = hours, on_count
         self._buckets = {}
-        self._marker = object()
         self._lock = Lock()
         self._tasks = set()
 
@@ -68,6 +56,52 @@ class AgentCounter:
             if not now - self._hours * _HOUR < k <= now:
                 del self._buckets[k]
         return now
+
+    def _publish(self, delta):
+        if self._sink is not None:
+            try:
+                value = self._sink(MappingProxyType(delta))
+                if inspect.isawaitable(value):
+                    try:
+                        future = asyncio.get_running_loop().create_task(self._deliver(value))
+                    except RuntimeError:
+                        if inspect.iscoroutine(value):
+                            value.close()
+                    else:
+                        self._tasks.add(future)
+                        future.add_done_callback(self._tasks.discard)
+            except (Exception, asyncio.CancelledError):
+                pass  # optional sinks cannot fail the request
+
+    @staticmethod
+    async def _deliver(value):
+        try:
+            await value
+        except (Exception, asyncio.CancelledError):
+            pass
+
+    def snapshot(self):
+        with self._lock:
+            self._prune()
+            return [row.copy() for bucket in self._buckets.values() for row in bucket.values()]
+
+
+class AgentCounter(_HourlyCounter):
+    """Instance-local hourly totals. Record the original request when a host rewrites a public path."""
+
+    def __init__(self, *, base_path="", domain_root=False, hours=24, on_count=None):
+        super().__init__(hours, on_count)
+        prefix = "/" + base_path.strip("/") if base_path.strip("/") else ""
+        routes = {**DOCUMENT_PATHS, "mcp": "/mcp", "a2a": "/a2a"}
+        self._paths = {prefix + path: key for key, path in routes.items()}
+        self._paths.update(_UCP_ROUTES)
+        if domain_root:
+            self._paths["/"] = "homepage"
+            if prefix:
+                for key in ("catalog", "mcp-connection-alias", "mcp-tool-card"):
+                    self._paths[DOCUMENT_PATHS[key]] = "root-" + key
+        self._root = domain_root
+        self._marker = object()
 
     def record(self, request: Request, status: int, *, markdown=False, original: Request | None = None):
         incoming = original if self._root and original is not None else request
@@ -91,32 +125,41 @@ class AgentCounter:
             key = (surface, method, outcome)
             delta = dict(hour=hour, surface=surface, method=method, outcome=outcome, count=1)
             bucket[key] = dict(delta, count=bucket.get(key, {}).get("count", 0) + 1)
-        if self._sink is not None:
+        self._publish(delta)
+
+
+class McpAnalytics(_HourlyCounter):
+    """Pass to AgentGateway(mcp_analytics=...). Only fixed-label operation totals leave the counter."""
+
+    def __init__(self, *, hours=24, classify=None, on_count=None):
+        super().__init__(hours, on_count)
+        self._classify = classify
+
+    def _observe(self, request, body, modern, outcome):
+        rid = body.get("id")
+        if not (type(rid) is str or (type(rid) in (int, float) and abs(rid) <= 2**53 - 1 and int(rid) == rid)):
+            return
+        method = body.get("method")
+        if body.get("jsonrpc") != "2.0" or method not in ("initialize", "server/discover", "tools/list", "tools/call"):
+            return
+        source = "unattributed"
+        if self._classify:
             try:
-                value = self._sink(MappingProxyType(delta))
-                if inspect.isawaitable(value):
-                    try:
-                        future = asyncio.get_running_loop().create_task(self._deliver(value))
-                    except RuntimeError:
-                        if inspect.iscoroutine(value):
-                            value.close()
-                    else:
-                        self._tasks.add(future)
-                        future.add_done_callback(self._tasks.discard)
-            except Exception:
-                pass  # optional sinks cannot fail the request
-
-    @staticmethod
-    async def _deliver(value):
-        try:
-            await value
-        except Exception:
-            pass
-
-    def snapshot(self):
+                hint = self._classify(request)
+                if type(hint) is str and hint in ("monitor", "test", "referral"):
+                    source = hint
+                elif inspect.iscoroutine(hint):
+                    hint.close()
+            except (Exception, asyncio.CancelledError):
+                pass
+        protocol = "modern" if modern else "legacy"
         with self._lock:
-            self._prune()
-            return [row.copy() for bucket in self._buckets.values() for row in bucket.values()]
+            hour = self._prune()
+            bucket = self._buckets.setdefault(hour, {})
+            key = (method, protocol, source, outcome)
+            delta = dict(hour=hour, method=method, protocol=protocol, source=source, outcome=outcome, count=1)
+            bucket[key] = dict(delta, count=bucket.get(key, {}).get("count", 0) + 1)
+        self._publish(delta)
 
 
 def document_enabled(g, path):

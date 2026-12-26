@@ -138,6 +138,7 @@ type Options struct {
 	Before                               Handler
 	After                                func(*Call, Object, Object) (Object, error)
 	OnEvent                              func(Object)
+	MCPAnalytics                         *MCPAnalytics
 }
 type Guides struct {
 	Agents, AgentsMarkdown, LLMSTxt, Tokens bool

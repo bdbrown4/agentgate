@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0] - 2026-12-26
+
+TypeScript 4.1.0 and AgentGate Connect 1.1.0 for Python, .NET, Go and Rust add
+[opt-in MCP connection analytics](docs/mcp-analytics.md). Existing HTTP counters
+and audit hooks keep their behavior. No state migration is required.
+
+### Added
+
+- Count `initialize`, `server/discover`, `tools/list` and `tools/call` outcomes.
+  Distinguish tool errors, pending approvals and cancellations even over HTTP 200 or SSE.
+- Send fixed-label increments to an application-owned sink or read up to 24 UTC hours
+  of local totals. Optional source hints separate monitor, test and referral activity.
+  The SDK sends no telemetry to an external service.
+- Compare all five installed implementations with a shared set of expected results,
+  including batches, interrupted calls and failing sinks.
+
 ## [4.0.0] - 2026-12-25
 
 The TypeScript SDK moves to **4.0.0**. The npm package name and import

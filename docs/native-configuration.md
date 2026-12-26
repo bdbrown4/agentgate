@@ -167,11 +167,14 @@ setting off.
 | `validator` | `validator` | `Validator` | `Validate` | `validator` |
 | `hooks.beforeToolCall` | `before_tool_call` | `BeforeToolCall` | `Before` | `before` |
 | `hooks.afterToolCall` | `after_tool_call` | `AfterToolCall` | `After` | `after` |
+| `mcpAnalytics` | `mcp_analytics` | `McpAnalytics` | `MCPAnalytics` | `set_mcp_analytics` |
 | `onEvent` | `on_event` | `OnEvent` | `OnEvent` | `on_event` |
 | `rateLimit` | `rate_limit` | `RateLimit` | `RateLimit` | `quota` |
 | `state` | `state` for federation, plus each service’s store | Supply each service’s store | Supply each service’s store | Supply each service’s store |
 | `approvals` | `approvals` | `Approvals` | `Approvals` | `approvals` |
 | `payments` | `mount_payments` (service) | `PaymentsSurface.Mount` (service) | `MountPayments` (service) | `PaymentsSurface::mount` (service) |
+
+For application-owned monitoring, [enable MCP connection analytics](mcp-analytics.md) on the gateway. In Rust, call `set_mcp_analytics` before building the router. In .NET, use the `McpAnalytics` initializer on `GatewayOptions`. The hook runs independently of the audit callback.
 
 The TypeScript `jsonSchema` callback translates JavaScript Standard Schema
 definitions. A native host supplies the public JSON Schema directly and can

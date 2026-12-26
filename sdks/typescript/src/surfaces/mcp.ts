@@ -4,6 +4,7 @@ import { mediaPreferences } from '../accept.ts';
 import { anonymousSessionId } from '../middleware.ts';
 import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { validateJsonSchema, validateOutputSchema } from '../validate.ts';
+import { recordMcp, type McpOutcome } from '../mcp-analytics.ts';
 import { VERSION } from '../version.ts';
 
 // ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
@@ -212,10 +213,6 @@ function negotiateVersion(requested: unknown, extra: string[] = []): string {
 
 // ── JSON-RPC helpers ─────────────────────────────────────────────────
 
-function result(id: string | number | null, value: unknown, headers: Record<string, string> = {}): Response {
-  return json({ jsonrpc: '2.0', id, result: value }, 200, headers);
-}
-
 /** One SSE frame carrying a JSON-RPC message (MCP Streamable HTTP). */
 function frame(message: unknown): string {
   return `event: message\ndata: ${JSON.stringify(message)}\n\n`;
@@ -244,6 +241,16 @@ function error(id: string | number | null, code: number, message: string, data?:
 }
 
 export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
+  const analytics = gateway.options.mcpAnalytics;
+  // Keep the final outcome beside the response, including in cancellation races.
+  // A losing tool promise must never count again or change the winner's outcome.
+  const outcomes = analytics ? new WeakMap<Response, McpOutcome>() : undefined;
+  function result(id: string | number | null, value: Record<string, unknown>, headers: Record<string, string> = {}): Response {
+    const response = json({ jsonrpc: '2.0', id, result: value }, 200, headers);
+    outcomes?.set(response, value.resultType === 'input_required' ? 'pending'
+      : value.isError || value.error ? 'error' : 'success');
+    return response;
+  }
   const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: VERSION };
   const baseInstructions = handlers.instructions?.trim() || `Agent endpoint for ${gateway.options.site.name}.`;
   function instructions(): string {
@@ -411,16 +418,21 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   });
 
   async function dispatch(...args: Parameters<typeof handleMessage>): Promise<Response> {
-    const [body, , , , sessionId, , modern] = args;
+    const [body, , request, , sessionId, , modern] = args;
     if (typeof body?.id === 'number' && !Number.isSafeInteger(body.id)) {
       return error(null, -32600, 'Numeric request ids must be safe integers');
     }
     const current = !modern && sessionId ? sessions.get(sessionId) : undefined;
-    if (!current) return handleMessage(...args);
-    current.inUse++;
-    touch(current);
-    try { return await handleMessage(...args); }
-    finally { current.inUse--; touch(current); }
+    if (current) { current.inUse++; touch(current); }
+    let response: Response | undefined;
+    try {
+      response = await handleMessage(...args);
+      return response;
+    } finally {
+      if (current) { current.inUse--; touch(current); }
+      if (analytics) recordMcp(analytics, request, body, !!modern, response?.status === 202 ? 'cancelled'
+        : (response && outcomes?.get(response)) ?? 'error');
+    }
   }
 
   async function handleMessage(
@@ -666,7 +678,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
                 isError: true,
               };
               const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
-              return toolReply({ ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
+              const pending = toolReply({ ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
+              outcomes?.set(pending, 'pending');
+              return pending;
             }
             if (approval.kind === 'denied') {
               audit(false);

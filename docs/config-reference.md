@@ -33,6 +33,7 @@ your editor, and works in `agentgate.config.ts` for the CLI.
 | `rateLimit` | `RateLimitOptions \| false` | off | Per-identity request limit |
 | `cors` | `{ origins?: string[], allowPrivateNetwork?: boolean }` | none | Browser access and optional private-network preflights |
 | `exposeErrors` | `boolean` | `false` | Return raw error messages to clients |
+| `mcpAnalytics` | `McpAnalytics` | off | [Count MCP operations](mcp-analytics.md) by UTC hour, protocol, source and outcome |
 | `onEvent` | `(event: AuditEvent) => void` | none | Structured audit hook |
 | `hooks` | `GatewayHooks` | none | `beforeToolCall` / `afterToolCall` around every tool call |
 | `validator` | `(schema, value) => string \| null` | built-in subset | [Validate JSON Schema arguments and declared structured outputs](validation.md) |

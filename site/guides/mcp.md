@@ -2,6 +2,8 @@
 
 Use the Model Context Protocol when a client needs to inspect a tool’s contract, call it with arguments and read the result. AgentGate serves MCP over Streamable HTTP at `/mcp` by default. The [quickstart](/docs/quickstart/) supplies the server for these requests.
 
+To count discovery, tool listings and successful calls in your own application logs, enable [MCP connection analytics](/docs/mcp-analytics/). The guide covers all five SDKs.
+
 ## Choose the request format
 
 Read `/mcp/server-card` and look under `remotes` for the endpoint and supported versions. A client and server need a shared revision. The [compatibility matrix](/docs/compatibility/) tracks tested revisions.

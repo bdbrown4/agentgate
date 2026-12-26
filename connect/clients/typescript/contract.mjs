@@ -95,13 +95,29 @@ async function approval(c) {
       ...(c.noSession ? {} : {authenticateApprover:req=>reviewer(req.headers.get('x-reviewer'))}),
       channels:[{name:'offline',deliver:()=>undefined},
         {name:'host',deliver: d=>d.arguments.channel ? {isError:true,content:[{type:'text',text:'Sent'}]}:undefined}]};
-    const g = sdk.createAgentGateway({site:{url:fixtureUrl,name:'Approval test'},basePath:'/api',state:store,
+    const events = [];
+    const mcpAnalytics = c.analytics && sdk.createMcpAnalytics({
+      classify(req) {
+        const hint = req.headers.get('x-hint');
+        if (hint === 'throw') throw Error('classifier offline');
+        return hint;
+      },
+      onCount(row) { events.push(row); throw Error('sink offline'); },
+    });
+    const g = sdk.createAgentGateway({site:{url:fixtureUrl,name:'Approval test'},basePath:'/api',state:store,mcpAnalytics,
       rateLimit:false,auth:{verify:key=>['alice','bob'].includes(key)?reviewer(key):undefined},approvals:grant,
       mcp:{tools:[{name:'reserve',description:'Request a hold',public:true,
         inputSchema:{'~standard':{version:1,vendor:'fixture',validate:args=>({
           value:args.quantity===undefined?args:{units:Number(args.quantity)},
         })}},
         handler:async args=>({content:[{type:'text',text:'Executed'}],structuredContent:{executed:await store.incr('effects'),units:args.units}})}]}});
+    if (mcpAnalytics) {
+      g.registry.tools.register({name:'quote', description:'Local quote', public:true, inputSchema:{type:'object'},
+        handler:args=>({content:[{type:'text',text:'private'}], isError:args.fail === true, structuredContent:{approval:{status:"pending"}}})},'fixture');
+      const responses=[];
+      for(const request of c.analytics) responses.push(await exchange(g,request));
+      return {events, snapshot:mcpAnalytics.snapshot(), responses};
+    }
     return exchange(g,c);
   }
   const gate = new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/api/review/'+id,ttlMs:c.ttlMs,pendingLimit:c.limit??100});
@@ -771,8 +787,9 @@ async function cancellation(c) {
     if (!--remaining) allEntered.resolve();
     await release.promise;
   };
+  const mcpAnalytics = sdk.createMcpAnalytics();
   const g = sdk.createAgentGateway({
-    site: { name: 'Deadline', url: fixtureUrl }, state: store, rateLimit: false,
+    mcpAnalytics, site: { name: 'Deadline', url: fixtureUrl }, state: store, rateLimit: false,
     auth: { keys: [{key: 'alice'}, {key: 'bob'}] },
     approvals: c.phase !== 'approval' ? undefined : {
       path: '/review', csrfSecret: 'fixture-only', require: ['fold'],
@@ -795,7 +812,7 @@ async function cancellation(c) {
     release.resolve();
     const replies = await Promise.race([guard,Promise.all(calls)]);
     await new Promise(resolve=>setImmediate(resolve));
-    return {ack,replies,trace};
+    return {ack,replies,trace,counts:mcpAnalytics.snapshot()};
   } finally {
     release.resolve();
     clearTimeout(timer);

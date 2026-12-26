@@ -22,10 +22,11 @@ sealed partial class Consumer
         var gate = stage != "approval" ? null : new ApprovalGate(store, new(Path: "/review",
             CsrfSecret: "fixture-only", Require: ["fold"],
             Channels: [new("fixture", async (_, _) => { await Step("approval"); return null; })]));
+        var metrics = new McpAnalytics();
         var g = new AgentGateway(new GatewayOptions("Deadline", Site, Approvals: gate,
             Keys: [new("alice"), new("bob")],
             BeforeToolCall: async (_, _) => { await Step("before"); return null; },
-            AfterToolCall: async (_, _, _) => { await Step("after"); return null; }));
+            AfterToolCall: async (_, _, _) => { await Step("after"); return null; }) { McpAnalytics = metrics });
         g.Tool(new GatewayTool("fold", "", new() { ["type"] = "object" }, async (_, _) =>
         {
             await Step("run");
@@ -42,7 +43,7 @@ sealed partial class Consumer
             release.TrySetResult();
             var replies = await Task.WhenAll(calls).WaitAsync(guard);
             await Task.Yield();
-            return new { ack, replies, trace = trace.ToArray() };
+            return new { ack, replies, trace = trace.ToArray(), counts = metrics.Snapshot() };
         }
         finally { release.TrySetResult(); }
     }

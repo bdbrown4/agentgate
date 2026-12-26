@@ -18,7 +18,7 @@ charging the shopper.
 to your application through MCP tools, WebMCP browser actions and A2A
 messages. You decide which operations to expose and who can use them.
 
-**TypeScript 4.0.0** and **AgentGate Connect 1.0.0** for **Python, .NET,
+**TypeScript 4.1.0** and **AgentGate Connect 1.1.0** for **Python, .NET,
 Go and Rust** each run a gateway and Doctor in the application’s own
 runtime. A Python app can host its own tools, for example, and a Go
 developer can check that deployment with the Go version of Doctor.
@@ -27,7 +27,7 @@ developer can check that deployment with the Go version of Doctor.
 [Try the playground](https://bdbrown4.github.io/agentgate/playground/) ·
 [Check your site](#check-a-site-before-installing) ·
 [4.0 migration](#upgrading-agentgate) ·
-[Release notes](CHANGELOG.md#400---2026-12-25)
+[Release notes](CHANGELOG.md#410---2026-12-26)
 
 ## Install an SDK
 
@@ -36,11 +36,11 @@ gateway. The four Connect SDKs run independently of Node.js.
 
 | SDK guide | Install in an existing project | Package |
 | --- | --- | --- |
-| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | `npm install @bdbrown4/agentgate@4.0.0` | [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) |
-| [Python](https://bdbrown4.github.io/agentgate/docs/native-python/) | `python -m pip install agentgate-connect==1.0.0` | [PyPI](https://pypi.org/project/agentgate-connect/) |
-| [.NET](https://bdbrown4.github.io/agentgate/docs/native-dotnet/) | `dotnet add package AgentGate.Connect --version 1.0.0` | [NuGet](https://www.nuget.org/packages/AgentGate.Connect) |
-| [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0` | [Go module](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go/gateway) |
-| [Rust](https://bdbrown4.github.io/agentgate/docs/native-rust/) | `cargo add agentgate-connect@=1.0.0` | [Rust crate](https://docs.rs/agentgate-connect/1.0.0/agentgate_connect/) |
+| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | `npm install @bdbrown4/agentgate@4.1.0` | [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) |
+| [Python](https://bdbrown4.github.io/agentgate/docs/native-python/) | `python -m pip install agentgate-connect==1.1.0` | [PyPI](https://pypi.org/project/agentgate-connect/) |
+| [.NET](https://bdbrown4.github.io/agentgate/docs/native-dotnet/) | `dotnet add package AgentGate.Connect --version 1.1.0` | [NuGet](https://www.nuget.org/packages/AgentGate.Connect) |
+| [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.1.0` | [Go module](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go/gateway) |
+| [Rust](https://bdbrown4.github.io/agentgate/docs/native-rust/) | `cargo add agentgate-connect@=1.1.0` | [Rust crate](https://docs.rs/agentgate-connect/1.1.0/agentgate_connect/) |
 
 TypeScript and Python include the Doctor CLI. Install the [.NET tool](https://www.nuget.org/packages/AgentGate.Connect.Doctor)
 separately or [build the Go or Rust command](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release).
@@ -72,9 +72,17 @@ The pickup window was January 8, 2027, from 3:30 to 6:30 p.m. ET in Mentor, Ohio
 
 Prices and dates can change. [Browse the bakery’s tools and ordering guide](https://rustbeltbakehouse.com/agents).
 
+### Did an assistant get a quote?
+
+A monitor can connect and list every tool without asking for a price. A
+quote can also fail inside an HTTP 200 response. The five SDKs now expose
+[optional MCP connection analytics](https://bdbrown4.github.io/agentgate/docs/mcp-analytics/).
+Send fixed-label counts to your own logger. See discovery, listings and
+successful calls separately, with no tool arguments or session IDs.
+
 ### What the bakery wired up
 
-Rustbelt now runs **AgentGate 4.0.0** in Next.js. It exposes **nine server
+Rustbelt runs **AgentGate 4.x** in Next.js. It exposes **nine server
 tools** using `nextHandlers`.
 AgentGate validates each basket against the bakery’s `quoteInput` schema.
 Rustbelt checks for expired holds, then `quoteCart` reads Firestore to check stock,
@@ -170,7 +178,7 @@ the hosted catalog. To inspect that same catalog locally with Node.js 22.6+
 and npm, run
 
 ```sh
-npx @bdbrown4/agentgate@4.0.0 doctor https://agentgate-mentor-catalog.vercel.app/ --front-door
+npx @bdbrown4/agentgate@4.1.0 doctor https://agentgate-mentor-catalog.vercel.app/ --front-door
 ```
 
 Replace the catalog URL with your homepage to check your own deployment.
@@ -204,7 +212,7 @@ directly on your machine. Put the executable and its arguments after `--`.
 For example, to check that a local server advertises `lookup`, run
 
 ```sh
-npx @bdbrown4/agentgate@4.0.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@4.1.0 doctor --stdio --expect-tools lookup -- node ./server.mjs
 ```
 
 Doctor negotiates MCP, follows every page of `tools/list` within its limits
@@ -224,7 +232,7 @@ that check for `Sample found`. Review the inputs first. These calls can have
 side effects, so use a disposable test environment.
 
 ```sh
-npx @bdbrown4/agentgate@4.0.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate@4.1.0 doctor --stdio --cases ./cases.json --allow-tools lookup -- node ./server.mjs
 ```
 
 The allowlist must match the exact set of tools in the file. Doctor stops
@@ -238,9 +246,9 @@ today even though a checkout tool just changed its read-only hint. Use a
 to catch that change without calling the tool.
 
 ```sh
-npx @bdbrown4/agentgate@4.0.0 baseline capture https://shop.example/ --profile public --out candidate.json
+npx @bdbrown4/agentgate@4.1.0 baseline capture https://shop.example/ --profile public --out candidate.json
 # After independent review, keep the approved file on a protected branch.
-npx @bdbrown4/agentgate@4.0.0 baseline compare https://shop.example/ --profile public --against approved.json --json
+npx @bdbrown4/agentgate@4.1.0 baseline compare https://shop.example/ --profile public --against approved.json --json
 ```
 
 Baselines work with other MCP implementations too. If you run AgentGate,
@@ -256,7 +264,7 @@ shows UTF-8 bytes, estimated tokens, repeated objects and image URLs, and
 whether MCP text mirrors the structured result.
 
 ```sh
-npx @bdbrown4/agentgate@4.0.0 efficiency ./quote.json --max-bytes 4096 --json
+npx @bdbrown4/agentgate@4.1.0 efficiency ./quote.json --max-bytes 4096 --json
 ```
 
 The optional budget fails a CI check when the response exceeds it.
@@ -277,7 +285,7 @@ Start in an ESM project. In an empty directory, run `npm init -y` and
 below with `init --guided`. Both commands preserve an existing config file.
 
 ```sh
-npm install @bdbrown4/agentgate@4.0.0
+npm install @bdbrown4/agentgate@4.1.0
 npx agentgate init
 ```
 

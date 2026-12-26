@@ -6,10 +6,10 @@ This .NET tool includes the C# Doctor engine and the AgentGate Connect library. 
 
 ## Install the command
 
-Install [AgentGate.Connect.Doctor from NuGet](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.0.0) in a project with a local tool manifest. Create one with `dotnet new tool-manifest` first if necessary.
+Install [AgentGate.Connect.Doctor from NuGet](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.1.0) in a project with a local tool manifest. Create one with `dotnet new tool-manifest` first if necessary.
 
 ```sh
-dotnet tool install --local AgentGate.Connect.Doctor --version 1.0.0
+dotnet tool install --local AgentGate.Connect.Doctor --version 1.1.0
 dotnet tool run agentgate-doctor-dotnet -- --version
 dotnet tool run agentgate-doctor-dotnet -- --help
 ```

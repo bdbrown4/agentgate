@@ -1,3 +1,6 @@
+export { createMcpAnalytics, type McpAnalytics, type McpAnalyticsOptions, type McpCount,
+  type McpSource, type McpOutcome } from './mcp-analytics.ts';
+
 /** Application counters use fixed labels. Never put a request value in an event. */
 export const documentPaths = {
   llms: '/llms.txt',

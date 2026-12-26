@@ -2,14 +2,14 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway inside a Python 3.11+ ASGI application. The `agentgate-connect` distribution includes an independent Python Doctor and an optional private server built on the MCP Python SDK. All three run without a Node process.
 
-**Python SDK 1.0.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+**Python SDK 1.1.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
 
 ## Use this version
 
-Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.0.0/) and check the version.
+Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.1.0/) and check the version.
 
 ```sh
-python -m pip install agentgate-connect==1.0.0
+python -m pip install agentgate-connect==1.1.0
 python -m agentgate_connect --version
 ```
 
@@ -95,3 +95,12 @@ See [Connect configuration](https://bdbrown4.github.io/agentgate/docs/connect/) 
 - [UCP shopping](https://bdbrown4.github.io/agentgate/docs/native-ucp/) and [experimental payments](https://bdbrown4.github.io/agentgate/docs/native-payments/)
 
 [MIT license](https://github.com/bdbrown4/agentgate/blob/main/LICENSE)
+
+## MCP connection analytics
+
+Use [`McpAnalytics`](https://bdbrown4.github.io/agentgate/docs/mcp-analytics/) to
+count discovery, initialization, tool lists and tool calls. Send increments
+to your application's logger or inspect hourly totals in memory. The
+gateway separates successful calls, errors, pending approvals and
+cancellations. This feature is off by default. The SDK sends no telemetry
+to an external service.

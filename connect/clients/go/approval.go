@@ -88,7 +88,24 @@ func (c *consumer) approval(ctx context.Context, r obj) (any, error) {
 	case "check":
 		return a.Check(ctx, *reviewer(str(r["caller"])), str(r["tool"]), r["args"], gateway.ApprovalCheck{Independent: r["independent"] == true, Revision: str(r["revision"])})
 	case "http":
-		g, err := gateway.New(gateway.Options{Name: "Approval test", URL: site, BasePath: "/api", Approvals: a,
+		var metrics *gateway.MCPAnalytics
+		events := []gateway.MCPCount{}
+		if r["analytics"] != nil {
+			metrics, err = gateway.NewMCPAnalytics(gateway.MCPAnalyticsOptions{
+				Classify: func(req *http.Request) string {
+					hint := req.Header.Get("x-hint")
+					if hint == "throw" {
+						panic("classifier offline")
+					}
+					return hint
+				},
+				OnCount: func(row gateway.MCPCount) { events = append(events, row); panic("sink offline") },
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		g, err := gateway.New(gateway.Options{Name: "Approval test", URL: site, BasePath: "/api", Approvals: a, MCPAnalytics: metrics,
 			Verify: func(_ context.Context, k string, _ *http.Request) (*gateway.Principal, error) {
 				if k == "alice" || k == "bob" {
 					return reviewer(k), nil
@@ -109,6 +126,22 @@ func (c *consumer) approval(ctx context.Context, r obj) (any, error) {
 			return obj{"content": []obj{{"type": "text", "text": "Executed"}}, "structuredContent": obj{"executed": n, "units": args["units"]}}, err
 		}}); err != nil {
 			return nil, err
+		}
+		if metrics != nil {
+			if err = g.Tool(gateway.Tool{Name: "quote", Description: "Local quote", Public: true, Handle: func(call *gateway.Call, args obj) (obj, error) {
+				return obj{"content": []obj{{"type": "text", "text": "private"}}, "isError": args["fail"] == true, "structuredContent": obj{"approval": obj{"status": "pending"}}}, nil
+			}}); err != nil {
+				return nil, err
+			}
+			responses := []any{}
+			for _, req := range r["analytics"].([]any) {
+				reply, err := exchange(ctx, g, req.(obj))
+				if err != nil {
+					return nil, err
+				}
+				responses = append(responses, reply)
+			}
+			return obj{"events": events, "snapshot": metrics.Snapshot(), "responses": responses}, nil
 		}
 		return exchange(ctx, g, r)
 	}

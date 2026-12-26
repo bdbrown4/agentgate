@@ -6,13 +6,13 @@ Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway directl
 
 | Goal | NuGet ID | Version |
 | --- | --- | --- |
-| Host a gateway or call Doctor from C# | [`AgentGate.Connect`](https://www.nuget.org/packages/AgentGate.Connect/1.0.0) | `1.0.0` |
-| Run Doctor from a shell or CI | [`AgentGate.Connect.Doctor`](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.0.0) | `1.0.0` |
+| Host a gateway or call Doctor from C# | [`AgentGate.Connect`](https://www.nuget.org/packages/AgentGate.Connect/1.1.0) | `1.1.0` |
+| Run Doctor from a shell or CI | [`AgentGate.Connect.Doctor`](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.1.0) | `1.1.0` |
 
 From an ASP.NET Core project targeting `net10.0`, add the library from NuGet.
 
 ```sh
-dotnet add package AgentGate.Connect --version 1.0.0
+dotnet add package AgentGate.Connect --version 1.1.0
 ```
 
 You can also use a project reference to `sdks/dotnet/AgentGate.Connect/AgentGate.Connect.csproj` in a source checkout. The [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/) maps the TypeScript APIs to their .NET counterparts. Review the [shared deployment checklist](#safely-upgrading-shared-deployments) before changing the workers that access existing records.
@@ -165,7 +165,7 @@ Use `AgentGate.Connect.Payments` with merchant-controlled prices, provider crede
 From the repository root, run `dotnet run --project sdks/dotnet/Checks -c Release` for the native regression suite. The checks use disposable local fixtures and simulated processors. To verify package metadata, licenses, third-party notices and the exact SDK assembly bundled by the tool, run the following against both packages from the same build.
 
 ```sh
-python sdks/dotnet/Checks/check_notices.py path/to/AgentGate.Connect.Doctor.1.0.0.nupkg --sdk path/to/AgentGate.Connect.1.0.0.nupkg
+python sdks/dotnet/Checks/check_notices.py path/to/AgentGate.Connect.Doctor.1.1.0.nupkg --sdk path/to/AgentGate.Connect.1.1.0.nupkg
 ```
 
 Both packages include the MIT `LICENSE` and `notices/UNICODE-LICENSE.txt`. The tool also includes `THIRD-PARTY-NOTICES.txt` and the bundled runtime notices in `notices/`.
@@ -178,3 +178,12 @@ Both packages include the MIT `LICENSE` and `notices/UNICODE-LICENSE.txt`. The t
 - [UCP shopping](https://bdbrown4.github.io/agentgate/docs/native-ucp/) and [experimental payments](https://bdbrown4.github.io/agentgate/docs/native-payments/)
 
 [MIT license](https://github.com/bdbrown4/agentgate/blob/main/LICENSE)
+
+## MCP connection analytics
+
+Use [`McpAnalytics`](https://bdbrown4.github.io/agentgate/docs/mcp-analytics/) to
+count discovery, initialization, tool lists and tool calls. Send increments
+to your application's logger or inspect hourly totals in memory. The
+gateway separates successful calls, errors, pending approvals and
+cancellations. This feature is off by default. The SDK sends no telemetry
+to an external service.

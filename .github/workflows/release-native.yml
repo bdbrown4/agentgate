@@ -59,7 +59,7 @@ jobs:
           [[ "$RUN" =~ ^[1-9][0-9]*$ && "$SHA" =~ ^[a-f0-9]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > "$RUNNER_TEMP/run.json"
           python -c 'import json,sys; sys.path.insert(0,"connect"); from verify_release import check_run; check_run(json.load(sys.stdin),sys.argv[1])' "$GITHUB_SHA" < "$RUNNER_TEMP/run.json"
-          artifact="agentgate-connect-1.0.0-$GITHUB_SHA"
+          artifact="agentgate-connect-1.1.0-$GITHUB_SHA"
           gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$RUNNER_TEMP/review"
           python connect/verify_release.py "$RUNNER_TEMP/review" "$GITHUB_SHA" "$SHA" --run "$RUNNER_TEMP/run.json"
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
@@ -95,7 +95,7 @@ jobs:
         if: inputs.registry == 'pypi'
         run: |
           mkdir dist
-          cp review/agentgate_connect-1.0.0-py3-none-any.whl review/agentgate_connect-1.0.0.tar.gz dist/
+          cp review/agentgate_connect-1.1.0-py3-none-any.whl review/agentgate_connect-1.1.0.tar.gz dist/
       - name: Publish to PyPI with the project trusted publisher
         if: inputs.registry == 'pypi'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
@@ -117,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           for name in AgentGate.Connect AgentGate.Connect.Doctor; do
-            dotnet nuget push "review/$name.1.0.0.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json
+            dotnet nuget push "review/$name.1.1.0.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json
           done
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -134,7 +134,7 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           cargo package --locked
-          cmp target/package/agentgate-connect-1.0.0.crate "$GITHUB_WORKSPACE/review/agentgate-connect-1.0.0.crate"
+          cmp target/package/agentgate-connect-1.1.0.crate "$GITHUB_WORKSPACE/review/agentgate-connect-1.1.0.crate"
       - name: Request a short-lived crates.io token for an existing crate
         if: inputs.registry == 'crates-io' && !inputs.rust_bootstrap
         id: crates

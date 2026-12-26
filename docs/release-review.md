@@ -31,7 +31,7 @@ The example starts a local shop on loopback. The public check passes, the privat
 Pin the CLI in your review job. Replace the example site with its canonical URL including any base path.
 
 ```sh
-npm install --save-dev --save-exact @bdbrown4/agentgate@4.0.0
+npm install --save-dev --save-exact @bdbrown4/agentgate@4.1.0
 npx agentgate baseline capture https://shop.example/ --profile public --out candidate.json
 ```
 

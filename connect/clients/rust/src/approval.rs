@@ -127,6 +127,38 @@ pub async fn run(s: &SharedStore, c: &Value) -> StoreResult<Value> {
                 }
             }
         )?;
+        if let Some(requests) = c["analytics"].as_array() {
+            use agentgate_connect::gateway::{McpAnalytics, McpAnalyticsOptions};
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = events.clone();
+            let metrics = McpAnalytics::new(McpAnalyticsOptions {
+                classify: Some(Arc::new(|req| {
+                    match req.headers.get("x-hint").and_then(|h| h.to_str().ok()) {
+                        Some("throw") => panic!("classifier offline"),
+                        Some("test") => "test",
+                        Some("monitor") => "monitor",
+                        Some("referral") => "referral",
+                        _ => "private",
+                    }
+                })),
+                on_count: Some(Arc::new(move |row| {
+                    log.lock().unwrap().push(row);
+                    panic!("sink offline");
+                })),
+                ..Default::default()
+            })?;
+            g.set_mcp_analytics(metrics.clone());
+            g.tool(json!({"name":"quote","description":"Local quote","public":true,"inputSchema":{"type":"object"}}),
+                |args,_|async move{Ok(json!({"content":[{"type":"text","text":"private"}],"isError":args["fail"]==true,"structuredContent":{"approval":{"status":"pending"}}}))})?;
+            let app = Arc::new(g);
+            let mut responses = Vec::new();
+            for request in requests {
+                responses.push(exchange_shared(app.clone(), request).await?);
+            }
+            return Ok(
+                json!({"events":*events.lock().unwrap(),"snapshot":metrics.snapshot(),"responses":responses}),
+            );
+        }
         return exchange(g, c).await;
     }
     let gate = ApprovalGate::new(

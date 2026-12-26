@@ -20,11 +20,11 @@ Install only the SDK you need. The TypeScript and Python installs include the Do
 
 | SDK | Add the library to an application | Install or run Doctor |
 | --- | --- | --- |
-| [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) | `npm install @bdbrown4/agentgate@4.0.0` | `npx agentgate doctor --help` |
-| [PyPI](https://pypi.org/project/agentgate-connect/) | `python -m pip install agentgate-connect==1.0.0` | `agentgate-doctor-py --help` |
-| [NuGet](https://www.nuget.org/packages/AgentGate.Connect) | `dotnet add package AgentGate.Connect --version 1.0.0` | `dotnet tool install --global AgentGate.Connect.Doctor --version 1.0.0` |
-| [Go modules](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0` | `go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.0.0` |
-| [Rust crate](https://docs.rs/agentgate-connect/1.0.0/agentgate_connect/) | `cargo add agentgate-connect@=1.0.0` | `cargo install agentgate-connect --version 1.0.0 --locked --bin agentgate-doctor-rs` |
+| [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) | `npm install @bdbrown4/agentgate@4.1.0` | `npx agentgate doctor --help` |
+| [PyPI](https://pypi.org/project/agentgate-connect/) | `python -m pip install agentgate-connect==1.1.0` | `agentgate-doctor-py --help` |
+| [NuGet](https://www.nuget.org/packages/AgentGate.Connect) | `dotnet add package AgentGate.Connect --version 1.1.0` | `dotnet tool install --global AgentGate.Connect.Doctor --version 1.1.0` |
+| [Go modules](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.1.0` | `go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.1.0` |
+| [Rust crate](https://docs.rs/agentgate-connect/1.1.0/agentgate_connect/) | `cargo add agentgate-connect@=1.1.0` | `cargo install agentgate-connect --version 1.1.0 --locked --bin agentgate-doctor-rs` |
 
 We tested these releases together. Each SDK has its own version number and release schedule. Review the [4.0 migration guide](/docs/migration/) before upgrading a running TypeScript application, especially when workers share state.
 

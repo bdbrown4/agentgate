@@ -109,7 +109,9 @@ let you compare direct reads of the slash alias with reads of the canonical
 card. Other labels include `llms`, `agents-md`, `agents`, `a2a-card`,
 `a2a-alias`, `webmcp-script`, `mcp`, `a2a` and `markdown`.
 OPTIONS is excluded. A 405 on an expected MCP GET counts as an HTTP error.
-A successful HTTP response can still carry a tool error. Aggregate deltas
+A successful HTTP response can still carry a tool error.
+[MCP connection analytics](mcp-analytics.md) inspects the operation outcome separately.
+Aggregate deltas
 across instances in your own metrics system. Local buckets reset on restart,
 and CDN hits can bypass the application. Totals cannot identify unique visitors
 or establish which document led a client to connect.

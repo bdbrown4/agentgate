@@ -183,7 +183,7 @@ class AgentGateway:
                  require_explicit_policy: bool = True, origins: Sequence[str] = (),
                  allow_private_network: bool = False, allowed_hosts: Sequence[str] = (), guides: _JSON | None = None,
                  ai_catalog: _JSON | None = None, web_mcp: _JSON | None = None, a2a: _JSON | None = None,
-                 expose_errors: bool = False, before_tool_call=None, after_tool_call=None, on_event=None,
+                 expose_errors: bool = False, before_tool_call=None, after_tool_call=None, on_event=None, mcp_analytics=None,
                  rate_limit=None, approvals=None, state=None, validator=None, max_body_bytes: int = 1 << 20,
                  sync_workers: int = 16, request_body_timeout: float = 30.0,
                  max_sessions: int = 1000, max_sessions_per_principal: int = 100):
@@ -263,6 +263,7 @@ class AgentGateway:
                 raise ConfigurationError("Invalid allowed authority")
             self.authorities.add(urlsplit(normalized).netloc)
         self.expose_errors, self.on_event = expose_errors, on_event
+        self.mcp_analytics = mcp_analytics
         self.before, self.after = before_tool_call, after_tool_call
         self.approvals, self.rate_limit, self.state = approvals, rate_limit, state
         self.validator = validator or validate_json_schema

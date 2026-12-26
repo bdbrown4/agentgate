@@ -20,7 +20,7 @@ This is a task and symbol index. Function arguments, return types and host adapt
 
 ## TypeScript entry points
 
-The index covers **20 entry points** and **145 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
+The index covers **20 entry points** and **146 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
 
 | Import path | Use it for |
 | --- | --- |
@@ -123,6 +123,7 @@ The [discovery guide](native-discovery.md) separates the public connection card 
 | `createStateTaskStore` | `StateTaskStore` | `StateTaskStore` | `gateway.StateTaskStore` | `gateway::StateTaskStore` |
 | `a2aReplyModes` | `a2a_reply_modes` | `A2AReply.Modes` | `gateway.A2AReplyModes` | `gateway::a2a_reply_modes` |
 | `a2aReplyParts` | `a2a_reply_parts` | `A2AReply.Parts` | `gateway.A2AReplyParts` | `gateway::a2a_reply_parts` |
+| `createMcpAnalytics` | `McpAnalytics` | `McpAnalytics` | `gateway.NewMCPAnalytics` | `gateway::McpAnalytics` |
 | `createAgentCounter` | `AgentCounter` | `AgentCounter` | `gateway.NewAgentCounter` | `gateway::AgentCounter` |
 | `publicDocumentHandler` | `public_document_handler` | `g.PublicDocumentHandler` | `g.PublicDocumentHandler` | `g.public_document_handler` |
 

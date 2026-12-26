@@ -63,6 +63,10 @@ test('README and Pages install commands match the individual SDK releases', () =
     go: 'go get github.com/bdbrown4/agentgate/sdks/go/gateway@v' + go,
     rust: 'cargo add agentgate-connect@=' + rust,
   };
+  for (const [sdk, current] of Object.entries({python, dotnet, go, rust})) {
+    const guide = read('docs/native-' + sdk + '/index.md');
+    assert.ok(guide.includes(current), sdk + ' guide needs its current package version ' + current);
+  }
   for (const [sdk, install] of Object.entries(libraries)) {
     assert.ok(root.includes('`' + install + '`'), 'README install table needs ' + install);
   }
@@ -97,13 +101,21 @@ test('Each native SDK links to a first public gateway and an independent check',
     assert.match(quickstart, /"quantity": 2, "sliced": true/);
     assert.match(quickstart, /assessments\.connection\.outcome/);
     assert.match(quickstart, /totalCents/);
-    assert.match(quickstart, /1\.0\.0/);
     assert.doesNotMatch(quickstart, /publication is pending|set up the preview/i);
   }
   assert.ok(choose.includes('docs/language-reference/'));
   for (const name of ['createAgentGateway', 'probeSite', 'selectResponse', 'webMcpScript']) {
     assert.ok(lookup.includes(name), name + ' is indexed');
   }
+});
+
+test('MCP analytics is discoverable and documents all five host bindings', () => {
+  const path = 'docs/mcp-analytics/';
+  const guide = read(path + 'index.md');
+  for (const binding of ['createMcpAnalytics', 'mcp_analytics=metrics', 'McpAnalytics = metrics',
+    'gateway.NewMCPAnalytics', 'set_mcp_analytics']) assert.ok(guide.includes(binding), binding);
+  for (const file of ['docs/index.md','llms.txt','docs/mcp/index.md']) assert.ok(read(file).includes(path), file);
+  assert.ok(search.some(item => item.path === path));
 });
 
 test('Connect and native Doctor guide readers to all four language packages', () => {

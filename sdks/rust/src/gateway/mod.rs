@@ -15,8 +15,10 @@ mod discovery;
 mod guides;
 mod links;
 pub use guides::*;
+mod mcp_analytics;
 mod traffic;
 pub use links::*;
+pub use mcp_analytics::{McpAnalytics, McpAnalyticsOptions, McpCount};
 pub use traffic::*;
 mod mcp;
 pub mod rate_limit;
@@ -507,6 +509,7 @@ pub struct AgentGateway {
     routes: HashMap<(Method, String), (bool, RouteHandler, bool)>,
     route_order: Vec<(Method, String)>,
     pub mcp: McpRuntime,
+    mcp_analytics: Option<McpAnalytics>,
     agent: a2a::Runtime,
 }
 
@@ -652,6 +655,7 @@ impl AgentGateway {
             routes: HashMap::new(),
             route_order: vec![],
             mcp: McpRuntime::default(),
+            mcp_analytics: None,
             agent,
         };
         if let Some(raw) = gateway
