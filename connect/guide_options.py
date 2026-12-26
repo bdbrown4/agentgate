@@ -51,8 +51,13 @@ func main() {{
 }}
 """
     if language == "rust":
-        fields = "\n".join(f"    let _ = &options.{name};" for name in names)
-        return f"""use agentgate_connect::gateway::Options;
+        # This hook is a builder method to preserve existing Options literals.
+        assert "set_mcp_analytics" in names
+        fields = "\n".join(f"    let _ = &options.{name};" for name in names if name != "set_mcp_analytics")
+        return f"""use agentgate_connect::gateway::{{AgentGateway, McpAnalytics, Options}};
+fn check_analytics(gateway: &mut AgentGateway, analytics: McpAnalytics) {{
+    gateway.set_mcp_analytics(analytics);
+}}
 fn check_fields(options: &Options) {{
 {fields}
 }}

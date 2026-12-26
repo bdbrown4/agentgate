@@ -44,12 +44,27 @@ sealed partial class Consumer
                 Channels:[new("offline",(_,_)=>ValueTask.FromResult<JsonObject?>(null)),
                           new("host",(d,_)=>ValueTask.FromResult<JsonObject?>((bool?)d.Arguments?["channel"] == true
                               ? JsonNode.Parse("""{"content":[{"type":"text","text":"Sent"}],"isError":true}""")!.AsObject() : null))]));
+            var events = new List<McpCount>();
+            var metrics = c["analytics"] == null ? null : new McpAnalytics(
+                classify:r=>r.Headers["x-hint"].ToString() is "throw" ? throw new Exception("classifier offline") : r.Headers["x-hint"].ToString(),
+                onCount:row=>{events.Add(row); throw new Exception("sink offline");});
             var g = new AgentGateway(new("Approval test",Site,BasePath:"/api",Approvals:mounted,
-                Verify:(key,_)=>ValueTask.FromResult(key is "alice" or "bob" ? Reviewer(key) : null)));
+                Verify:(key,_)=>ValueTask.FromResult(key is "alice" or "bob" ? Reviewer(key) : null))
+                { McpAnalytics = metrics });
             g.Tool(new("reserve","Request a hold",new JsonObject{["type"]="object"},
                 async (args,_)=>new JsonObject { ["executed"]=await store.IncrAsync("effects"), ["units"]=args["units"]?.DeepClone() },
                 Public:true, ParseInput:(args,_)=>ValueTask.FromResult(args["quantity"] is JsonValue quantity
                     ? new JsonObject{ ["units"] = int.Parse((string)quantity!) } : args)));
+            if (metrics != null)
+            {
+                g.Tool(new("quote","Local quote",new JsonObject{["type"]="object"},
+                    (args,_)=>ValueTask.FromResult(new JsonObject { ["isError"]=(bool?)args["fail"] == true,
+                    ["structuredContent"]=JsonNode.Parse("""{"approval":{"status":"pending"}}"""),
+                    ["content"]=JsonNode.Parse("""[{"type":"text","text":"private"}]""") }),Public:true));
+                var responses = new List<object>();
+                foreach (var request in c["analytics"]!.AsArray()) responses.Add(await Exchange(g, request!.AsObject()));
+                return new {events, snapshot=metrics.Snapshot(), responses};
+            }
             return await Exchange(g,c);
         }
         var gate = new ApprovalGate(store,new(TtlMs:(int?)c["ttlMs"]??300_000,PendingLimit:(int?)c["limit"]??100,

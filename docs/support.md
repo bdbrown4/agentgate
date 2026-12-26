@@ -7,7 +7,7 @@ we recommend and what qualifies a protocol for inclusion. The
 The [changelog](../CHANGELOG.md) records release changes.
 
 Each SDK has its own version and release process. This checkout contains
-TypeScript **4.0.0** and AgentGate Connect **1.0.0** for Python, .NET,
+TypeScript **4.1.0** and AgentGate Connect **1.1.0** for Python, .NET,
 Go and Rust. Check the documentation version and read the
 [3.x to 4.0 migration guide](migration.md) before switching an existing gateway.
 [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
@@ -15,7 +15,7 @@ for installation and source instructions, or use the [side-by-side reference](la
 to find a counterpart for a particular export.
 
 The version identifies a package. The table describes individual integration
-contracts. The 1.0 gateways and Doctor engines have shared interoperability
+contracts. The 1.x gateways and Doctor engines have shared interoperability
 tests and less production history than the TypeScript implementation.
 Use the [comparison results](compatibility.md#agentgate-connect) to choose
 which application-specific checks to run. Shopping and payment integrations
@@ -30,6 +30,7 @@ remain experimental in every language.
 | Authentication, scopes, approvals and state | Stable | Public integration interfaces and documented defaults. Review [deployment requirements](deployment.md) when sharing state. |
 | TypeScript Doctor, efficiency and compact responses | Stable | Documented options, exit codes, report fields and tool response modes |
 | [AgentGate Connect](connect.md) | Supported | In-process public gateways and separate private services in all five languages. Each CLI accepts Connect JSON configuration v1. The supplied Docker image uses Node. Pin and review each package separately. |
+| [MCP connection analytics](mcp-analytics.md) | Supported | Optional local snapshots and application-owned callbacks with the same six fields across all five gateways. |
 | [Native Doctor](native-doctor.md) | Supported | Independent website and stdio checks, report schema 1, authorized functional cases, cross-origin and UCP checks, and release baselines. See the [comparison](native-doctor.md#how-this-compares-with-the-typescript-doctor) for the tested behavior. |
 | [Release review](release-review.md) | Preview | Opt-in Doctor baselines, private policy reports and federation inventory. Pin the CLI and report format used for a release decision. |
 | A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |

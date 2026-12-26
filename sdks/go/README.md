@@ -2,18 +2,18 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway as an `http.Handler` with Go 1.26+. The module `github.com/bdbrown4/agentgate/sdks/go` includes an independent Go Doctor and an optional private service built on the MCP Go SDK. The executables run without Node.
 
-**Go SDK 1.0.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+**Go SDK 1.1.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
 
 ## Use this version
 
 Add the [Go gateway](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go/gateway) in a project with a `go.mod` file. The second command installs the optional Doctor CLI.
 
 ```sh
-go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0
-go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.0.0
+go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.1.0
+go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.1.0
 ```
 
-The module lives in a subdirectory, so its repository tag is `sdks/go/v1.0.0`. To run from source, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
+The module lives in a subdirectory, so its repository tag is `sdks/go/v1.1.0`. To run from source, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
 
 ## Serve a public gateway
 
@@ -151,3 +151,12 @@ The checkout uses a renewable 30-second request lease and a separate session lea
 - [UCP shopping](https://bdbrown4.github.io/agentgate/docs/native-ucp/) and [experimental payments](https://bdbrown4.github.io/agentgate/docs/native-payments/)
 
 [MIT license](https://github.com/bdbrown4/agentgate/blob/main/LICENSE)
+
+## MCP connection analytics
+
+Use [`gateway.NewMCPAnalytics`](https://bdbrown4.github.io/agentgate/docs/mcp-analytics/) to
+count discovery, initialization, tool lists and tool calls. Send increments
+to your application's logger or inspect hourly totals in memory. The
+gateway separates successful calls, errors, pending approvals and
+cancellations. This feature is off by default. The SDK sends no telemetry
+to an external service.

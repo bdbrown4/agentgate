@@ -416,6 +416,28 @@ impl AgentGateway {
         headers: &mut HeaderMap,
         progress: Option<mpsc::Sender<Value>>,
     ) -> Option<Value> {
+        let observation = self
+            .mcp_analytics
+            .as_ref()
+            .and_then(|counter| counter.begin(mode.request, b, mode.modern));
+        let mut pending = false;
+        let reply = self
+            .mcp_message(mode, b, headers, progress, &mut pending)
+            .await;
+        if let (Some(mut observation), Some(value)) = (observation, reply.as_ref()) {
+            observation.finish(value, pending);
+        }
+        reply
+    }
+
+    async fn mcp_message(
+        self: &Arc<Self>,
+        mode: &RequestMode<'_>,
+        b: &Value,
+        headers: &mut HeaderMap,
+        progress: Option<mpsc::Sender<Value>>,
+        pending: &mut bool,
+    ) -> Option<Value> {
         let (p, sid, modern) = (
             mode.caller,
             if mode.modern { "" } else { mode.sid },
@@ -618,6 +640,8 @@ impl AgentGateway {
                     // Start the execution deadline after admission and approval.
                     let run = async {
                         if let Some(value) = notice {
+                            *pending = self.mcp_analytics.is_some()
+                                && value["structuredContent"]["approval"]["status"] == "pending";
                             return Ok(value);
                         }
                         let budget = Duration::from_millis(entry.timeout);

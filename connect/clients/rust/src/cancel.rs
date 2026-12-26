@@ -1,6 +1,6 @@
 use super::*;
 use agentgate_connect::gateway::{
-    AgentGateway, ApiKey, Options,
+    AgentGateway, ApiKey, McpAnalytics, Options,
     approval::{ApprovalGate, ApprovalOptions},
     handler,
 };
@@ -79,6 +79,8 @@ async fn exercise(s: &SharedStore, c: &Value) -> StoreResult<Value> {
         options.approvals = Some(Arc::new(ApprovalGate::new(s.clone(), settings)?));
     }
     let mut g = AgentGateway::new(options)?;
+    let metrics = McpAnalytics::new(Default::default())?;
+    g.set_mcp_analytics(metrics.clone());
     let parse = latch.clone();
     let handle = latch.clone();
     g.tool_with_parser(json!({"name":"fold","public":true,"timeoutMs":c["timeout"],"inputSchema":{"type":"object"}}),
@@ -115,5 +117,7 @@ async fn exercise(s: &SharedStore, c: &Value) -> StoreResult<Value> {
     for job in jobs {
         replies.push(job.await??)
     }
-    Ok(json!({"ack":ack,"replies":replies,"trace":*latch.trace.lock().unwrap()}))
+    Ok(
+        json!({"ack":ack,"replies":replies,"counts":metrics.snapshot(),"trace":*latch.trace.lock().unwrap()}),
+    )
 }

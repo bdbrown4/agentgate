@@ -93,10 +93,10 @@ jobs:
           dotnet build PublicBakery -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet build ../../connect/clients/dotnet -c Release -warnaserror -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
           dotnet pack DoctorCli -c Release -o "$feed" -warnaserror -p:RepositoryCommit="$GITHUB_SHA" -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
-          python Checks/check_notices.py "$feed/AgentGate.Connect.Doctor.1.0.0.nupkg" --sdk "$feed/AgentGate.Connect.1.0.0.nupkg"
+          python Checks/check_notices.py "$feed/AgentGate.Connect.Doctor.1.1.0.nupkg" --sdk "$feed/AgentGate.Connect.1.1.0.nupkg"
           dotnet run --project Checks -c Release -p:UsePackedConnect=true -p:RestoreAdditionalProjectSources="$feed"
-          node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/1.0.0"].type!=="package") throw Error("Missing NuGet reference")'
-          dotnet tool install AgentGate.Connect.Doctor --version 1.0.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
+          node -e 'for (const name of ["Bakery","PublicBakery","DoctorCli"]) if (require("./"+name+"/obj/project.assets.json").libraries["AgentGate.Connect/1.1.0"].type!=="package") throw Error("Missing NuGet reference")'
+          dotnet tool install AgentGate.Connect.Doctor --version 1.1.0 --tool-path "$RUNNER_TEMP/tools" --source "$feed"
           echo "AGENTGATE_DOCTOR_DOTNET=$RUNNER_TEMP/tools/agentgate-doctor-dotnet" >> "$GITHUB_ENV"
       - name: Verify the Go module from a temporary file proxy
         run: |
@@ -114,7 +114,7 @@ jobs:
           cargo test --locked --all-features
           cargo package --locked
           export CARGO_TARGET_DIR="$PWD/target"
-          manifest="$CARGO_TARGET_DIR/package/agentgate-connect-1.0.0/Cargo.toml"
+          manifest="$CARGO_TARGET_DIR/package/agentgate-connect-1.1.0/Cargo.toml"
           cargo test --manifest-path "$manifest" --locked
           cargo build --manifest-path "$manifest" --locked --all-features --bin agentgate-doctor-rs --example bakery --example gateway
           client="$RUNNER_TEMP/rust-client"
@@ -147,6 +147,8 @@ jobs:
         run: python connect/links-conformance.py
       - name: Check fixed-label counters and anonymous public documents
         run: python connect/traffic-conformance.py
+      - name: Check MCP operation totals against a shared independent oracle
+        run: python connect/mcp-analytics-conformance.py
       - name: Compare public guides and anonymous metadata
         run: python connect/guides-conformance.py
       - name: Exercise offline MCP Registry exports and validation in all languages
@@ -236,7 +238,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: agentgate-connect-1.0.0-${{ github.sha }}
+          name: agentgate-connect-1.1.0-${{ github.sha }}
           path: connect/artifacts/review/
           if-no-files-found: error
           retention-days: 30

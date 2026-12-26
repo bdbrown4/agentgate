@@ -63,6 +63,16 @@ def exercise(peer, modern, phase, case):
         else:
             assert result["content"] == [{"type": "text", "text": "done"}], context
     assert Counter(item["trace"]) == expected, (context, expected)
+    desired = Counter()
+    if interrupted:
+        desired["error" if case == "deadline" else "cancelled"] += 1
+    desired["pending" if phase == "approval" else "success"] += len(ids) - int(interrupted)
+    actual = Counter()
+    for row in item["counts"]:
+        assert row["source"] == "unattributed" and row["method"] == "tools/call", context
+        assert row["protocol"] == ("modern" if modern else "legacy"), context
+        actual[row["outcome"]] += row["count"]
+    assert actual == desired, (context, desired, actual)
 
 
 def cases():

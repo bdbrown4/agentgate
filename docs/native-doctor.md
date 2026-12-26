@@ -4,7 +4,7 @@ A site can advertise the right endpoint to a program, hide that address from som
 
 Use the command that fits your project. For example, a Rust application can use its own Doctor in a CI job against a Python staging service. A .NET application can capture a baseline and a Go job can compare it. No other language needs to be installed for either step.
 
-These engines are versioned with [AgentGate Connect](connect.md) **1.0.0**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
+These engines are versioned with [AgentGate Connect](connect.md) **1.1.0**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
 
 ## Pick a language
 

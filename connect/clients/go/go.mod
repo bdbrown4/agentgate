@@ -3,7 +3,7 @@ module local.tests/agentgate-connect
 go 1.26.0
 
 require (
-	github.com/bdbrown4/agentgate/sdks/go v1.0.0
+	github.com/bdbrown4/agentgate/sdks/go v1.1.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/redis/go-redis/v9 v9.24.1
 	modernc.org/sqlite v1.64.0

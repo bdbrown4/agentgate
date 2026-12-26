@@ -38,6 +38,9 @@ public sealed partial class AgentGateway
     private static JsonObject Failed(string text) => new() { ["isError"] = true, ["content"] = TextContent(text) };
     private static JsonNode? Id(JsonObject? body) => body?["id"]?.GetValueKind() is JsonValueKind.Number or JsonValueKind.String
         ? body["id"] : null;
+    private static bool CountableId(JsonObject? body) =>
+        Id(body) is JsonValue id && (id.GetValueKind() == JsonValueKind.String ||
+            id.TryGetValue<double>(out var n) && n == Math.Truncate(n) && Math.Abs(n) <= 9_007_199_254_740_991d);
     private static string DecodeName(string name)
     {
         if (name.Length < 11 || !name.StartsWith("=?base64?", StringComparison.Ordinal) || !name.EndsWith("?=", StringComparison.Ordinal))
@@ -265,18 +268,32 @@ public sealed partial class AgentGateway
         var stream = sse.Q > rpc.Q || sse.Q == rpc.Q && sse.Explicit && meta.ContainsKey("progressToken");
         async Task<JsonObject?> Handle(JsonObject? request, bool negotiated, bool progress)
         {
+            var analytics = options.McpAnalytics;
+            var outcome = "error";
             try
             {
-                var result = await HandleRpcAsync(c, p, sid, request, negotiated, progress);
+                var pending = false;
+                var result = await HandleRpcAsync(c, p, sid, request, negotiated, progress,
+                    analytics == null ? null : () => pending = true);
                 if (result != null && Str(request?["method"]) is "tools/call" or "resources/read" or "prompts/get")
                     _ = result.ToJsonString();
+                if (analytics != null) outcome = McpAnalytics.Outcome(result, pending);
                 return result;
             }
-            catch (OperationCanceledException) when (c.RequestAborted.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) when (c.RequestAborted.IsCancellationRequested)
+            {
+                outcome = "cancelled";
+                throw;
+            }
             catch (Exception ex) when (!c.Response.HasStarted)
             {
                 LogFailure(Logger(c), "MCP request", ex);
                 return RpcError(Id(request), -32603, options.ExposeErrors ? ex.Message : "Internal error");
+            }
+            finally
+            {
+                if (analytics != null && CountableId(request) && Str(request?["jsonrpc"]) == "2.0")
+                    analytics.Observe(c.Request, Str(request?["method"]), negotiated, outcome);
             }
         }
         JsonNode? response;
@@ -303,7 +320,7 @@ public sealed partial class AgentGateway
     }
 
     private async Task<JsonObject?> HandleRpcAsync(HttpContext c, Principal p, string sid,
-        JsonObject? body, bool modern, bool progress)
+        JsonObject? body, bool modern, bool progress, Action? markPending)
     {
         var method = Str(body?["method"]);
         var id = Id(body);
@@ -483,7 +500,13 @@ public sealed partial class AgentGateway
             }
             // The execution budget starts at the before hook. Approval delivery has
             // its own cancellation and must not turn a pending decision into a timeout.
-            if (notice != null) final = Copy(notice);
+            if (notice != null)
+            {
+                final = Copy(notice);
+                if (markPending != null && final["structuredContent"] is JsonObject data &&
+                    data["approval"] is JsonObject approval && Str(approval["status"]) == "pending")
+                    markPending();
+            }
             else
             {
                 timeout.CancelAfter(item.Timeout);

@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Condition="'$(UsePackedConnect)' != 'true'" Include="../AgentGate.Connect/AgentGate.Connect.csproj" />
-    <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[1.0.0]" />
+    <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[1.1.0]" />
   </ItemGroup>
 </Project>

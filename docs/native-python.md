@@ -11,10 +11,10 @@ Use Python 3.11 or newer in a fresh virtual environment. Install the [Python dis
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install agentgate-connect==1.0.0
+python -m pip install agentgate-connect==1.1.0
 ```
 
-For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.0.0"` if you need the optional Redis or PostgreSQL drivers.
+For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.1.0"` if you need the optional Redis or PostgreSQL drivers.
 
 ## Register the tool
 

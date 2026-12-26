@@ -12,7 +12,7 @@ Use Go 1.26 or newer. Install the [versioned module](https://pkg.go.dev/github.c
 mkdir go-bakery
 cd go-bakery
 go mod init example.com/bakery
-go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.0.0
+go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.1.0
 ```
 
 The root package implements private connectors. Import the `gateway` subpackage to own the HTTP routes directly.
@@ -159,7 +159,7 @@ On Windows PowerShell, use `curl.exe`. The response has `result.structuredConten
 Open another terminal. This command runs the same module release as the gateway.
 
 ```sh
-go run github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.0.0 http://127.0.0.1:8010 --disable a2a --expect-tools quote_cart --json
+go run github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.1.0 http://127.0.0.1:8010 --disable a2a --expect-tools quote_cart --json
 ```
 
 A compiled command is named `agentgate-doctor-go`. The library entry point is `doctor.Check(ctx, url, options)` in the `doctor` subpackage. Handle the returned Go error before reading the report.

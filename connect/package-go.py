@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "sdks/go"
 OUT = ROOT / "connect/artifacts"
 MODULE = "github.com/bdbrown4/agentgate/sdks/go"
-VERSION = "v1.0.0"
+VERSION = "v1.1.0"
 TAG = f"{SDK.relative_to(ROOT).as_posix()}/{VERSION}"
 FILES = ("go.mod", "go.sum", "LICENSE", "README.md", "gateway/webmcp.js", "gateway/webmcp.mjs", "gateway/unicode-17.json",
          "gateway/governance.schema.json",

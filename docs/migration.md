@@ -1,5 +1,12 @@
 # Upgrading AgentGate
 
+## TypeScript 4.1 and Connect 1.1
+
+[MCP connection analytics](mcp-analytics.md) is opt-in. Existing gateways keep their
+current behavior. No store migration or new logging service is required. Continue
+using HTTP counters for transport failures. Add a separate series for the new
+operation events. Go applications should use named fields in `gateway.Options`.
+
 ## TypeScript 4.0 upgrade
 
 This guide covers version `4.0.0` of [`@bdbrown4/agentgate`](https://www.npmjs.com/package/@bdbrown4/agentgate) and the Python, .NET, Go and Rust SDKs at `1.0.0`. The npm name, package imports, CLI name, TypeScript starter and gateway URLs stay the same. The major version reflects changes to identity, store requirements, approval decisions and payment validation. Plan the upgrade around the features you use.

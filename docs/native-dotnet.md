@@ -10,9 +10,9 @@ Use the .NET 10 SDK. Add the [NuGet library](https://www.nuget.org/packages/Agen
 
 ```sh
 dotnet new web --no-https --framework net10.0 -o Bakery
-dotnet add Bakery/Bakery.csproj package AgentGate.Connect --version 1.0.0
+dotnet add Bakery/Bakery.csproj package AgentGate.Connect --version 1.1.0
 dotnet new tool-manifest
-dotnet tool install --local AgentGate.Connect.Doctor --version 1.0.0
+dotnet tool install --local AgentGate.Connect.Doctor --version 1.1.0
 ```
 
 The project uses `Microsoft.NET.Sdk.Web`, implicit usings and nullable reference types. The library is `AgentGate.Connect`. The separate `AgentGate.Connect.Doctor` tool offers a command-line host for the same Doctor engine included in the library.

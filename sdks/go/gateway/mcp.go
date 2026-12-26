@@ -246,6 +246,24 @@ func rpcID(o Object) any {
 	}
 	return nil
 }
+func countableID(id any) bool {
+	var value float64
+	switch v := id.(type) {
+	case string:
+		return true
+	case json.Number:
+		number, err := v.Float64()
+		if err != nil {
+			return false
+		}
+		value = number
+	case float64:
+		value = v
+	default:
+		return false
+	}
+	return math.Trunc(value) == value && math.Abs(value) <= 9007199254740991
+}
 func rpcError(id any, code int, message string) Object {
 	return Object{"jsonrpc": "2.0", "id": id, "error": Object{"code": code, "message": message}}
 }
@@ -460,11 +478,15 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request, p Principal) 
 	}
 	reply(payload)
 }
-func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal, sid string, b Object, modern, progress bool) Object {
+func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal, sid string, b Object, modern, progress bool) (response Object) {
 	id := rpcID(b)
 	method, isMethod := b["method"].(string)
 	params := obj(b["params"])
 	g := m.g
+	pending := false
+	if counter := g.opts.MCPAnalytics; counter != nil && countableID(id) && b["jsonrpc"] == "2.0" {
+		defer func() { counter.observe(r, method, modern, response, pending) }()
+	}
 	done := func(v Object) Object {
 		if !modern {
 			return rpcSuccess(id, v)
@@ -617,6 +639,9 @@ func (m *MCPServer) dispatch(r *http.Request, w http.ResponseWriter, p Principal
 			return ready.problem
 		}
 		value := ready.notice
+		if g.opts.MCPAnalytics != nil && value != nil {
+			pending = obj(obj(value["structuredContent"])["approval"])["status"] == "pending"
+		}
 		if value == nil {
 			value = m.execute(call, w, e, ready.args, progress, compact)
 		}

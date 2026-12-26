@@ -10,10 +10,10 @@
     <Title>AgentGate Doctor for .NET</Title>
     <Authors>Ben Brown</Authors>
     <Copyright>Copyright © 2026 Ben Brown</Copyright>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Description>Inspect website discovery, test MCP connections over HTTP or local stdio and compare tool listings in CI. This .NET tool bundles the AgentGate Connect SDK and runs without Node.js.</Description>
     <PackageTags>agentgate;dotnet-tool;mcp;model-context-protocol;stdio;webmcp;a2a;discovery;doctor;cli</PackageTags>
-    <PackageReleaseNotes>1.0.0 includes the native Doctor CLI, baseline comparisons, registry manifest validation and local gateway commands. The default checks list tools without calling them.</PackageReleaseNotes>
+    <PackageReleaseNotes>1.1.0 bundles the Connect SDK with opt-in MCP operation counters. Default Doctor inspections list tools without calling them.</PackageReleaseNotes>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://bdbrown4.github.io/agentgate/docs/native-doctor/</PackageProjectUrl>
@@ -26,7 +26,7 @@
     <ProjectReference Condition="'$(UsePackedConnect)' != 'true'" Include="../AgentGate.Connect/AgentGate.Connect.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
-    <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[1.0.0]" />
+    <PackageReference Condition="'$(UsePackedConnect)' == 'true'" Include="AgentGate.Connect" Version="[1.1.0]" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <None Include="../LICENSE" Pack="true" PackagePath="/" />
     <None Include="../UNICODE-LICENSE.txt" Pack="true" PackagePath="notices/" />

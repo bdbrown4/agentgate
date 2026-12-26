@@ -58,7 +58,7 @@ from .links import (
 )
 
 from .traffic import (
-    DOCUMENT_PATHS, AgentCounter, public_document_handler
+    DOCUMENT_PATHS, AgentCounter, McpAnalytics, public_document_handler
 )
 
 from .guides import (
@@ -107,7 +107,7 @@ __all__ = [
 
     "build_public_description", "render_agents_markdown", "render_agents_page", "render_llms_txt", "render_llms_txt_guide",
 
-    "AgentCounter", "public_document_handler",
+    "AgentCounter", "McpAnalytics", "public_document_handler",
 
     "merge_vary", "parse_link_header", "merge_link_header", "discovery_links", "agent_notice", "escape_html", "catalog_link_tag", "agent_robots_txt", "markdown_headers", "estimate_markdown_tokens", "negotiate_markdown",
 

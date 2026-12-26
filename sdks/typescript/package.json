@@ -1,6 +1,6 @@
 {
   "name": "@bdbrown4/agentgate",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "AgentGate for TypeScript. Expose tools through MCP, WebMCP and A2A, set access policies, and test discovery with Doctor.",
   "type": "module",
   "license": "MIT",

@@ -12,7 +12,7 @@ and access rules you want to expose. Run the gateway in your Node.js process,
 then check discovery from the outside with the Doctor CLI. This package has
 zero runtime dependencies.
 
-**Upgrading from 3.x to 4.0.0?** Read the [4.0 migration guide](https://bdbrown4.github.io/agentgate/docs/migration/)
+**Upgrading from 3.x to 4.x?** Read the [4.0 migration guide](https://bdbrown4.github.io/agentgate/docs/migration/)
 before deploying. Review identity mappings and custom stores. Stop older workers
 that share a journal or payment store before starting a 4.0 worker.
 
@@ -22,7 +22,7 @@ Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
 from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate@4.0.0
+npm install @bdbrown4/agentgate@4.1.0
 npx agentgate init
 ```
 
@@ -94,3 +94,12 @@ npx agentgate doctor --stdio --expect-tools lookup -- node ./server.mjs
 - [API reference](https://bdbrown4.github.io/agentgate/reference/) includes the Node, Next.js and Express adapters, state stores, federation and Doctor.
 - [Protocol adoption](https://bdbrown4.github.io/agentgate/docs/protocol-adoption/) distinguishes stable features from experimental commerce integrations.
 - [Source and contribution guide](https://github.com/bdbrown4/agentgate/blob/main/CONTRIBUTING.md) explains how to build, test and package from source.
+
+## MCP connection analytics
+
+Use [`createMcpAnalytics`](https://bdbrown4.github.io/agentgate/docs/mcp-analytics/) to
+count discovery, initialization, tool lists and tool calls. Send increments
+to your application's logger or inspect hourly totals in memory. The
+gateway separates successful calls, errors, pending approvals and
+cancellations. This feature is off by default. The SDK sends no telemetry
+to an external service.

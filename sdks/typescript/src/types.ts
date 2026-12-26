@@ -379,6 +379,8 @@ export interface GatewayOptions {
   exposeErrors?: boolean;
   /** Audit hook: every request, tool call and A2A message, structured. */
   onEvent?: OnEvent;
+  /** Optional MCP operation counters from createMcpAnalytics in /traffic. */
+  mcpAnalytics?: import('./mcp-analytics.ts').McpAnalytics;
   /** AI Catalog surface (https://ai-catalog.io): extra entries and a spec version override. */
   aiCatalog?: {
     specVersion?: string;
@@ -496,6 +498,8 @@ export interface ResolvedOptions {
    */
   exposeErrors?: boolean;
   onEvent?: OnEvent;
+  /** Optional MCP operation counters from createMcpAnalytics in /traffic. */
+  mcpAnalytics?: import('./mcp-analytics.ts').McpAnalytics;
 }
 
 /** Identity helper for typed configs: defineConfig({ ... }) gives full IntelliSense. */
@@ -556,6 +560,7 @@ export function resolveOptions(options: GatewayOptions): ResolvedOptions {
     payments: options.payments,
     exposeErrors: options.exposeErrors === true,
     onEvent: options.onEvent,
+    mcpAnalytics: options.mcpAnalytics,
     surfaces: {
       llmsTxt: options.surfaces?.llmsTxt ?? true,
       aiCatalog: options.surfaces?.aiCatalog ?? true,

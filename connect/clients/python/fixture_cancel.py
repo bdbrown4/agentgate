@@ -1,6 +1,6 @@
 import asyncio
 
-from agentgate_connect import AgentGateway, ApprovalGate
+from agentgate_connect import AgentGateway, ApprovalGate, McpAnalytics
 from fixture_approval import exchange, SITE
 
 
@@ -27,7 +27,8 @@ async def run(store, c):
 
     gate = ApprovalGate(store, path="/review", csrf_secret="fixture-only", require=["fold"],
                         channels=[("fixture", lambda _: step("approval"))]) if c["phase"] == "approval" else None
-    g = AgentGateway(name="Deadline", url=SITE, approvals=gate, state=store,
+    metrics = McpAnalytics()
+    g = AgentGateway(name="Deadline", mcp_analytics=metrics, url=SITE, approvals=gate, state=store,
                      keys=[{"key": "alice"}, {"key": "bob"}],
                      before_tool_call=lambda _: step("before"), after_tool_call=lambda *_: step("after"))
 
@@ -47,6 +48,6 @@ async def run(store, c):
         release.set()
         replies = await asyncio.wait_for(asyncio.gather(*calls), 5)
         await asyncio.sleep(0)
-        return dict(ack=ack, replies=replies, trace=trace)
+        return dict(ack=ack, replies=replies, trace=trace, counts=metrics.snapshot())
     finally:
         release.set()

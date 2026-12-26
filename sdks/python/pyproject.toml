@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentgate-connect"
-version = "1.0.0"
+version = "1.1.0"
 description = "Host a native ASGI agent gateway, expose private Python tools and inspect websites or local servers with Doctor."
 authors = [{name = "Ben Brown"}]
 license = "MIT"

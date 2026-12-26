@@ -29,7 +29,11 @@ func (c *consumer) cancel(ctx context.Context, r obj) (any, error) {
 			<-release
 		}
 	}
-	opts := gateway.Options{Name: "Deadline", URL: site, Keys: []gateway.APIKey{{Key: "alice"}, {Key: "bob"}},
+	metrics, err := gateway.NewMCPAnalytics(gateway.MCPAnalyticsOptions{})
+	if err != nil {
+		return nil, err
+	}
+	opts := gateway.Options{Name: "Deadline", MCPAnalytics: metrics, URL: site, Keys: []gateway.APIKey{{Key: "alice"}, {Key: "bob"}},
 		Before: func(*gateway.Call, obj) (obj, error) { step("before"); return nil, nil },
 		After:  func(*gateway.Call, obj, obj) (obj, error) { step("after"); return nil, nil }}
 	if r["phase"] == "approval" {
@@ -97,5 +101,5 @@ func (c *consumer) cancel(ctx context.Context, r obj) (any, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	return obj{"ack": ack, "replies": replies, "trace": append([]string{}, trace...)}, nil
+	return obj{"ack": ack, "replies": replies, "counts": metrics.Snapshot(), "trace": append([]string{}, trace...)}, nil
 }
