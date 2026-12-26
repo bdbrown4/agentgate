@@ -4,6 +4,8 @@ Run AgentGate as an ASGI application on Uvicorn. Use the same Python package to 
 
 The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, stores no orders and contacts no external service. Run one example at a time. The only active business tool is `quote_cart`. Its price is fixed in the handler, so a caller cannot supply a different price.
 
+Use `agentgate_connect.testing.run_read_only_contract` to [check one read-only operation](contract-testing.md) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
+
 ## Install the SDK
 
 Use Python 3.11 or newer in a fresh virtual environment. Install the [Python distribution](https://pypi.org/project/agentgate-connect/) inside that environment.
@@ -11,10 +13,10 @@ Use Python 3.11 or newer in a fresh virtual environment. Install the [Python dis
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install agentgate-connect==1.1.0
+python -m pip install agentgate-connect==1.2.0
 ```
 
-For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.1.0"` if you need the optional Redis or PostgreSQL drivers.
+For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.2.0"` if you need the optional Redis or PostgreSQL drivers.
 
 ## Register the tool
 

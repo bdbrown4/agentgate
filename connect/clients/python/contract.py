@@ -28,6 +28,7 @@ import fixture_oauth
 import fixture_auth
 import fixture_rate
 import fixture_approval
+import fixture_contract
 import fixture_policy
 
 from agentgate_connect import MemoryStore, SQLiteStore, RedisStore, PostgresStore
@@ -101,6 +102,7 @@ class Consumer:
         ttl = call["ttlMs"] / 1000 if "ttlMs" in call else None
         match op:
             case "journal": return await journal(self.store, call)
+            case "contract": return await fixture_contract.run(call)
             case "policy": return fixture_policy.run(call)
             case "approval": return await fixture_approval.run(self.store, call)
             case "rate": return await fixture_rate.run(self.store,call)

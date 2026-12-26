@@ -8,6 +8,7 @@ import { build } from './ui.mjs';
 const modules = {
   ucp: ['Universal Commerce Protocol', 'Serve the shopping profile, catalog and optional merchant operations on dedicated routes.', 'ucp', 'createUcpGateway'],
   core: ['Core SDK', 'Create a gateway, register tools, and configure authentication and discovery.', 'concepts', 'createAgentGateway'],
+  testing: ['Read-only contract tests', 'Check results and application state across MCP, WebMCP and A2A in an isolated fixture.', 'contract-testing', 'runReadOnlyContract'],
   baseline: ['Doctor baselines', 'Capture an MCP contract and compare it with a reviewed snapshot for the same caller.', 'release-review', 'captureBaseline'],
   governance: ['Governance reports', 'Inspect registered policy privately and compare releases without running application code in the reviewer.', 'release-review', 'buildGovernanceReport'],
   federation: ['Federation', 'Expose selected tools and skills from trusted upstream services.', 'federation', 'createFederatedGateway'],
@@ -367,6 +368,10 @@ const overview = {
   McpCount: 'One fixed-label MCP operation increment or an hourly total.',
   McpSource: 'Group unattributed requests separately from known monitor, test and referral hints.',
   McpOutcome: 'Distinguish successful, failed, pending and cancelled MCP operations.',
+  ContractProtocol: 'Identify the entry point exercised by a read-only contract.',
+  ContractStage: 'Locate a contract failure without logging the input, raw response or state snapshot.',
+  ReadOnlyContract: 'Provide an isolated fixture, browser callback, expected result and state observer.',
+  runReadOnlyContract: 'Run one read-only scenario through MCP, WebMCP and A2A with a shared expectation and independent state checks.',
   createMcpAnalytics: 'Create opt-in counters for MCP negotiation, tool lists and calls in your own monitoring system.',
   AgentCount: 'Report requests for an hour grouped by surface, method, and outcome.',
   AgentCounterOptions: 'Configure the path prefix, retention period, and callback for traffic counts.',

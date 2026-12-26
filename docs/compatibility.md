@@ -9,12 +9,13 @@ integrations. This page records the clients and revisions we test. See the
 
 Each SDK can host its own public HTTP gateway and run its own Doctor. The
 [SDK reference](language-reference.md) maps the TypeScript entry points to
-the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.1.0** and TypeScript **4.1.0**.
+the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.2.0** and TypeScript **4.2.0**.
 The language versions, application interfaces and release schedules differ.
 The following comparisons use the same checkout and local fixtures.
 
 | Comparison | Evidence |
 | --- | --- |
+| [Read-only contracts](contract-testing.md) | [Installed runners](../connect/contract-conformance.py) check immediate structured MCP, browser WebMCP and A2A 1.0 data responses. [The fixture](../connect/contract-host.mjs) uses Chromium with a test registration provider and injects incorrect results and state changes. |
 | [MCP connection analytics](mcp-analytics.md) | The [shared test](../connect/mcp-analytics-conformance.py) checks 23 HTTP requests against an independent set of expected increments. [Cancellation cases](../connect/cancel-conformance.py) cover 30 interruption scenarios per language. |
 | Embedded public gateways | The [wire contract](../connect/gateway-conformance.py) covers discovery, scoped tools, resource and prompt visibility, sessions, revisions, event streams, errors, WebMCP and A2A. It also [replays](../connect/guide_wire.py) the 13 requests from [Trace a live quote](native-protocols.md) and checks the 1 MiB request limit on fixed-length and chunked bodies. |
 | Discovery defaults | The [card comparison](../connect/card-conformance.py) checks 208 responses per SDK for an empty configuration and custom identities, Unicode descriptions, revision lists, instructions and skills. Each package reports its own version unless the host sets one. |

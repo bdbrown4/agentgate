@@ -20,11 +20,12 @@ This is a task and symbol index. Function arguments, return types and host adapt
 
 ## TypeScript entry points
 
-The index covers **20 entry points** and **146 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
+The index covers **21 entry points** and **148 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
 
 | Import path | Use it for |
 | --- | --- |
 | `@bdbrown4/agentgate` | Gateway, identity, tools, discovery, Doctor, in-memory state and supporting helpers. |
+| `@bdbrown4/agentgate/testing` | [Exercise one read-only contract](contract-testing.md) through MCP, WebMCP and A2A. |
 | `@bdbrown4/agentgate/baseline` | Capture a caller's reviewed MCP contract or compare a deployment with one. |
 | `@bdbrown4/agentgate/governance` | Read and compare private records of the policies a host registered. |
 | `@bdbrown4/agentgate/federation` | Import existing MCP tools and A2A skills and review the resulting inventory. |
@@ -189,6 +190,8 @@ Each native server generates its own page and tool descriptors and ships the bro
 
 | TypeScript | Python | .NET | Go | Rust |
 | --- | --- | --- | --- | --- |
+| `runReadOnlyContract` | `testing.run_read_only_contract` | `Testing.ReadOnlyContract.RunAsync` | `contract.RunReadOnly` | `testing::run_read_only_contract` |
+| `ContractFailure` | `testing.ContractFailure` | `Testing.ContractFailure` | `contract.Failure` | `testing::ContractFailure` |
 | `probeSite` | `Doctor.check` | `Doctor.CheckAsync` | `doctor.Check` | `Doctor::check` |
 | `formatDoctorReport` | `DoctorReport.format` | `DoctorReport.Format` | `doctor.Report.String` | `doctor::Report Display` |
 | `DoctorUsageError` | `ValueError` | `ArgumentException` | `error from doctor.Check` | `doctor::OptionsError` |

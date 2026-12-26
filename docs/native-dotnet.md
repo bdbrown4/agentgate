@@ -4,15 +4,17 @@ Mount the native gateway on an ASP.NET Core application and use the .NET Doctor 
 
 The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, stores no orders and contacts no external service. Run one example at a time. The only active business tool is `quote_cart`. Its price is fixed in the handler, so a caller cannot supply a different price.
 
+Use `AgentGate.Connect.Testing.ReadOnlyContract.RunAsync` to [check one read-only operation](contract-testing.md) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
+
 ## Install the SDK
 
 Use the .NET 10 SDK. Add the [NuGet library](https://www.nuget.org/packages/AgentGate.Connect) to the app and pin the [Doctor tool](https://www.nuget.org/packages/AgentGate.Connect.Doctor) in a local manifest. Start in a new project directory.
 
 ```sh
 dotnet new web --no-https --framework net10.0 -o Bakery
-dotnet add Bakery/Bakery.csproj package AgentGate.Connect --version 1.1.0
+dotnet add Bakery/Bakery.csproj package AgentGate.Connect --version 1.2.0
 dotnet new tool-manifest
-dotnet tool install --local AgentGate.Connect.Doctor --version 1.1.0
+dotnet tool install --local AgentGate.Connect.Doctor --version 1.2.0
 ```
 
 The project uses `Microsoft.NET.Sdk.Web`, implicit usings and nullable reference types. The library is `AgentGate.Connect`. The separate `AgentGate.Connect.Doctor` tool offers a command-line host for the same Doctor engine included in the library.
