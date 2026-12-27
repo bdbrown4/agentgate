@@ -8,7 +8,9 @@ import { countsBrowser } from './counts-browser.mjs';
 import { readWithWebMcp } from './webmcp-check.mjs';
 
 const v2=process.argv.includes('--native-v2');
-const native=v2||process.argv.includes('--native');
+const legacy=process.argv.includes('--native-legacy');
+const native=v2||legacy||process.argv.includes('--native');
+if([v2,legacy,process.argv.includes('--native')].filter(Boolean).length>1)throw Error('Choose one WebMCP test mode');
 const executablePath=process.env.AGENTGATE_DOCS_CHROME_PATH;
 
 const live=process.argv.includes('--live');
@@ -19,7 +21,8 @@ try{
   browser=await chromium.launch({
     ...(executablePath?{executablePath,chromiumSandbox:true}:
       {channel:process.platform==='win32'||process.env.AGENTGATE_DOCS_CHROME==='1'?'chrome':undefined}),
-    args:native?['--disable-background-networking','--enable-blink-features='+(v2?'WebMCPv2':'WebMCP')]:[]
+    args:native?['--disable-background-networking','--enable-blink-features='+(v2?'WebMCPv2':'WebMCP'),
+      ...(legacy?['--enable-features=WebMCPTesting']:[])]:[]
   });
   const context=await browser.newContext({viewport:{width:1280,height:856},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']});
   const page=await context.newPage();
@@ -282,10 +285,12 @@ try{
     console.log('PASS relocated storefront, discovery viewer, old console URL and isolated checkout');
     if(native){
       await open('docs/');
-      const answer=await page.evaluate(readWithWebMcp);
-      assert.equal(answer.api,v2?'ToolSource':'document.modelContext');
-      assert.deepEqual(answer.tools,['read_agentgate_doc','search_agentgate_docs']
-        .map(name=>({name,output:'object',readOnly:true})));
+      const answer=await page.evaluate(readWithWebMcp,{legacy});
+      if(legacy)assert.ok(['navigator.modelContext','document.modelContext'].includes(answer.api));
+      else assert.equal(answer.api,v2?'ToolSource':'document.modelContext');
+      assert.deepEqual(answer.tools.map(t=>t.name),['read_agentgate_doc','search_agentgate_docs']);
+      assert.ok(answer.tools.every(t=>t.readOnly));
+      if(!legacy)assert.ok(answer.tools.every(t=>t.output==='object'));
       assert.match(answer.markdown,/^# GatewayOptions/);
       assert.match(answer.error,/Unknown article/);
       console.log('PASS native WebMCP search, reading, metadata and indexed-path limit via '+answer.api);

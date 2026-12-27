@@ -34,12 +34,13 @@ npm run showcase:test
 
 Windows uses installed Chrome. Other hosts use Playwright Chromium or installed Chrome when `AGENTGATE_DOCS_CHROME=1`. The browser suite launches its own temporary HTTP server and limits network requests to static files on that origin. It verifies keyboard navigation, clipboard results, theme persistence, archived docs, Doctor inputs, all five playground tabs, the relocated storefront and WebMCP tool contracts. To repeat the checks on the public deployment, use `npm run pages:browser -- --live`.
 
-For native WebMCP tests use a compatible Chrome build. Set `AGENTGATE_DOCS_CHROME_PATH` to its executable when testing a separate installation. Each mode requires the named API and checks the browser's visible output schemas, read-only metadata, search results, Markdown and refusal of unlisted paths.
+For native WebMCP tests use a compatible Chrome build. Set `AGENTGATE_DOCS_CHROME_PATH` to its executable when testing a separate installation. Each mode checks read-only metadata, search results, Markdown and refusal of unlisted paths. The two newer modes also check visible output schemas.
 
-- `npm run pages:browser -- --native` enables `WebMCP` and expects `document.modelContext`.
+- `npm run pages:browser -- --native-legacy` exercises the early `navigator.modelContext` or `document.modelContext` with JSON text inputs. Use an isolated local test browser for historical builds.
+- `npm run pages:browser -- --native` enables `WebMCP` and expects `document.modelContext` with object inputs and output schemas.
 - `npm run pages:browser -- --native-v2` enables `WebMCPv2` and expects `ToolSource`.
 
-Both runs exercise the documentation site's own tools. See [the compatibility matrix](../docs/compatibility.md#webmcp-browser-results) for results from the five SDKs.
+These runs exercise the documentation site's own tools. See [the compatibility matrix](../docs/compatibility.md#webmcp-browser-results) for results from the five SDKs.
 
 To regenerate the social preview after a branding change, run `node site/browser-check.mjs --preview`. This writes `site/assets/share.png` from the local homepage. Review the image before committing it.
 

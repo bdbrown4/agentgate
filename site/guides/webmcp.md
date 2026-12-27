@@ -89,13 +89,16 @@ Registration is the page's job. A client that wants to inspect the page has a se
 | Browser API | Find tools in this tab | Invoke a tool |
 | --- | --- | --- |
 | Draft | `const source = new ToolSource(window, { signal })`, then inspect `source.tools` | `await tool.execute(input)` |
-| Earlier Chrome API | `const tools = await document.modelContext.getTools()` | `await document.modelContext.executeTool(tool, input)` |
+| Chrome 155.0.8052.0 and later with the earlier API | `const tools = await document.modelContext.getTools()` | `await document.modelContext.executeTool(tool, input)` |
+| Earlier builds with `getTools` | `const ctx = document.modelContext ?? navigator.modelContext`, then `await ctx.getTools()` | `await ctx.executeTool(tool, JSON.stringify(input))` |
 
 With `ToolSource`, listen for `change` and check the current list immediately. The list can start empty or change after a route transition. Read the latest list when choosing a tool, bound the wait and abort the observer when done. The observer and the page's registrations have separate lifetimes.
 
-Pass the browser's own tool object to the earlier API. Some builds return JSON text for an object result. With `ToolSource`, use the returned value directly. A rejected handler can surface as `ToolExecutionError`. Never retry an invocation through another API just because it failed. The first attempt may already have changed state.
+Pass the browser's own tool object to `executeTool`. Chrome [changed its input format](https://developer.chrome.com/docs/ai/webmcp/updates) after it moved registration from `navigator` to `document`. Choose the argument format for the build under test before dispatch. Some builds return JSON text for an object result. With `ToolSource`, use the returned value directly. A rejected handler can surface as `ToolExecutionError`. Never retry an invocation through another API just because it failed. The first attempt may already have changed state.
 
-The [compatibility matrix](/docs/compatibility/) records the browser builds tested, including differences in visible schemas, effect hints and cleanup. Browser hints describe expected behavior. Keep authorization and approval checks in the application.
+For single-page apps, test registering the same tool name again after leaving a route. In [one Canary build](/docs/compatibility/#webmcp-browser-results), a stale name blocked a new registration until a full page reload. For a tool shared across the app, register it once and read current state on each call. For a route-specific tool, keep its lifetime scoped to that route and retain the normal UI as a fallback.
+
+Browser hints describe expected behavior. Keep authorization and approval checks in the application.
 
 ## Check registration and responses
 

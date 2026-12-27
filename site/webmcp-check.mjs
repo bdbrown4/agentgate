@@ -1,11 +1,11 @@
 // Self-contained so Playwright can run it in the page with real browser Tool objects.
-export async function readWithWebMcp({win=window,timeout=5000}={}){
+export async function readWithWebMcp({win=window,timeout=5000,legacy=false}={}){
   const names=['read_agentgate_doc','search_agentgate_docs'];
   const observer=new AbortController();
   try{
     const source=typeof win.ToolSource==='function'
       ?new win.ToolSource(win,{signal:observer.signal}):null;
-    const context=win.document.modelContext;
+    const context=source?null:win.document.modelContext??win.navigator?.modelContext;
     if(source){
       await new Promise((resolve,reject)=>{
         function check(){
@@ -29,14 +29,16 @@ export async function readWithWebMcp({win=window,timeout=5000}={}){
       const tool=(source?.tools??list).find(t=>t.name===name);
       if(!tool)throw new Error('Missing documentation tool '+name);
       if(source)return tool.execute(args);
-      const result=await context.executeTool(tool,args);
+      // Chrome before 155 expected JSON text. Decide before the call, never on rejection.
+      const result=await context.executeTool(tool,legacy?JSON.stringify(args):args);
       return typeof result==='string'?JSON.parse(result):result;
     };
     const {results}=await call('search_agentgate_docs',{query:'GatewayOptions'});
     const {markdown}=await call('read_agentgate_doc',{path:results[0].path});
     const {error}=await call('read_agentgate_doc',{path:'unlisted/'});
     return {
-      api:source?'ToolSource':'document.modelContext',markdown,error,
+      api:source?'ToolSource':win.document.modelContext?'document.modelContext':'navigator.modelContext',
+      markdown,error,
       tools:list.map(t=>({
         name:t.name,output:t.outputSchema?.type,
         readOnly:source?t.annotations?.effectHint==='none':t.annotations?.readOnlyHint===true

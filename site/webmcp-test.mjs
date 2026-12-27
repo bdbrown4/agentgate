@@ -56,6 +56,26 @@ test('ToolSource cancellation cleans up a missing registration and never retries
   }
 });
 
+test('early modelContext calls encode the input before dispatch and run once',async()=>{
+  for(const owner of ['navigator','document']){
+    const tools=docsTools();
+    const win={document:{},navigator:{}};
+    const calls=[];
+    win[owner].modelContext={
+      async getTools(){return tools},
+      async executeTool(tool,input){
+        calls.push(tool.name);
+        assert.equal(typeof input,'string');
+        return JSON.stringify(tool.execute(JSON.parse(input)));
+      }
+    };
+    const answer=await readWithWebMcp({win,legacy:true});
+    assert.equal(answer.api,owner+'.modelContext');
+    assert.equal(answer.markdown,'# GatewayOptions');
+    assert.deepEqual(calls,['search_agentgate_docs','read_agentgate_doc','read_agentgate_doc']);
+  }
+});
+
 test('document.modelContext receives native tool handles and supports JSON text or objects',async()=>{
   for(const asText of [true,false]){
     const tools=docsTools();
