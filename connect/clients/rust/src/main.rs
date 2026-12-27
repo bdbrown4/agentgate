@@ -19,6 +19,7 @@ mod payments;
 mod plugin;
 mod policy;
 mod rate;
+mod read_only;
 mod routing;
 mod schema;
 mod tasks;
@@ -74,6 +75,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     let value = c["value"].clone();
     Ok(match text(c, "op") {
         "journal" => journal::run(store, c).await?,
+        "contract" => read_only::run(c).await,
         "policy" => policy::run(store, c).await?,
         "approval" => approval::run(store, c).await?,
         "rate" => rate::run(store, c).await?,

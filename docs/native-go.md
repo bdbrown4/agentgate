@@ -4,6 +4,8 @@ Use the native gateway as an ordinary `http.Handler`. Register tools during star
 
 The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, stores no orders and contacts no external service. Run one example at a time. The only active business tool is `quote_cart`. Its price is fixed in the handler, so a caller cannot supply a different price.
 
+Use `contract.RunReadOnly` to [check one read-only operation](contract-testing.md) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
+
 ## Install the SDK
 
 Use Go 1.26 or newer. Install the [versioned module](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go) in a new application.
@@ -12,7 +14,7 @@ Use Go 1.26 or newer. Install the [versioned module](https://pkg.go.dev/github.c
 mkdir go-bakery
 cd go-bakery
 go mod init example.com/bakery
-go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.1.0
+go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.2.0
 ```
 
 The root package implements private connectors. Import the `gateway` subpackage to own the HTTP routes directly.
@@ -159,7 +161,7 @@ On Windows PowerShell, use `curl.exe`. The response has `result.structuredConten
 Open another terminal. This command runs the same module release as the gateway.
 
 ```sh
-go run github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.1.0 http://127.0.0.1:8010 --disable a2a --expect-tools quote_cart --json
+go run github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.2.0 http://127.0.0.1:8010 --disable a2a --expect-tools quote_cart --json
 ```
 
 A compiled command is named `agentgate-doctor-go`. The library entry point is `doctor.Check(ctx, url, options)` in the `doctor` subpackage. Handle the returned Go error before reading the report.

@@ -2,6 +2,8 @@
 
 A public document can be reachable while the underlying handler returns incorrect data. Test the actual request and business result with a fixture, then check deployment and discovery separately.
 
+For a browser tool and an A2A handler that share one operation, [run a read-only contract across all three protocols](/docs/contract-testing/). Use an isolated fixture that can observe the operation's effects.
+
 ## Check a real MCP call in memory
 
 Save this script as `verify.ts` beside the [quickstart](/docs/quickstart/) config. It calls the same gateway that serves HTTP, using a local `Request` and no network listener.

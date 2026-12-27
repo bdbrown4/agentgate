@@ -11,6 +11,7 @@ pub mod registry;
 pub mod standalone;
 pub mod state;
 pub mod storefront;
+pub mod testing;
 pub use gateway::AgentGateway;
 mod http_body;
 mod public_https;

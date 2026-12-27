@@ -109,6 +109,16 @@ test('Each native SDK links to a first public gateway and an independent check',
   }
 });
 
+test('the read-only contract guide links the five implementations and the test boundary', () => {
+  const path = 'docs/contract-testing/';
+  const guide = read(path + 'index.md');
+  for (const name of ['runReadOnlyContract','run_read_only_contract','ReadOnlyContract.RunAsync',
+    'contract.RunReadOnly','ContractHost','webmcp/state','contract-conformance.py']) assert.ok(guide.includes(name), name);
+  for (const file of ['docs/index.md','llms.txt','docs/languages/index.md','examples/verification/index.md'])
+    assert.ok(read(file).includes(path), file);
+  assert.ok(search.some(item => item.path === path));
+});
+
 test('MCP analytics is discoverable and documents all five host bindings', () => {
   const path = 'docs/mcp-analytics/';
   const guide = read(path + 'index.md');

@@ -16,13 +16,15 @@ zero runtime dependencies.
 before deploying. Review identity mappings and custom stores. Stop older workers
 that share a journal or payment store before starting a 4.0 worker.
 
+Use `runReadOnlyContract` from `@bdbrown4/agentgate/testing` to [check one read-only operation](https://bdbrown4.github.io/agentgate/docs/contract-testing/) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
+
 ## Run a local gateway
 
 Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
 from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate@4.1.0
+npm install @bdbrown4/agentgate@4.2.0
 npx agentgate init
 ```
 

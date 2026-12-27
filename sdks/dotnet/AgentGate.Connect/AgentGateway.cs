@@ -117,7 +117,7 @@ public interface IApprovalService
 /// <summary>In-process ASP.NET Core gateway. HTTP routes are sealed on the first request.</summary>
 public sealed partial class AgentGateway
 {
-    internal const string SdkVersion = "1.1.0";
+    internal const string SdkVersion = "1.2.0";
     internal const string Current = "2026-07-28";
     /// <summary>Built-in MCP revisions, newest first.</summary>
     public static IReadOnlyList<string> ProtocolVersions => [Current, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];

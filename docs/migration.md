@@ -1,5 +1,12 @@
 # Upgrading AgentGate
 
+## TypeScript 4.2 and Connect 1.2
+
+[Read-only contract testing](contract-testing.md) is opt-in and runs in your test suite.
+Existing gateways, discovery and Doctor commands keep their behavior.
+No new production endpoints, state migrations or browser dependencies are required.
+Supply the browser driver and application observer only in isolated tests.
+
 ## TypeScript 4.1 and Connect 1.1
 
 [MCP connection analytics](mcp-analytics.md) is opt-in. Existing gateways keep their

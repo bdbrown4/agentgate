@@ -1,4 +1,5 @@
 // This peer runs the installed TypeScript tarball from npm pack.
+import { readOnly } from './read-only.mjs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
@@ -824,6 +825,7 @@ async function command(call) {
   const ttl = call.ttlMs != null ? call.ttlMs / 1000 : undefined;
   switch (op) {
     case 'journal': return journal(call);
+    case 'contract': return readOnly(require('@bdbrown4/agentgate/testing'), call);
     case 'policy': return policy(call);
     case 'approval': return approval(call);
     case 'rate': return rate(call);

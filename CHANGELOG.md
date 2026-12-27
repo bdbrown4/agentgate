@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-27
+
+TypeScript 4.2.0 and AgentGate Connect 1.2.0 for Python, .NET, Go and Rust add
+[read-only contract tests](docs/contract-testing.md). Existing gateways and
+Doctor commands keep their defaults. No application state migration is required.
+
+### Added
+
+- Send one input through MCP, a browser WebMCP callback and A2A 1.0 in order.
+  Check each structured result against the same application expectation.
+- Compare independent state snapshots around each call, even on a reported
+  transport failure. Stop on the first difference with a protocol and stage.
+- Run the five installed libraries through the same browser and HTTP fixture.
+  The suite covers insufficient stock, hidden writes, payment attempts,
+  malformed replies and transport failures. Use disposable fixtures, since
+  these tests invoke the application and cannot undo a write.
+
 ## [4.1.0] - 2026-12-26
 
 TypeScript 4.1.0 and AgentGate Connect 1.1.0 for Python, .NET, Go and Rust add

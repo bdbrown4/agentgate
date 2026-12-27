@@ -7,6 +7,8 @@ can check another SDK's public gateway over HTTP. The optional
 port when that suits your deployment. The [installation table](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release)
 lists the released library and Doctor commands for each runtime.
 
+Each SDK includes a [read-only contract runner](../docs/contract-testing.md) for MCP, WebMCP and A2A.
+
 | Walkthrough | Package | Gateway source | Doctor source |
 | --- | --- | --- | --- |
 | [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [`@bdbrown4/agentgate`](typescript/package.json) | [Fetch and Node.js](typescript/src/gateway.ts) | [`probeSite`](typescript/src/doctor.ts) |
