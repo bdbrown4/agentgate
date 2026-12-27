@@ -98,7 +98,7 @@ the text copy of each compact result.
 | MCP | `2026-07-28` (newest) | yes | official `@modelcontextprotocol/client` 2.5.0 (the v2 line; dev dependency) | verified: `server/discover`, `tools/list`, `tools/call` and a multi-step MRTR approval journey, plus header/`_meta` negative cases and a v1 client on the same gateway (`sdks/typescript/test/mcp-v2-client.test.ts`) |
 | A2A | `1.0` with `A2A-Version: 1.x` | yes | official `@a2a-js/sdk` 1.3.0 client | Card negotiation, `SendMessage`, `SendStreamingMessage` and `GetTask` in [client tests](../sdks/typescript/test/independent-clients.test.ts) |
 | A2A | `0.3.0` (legacy card at `/.well-known/agent.json`) | yes | official `@a2a-js/sdk` 1.3.0 (legacy compat client) | verified: `message/send` and `tasks/get` |
-| WebMCP | Community Group draft and earlier Chrome API | script served | Chromium with a test provider, plus four Chrome builds with experimental APIs enabled | registered tools called `/mcp`. See [browser results](#webmcp-browser-results) for metadata limits. |
+| WebMCP | Community Group draft and earlier Chrome API | script served | Chromium with a test provider, plus five Chrome builds with experimental APIs enabled | registered tools called `/mcp`. See [browser results](#webmcp-browser-results) for metadata limits. |
 | AI Catalog | `0.9` by default | yes | [Document tests](../sdks/typescript/test/ai-catalog.test.ts) | Generated entries and service links. Check that your intended client follows them. |
 
 ## How the journeys were driven
@@ -123,10 +123,11 @@ Both SDKs are dev dependencies only; the core has zero runtime dependencies.
 
 ## WebMCP browser results
 
-On December 27, 2026, the [local bakery example](native-protocols.md) ran with the released TypeScript 4.3.0 and Python, .NET, Go and Rust 1.3.0 packages. Each gateway returned 2,000 cents for two sliced loaves in all four browsers. The fixture used structured results and made no purchase. These were opt-in browser experiments.
+On December 27, 2026, the [local bakery example](native-protocols.md) ran with the released TypeScript 4.3.0 and Python, .NET, Go and Rust 1.3.0 packages. Each gateway returned 2,000 cents for two sliced loaves in all five browser builds. The fixture used structured results and made no purchase. These were opt-in browser experiments.
 
 | Browser and feature | How we called the tool | What the browser showed |
 | --- | --- | --- |
+| Chrome for Testing 146.0.7680.165, `WebMCPTesting` | `navigator.modelContext` registration, `modelContextTesting` invocation by name | Full and compact quotes worked. Explicit unregistration removed both tools. The testing API omitted annotations. |
 | Chrome for Testing 149.0.7827.155, `WebMCPTesting` | `navigator.modelContext`, JSON text input | Full and compact quotes worked. Aborting removed the registered tools. |
 | Chrome for Testing 152.0.7977.82, `WebMCPTesting` | `document.modelContext`, JSON text input | The registration path changed. The same two quotes and cleanup checks passed. |
 | Chrome 159.0.8154.113, `WebMCP` | `document.modelContext.getTools()` and `executeTool` | The quote carried `readOnlyHint: true`. Its declared output schema was missing, though the same browser displayed a schema registered directly. |

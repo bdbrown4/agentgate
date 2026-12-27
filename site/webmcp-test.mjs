@@ -56,6 +56,22 @@ test('ToolSource cancellation cleans up a missing registration and never retries
   }
 });
 
+test('the first preview exposes names and JSON text through the testing interface only',async()=>{
+  const tools=docsTools();
+  const win={document:{},navigator:{
+    modelContext:{registerTool(){}},
+    modelContextTesting:{
+      listTools:()=>tools.map(({name})=>({name})),
+      executeTool:(name,input)=>JSON.stringify(tools.find(t=>t.name===name).execute(JSON.parse(input)))
+    }
+  }};
+  const answer=await readWithWebMcp({win,legacy:true});
+  assert.equal(answer.api,'navigator.modelContextTesting');
+  assert.equal(answer.markdown,'# GatewayOptions');
+  assert.equal(answer.error,'Unknown article');
+  await assert.rejects(readWithWebMcp({win}),/discovery unavailable/);
+});
+
 test('early modelContext calls encode the input before dispatch and run once',async()=>{
   for(const owner of ['navigator','document']){
     const tools=docsTools();

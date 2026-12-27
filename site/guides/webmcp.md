@@ -92,6 +92,8 @@ Registration is the page's job. A client that wants to inspect the page has a se
 | Chrome 155.0.8052.0 and later with the earlier API | `const tools = await document.modelContext.getTools()` | `await document.modelContext.executeTool(tool, input)` |
 | Earlier builds with `getTools` | `const ctx = document.modelContext ?? navigator.modelContext`, then `await ctx.getTools()` | `await ctx.executeTool(tool, JSON.stringify(input))` |
 
+In the first Chrome preview we tested, `navigator.modelContext` could register tools but had no `getTools()` method. Chrome 146 exposed a separate `navigator.modelContextTesting` interface for test runs. Keep that interface out of application code.
+
 With `ToolSource`, listen for `change` and check the current list immediately. The list can start empty or change after a route transition. Read the latest list when choosing a tool, bound the wait and abort the observer when done. The observer and the page's registrations have separate lifetimes.
 
 Pass the browser's own tool object to `executeTool`. Chrome [changed its input format](https://developer.chrome.com/docs/ai/webmcp/updates) after it moved registration from `navigator` to `document`. Choose the argument format for the build under test before dispatch. Some builds return JSON text for an object result. With `ToolSource`, use the returned value directly. A rejected handler can surface as `ToolExecutionError`. Never retry an invocation through another API just because it failed. The first attempt may already have changed state.

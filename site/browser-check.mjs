@@ -286,10 +286,10 @@ try{
     if(native){
       await open('docs/');
       const answer=await page.evaluate(readWithWebMcp,{legacy});
-      if(legacy)assert.ok(['navigator.modelContext','document.modelContext'].includes(answer.api));
+      if(legacy)assert.ok(['navigator.modelContextTesting','navigator.modelContext','document.modelContext'].includes(answer.api));
       else assert.equal(answer.api,v2?'ToolSource':'document.modelContext');
       assert.deepEqual(answer.tools.map(t=>t.name),['read_agentgate_doc','search_agentgate_docs']);
-      assert.ok(answer.tools.every(t=>t.readOnly));
+      if(answer.api!=='navigator.modelContextTesting')assert.ok(answer.tools.every(t=>t.readOnly));
       if(!legacy)assert.ok(answer.tools.every(t=>t.output==='object'));
       assert.match(answer.markdown,/^# GatewayOptions/);
       assert.match(answer.error,/Unknown article/);

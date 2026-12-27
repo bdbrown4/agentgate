@@ -34,9 +34,9 @@ npm run showcase:test
 
 Windows uses installed Chrome. Other hosts use Playwright Chromium or installed Chrome when `AGENTGATE_DOCS_CHROME=1`. The browser suite launches its own temporary HTTP server and limits network requests to static files on that origin. It verifies keyboard navigation, clipboard results, theme persistence, archived docs, Doctor inputs, all five playground tabs, the relocated storefront and WebMCP tool contracts. To repeat the checks on the public deployment, use `npm run pages:browser -- --live`.
 
-For native WebMCP tests use a compatible Chrome build. Set `AGENTGATE_DOCS_CHROME_PATH` to its executable when testing a separate installation. Each mode checks read-only metadata, search results, Markdown and refusal of unlisted paths. The two newer modes also check visible output schemas.
+For native WebMCP tests use a compatible Chrome build. Set `AGENTGATE_DOCS_CHROME_PATH` to its executable when testing a separate installation. Each mode checks search results, Markdown and refusal of unlisted paths. The suite checks read-only hints where visible and output schemas in the two newer modes.
 
-- `npm run pages:browser -- --native-legacy` exercises the early `navigator.modelContext` or `document.modelContext` with JSON text inputs. Use an isolated local test browser for historical builds.
+- `npm run pages:browser -- --native-legacy` exercises the early `navigator.modelContext` or `document.modelContext` with JSON text inputs. In Chrome 146 only, the fixture used `navigator.modelContextTesting` to inspect names and invoke tools. Use an isolated local test browser for historical builds.
 - `npm run pages:browser -- --native` enables `WebMCP` and expects `document.modelContext` with object inputs and output schemas.
 - `npm run pages:browser -- --native-v2` enables `WebMCPv2` and expects `ToolSource`.
 
