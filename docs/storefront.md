@@ -90,10 +90,13 @@ The option only controls the generated JSON-LD.
 ## Load browser tools
 
 For a static page, use `<script defer src="/webmcp.js"></script>`.
-The gateway embeds the same anonymous tool schemas as `tools/list`, including
-titles and the shared `readOnlyHint`. The other MCP hints remain on MCP.
+The gateway embeds public tool names, titles, descriptions, input schemas
+and `readOnlyHint` from the anonymous manifest. Structured mode can include
+the output schema. The default mode returns the MCP result envelope.
 The script prefers `window.toolManager` and falls back to registration on
-`document.modelContext` or `navigator.modelContext`.
+`document.modelContext` or `navigator.modelContext`. Check the
+[browser results](compatibility.md#webmcp-browser-results) for the metadata
+each tested browser actually exposes.
 
 For an app with client navigation, use the loader once when entering an
 eligible page. It inserts the script itself. The example adds a local tool

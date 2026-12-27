@@ -237,6 +237,8 @@ window.addEventListener('pagehide', () => page.abort(), { once: true });
 
 The sample returns a fixed draft quantity of two. Replace it with a read from your page state. `get_draft` exists only in that tab. The public MCP list stays unchanged. When a provider is available, the loader selects `window.toolManager`, `document.modelContext` or `navigator.modelContext` in that order. With none, the managed loader has no tools to register. It skips the classic script fetch. A manually fetched script alone cannot supply a missing browser provider.
 
+To inspect the result in a browser, use `ToolSource` when available or the earlier `document.modelContext.getTools()` API. [Browser results](compatibility.md#webmcp-browser-results) show which schemas and hints survived registration for this quote. Keep the price and side-effect assertions independent of these hints.
+
 ## Check what you proved
 
 The [HTTP replay](../connect/guide_wire.py) reads these exact request blocks and replays them against each [installed example](../connect/gateway-conformance.py). The [client exercise](../connect/client-interop.mjs) uses the official JavaScript clients separately. The [browser exercise](../connect/browser-conformance.mjs) uses isolated Chromium pages with test implementations of the provider interfaces. That verifies registration and cleanup behavior under those interfaces. Browser availability depends on the host.

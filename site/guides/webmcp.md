@@ -39,7 +39,7 @@ export function mountVisitPage(readBranch: () => string) {
 }
 ```
 
-Call `mountVisitPage` on entry with a function that reads the current selection. Keep the returned cleanup function and call it on exit. The loader removes registrations and cancels outstanding calls when aborted. For a gateway mounted under `/agent`, add `src: '/agent/webmcp.js'`. The loader requires a same-origin URL.
+Call `mountVisitPage` on entry with a function that reads the current selection. Keep the returned cleanup function and call it on exit. Aborting asks the browser to remove the registrations, stops new calls through this bridge and cancels in-flight fetches. Local handlers doing asynchronous work should observe their execution signal. Cancellation cannot undo a change the server already made. For a gateway mounted under `/agent`, add `src: '/agent/webmcp.js'`. The loader requires a same-origin URL.
 
 Omit `allow` to register the entire anonymous manifest. An empty array leaves only the tools you add locally. The allowlist controls what the page offers. Enforce actual access on the server. Never put a server API key in this script.
 
@@ -76,17 +76,38 @@ The helper leaves submission to the visitor. The server must authorize the reque
 
 `loadWebMcp` uses the first object in this order with a callable `registerTool` method. If none qualifies, the loader skips fetching the script.
 
-1. `window.toolManager` handles registration in the [WebMCP draft](https://webmachinelearning.github.io/webmcp/). The draft uses `document.modelContext` to discover and execute tools.
-2. `document.modelContext` also supports registration in Chrome implementations that expose `registerTool` there.
-3. `navigator.modelContext` is the fallback for older implementations. [Chrome deprecated it in 150.0.7861.0 and removed it in 152.0.7943.0](https://developer.chrome.com/docs/ai/webmcp/updates).
+1. `window.toolManager` is the registration surface in the [WebMCP Community Group draft](https://webmachinelearning.github.io/webmcp/). It groups the description, schemas and annotations under `naturalLanguageProperties`.
+2. `document.modelContext` registers tools with top-level fields in [Chrome’s experimental API](https://developer.chrome.com/docs/ai/webmcp/updates).
+3. `navigator.modelContext` is a fallback for older implementations. Chrome removed this path in 152.0.7943.0.
 
-[Chrome’s early preview instructions](https://developer.chrome.com/docs/modern-web-guidance/guides/webmcp/webmcp) cover Chromium 146.0.7672.0 and later with WebMCP testing enabled. Check for the method in your target browser. A version number alone cannot tell you which API is enabled.
+The managed loader calls `waitForToolsUntil` when the provider offers it so that the browser can wait for asynchronous registration. Test for the methods you use. A browser version alone cannot tell you which features are enabled.
+
+## Discover and call a registered tool
+
+Registration is the page's job. A client that wants to inspect the page has a separate choice to make. The [December 24 draft](https://github.com/webmachinelearning/webmcp/pull/435) moved discovery to `ToolSource`. Chrome builds with the earlier API can still offer `getTools()` on `document.modelContext`.
+
+| Browser API | Find tools in this tab | Invoke a tool |
+| --- | --- | --- |
+| Draft | `const source = new ToolSource(window, { signal })`, then inspect `source.tools` | `await tool.execute(input)` |
+| Chrome 155.0.8052.0 and later with the earlier API | `const tools = await document.modelContext.getTools()` | `await document.modelContext.executeTool(tool, input)` |
+| Earlier builds with `getTools` | `const ctx = document.modelContext ?? navigator.modelContext`, then `await ctx.getTools()` | `await ctx.executeTool(tool, JSON.stringify(input))` |
+
+In the first Chrome preview we tested, `navigator.modelContext` could register tools but had no `getTools()` method. Chrome 146 exposed a separate `navigator.modelContextTesting` interface for test runs. Keep that interface out of application code.
+
+With `ToolSource`, listen for `change` and check the current list immediately. The list can start empty or change after a route transition. Read the latest list when choosing a tool, bound the wait and abort the observer when done. The observer and the page's registrations have separate lifetimes.
+
+Pass the browser's own tool object to `executeTool`. Chrome [changed its input format](https://developer.chrome.com/docs/ai/webmcp/updates) after it moved registration from `navigator` to `document`. Choose the argument format for the build under test before dispatch. Some builds return JSON text for an object result. With `ToolSource`, use the returned value directly. A rejected handler can surface as `ToolExecutionError`. Never retry an invocation through another API just because it failed. The first attempt may already have changed state.
+
+For single-page apps, test registering the same tool name again after leaving a route. In [one Canary build](/docs/compatibility/#webmcp-browser-results), a stale name blocked a new registration until a full page reload. For a tool shared across the app, register it once and read current state on each call. For a route-specific tool, keep its lifetime scoped to that route and retain the normal UI as a fallback.
+
+Browser hints describe expected behavior. Keep authorization and approval checks in the application.
 
 ## Check registration and responses
 
 1. Load the page in a compatible browser. Confirm the loader finds a registration method and fetches `/webmcp.js` once.
 2. Check the anonymous tool list and the current tab’s selection. Change the selection, then read it again. A fresh value confirms the handler reads live state.
 3. Inspect the actual form’s `toolname` and the input’s `toolparamdescription`. A JavaScript recorder watching only `registerTool` misses declarative forms entirely.
-4. Navigate away, then return. Each active tool should appear once. Verify the form works with browser tools disabled too.
+4. Abort the page's registration signal. In a test fixture, confirm a retained tool can no longer issue requests or call a local handler. Check the browser list separately, then navigate back and look for duplicate registrations.
+5. Verify the form works with browser tools disabled too. To test results and side effects across protocols, use [contract tests](/docs/contract-testing/).
 
 By default, calls include same-origin credentials and return the MCP result. A gateway whose browser tools all return public structured data can use `webMcp: { credentials: 'omit', result: 'structured' }`. In that mode missing structured data and tool failures throw. See [Catalogs & forms](/docs/storefront/) for transport limits and an editable form example.

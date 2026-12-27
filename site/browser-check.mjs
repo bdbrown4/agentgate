@@ -5,6 +5,13 @@ import { base, build, pkg, version } from './ui.mjs';
 import { serve } from './server.mjs';
 import { doctorBrowser } from './doctor-browser.mjs';
 import { countsBrowser } from './counts-browser.mjs';
+import { readWithWebMcp } from './webmcp-check.mjs';
+
+const v2=process.argv.includes('--native-v2');
+const legacy=process.argv.includes('--native-legacy');
+const native=v2||legacy||process.argv.includes('--native');
+if([v2,legacy,process.argv.includes('--native')].filter(Boolean).length>1)throw Error('Choose one WebMCP test mode');
+const executablePath=process.env.AGENTGATE_DOCS_CHROME_PATH;
 
 const live=process.argv.includes('--live');
 const preview=process.argv.includes('--preview');
@@ -12,8 +19,10 @@ const local=live?null:await serve(), origin=local?.url??pkg.homepage;
 let browser;
 try{
   browser=await chromium.launch({
-    channel:process.platform==='win32'||process.env.AGENTGATE_DOCS_CHROME==='1'?'chrome':undefined,
-    args:process.argv.includes('--native')?['--enable-experimental-web-platform-features','--enable-blink-features=WebMCP']:[]
+    ...(executablePath?{executablePath,chromiumSandbox:true}:
+      {channel:process.platform==='win32'||process.env.AGENTGATE_DOCS_CHROME==='1'?'chrome':undefined}),
+    args:native?['--disable-background-networking','--enable-blink-features='+(v2?'WebMCPv2':'WebMCP'),
+      ...(legacy?['--enable-features=WebMCPTesting']:[])]:[]
   });
   const context=await browser.newContext({viewport:{width:1280,height:856},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']});
   const page=await context.newPage();
@@ -274,33 +283,45 @@ try{
       assert.equal(await page.locator('#historyBody tr').count(),1);
     }
     console.log('PASS relocated storefront, discovery viewer, old console URL and isolated checkout');
-    if(process.argv.includes('--native')){
+    if(native){
       await open('docs/');
-      const names=await page.evaluate(async()=>[...await document.modelContext.getTools()].map(t=>t.name).sort());
-      assert.deepEqual(names,['read_agentgate_doc','search_agentgate_docs']);
-      const read=await page.evaluate(async()=>{
-        const m=document.modelContext, tools=await m.getTools();
-        const call=async (name,input)=>{
-          const result=await m.executeTool(tools.find(t=>t.name===name),input);
-          return typeof result==='string'?JSON.parse(result):result;
-        };
-        const {results}=await call('search_agentgate_docs',{query:'GatewayOptions'});
-        return call('read_agentgate_doc',{path:results[0].path});
-      });
-      assert.match(read.markdown,/^# GatewayOptions/);
-      console.log('PASS native Chrome WebMCP search and Markdown reading');
+      const answer=await page.evaluate(readWithWebMcp,{legacy});
+      if(legacy)assert.ok(['navigator.modelContextTesting','navigator.modelContext','document.modelContext'].includes(answer.api));
+      else assert.equal(answer.api,v2?'ToolSource':'document.modelContext');
+      assert.deepEqual(answer.tools.map(t=>t.name),['read_agentgate_doc','search_agentgate_docs']);
+      if(answer.api!=='navigator.modelContextTesting')assert.ok(answer.tools.every(t=>t.readOnly));
+      if(!legacy)assert.ok(answer.tools.every(t=>t.output==='object'));
+      assert.match(answer.markdown,/^# GatewayOptions/);
+      assert.match(answer.error,/Unknown article/);
+      console.log('PASS native WebMCP search, reading, metadata and indexed-path limit via '+answer.api);
     }else{
-      await page.addInitScript(()=>{window.tools=[];Object.defineProperty(window,'toolManager',{value:{registerTool(t){window.tools.push(t)}}})});
+      await page.addInitScript(()=>{
+        window.tools=[];
+        Object.defineProperty(window,'toolManager',{value:{
+          registerTool(t){window.tools.push(t)},
+          waitForToolsUntil(p){window.toolsReady=p}
+        }});
+      });
       await open('docs/');
       const answer=await page.evaluate(async()=>{
+        if(!window.toolsReady)throw new Error('Missing WebMCP readiness signal');
+        await window.toolsReady;
         const [search,read]=window.tools;
         const {results}=await search.execute({query:'GatewayOptions'});
         const {markdown}=await read.execute({path:results[0].path});
         const {error}=await read.execute({path:'unlisted/'});
-        return {markdown,error};
+        return {markdown,error,metadata:window.tools.map(t=>({
+          name:t.name,read:t.annotations.readOnlyHint,effect:t.naturalLanguageProperties.annotations.effectHint,
+          output:t.outputSchema.properties,shared:t.outputSchema===t.naturalLanguageProperties.outputSchema
+        }))};
       });
-      assert.match(answer.markdown,/^# GatewayOptions/);assert.ok(answer.error);
-      console.log('PASS WebMCP tool contracts and indexed-path limit');
+      assert.match(answer.markdown,/^# GatewayOptions/);
+      assert.match(answer.error,/Unknown article/);
+      assert.deepEqual(answer.metadata.map(t=>t.name),['search_agentgate_docs','read_agentgate_doc']);
+      assert.ok(answer.metadata.every(t=>t.read===true&&t.effect==='none'&&t.shared&&t.output.error.type==='string'));
+      assert.equal(answer.metadata[0].output.results.type,'array');
+      assert.equal(answer.metadata[1].output.markdown.type,'string');
+      console.log('PASS WebMCP tool contracts, metadata, readiness and indexed-path limit');
     }
     assert.deepEqual(errors,[]);
     console.log('Verified '+origin+' v'+version+' in '+browser.version());
