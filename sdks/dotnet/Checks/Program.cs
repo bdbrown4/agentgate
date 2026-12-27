@@ -6,6 +6,7 @@ if (args is ["--hold-pipes"]) { await Task.Delay(15_000); return; }
 if (args is ["--doctor-peer", var marker]) { await GatewayChecks.RunDoctorPeer(marker); return; }
 
 await ReadOnlyChecks.Run();
+await TransactionChecks.Run();
 const string token = "AGENTGATE_TEST_TOKEN";
 static void Reject<T>(Action action) where T : Exception
 {

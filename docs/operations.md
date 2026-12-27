@@ -1,5 +1,7 @@
 # Operations
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 Long-running and side-effecting tool calls need more than "try again": an
 operation needs an id, a status, a safe retry rule and a way to settle an
 outcome that was lost on the wire. `OperationJournal` provides that on top of

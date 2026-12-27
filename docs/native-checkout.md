@@ -1,5 +1,7 @@
 # From a basket to an authorized order
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 **Experimental · ACP 2026-04-17 and AgentGate’s flat AP2 merchant profile**
 
 An agent selects two loaves. The store calculates a $20 total. The buyer can still change the order. A checkout session tracks this negotiation. Charging requires a separate completion step. A merchant that requires signed consent can verify both mandates at that step.

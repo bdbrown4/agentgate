@@ -1,5 +1,7 @@
 # Deliver a report once and recover its response
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 **Experimental · HTTP Payment draft 01 and MCP payment transport draft 00 · One-time charge**
 
 A client requests a $1.75 report. It pays, the server generates the report and the connection closes before the response arrives. A retry should let the client collect the report it paid for without generating a new purchase. AgentGate separates verification of the proof from recording delivery.

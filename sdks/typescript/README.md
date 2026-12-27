@@ -18,13 +18,15 @@ that share a journal or payment store before starting a 4.0 worker.
 
 Use `runReadOnlyContract` from `@bdbrown4/agentgate/testing` to [check one read-only operation](https://bdbrown4.github.io/agentgate/docs/contract-testing/) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
 
+Use `TransactionJournal` from `@bdbrown4/agentgate/transactions` to [share one approved purchase across routes](https://bdbrown4.github.io/agentgate/docs/transactions/). In a disposable fixture, `runTransactionContract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
+
 ## Run a local gateway
 
 Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
 from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate@4.2.0
+npm install @bdbrown4/agentgate@4.3.0
 npx agentgate init
 ```
 

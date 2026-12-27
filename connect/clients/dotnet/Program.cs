@@ -75,6 +75,7 @@ sealed partial class Consumer : IDisposable
         switch ((string?)c["op"])
         {
             case "journal": return await Journal(c);
+            case "transaction": return await Transaction(c);
             case "contract": return await ReadOnly(c);
             case "policy": return Policy(c);
             case "approval": return await Approvals(c);

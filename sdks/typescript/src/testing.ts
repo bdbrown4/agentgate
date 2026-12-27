@@ -178,3 +178,116 @@ export async function runReadOnlyContract(test: ReadOnlyContract): Promise<reado
     throw new ContractFailure(protocol, stage);
   }
 }
+
+export type TransactionScenario = 'race' | 'recovery' | 'failed' | 'cancelled';
+export type TransactionStep = 'denied' | 'execute' | 'retry' | 'altered' | 'recover';
+export type TransactionReply = {
+  status: 'forbidden' | 'conflict' | 'running' | 'unknown' | 'succeeded' | 'failed' | 'cancelled';
+  reference?: string;
+};
+
+/** One fresh purchase in a disposable fixture. Resolve each route through its own adapter. */
+export interface TransactionContract {
+  routes: readonly string[];
+  scenario: TransactionScenario;
+  /** Expected opaque receipt for success, omitted for cancellation or failure. */
+  reference?: string;
+  before: Fields;
+  after: Fields;
+  /** Observed provider effects after a committed write loses its reply. Required for recovery. */
+  uncertain?: Fields;
+  /** Only confirmed business outcomes belong here. Throw on transport or adapter errors. */
+  invoke(route: string, step: TransactionStep): MaybePromise<TransactionReply>;
+  observe(): MaybePromise<Fields>;
+  /** Replace workers and retain the same durable store. Required for recovery. */
+  restart?(): MaybePromise<void>;
+}
+
+export class TransactionContractFailure extends Error {
+  readonly step: string;
+  readonly stage: string;
+  constructor(step: string, stage: string) {
+    super('Transaction contract failed: ' + step + '/' + stage);
+    this.name = 'TransactionContractFailure';
+    this.step = step;
+    this.stage = stage;
+  }
+}
+
+/**
+ * Check one transaction with independent state and receipt expectations. A race
+ * drains all participants before inspecting state, including on adapter error.
+ * Supply only isolated test adapters. This performs writes and cannot undo them.
+ */
+export async function runTransactionContract(test: TransactionContract): Promise<readonly string[]> {
+  let step = 'setup', stage = 'setup';
+  try {
+    const { scenario, reference } = test;
+    requireValid(Array.isArray(test.routes));
+    const routes = [...test.routes];
+    requireValid(routes.length >= 2 && routes.length <= 16 && new Set(routes).size === routes.length &&
+      routes.every(r => typeof r === 'string' && r.length > 0 && r.length <= 64 && !/[^a-zA-Z0-9._:/-]/.test(r)));
+    requireValid(['race', 'recovery', 'failed', 'cancelled'].includes(scenario) &&
+      typeof test.invoke === 'function' && typeof test.observe === 'function');
+    const before = snapshot(test.before), after = snapshot(test.after);
+    const terminal = scenario === 'race' || scenario === 'recovery' ? 'succeeded' : scenario;
+    requireValid(terminal === 'succeeded'
+      ? text(reference) && reference.length <= 256 && !/[^!-~]/.test(reference) && before !== after
+      : reference === undefined || reference === '');
+    let lost = '';
+    if (scenario === 'recovery') {
+      lost = snapshot(test.uncertain);
+      requireValid(typeof test.restart === 'function' && lost !== before);
+    }
+
+    async function check(expected: string) {
+      stage = 'observe';
+      const actual = snapshot(await test.observe());
+      stage = 'state';
+      requireValid(expected === actual);
+    }
+    async function call(action: TransactionStep, targets: readonly string[], state: string, expect: string) {
+      step = action;
+      const results = await Promise.allSettled(targets.map(async route => copy(await test.invoke(route, action))));
+      await check(state);
+      stage = 'invoke';
+      requireValid(results.every(r => r.status === 'fulfilled'));
+      stage = 'response';
+      let settled = false;
+      for (const r of results) {
+        const reply = object(r.value);
+        requireValid(Object.keys(reply).every(k => k === 'status' || k === 'reference') &&
+          Object.hasOwn(reply, 'status') && text(reply.status));
+        requireValid(reply.status === 'succeeded' ? text(reply.reference) && reply.reference === reference :
+          reply.reference === undefined || reply.reference === '');
+        if (expect !== 'pending' && reply.status === expect) settled = true;
+        else if (expect === 'pending') requireValid(reply.status === 'running' || reply.status === 'unknown');
+        else requireValid(targets.length > 1 && reply.status === 'running');
+      }
+      requireValid(expect === 'pending' || settled);
+    }
+
+    await check(before);
+    for (const r of routes) await call('denied', [r], before, 'forbidden');
+    if (scenario === 'recovery') {
+      await call('execute', [routes[0]], lost, 'pending');
+      step = 'restart';
+      const restart = await Promise.allSettled([Promise.resolve().then(() => test.restart!())]);
+      await check(lost);
+      stage = 'invoke';
+      requireValid(restart[0].status === 'fulfilled');
+      for (const r of routes.slice(1)) await call('retry', [r], lost, 'pending');
+      await call('recover', [routes[1]], after, 'succeeded');
+    } else {
+      await call('execute', scenario === 'race' ? routes : [routes[0]], after, terminal);
+    }
+    for (const r of routes) {
+      await call('retry', [r], after, terminal);
+      await call('altered', [r], after, 'conflict');
+      await call('denied', [r], after, 'forbidden');
+    }
+    return routes;
+  } catch {
+    throw new TransactionContractFailure(step, stage);
+  }
+}

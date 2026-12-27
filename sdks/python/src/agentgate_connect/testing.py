@@ -1,6 +1,7 @@
 """Opt-in tests of read-only tools against application-owned, isolated adapters."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from inspect import isawaitable
 import json
@@ -161,3 +162,91 @@ async def run_read_only_contract(
     except Exception:
         pass
     raise ContractFailure(protocol, stage)
+
+class TransactionContractFailure(AssertionError):
+    """Fixed step and stage labels. Adapter exceptions and business data stay private."""
+    def __init__(self, step: str, stage: str):
+        self.step, self.stage = step, stage
+        super().__init__(f"Transaction contract failed: {step}/{stage}")
+
+
+async def run_transaction_contract(
+    *, routes: list[str] | tuple[str, ...], scenario: str, before: Fields, after: Fields,
+    invoke: Callable[[str, str], Fields | Awaitable[Fields]], observe: Callable[[], Fields | Awaitable[Fields]],
+    reference: str = "", uncertain: Fields | None = None, restart: Callable[[], Any] | None = None,
+) -> list[str]:
+    """Run one isolated purchase across adapters. These checks perform writes and cannot undo them."""
+    step, stage = "setup", "setup"
+    try:
+        _require(isinstance(routes, (list, tuple)))
+        names = list(routes)
+        _require(2 <= len(names) <= 16 and len(set(names)) == len(names))
+        _require(all(type(r) is str and 1 <= len(r) <= 64 and
+                     all(c.isascii() and (c.isalnum() or c in "._:/-") for c in r) for r in names))
+        _require(scenario in ("race", "recovery", "failed", "cancelled") and callable(invoke) and callable(observe))
+        initial, final = _snapshot(before), _snapshot(after)
+        terminal = "succeeded" if scenario in ("race", "recovery") else scenario
+        if terminal == "succeeded":
+            _require(type(reference) is str and 1 <= len(reference) <= 256 and
+                     all("!" <= c <= "~" for c in reference) and initial != final)
+        else:
+            _require(reference == "")
+        if scenario == "recovery":
+            lost = _snapshot(uncertain)
+            _require(callable(restart) and lost != initial)
+
+        async def check(expected: str):
+            nonlocal stage
+            stage = "observe"
+            current = _snapshot(await _resolve(observe()))
+            stage = "state"
+            _require(current == expected)
+
+        async def one(route: str, action: str):
+            return _copy(await _resolve(invoke(route, action)))
+
+        async def call(action: str, targets: list[str], state: str, expect: str):
+            nonlocal step, stage
+            step = action
+            replies = await asyncio.gather(*(one(r, action) for r in targets), return_exceptions=True)
+            await check(state)
+            stage = "invoke"
+            _require(not any(isinstance(r, BaseException) for r in replies))
+            stage = "response"
+            settled = False
+            for reply in replies:
+                _require(_record(reply).keys() <= {"status", "reference"})
+                status = reply["status"]
+                _require(reply.get("reference", "") == (reference if status == "succeeded" else ""))
+                if expect == "pending":
+                    _require(status in ("running", "unknown"))
+                elif status == expect:
+                    settled = True
+                else:
+                    _require(len(targets) > 1 and status == "running")
+            _require(expect == "pending" or settled)
+
+        await check(initial)
+        for name in names:
+            await call("denied", [name], initial, "forbidden")
+        if scenario == "recovery":
+            await call("execute", [names[0]], lost, "pending")
+            step = "restart"
+            try:
+                await _resolve(restart())
+            finally:
+                await check(lost)
+                stage = "invoke"
+            for name in names[1:]:
+                await call("retry", [name], lost, "pending")
+            await call("recover", [names[1]], final, "succeeded")
+        else:
+            await call("execute", names if scenario == "race" else names[:1], final, terminal)
+        for name in names:
+            await call("retry", [name], final, terminal)
+            await call("altered", [name], final, "conflict")
+            await call("denied", [name], final, "forbidden")
+        return names
+    except Exception:
+        pass
+    raise TransactionContractFailure(step, stage)

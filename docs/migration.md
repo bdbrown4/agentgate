@@ -1,5 +1,14 @@
 # Upgrading AgentGate
 
+## TypeScript 4.3 and Connect 1.3
+
+[Transaction contracts](transactions.md) add an opt-in journal and a separate
+test runner. Existing payments, operations, handlers and discovery stay unchanged.
+To protect an existing workflow, give all writers the same durable namespace,
+purchase IDs and approved terms. Backfill or drain outstanding attempts before
+switching traffic. An older worker that skips the claim can still dispatch.
+Keep claims during rollback and reconcile pending payments before resuming.
+
 ## TypeScript 4.2 and Connect 1.2
 
 [Read-only contract testing](contract-testing.md) is opt-in and runs in your test suite.

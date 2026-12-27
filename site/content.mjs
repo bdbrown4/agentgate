@@ -53,6 +53,7 @@ const list = [
     ['deployment','Deployment','Prepare a release and plan recovery.'],
     ['operations','Operations','Track side effects and safely reconcile an unknown outcome before retrying.'],
     ['native-operations','Native state & recovery','Recover an uncertain operation in four native runtimes. Move from a local SQLite exercise to shared storage.'],
+    ['transactions','Transaction and recovery contracts','Share one purchase across routes. Test concurrent attempts, lost replies, recovery and cancellation in all five SDKs.'],
     ['contract-testing','Cross-protocol contract tests','Verify one read-only operation across MCP, WebMCP and A2A. Check the result, inventory and payment attempts in all five SDKs.'],
     ['mcp-analytics','MCP connection analytics','Measure successful MCP discovery, sessions, tool listings and calls in your own logging system across all five SDKs.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
@@ -137,7 +138,7 @@ export function content(){
   for(const p of pages) {
     const slug=p.path.split('/')[1];
     if(!p.source) p.source='site/guides/'+({'docs/':'index','examples/':'examples'}[p.path]||slug)+'.md';
-    p.maturity=({'contract-testing':'Supported','mcp-analytics':'Supported','native-configuration':'Supported','native-cli':'Supported','language-reference':'Supported','native-python':'Supported','native-dotnet':'Supported','native-go':'Supported','native-rust':'Supported',connect:'Supported','native-discovery':'Supported','native-openapi':'Supported','native-federation':'Supported','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Supported','native-operations':'Supported','native-oauth':'Supported','native-protocols':'Supported','native-plugins':'Supported','native-identity':'Supported','native-doctor':'Supported',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
+    p.maturity=({'transactions':'Supported','contract-testing':'Supported','mcp-analytics':'Supported','native-configuration':'Supported','native-cli':'Supported','language-reference':'Supported','native-python':'Supported','native-dotnet':'Supported','native-go':'Supported','native-rust':'Supported',connect:'Supported','native-discovery':'Supported','native-openapi':'Supported','native-federation':'Supported','native-ucp':'Experimental','native-payments':'Experimental','native-checkout':'Experimental','native-mpp':'Experimental','native-tools':'Supported','native-operations':'Supported','native-oauth':'Supported','native-protocols':'Supported','native-plugins':'Supported','native-identity':'Supported','native-doctor':'Supported',ucp:'Experimental',payments:'Experimental',webmcp:'Preview',a2a:'Supported','a2a-reply':'Supported',federation:'Supported','release-review':'Preview',mcp:'Stable',efficiency:'Stable',discovery:'Stable',authentication:'Stable'})[slug] || (p.path==='doctor/'?'Stable':undefined);
   }
   const tags=build.tags;
   const majors=new Set();

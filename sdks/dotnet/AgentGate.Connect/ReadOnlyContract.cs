@@ -32,7 +32,7 @@ public static class ReadOnlyContract
         if (!valid) throw new InvalidOperationException();
     }
 
-    private static JsonObject Copy(JsonObject source, bool nonempty = false)
+    internal static JsonObject Copy(JsonObject source, bool nonempty = false)
     {
         var copy = JsonNode.Parse(source.ToJsonString())!.AsObject();
         Require(!nonempty || copy.Count > 0);

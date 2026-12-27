@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+mod transaction;
+pub use transaction::*;
+
 /// POST the body to an isolated gateway at this application-relative path.
 pub struct ContractRequest {
     pub path: &'static str,
