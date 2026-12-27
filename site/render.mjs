@@ -57,6 +57,8 @@ export function documentPage(p,all,extras=''){
   const showToc=toc.length<=22?toc:toc.filter(h=>h.depth===2);
   const nextLink=(page,back)=>page?`<a href="${base+page.path}"><small>${back?'Previous':'Next'}</small>${esc(page.title)} ${icon(back?'arrow-left':'arrow-right',15)}</a>`:'<span></span>';
   const crumb=isRef?['reference/','API reference']:p.group==='Examples'?['examples/','Examples']:['docs/','Docs'];
+  const section=p.group==='Examples'&&p.path!=='examples/'?p.title:
+    p.module?'Entry points':p.group===crumb[1]?'Overview':p.group;
   return `<div class="docs">
   <button type="button" class="side-btn" aria-expanded="false" aria-controls="sidebar">${icon('panel-left',17)} Browse ${isRef?'API reference':'guides'} ${icon('chevron-down',14)}</button>
   <aside id="sidebar" class="sidebar" aria-label="Documentation chapters">
@@ -65,7 +67,7 @@ export function documentPage(p,all,extras=''){
   <a class="cross" href="${base}${isRef?'docs/':'reference/'}">${isRef?'Read the guides':'API reference'} ${icon('arrow-right',15)}</a></aside>
   <main id="main" class="reading">
   ${help}<div class="breadcrumb"><a href="${base+crumb[0]}">${crumb[1]}</a> ${icon('chevron-right',14)}
-  ${p.symbol?`<a href="${base+active.path}">${esc(active.title)}</a>`:esc(p.module?'Entry points':p.group===crumb[1]?'Overview':p.group)}
+  ${p.symbol?`<a href="${base+active.path}">${esc(active.title)}</a>`:esc(section)}
   ${p.maturity?`<span class="status" data-status="${p.maturity}">${esc(p.maturity)}</span>`:''}</div>
   <div class="mobile-tools">${utilities}${showToc.length?`<details><summary>On this page</summary>${showToc.map(h=>`<a href="#${h.id}">${esc(h.title)}</a>`).join('')}</details>`:''}</div>
   <article class="prose">${extras?html.replace(/<\/h1>/,'</h1>'+extras):html}</article>

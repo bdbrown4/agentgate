@@ -39,7 +39,7 @@ To regenerate the social preview after a branding change, run `node site/browser
 ## Add or update a page
 
 - Author a new guide under `site/guides/` and register its path and section in `site/guides.mjs`. Start with an H1 title. Link to site pages with a project-relative path such as `/docs/quickstart/`. The builder supplies the GitHub Pages prefix.
-- Maintain the longer guides in `docs/`. Select public files, descriptions and sidebar groups in `site/content.mjs`. Relative repository links resolve to hosted articles where available. Other source links go to GitHub.
+- Register each top-level technical guide from `docs/` in `site/content.mjs` with a title, description and sidebar group. `docs/README.md` is the repository index. `npm run pages:test` checks that each guide has HTML, Markdown, search and `llms.txt` entries. Keep the full link label and destination on one line so the builder can resolve the link in both formats. Links to other source files go to GitHub.
 - The TypeScript compiler builds the reference from the package export map and declarations. When adding an SDK entry point, update the module introductions in `site/reference.mjs` and add an example. The reference tests validate import coverage and declarations.
 - The version selector uses the working tree for current docs and reads Markdown from five preceding minor release lines when the Git tags are available. The archives contain guides that shipped in those tags. Historical source is never executed. Search and the full-text export cover the current release.
 - Keep sample data local. `site/assets/playground.js` shares a browser-compiled SDK with the demo. The configuration builder serializes validated inputs to TypeScript. The page never runs code pasted by a visitor.

@@ -25,8 +25,9 @@ SQLite recovery exercise in four languages, see [Native state and recovery](nati
                  └───────────────────────────┘
 ```
 
-The shared `StateStore` is the only coordination point. Anything not listed
-below is per-instance by design.
+Configure the shared store for each feature you use. An application with
+its own transactional database can also persist [purchase claims](transactions.md#storage-and-rollout)
+alongside its business records.
 
 ## State inventory
 
@@ -37,6 +38,8 @@ below is per-instance by design.
 | Rate counters `rate:<key>:<windowStart>` | `RateLimiter` via `rateLimit.store` | One fixed window plus a cleanup margin | atomic incr, optionally get, add and compareAndSet for batches | Fall back to one cap per instance |
 | A2A tasks `a2a:task:<id>` | `createStateTaskStore` (opt-in) | No expiry by default, including terminal tasks. Set `ttlSeconds` to expire after the last write | get, set, atomic add and compareAndSet | Fail requests that need the unavailable store |
 | Journal `operations:op:<id>` | `OperationJournal` | Until removed by host policy | get, atomic add and compareAndSet for shared work | Read back uncertain writes before retrying |
+| Purchase claims `transactions:v1:<key>` | `TransactionJournal` | No automatic expiry | get, atomic add and compareAndSet | Preserve unresolved claims and look up the original operation |
+| [MCP counts](mcp-analytics.md#operate-across-workers) | Per-process snapshot and optional callback | 1–24 UTC hours in memory | Sum callback increments once across workers | Restarts clear snapshots. The callback has no delivery retry. |
 | MPP `mpp:used:…`, `mpp:payload:…`, `mpp:accepted:…`, `mpp:outcome:…`, `mpp:claim:…` and `mpp:retry:…` | `Mpp` | Challenge lifetime plus recovery time, with a renewable delivery lease | get, set, atomic add and compareAndSet | Treat a possible acceptance or delivery as uncertain and retain provider evidence |
 | Payment budget `payments:budget:*` | `SpendBudget` | Holds have deadlines. Settled spend counts through its fixed window | get, list, atomic add and compareAndSet, optional getMany | Reconcile with the journal before releasing an uncertain hold |
 | MCP sessions, SSE streams, in-flight cancellations | `mcp` surface | Session, connection or active request | process-local maps | Route to the owning worker |
@@ -106,8 +109,15 @@ const gateway = createAgentGateway({
 ## Migration and rollback
 
 These steps cover moving compatible workers from memory to shared storage.
-For a 3.12.x cutover, [stop every old journal and payment writer](migration.md#upgrading-shared-journals)
+For an upgrade from TypeScript 3.12.x to 4.x, [stop every old journal and payment writer](migration.md#upgrading-shared-journals)
 and [upgrade shared approvals together](migration.md#upgrading-shared-approval-workers).
+
+**Preserve purchase claims through rollback.** For any route using
+[transaction recovery](transactions.md), first drain or migrate older
+attempts. Keep the durable claim namespace available to every participating
+worker. Never point a retry at an empty store or an older worker that
+bypasses the claim. The reset procedure below applies only to disposable
+state after business operations have been reconciled.
 
 1. **Prepare the service** (Redis or PostgreSQL) and confirm connectivity from
    every instance. The adapters create their table/keyspace lazily.

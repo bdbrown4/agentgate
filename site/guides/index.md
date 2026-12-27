@@ -15,6 +15,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | I want to… | Start here |
 | --- | --- |
 | See what an agent can find on my site | [Run Doctor](/doctor/) |
+| Follow a $20 quote through a live Next.js app | [Rustbelt Bakehouse](/docs/rustbelt-bakehouse/) |
 | Run the gateway inside my application | [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/), [Rust](/docs/native-rust/) or [TypeScript](/docs/quickstart/) |
 | Start with JSON and a sample catalog | [Try the CLI in any of the five languages](/docs/native-cli/) |
 | Find the equivalent API in another language | [Compare SDKs side by side](/docs/language-reference/) |
@@ -34,7 +35,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | Race two checkout paths and recover a lost reply | [Share a transaction across protocols](/docs/transactions/) |
 | Count successful MCP connections, tool lists and calls | [Use your application's monitoring system](/docs/mcp-analytics/) |
 | Reduce repeated data in a response | [Measure and shorten results](/docs/efficiency/) |
-| Upgrade a TypeScript deployment from 3.x to 4.0 | [Follow the migration guide](/docs/migration/) |
+| Upgrade an existing gateway or adopt the latest SDK features | [Follow the migration guide](/docs/migration/) |
 | Find a public type, function or import path | [Browse the API reference](/reference/) |
 
 ## Fit the gateway into your application
@@ -50,6 +51,8 @@ Start with a public lookup. Before offering account data or changes, establish [
 
 ## Verify what you publish
 
-Can a client **find** the endpoint? Can the intended caller **use** it? Does your application return **the right result**? Website checks cover discovery and advertised contracts. Use the [integration test recipe](/examples/verification/) to exercise your own fixture or [test a local MCP tool](/doctor/#run-functional-cases-over-stdio) with CLI 3.11.0 or later.
+1. **Before deployment**, use an [isolated integration test](/examples/verification/) to check the result and any changes to business records. For a local MCP process, you can [authorize specific stdio test cases](/doctor/#run-functional-cases-over-stdio).
+2. **After deployment**, run [Doctor’s three MCP assessments](/doctor/#three-mcp-assessments). Website checks inspect discovery links, text-only visibility and connection readiness without executing business tools.
+3. **During operation**, use [MCP counters](/docs/mcp-analytics/) to compare listings and calls. Measure completed orders from the records your application owns.
 
 Before deploying, check the [support policy](/docs/support/), [protocol matrix](/docs/compatibility/) and [deployment checklist](/docs/deployment/). Browser capabilities and payment integrations have different maturity levels from the core gateway.

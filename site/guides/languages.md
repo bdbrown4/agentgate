@@ -16,6 +16,8 @@ Every SDK also includes [cross-protocol contract tests](/docs/contract-testing/)
 
 For writes, use a [shared transaction journal](/docs/transactions/) to admit one dispatch and test retries across workers.
 
+To see what clients do after deployment, [count MCP operations](/docs/mcp-analytics/) in your application. The [Rustbelt walkthrough](/docs/rustbelt-bakehouse/) shows how these checks fit together.
+
 Porting an application? Start with [Gateway settings](/docs/native-configuration/) or [SDKs side by side](/docs/language-reference/). Use **Compare** to see any two SDKs throughout the page, such as Python and Rust. Choose **All five SDKs** to restore every column.
 
 ## Install a release

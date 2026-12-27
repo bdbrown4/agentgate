@@ -280,3 +280,6 @@ keys and the behavior of callbacks need separate request tests.
    one task across two workers if you use a shared task store. Doctor
    checks discovery and connection by default. A working tool listing
    alone cannot confirm application behavior.
+5. For shared reads, [compare the result and observed state](contract-testing.md)
+   over MCP, WebMCP and A2A. For writes, [test a lost reply](transactions.md)
+   across old and new routes before allowing both to serve traffic.

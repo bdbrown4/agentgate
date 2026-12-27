@@ -37,7 +37,7 @@ The index covers **22 entry points** and **153 distinct runtime exports**. A re-
 | `@bdbrown4/agentgate/ucp` | Publish a merchant profile and opt in to selected commerce operations. |
 | `@bdbrown4/agentgate/catalog-markup` | Render product and menu JSON-LD. |
 | `@bdbrown4/agentgate/signals` | Publish the site's machine-readable content preferences. |
-| `@bdbrown4/agentgate/traffic` | Count visits by fixed route label and UTC hour. |
+| `@bdbrown4/agentgate/traffic` | Count [HTTP requests](public-documents.md) by route or [MCP operations](mcp-analytics.md) by method, protocol, source and outcome. Both use UTC hours. |
 | `@bdbrown4/agentgate/public-documents` | Serve selected public documents across origins. |
 | `@bdbrown4/agentgate/express` | Mount the gateway in Express. |
 | `@bdbrown4/agentgate/next` | Export route handlers from Next.js. |

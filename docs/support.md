@@ -8,8 +8,8 @@ The [changelog](../CHANGELOG.md) records release changes.
 
 Each SDK has its own version and release process. This checkout contains
 TypeScript **4.3.0** and AgentGate Connect **1.3.0** for Python, .NET,
-Go and Rust. Check the documentation version and read the
-[3.x to 4.0 migration guide](migration.md) before switching an existing gateway.
+Go and Rust. Check the documentation version and the
+[upgrade steps for your release](migration.md) before switching an existing gateway.
 [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)
 for installation and source instructions, or use the [side-by-side reference](language-reference.md)
 to find a counterpart for a particular export.
@@ -94,8 +94,7 @@ Starting in 3.11.0, omitted optional hints count as defaults and
 [functional cases](doctor.md#run-functional-cases-over-stdio) require both
 `--cases` and `--allow-tools`. Existing metadata commands still make zero tool calls.
 
-For stateful integrations, test restarts and multiple
-workers against the selected adapter. For payments, verify consent,
-provider responses and reconciliation in a sandbox.
-
-See [migrating from 2.x](migration.md) before installing 3.0.
+For read-only tools, [compare the result and business state](contract-testing.md)
+before and after each call. For stateful integrations, [test concurrent workers and recovery](transactions.md) in an isolated environment.
+Verify consent, provider responses and reconciliation in a sandbox.
+After deployment, separate known probes from other [MCP activity](mcp-analytics.md).

@@ -91,8 +91,9 @@ entry is a separate decision.
 ## Private adoption counts
 
 Only the published Pages site and the production catalog participate. The
-SDK has no telemetry. Attach a **private** Vercel Blob store to the catalog's
-production environment only. Use the Hobby allowance and keep paid upgrades
+SDK’s optional [MCP counters](../../docs/mcp-analytics.md) stay in the
+adopter’s application. They send nothing to this catalog. Attach a
+**private** Vercel Blob store to the catalog's production environment only. Use the Hobby allowance and keep paid upgrades
 disabled. Without a managed store, the catalog and playground still work.
 Removing the store connection and redeploying disables writes.
 

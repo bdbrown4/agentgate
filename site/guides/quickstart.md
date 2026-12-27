@@ -113,6 +113,8 @@ Change `Saturday` to `Friday`. The gateway rejects the input with JSON-RPC code 
 
 Stop the CLI server with Ctrl+C before starting a framework example on the same port. [Mount the gateway](/docs/node/), [add discovery links](/docs/discovery/) or [verify the result in a test](/examples/verification/). Before deploying, replace the loopback URL with the public origin clients should use.
 
+If you add another way to ask for opening hours, [test the same answer on every route](/docs/contract-testing/). For bookings, [give retries a shared transaction claim](/docs/transactions/) and test an interrupted response. Once the gateway is live, [count listings and calls](/docs/mcp-analytics/) in your existing monitoring system.
+
 For a data-only configuration you can use in another language, follow the [portable project guide](/docs/native-cli/). On this checkout, `--portable` selects `agentgate.config.json` and leaves the module above untouched.
 
 If you prefer an interactive starter, run `npx @bdbrown4/agentgate init --guided` in a new directory. It creates its own configuration and leaves existing configuration files intact.

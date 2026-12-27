@@ -6,7 +6,7 @@ TypeScript 4.3 and AgentGate Connect 1.3 give all five SDKs a **transaction jour
 
 **The guarantee has a boundary.** All routes must participate. You own the purchase ID, identity checks, approved terms, durable storage, provider idempotency, lookup and fulfillment. A remote payment and a database write can commit independently. A crash can leave a claim with zero effects or a payment waiting for reconciliation. AgentGate never assumes a timeout means it is safe to try another payment.
 
-For a quote that must leave inventory and payment state untouched, start with [read-only contracts](contract-testing.md).
+For a quote that must leave inventory and payment state untouched, start with [read-only contracts](contract-testing.md). For a production example, see [how Rustbelt shares one review between two checkout paths](rustbelt-bakehouse.md#one-review-two-checkout-paths). The bakery uses the claim builder in its existing database transaction.
 
 ## Decide which requests are the same
 

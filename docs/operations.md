@@ -195,6 +195,9 @@ late outcome arrives. Records carry `attempt`, `upstreamIdempotent`, `error`
 
 ## Where it fits
 
-Use it around any handler that writes to a system you cannot query cheaply:
-payments, order submission, sending mail. The gateway's approval gate covers
-"may this run"?; the journal covers "did it run, once?".
+Use `OperationJournal` to track a handler’s attempts, status and evidence
+for operations such as submitting an order or sending mail. Approval
+determines who may act. When several routes can initiate the same effect,
+use a [shared transaction claim](transactions.md) to decide which attempt
+may dispatch. Confirm the external result with the provider before treating
+an uncertain operation as complete.

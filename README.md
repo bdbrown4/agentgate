@@ -28,7 +28,7 @@ developer can check that deployment with the Go version of Doctor.
 [Test one quote three ways](https://bdbrown4.github.io/agentgate/docs/contract-testing/) ·
 [Recover a lost payment reply](https://bdbrown4.github.io/agentgate/docs/transactions/) ·
 [Check your site](#check-a-site-before-installing) ·
-[4.0 migration](#upgrading-agentgate) ·
+[Upgrade guide](#upgrading-agentgate) ·
 [Release notes](CHANGELOG.md#430---2026-12-27)
 
 ## Install an SDK
@@ -83,26 +83,29 @@ the test stops on that route. The [contract testing guide](docs/contract-testing
 shows all five SDKs, including the case where only one loaf is left.
 Run it against an isolated application fixture.
 
-### What if the payment succeeded and the reply got lost?
+### What if two tabs start checkout for the same review?
 
-The shopper retries in another tab. Give both routes the same merchant-issued
-purchase ID. A [transaction journal](docs/transactions.md) admits one dispatch
-for that effect, checks the caller and terms again on retry, and lets your
-application look up the original receipt. Test the race and the lost reply
-against independent provider and order records. You supply the durable store
-and provider integration.
+Rustbelt starts its test with 40 loaves so a stockout can’t hide a duplicate
+checkout. Both routes share one purchase ID. A
+[transaction claim](docs/transactions.md) in Firestore selects one route
+before either can contact Stripe. The test drops a provider reply, restarts
+the app and checks that the original attempt can resume with the same
+idempotency key. The offline provider must see one payment object and the
+bakery must record one stock hold. A separate verified payment result is
+required before the bakery creates the order.
 
-### Did an assistant get a quote?
+### Did a client list tools or call one?
 
-A monitor can connect and list every tool without asking for a price. A
-quote can also fail inside an HTTP 200 response. The five SDKs now expose
-[optional MCP connection analytics](https://bdbrown4.github.io/agentgate/docs/mcp-analytics/).
-Send fixed-label counts to your own logger. See discovery, listings and
-successful calls separately, with no tool arguments or session IDs.
+A monitor can list all nine tools without asking for a price. The
+[optional MCP counters](docs/mcp-analytics.md) send operation counts to
+your own logger. They distinguish listings from calls and successful
+results from errors, even inside HTTP 200 responses. They omit tool names,
+arguments and session IDs. To count successful quotes specifically, measure
+that outcome in the bakery’s pricing code.
 
 ### What the bakery wired up
 
-Rustbelt runs **AgentGate 4.x** in Next.js. It exposes **nine server
+Rustbelt runs **AgentGate 4.3.0** in Next.js. It exposes **nine server
 tools** using `nextHandlers`.
 AgentGate validates each basket against the bakery’s `quoteInput` schema.
 Rustbelt checks for expired holds, then `quoteCart` reads Firestore to check stock,
@@ -142,11 +145,11 @@ In supported browsers, React loads [`/webmcp.js`](https://rustbeltbakehouse.com/
 and adds **five WebMCP actions** for the cart, pickup and checkout review.
 The `add_current_product` form lets the shopper confirm a selection.
 A quote and a private checkout preview both leave stock available.
-When the shopper continues to payment, the bakery rechecks the basket
-and reserves stock in one transaction before handing off to Stripe.
-The shopper approves payment there.
+When the shopper continues to payment, the bakery rechecks the basket.
+It commits the inventory hold and checkout record together before giving
+the shopper a Stripe payment link or a card confirmation secret.
 
-[See the requests, responses and Next.js integration](https://github.com/bdbrown4/agentgate/blob/main/docs/rustbelt-bakehouse.md).
+[Follow the production integration and its isolated tests](docs/rustbelt-bakehouse.md).
 
 ## Run the same quote in your language
 
@@ -541,10 +544,18 @@ describes the integration itself. A2A remains **Supported** and WebMCP remains
 
 ## Upgrading AgentGate
 
-**Moving from TypeScript 3.x to 4.0.0?** Keep the npm package name, imports
-and gateway URLs. The [4.0 migration guide](docs/migration.md#typescript-40-upgrade)
-explains the behavior changes. The other four SDKs have their own release
-cycles and start at 1.0.0.
+Already on TypeScript 4.x or Connect 1.x? These additions are opt-in.
+Choose the [upgrade steps](docs/migration.md) for the features you plan to use.
+
+| TypeScript | Connect | What to enable |
+| --- | --- | --- |
+| 4.3 | 1.3 | [Coordinate retries across routes](docs/transactions.md). Drain or migrate earlier attempts before switching writers. |
+| 4.2 | 1.2 | [Test the same read-only operation three ways](docs/contract-testing.md). Supply isolated adapters and a state observer in your test suite. |
+| 4.1 | 1.1 | [Count MCP operations](docs/mcp-analytics.md). Send the increments to your own monitoring system. |
+
+**Moving from TypeScript 3.x?** Keep the npm package name, imports and
+gateway URLs. The [4.0 migration guide](docs/migration.md#typescript-40-upgrade)
+explains the behavior changes.
 
 - **Shared state.** Drain outstanding work and stop every old writer,
   including background jobs, before switching a shared [journal or payment

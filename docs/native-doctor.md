@@ -6,6 +6,11 @@ Use the command that fits your project. For example, a Rust application can use 
 
 These engines are versioned with [AgentGate Connect](connect.md) **1.3.0**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
 
+A successful website check establishes what Doctor could find and list.
+Use [MCP counters](mcp-analytics.md) to see whether calls arrive at your
+gateway. Use [read-only contracts](contract-testing.md) and
+[recovery tests](transactions.md) to exercise business operations in isolation.
+
 ## Pick a language
 
 The following commands use a checkout of [the repository](https://github.com/bdbrown4/agentgate). For a packaged CLI, use the [install commands](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release). Start in the indicated directory. Replace `https://shop.example` with a site you operate.

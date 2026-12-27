@@ -168,6 +168,15 @@ Success returns `mcp`, `webmcp` and `a2a` in order. The runner stops at the firs
 
 The runner checks state after a reported invocation error. A detected state change takes precedence. Test-process termination, cancellation or a panic can interrupt observation. Use independent cleanup and hard deadlines. A matching snapshot can only establish what you actually measured. A database revision and an attempt counter can catch writes that restore the original balance.
 
+### How this differs from a production check
+
+The [Rustbelt walkthrough](rustbelt-bakehouse.md#how-the-bakery-tests-the-quote)
+shows how a merchant can run the contract with a real browser and a
+disposable database. On a live host, [Doctor](doctor.md) can inspect
+discovery and list tools. [MCP counters](mcp-analytics.md) can show
+how many calls returned a successful result. Neither check observes a
+change in inventory.
+
 ## Reproduce the SDK comparison
 
 Use the [package build instructions](../connect/RELEASING.md) through the browser setup step. From the repository root, run `python connect/contract-conformance.py`. Pass one name such as `python connect/contract-conformance.py rust` to isolate a runtime.
