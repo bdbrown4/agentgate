@@ -8,7 +8,7 @@ Eastern. The assistant stopped there. The bakery created no order, reserved
 no bread and took no payment.
 
 The original quote ran on AgentGate 2.5.1. This walkthrough covers the
-bakery’s integration with **AgentGate for TypeScript 4.3.0**. Use a
+bakery’s integration with **AgentGate for TypeScript 4.3.1**. Use a
 current product and pickup date if you request a fresh quote.
 
 How do you know a price check won’t reserve bread? And what happens if
@@ -208,7 +208,16 @@ reply. React adds five actions tied to the shopper’s current tab.
 | `review_checkout` | Request a private review link and open it for the shopper |
 
 With assisted checkout enabled, that makes 14 registered tools on shopping
-pages. On an available product, the HTML form also declares
+pages. Rustbelt checks that the nine server tools keep the same
+[output schemas](validation.md#structured-tool-results) in WebMCP and the
+[public tool card](https://rustbeltbakehouse.com/.well-known/mcp-server-card.json).
+The eight read-only server tools and `get_cart` carry `readOnlyHint: true`.
+On browsers using `window.toolManager`, the bridge translates that hint to
+`effectHint: 'none'`. It leaves the effect unspecified for `prepare_checkout`
+and the four browser actions that can change state. The bakery still
+enforces permissions and checkout rules on the server.
+
+On an available product, the HTML form also declares
 `add_current_product`. The shopper confirms quantity and slicing by
 pressing **Add to Cart**. A test that watches only JavaScript registration
 will miss that form. Leaving the shopping pages removes the registered tools.

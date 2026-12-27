@@ -105,7 +105,7 @@ that outcome in the bakery’s pricing code.
 
 ### What the bakery wired up
 
-Rustbelt runs **AgentGate 4.3.0** in Next.js. It exposes **nine server
+Rustbelt runs **AgentGate 4.3.1** in Next.js. It exposes **nine server
 tools** using `nextHandlers`.
 AgentGate validates each basket against the bakery’s `quoteInput` schema.
 Rustbelt checks for expired holds, then `quoteCart` reads Firestore to check stock,
