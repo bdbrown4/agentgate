@@ -13,7 +13,7 @@ mkdir library-gateway
 cd library-gateway
 npm init -y
 npm pkg set type=module
-npm install @bdbrown4/agentgate@4.3.0
+npm install @bdbrown4/agentgate@4.3.1
 ```
 
 ## Define the operation

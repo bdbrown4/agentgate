@@ -67,9 +67,18 @@ const exampleQuote: McpTool = {
 ```
 
 The schema appears in `tools/list` and the caller's MCP tool card.
-With `webMcp.result: 'structured'`, the generated script also supplies
-it to `window.toolManager`. Raw WebMCP returns the full result envelope,
-so the schema for its nested data would describe the wrong value.
+With `webMcp.result: 'structured'`, the generated script supplies the declared
+output schema both at the top level for `modelContext` and inside
+`naturalLanguageProperties` for `window.toolManager`. Older browsers can
+ignore unsupported fields. Raw WebMCP returns the full MCP envelope, so
+the script leaves out the nested data's schema. The draft registration
+uses a generic object schema for that envelope.
+
+The draft registration preserves the page's explicit effect hint. If the page
+omits it, the bridge maps only `readOnlyHint: true` to `effectHint: 'none'`.
+A false or missing read-only hint says too little to infer the severity of
+a change. The bridge also leaves audience and output trust to the page.
+Keep enforcing permissions in the application.
 
 AgentGate checks the serialized data after both tool hooks, including
 cache hits. The gateway's JSON Schema validator checks the output even

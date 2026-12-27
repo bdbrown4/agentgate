@@ -48,12 +48,16 @@
     const register = async (info, run) => {
         if (signal.aborted)
             return;
-        const { name, title, description, inputSchema, annotations } = info;
+        const { name, title, description, inputSchema, outputSchema, annotations } = info;
+        const naturalLanguageProperties = modern ? {
+            title, description, inputSchema, outputSchema: outputSchema ?? { type: 'object' },
+            // Preserve page-supplied hints. Only an explicit read has an unambiguous mapping.
+            annotations: annotations?.readOnlyHint === true && !('effectHint' in annotations)
+                ? { ...annotations, effectHint: 'none' } : annotations,
+        } : undefined;
         await manager.registerTool({
-            name, title, description, inputSchema, annotations,
-            naturalLanguageProperties: modern
-                ? { title, description, inputSchema, annotations, outputSchema: info.outputSchema ?? { type: 'object' } }
-                : undefined,
+            name, title, description, inputSchema, annotations, naturalLanguageProperties,
+            ...(outputSchema && { outputSchema }),
             async execute(args = {}, options) {
                 const execution = active(options?.signal);
                 execution.throwIfAborted();

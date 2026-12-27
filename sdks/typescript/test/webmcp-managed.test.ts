@@ -119,7 +119,7 @@ test('managed WebMCP registers once with toolManager and shares a filtered, stru
   }
   const quote = page.tools.get('quote')!;
   assert.deepEqual(quote.naturalLanguageProperties, {
-    title: 'Quote basket', description: 'Get a quote.', annotations: { readOnlyHint: true },
+    title: 'Quote basket', description: 'Get a quote.', annotations: { readOnlyHint: true, effectHint: 'none' },
     inputSchema, outputSchema,
   });
   for (const tool of page.tools.values()) assert.deepEqual(await tool.execute({ quantity: 2 }), { total: 20 });
@@ -129,6 +129,85 @@ test('managed WebMCP registers once with toolManager and shares a filtered, stru
   assert.equal(page.tags.length, 0);
   await assert.rejects(quote.execute(), { name: 'AbortError' });
   assert.equal(calls, 2);
+});
+
+for (const api of ['modern', 'document', 'navigator'] as const) {
+  test(api + ' exposes declared output schemas and only labels explicit reads as having no effects', async t => {
+    const page = browser(t, api);
+    const controller = new AbortController();
+    let localCalls = 0;
+    const ready = loadWebMcp({
+      signal: controller.signal,
+      async extend({ register }) {
+        await register({ name: 'cart', description: 'Current cart.', inputSchema, outputSchema,
+          annotations: { readOnlyHint: true } }, () => { localCalls++; return { total: 20 }; });
+        await register({ name: 'other', description: 'No hints supplied.', inputSchema }, () => ({}));
+      },
+    });
+    page.deliver(await script());
+    await ready;
+    const cart = page.tools.get('cart')!;
+    for (const name of ['quote', 'cart']) {
+      const tool = page.tools.get(name)!;
+      assert.deepEqual(tool.outputSchema, outputSchema);
+      assert.deepEqual(tool.annotations, { readOnlyHint: true });
+      if (api === 'modern') {
+        assert.deepEqual(tool.naturalLanguageProperties?.outputSchema, outputSchema);
+        assert.deepEqual(tool.naturalLanguageProperties?.annotations, { readOnlyHint: true, effectHint: 'none' });
+      } else assert.equal(tool.naturalLanguageProperties, undefined);
+    }
+    const prepare = page.tools.get('prepare')!;
+    const other = page.tools.get('other')!;
+    assert.deepEqual(prepare.annotations, { readOnlyHint: false });
+    assert.equal(other.annotations, undefined);
+    for (const tool of [prepare, other]) {
+      assert.equal(Object.hasOwn(tool, 'outputSchema'), false);
+      if (api === 'modern') {
+        assert.deepEqual(tool.naturalLanguageProperties?.outputSchema, { type: 'object' });
+        assert.deepEqual(tool.naturalLanguageProperties?.annotations, tool.annotations);
+      }
+    }
+    assert.deepEqual(await cart.execute(), { total: 20 });
+    controller.abort();
+    await assert.rejects(cart.execute(), { name: 'AbortError' });
+    assert.equal(localCalls, 1);
+  });
+}
+
+test('toolManager preserves explicit page annotations without inventing trust or overriding an effect', async t => {
+  const page = browser(t);
+  const controller = new AbortController();
+  // A page can pass richer browser metadata through a structurally typed object.
+  const explicit = {
+    write: { readOnlyHint: false, effectHint: 'consequential', outputTrustHint: 'untrusted' },
+    caution: { readOnlyHint: true, effectHint: 'unknown' },
+    preview: { readOnlyHint: true, audienceHint: 'developer' },
+  };
+  // A consumer passing a pre-built tool to the provider must still type-check.
+  const direct = {
+    name: 'direct', description: 'Write', inputSchema,
+    naturalLanguageProperties: { description: 'Write', inputSchema, outputSchema, annotations: explicit.write },
+    async execute() { return { total: 20 }; },
+  };
+  await webMcpManager()!.registerTool(direct, { signal: controller.signal });
+  assert.equal(page.tools.get('direct')?.naturalLanguageProperties?.annotations, explicit.write);
+  const ready = loadWebMcp({
+    signal: controller.signal, allow: [],
+    async extend({ register }) {
+      for (const [name, annotations] of Object.entries(explicit)) {
+        await register({ name, description: name, inputSchema, annotations: Object.freeze(annotations) }, () => ({}));
+      }
+    },
+  });
+  page.deliver(await script());
+  await ready;
+  for (const [name, annotations] of Object.entries(explicit)) {
+    const tool = page.tools.get(name)!;
+    assert.deepEqual(tool.annotations, annotations);
+    assert.deepEqual(tool.naturalLanguageProperties?.annotations,
+      name === 'preview' ? { ...annotations, effectHint: 'none' } : annotations);
+  }
+  controller.abort();
 });
 
 for (const api of ['document', 'navigator'] as const) {
@@ -148,6 +227,7 @@ for (const api of ['document', 'navigator'] as const) {
     assert.deepEqual(quote.annotations, { readOnlyHint: true });
     assert.deepEqual(page.tools.get('prepare')!.annotations, { readOnlyHint: false });
     assert.equal(quote.naturalLanguageProperties, undefined);
+    assert.equal(Object.hasOwn(quote, 'outputSchema'), false);
     assert.deepEqual(await quote.execute(), result);
     controller.abort();
     assert.equal(page.tools.size, 0);
@@ -161,6 +241,7 @@ test('raw WebMCP results do not advertise a schema for just the structured conte
   const ready = loadWebMcp({ signal: controller.signal });
   page.deliver(await script(false));
   await ready;
+  assert.equal(Object.hasOwn(page.tools.get('quote')!, 'outputSchema'), false);
   assert.deepEqual(page.tools.get('quote')!.naturalLanguageProperties?.outputSchema, { type: 'object' });
   controller.abort();
 });

@@ -23,3 +23,30 @@ Both quote two sliced loaves at $20 without changing stock.
 The [Connect workflow](../.github/workflows/connect.yml) shows the build
 order, prerequisites and commands for each check. Use local fixtures for
 these tests. See [reviewing a release](RELEASING.md) for package checks.
+
+## WebMCP across browser generations
+
+After building the five gateway examples and installing Playwright as in the
+[workflow](../.github/workflows/connect.yml), run `python connect/browser-conformance.py`.
+The default run supplies three test providers to an isolated browser. It
+checks the public manifest, both metadata shapes, a private tool, the guide
+example and cleanup. Pass a language such as `python` to run just one gateway.
+
+To use a native browser API, set `AGENTGATE_DOCS_CHROME_PATH` to a compatible
+Chrome executable, set `AGENTGATE_WEBMCP_NATIVE` to one value below, then run
+the same command. Each run uses temporary browser contexts and permits
+requests only to the local gateway fixtures.
+
+| Value | Browser builds exercised | What the test reads |
+| --- | --- | --- |
+| `WebMCPTesting` | 146, 149, 152 | JSON text arguments. Chrome 146 registers through `navigator.modelContext` and uses the separate testing API to invoke by name. It exposes no annotations. Later previews return tool handles. |
+| `WebMCP` | 159 | Object arguments, flat output schemas and `readOnlyHint` through `document.modelContext`. |
+| `WebMCPv2` | Canary 162 | `ToolSource` discovery, tool execution, both response schemas and `effectHint`. |
+
+The [native check](webmcp-native.mjs) runs both the managed loader and a
+standalone deferred script on separate documents. Each makes exactly two
+quote requests, one full and one compact. The managed test also checks that
+a stale tool cannot invoke a local handler or send another request and
+that a draft browser preserves explicit app hints. Run the historical
+builds only in an isolated test environment. The website and the SDK do
+not rely on `modelContextTesting` at runtime.
