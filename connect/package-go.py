@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "sdks/go"
 OUT = ROOT / "connect/artifacts"
 MODULE = "github.com/bdbrown4/agentgate/sdks/go"
-VERSION = "v1.2.0"
+VERSION = "v1.3.0"
 TAG = f"{SDK.relative_to(ROOT).as_posix()}/{VERSION}"
 FILES = ("go.mod", "go.sum", "LICENSE", "README.md", "gateway/webmcp.js", "gateway/webmcp.mjs", "gateway/unicode-17.json",
          "gateway/governance.schema.json",
@@ -35,7 +35,7 @@ def main():
         versions.mkdir(parents=True)
         (versions / f"{VERSION}.mod").write_bytes(mod)
         (versions / f"{VERSION}.info").write_text(json.dumps({
-            "Version": VERSION, "Time": "2026-12-24T00:00:00Z",
+            "Version": VERSION, "Time": "2026-12-27T00:00:00Z",
         }), encoding="utf-8")
         archive = versions / f"{VERSION}.zip"
         with ZipFile(archive, "w") as z:

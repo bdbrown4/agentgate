@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.0] - 2026-12-27
+
+TypeScript 4.3.0 and AgentGate Connect 1.3.0 for Python, .NET, Go and Rust add
+[transaction and recovery contracts](docs/transactions.md). Adoption is opt-in.
+Gateway dispatch, payment integrations and Doctor retain their existing behavior.
+
+### Added
+
+- Authorize each attempt and share an atomic claim for one merchant, purchase
+  and business effect across routes. Bind the approved subject and terms.
+- Reconcile a lost response using the original provider key and route. A pending
+  record stays closed to another dispatch. The host must supply durable state,
+  provider idempotency and authoritative evidence.
+- Test concurrent submissions, worker restarts, failed and cancelled outcomes,
+  changed terms and access denial in an isolated application. Verify actual
+  effects separately from the returned receipt.
+
 ## [4.2.0] - 2026-12-27
 
 TypeScript 4.2.0 and AgentGate Connect 1.2.0 for Python, .NET, Go and Rust add

@@ -77,6 +77,8 @@ func (c *consumer) command(ctx context.Context, call obj) (any, error) {
 	switch str(call["op"]) {
 	case "journal":
 		return c.journal(ctx, call)
+	case "transaction":
+		return c.transaction(ctx, call)
 	case "contract":
 		return readOnly(ctx, call)
 	case "policy":

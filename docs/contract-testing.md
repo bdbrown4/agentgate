@@ -6,6 +6,8 @@ A read-only contract checks two things independently. The response must match **
 
 **Run this in an isolated test environment.** The runner actually calls the operation three times. It cannot enforce read-only behavior, undo a write, or block a payment for you. Use disposable data, no real credentials, an instrumented payment fake and a network boundary. Keep this test out of production routes. The default [Doctor inspection](native-doctor.md) still makes no business calls.
 
+For an operation that should change state, use [transaction and recovery contracts](transactions.md). They check how many times the write happened and what a retry returned.
+
 ## Start with a business rule
 
 Seed exactly two loaves. Keep the same database between calls. Read the product directly from the store, include a revision or write count, count holds and orders, and record payment **attempts** before the fake returns or throws. Skip unrelated counters such as rate limits. A value in the quote saying `reserved: false` is insufficient evidence.

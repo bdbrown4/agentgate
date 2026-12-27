@@ -1,5 +1,7 @@
 # What happens if the same $20 order arrives twice?
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 **Experimental · Python, .NET, Go and Rust · Sandbox only in these examples**
 
 Two sliced loaves cost $10 each. A shopper approves the order, the merchant accepts it and the buyer's connection drops. The next request should recover that order. A second capture would be a real problem. The examples below exercise that boundary entirely in memory. They run the payment engine twice, check the result and count the provider's simulated captures.

@@ -6,6 +6,8 @@ The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, 
 
 Use `agentgate_connect::testing::run_read_only_contract` to [check one read-only operation](contract-testing.md) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
 
+Use `agentgate_connect::transactions::TransactionJournal` to [share one approved purchase across routes](transactions.md). In a disposable fixture, `agentgate_connect::testing::run_transaction_contract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
+
 ## Install the SDK
 
 Use stable Rust 1.89 or newer with the 2024 edition. Create a new binary and install the Doctor executable from the [same crate](https://crates.io/crates/agentgate-connect).
@@ -13,14 +15,14 @@ Use stable Rust 1.89 or newer with the 2024 edition. Create a new binary and ins
 ```sh
 cargo new --edition 2024 --bin rust-bakery
 cd rust-bakery
-cargo install agentgate-connect --version 1.2.0 --locked --bin agentgate-doctor-rs
+cargo install agentgate-connect --version 1.3.0 --locked --bin agentgate-doctor-rs
 ```
 
 Replace the empty `[dependencies]` section in `Cargo.toml` with this one. Cargo uses a hyphen in the package name and Rust uses an underscore in the crate name.
 
 ```toml
 [dependencies]
-agentgate-connect = "=1.2.0"
+agentgate-connect = "=1.3.0"
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }

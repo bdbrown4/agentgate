@@ -1,5 +1,7 @@
 # Universal Commerce Protocol
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 **Experimental · Shopping subset · 2026-08-25**
 
 A shopping assistant can use one catalog to search for bread, look up a

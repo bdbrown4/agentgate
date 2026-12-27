@@ -1,5 +1,7 @@
 # Native state and recovery
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 A label printer accepts a request, then the connection closes before it sends back the tracking number. Printing again could buy a second label. Here is how to save the uncertainty, stop a blind retry and attach a verified receipt once a human or a reconciliation job has found it.
 
 Each SDK has its own state adapters and operation journal. You can run this exercise in one language, with no network, MCP client, Node process or printer. The [TypeScript operations guide](operations.md) covers the equivalent lifecycle and the on-disk upgrade.

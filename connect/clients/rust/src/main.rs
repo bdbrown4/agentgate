@@ -24,6 +24,7 @@ mod routing;
 mod schema;
 mod tasks;
 mod traffic;
+mod transaction;
 mod ucp;
 use agentgate_connect::state::{
     MemoryStore, PostgresStore, RedisStore, SharedStore, SqliteStore, StoreResult,
@@ -75,6 +76,7 @@ async fn execute(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     let value = c["value"].clone();
     Ok(match text(c, "op") {
         "journal" => journal::run(store, c).await?,
+        "transaction" => transaction::run(store, c).await,
         "contract" => read_only::run(c).await,
         "policy" => policy::run(store, c).await?,
         "approval" => approval::run(store, c).await?,

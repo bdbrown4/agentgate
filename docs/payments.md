@@ -1,5 +1,7 @@
 # Payments (experimental, opt-in)
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 This page uses TypeScript. For Python, .NET, Go and Rust start with the
 [sandbox retry](native-payments.md), [checkout and signed consent](native-checkout.md)
 or [paid HTTP and MCP resources](native-mpp.md). Each example uses the

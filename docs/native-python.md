@@ -6,6 +6,8 @@ The example prices two sliced loaves at $10 each. It binds only to `127.0.0.1`, 
 
 Use `agentgate_connect.testing.run_read_only_contract` to [check one read-only operation](contract-testing.md) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
 
+Use `agentgate_connect.transactions.TransactionJournal` to [share one approved purchase across routes](transactions.md). In a disposable fixture, `agentgate_connect.testing.run_transaction_contract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
+
 ## Install the SDK
 
 Use Python 3.11 or newer in a fresh virtual environment. Install the [Python distribution](https://pypi.org/project/agentgate-connect/) inside that environment.
@@ -13,10 +15,10 @@ Use Python 3.11 or newer in a fresh virtual environment. Install the [Python dis
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install agentgate-connect==1.2.0
+python -m pip install agentgate-connect==1.3.0
 ```
 
-For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.2.0"` if you need the optional Redis or PostgreSQL drivers.
+For PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`. The distribution is `agentgate-connect`. Import it as `agentgate_connect`. The base install includes Uvicorn, Starlette, HTTPX, PyJWT and the Python MCP library. Install `"agentgate-connect[storage]==1.3.0"` if you need the optional Redis or PostgreSQL drivers.
 
 ## Register the tool
 

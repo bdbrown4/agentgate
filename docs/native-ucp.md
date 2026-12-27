@@ -1,5 +1,7 @@
 # Start with a read-only shopping catalog
 
+If several routes can perform the same purchase or fulfillment, [share an effect claim and test recovery](transactions.md). Each route must still check its own authorization, terms and proof.
+
 **Experimental · UCP 2026-08-25 · Python, Go, .NET and Rust**
 
 A shopper asks how much two sliced loaves cost. With a read-only catalog an assistant can find the sliced variant and see a unit price of $10. The assistant can estimate $20 for two. The merchant can issue a binding total only after it checks quantity, availability, taxes, discounts and fulfillment. This guide starts with the first part. A catalog-only installation has no cart, checkout, order lookup or payment routes.

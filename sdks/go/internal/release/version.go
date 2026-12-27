@@ -1,4 +1,4 @@
 // Package release identifies the Go SDK independently of application and wire protocol versions.
 package release
 
-const Version = "1.2.0"
+const Version = "1.3.0"
