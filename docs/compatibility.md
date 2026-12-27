@@ -98,7 +98,7 @@ the text copy of each compact result.
 | MCP | `2026-07-28` (newest) | yes | official `@modelcontextprotocol/client` 2.5.0 (the v2 line; dev dependency) | verified: `server/discover`, `tools/list`, `tools/call` and a multi-step MRTR approval journey, plus header/`_meta` negative cases and a v1 client on the same gateway (`sdks/typescript/test/mcp-v2-client.test.ts`) |
 | A2A | `1.0` with `A2A-Version: 1.x` | yes | official `@a2a-js/sdk` 1.3.0 client | Card negotiation, `SendMessage`, `SendStreamingMessage` and `GetTask` in [client tests](../sdks/typescript/test/independent-clients.test.ts) |
 | A2A | `0.3.0` (legacy card at `/.well-known/agent.json`) | yes | official `@a2a-js/sdk` 1.3.0 (legacy compat client) | verified: `message/send` and `tasks/get` |
-| WebMCP | proposal (`document.modelContext`) | script served | a real browser with the proposal API provided by the page | verified: tools register and execute through `/mcp` |
+| WebMCP | Community Group draft and earlier Chrome API | script served | Chromium with a test provider, plus two Chrome builds with experimental APIs enabled | registered tools called `/mcp`. See [browser results](#webmcp-browser-results) for metadata limits. |
 | AI Catalog | `0.9` by default | yes | [Document tests](../sdks/typescript/test/ai-catalog.test.ts) | Generated entries and service links. Check that your intended client follows them. |
 
 ## How the journeys were driven
@@ -111,9 +111,8 @@ revisions covered only by local fixtures or served for compatibility.
   (`sdks/typescript/test/mcp-v2-client.test.ts`).
 - A2A: `ClientFactory` + `JsonRpcTransportFactory` with `legacyCompat: { enabled: true }`
   (`sdks/typescript/test/independent-clients.test.ts`).
-- WebMCP: a page loading `/webmcp.js` in a real browser, with a stand-in
-  `document.modelContext` supplied by the test page,
-  tool execution went through the HTTP MCP endpoint and returned real results.
+- WebMCP automation loads `/webmcp.js` with a [test registration provider](../connect/browser-conformance.mjs)
+  and calls the gateway over HTTP. This checks the bridge independently of browser rollout.
 - Declarative WebMCP in 2.2 was tested separately in Chrome 159.0.8154.60
   with experimental WebMCP enabled. A real browser tool invocation filled
   the fields, accepted shopper edits, waited for submit and disappeared on
@@ -121,6 +120,19 @@ revisions covered only by local fixtures or served for compatibility.
   This result does not imply that the API is enabled by default.
 
 Both SDKs are dev dependencies only; the core has zero runtime dependencies.
+
+## WebMCP browser results
+
+On December 27, 2026, the [local bakery example](native-protocols.md) ran with the released TypeScript 4.3.0 and Python, .NET, Go and Rust 1.3.0 packages. Each gateway returned 2,000 cents for two sliced loaves in both browser tests. The fixture used structured results and made no purchase. These were opt-in browser experiments.
+
+| Browser and feature | How we called the tool | What the browser showed |
+| --- | --- | --- |
+| Chrome 159.0.8154.113, `WebMCP` | `document.modelContext.getTools()` and `executeTool` | The quote carried `readOnlyHint: true`. Its declared output schema was missing, though the same browser displayed a schema registered directly. |
+| Chrome for Testing Canary 162.0.8241.0, `WebMCPv2` | `new ToolSource(window)` and `tool.execute` | The quote exposed both output variants. Its `effectHint` was `unknown`, even for an explicitly read-only tool. |
+
+Canary still listed registrations after abort, including on a control page without AgentGate. Across the five gateways, invoking the stale AgentGate tools issued no further MCP requests and ran no local handlers. Test cleanup by observing the calls as well as the visible list.
+
+The [WebMCP guide](https://bdbrown4.github.io/agentgate/docs/webmcp/) explains the two discovery paths. The documentation site registers its own search and reading tools directly. Its [browser check](../site/browser-check.mjs) tests those tools separately from the released SDKs.
 
 ## Version negotiation
 

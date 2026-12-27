@@ -1,0 +1,46 @@
+// Self-contained so Playwright can run it in the page with real browser Tool objects.
+export async function readWithWebMcp({win=window,timeout=5000}={}){
+  const names=['read_agentgate_doc','search_agentgate_docs'];
+  const observer=new AbortController();
+  try{
+    const source=typeof win.ToolSource==='function'
+      ?new win.ToolSource(win,{signal:observer.signal}):null;
+    const context=win.document.modelContext;
+    if(source){
+      await new Promise((resolve,reject)=>{
+        function check(){
+          if(names.every(name=>source.tools.some(t=>t.name===name)))finish();
+        }
+        function finish(error){
+          clearTimeout(timer);
+          source.removeEventListener('change',check);
+          if(error)reject(error);else resolve();
+        }
+        const timer=setTimeout(()=>finish(new Error('Timed out waiting for documentation tools')),timeout);
+        source.addEventListener('change',check);
+        check();
+      });
+    }else if(typeof context?.getTools!=='function'||typeof context.executeTool!=='function'){
+      throw new Error('WebMCP discovery unavailable. Enable the relevant browser test feature.');
+    }
+
+    const list=source?source.tools:await context.getTools();
+    const call=async(name,args)=>{
+      const tool=(source?.tools??list).find(t=>t.name===name);
+      if(!tool)throw new Error('Missing documentation tool '+name);
+      if(source)return tool.execute(args);
+      const result=await context.executeTool(tool,args);
+      return typeof result==='string'?JSON.parse(result):result;
+    };
+    const {results}=await call('search_agentgate_docs',{query:'GatewayOptions'});
+    const {markdown}=await call('read_agentgate_doc',{path:results[0].path});
+    const {error}=await call('read_agentgate_doc',{path:'unlisted/'});
+    return {
+      api:source?'ToolSource':'document.modelContext',markdown,error,
+      tools:list.map(t=>({
+        name:t.name,output:t.outputSchema?.type,
+        readOnly:source?t.annotations?.effectHint==='none':t.annotations?.readOnlyHint===true
+      })).sort((a,b)=>a.name.localeCompare(b.name))
+    };
+  }finally{observer.abort()}
+}
