@@ -4,7 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.3.1] - 2026-12-27
+
+TypeScript 4.3.1 and AgentGate Connect 1.3.1 for Python, .NET, Go and Rust
+preserve WebMCP metadata across browser APIs. Applications can keep their
+current loader and tool definitions. If you cache `/webmcp.js` separately,
+refresh it when you deploy the gateway.
 
 ### Fixed
 

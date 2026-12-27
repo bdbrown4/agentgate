@@ -26,7 +26,7 @@ Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
 from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate@4.3.0
+npm install @bdbrown4/agentgate@4.3.1
 npx agentgate init
 ```
 

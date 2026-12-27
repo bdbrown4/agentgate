@@ -100,13 +100,19 @@ Pass the browser's own tool object to `executeTool`. Chrome [changed its input f
 
 For single-page apps, test registering the same tool name again after leaving a route. In [one Canary build](/docs/compatibility/#webmcp-browser-results), a stale name blocked a new registration until a full page reload. For a tool shared across the app, register it once and read current state on each call. For a route-specific tool, keep its lifetime scoped to that route and retain the normal UI as a fallback.
 
+## Upgrade an existing page
+
+TypeScript 4.3.1 and AgentGate Connect 1.3.1 keep both loading paths. Update the gateway and refresh any cached copy of `/webmcp.js`. Keep the existing `loadWebMcp` call or deferred script tag.
+
+In structured mode, a declared output schema now reaches both `modelContext` and `window.toolManager`. In raw mode the tool still returns the full MCP envelope. For the draft API, an explicit `readOnlyHint: true` maps to `effectHint: 'none'` unless the page supplies its own effect hint. The [browser results](/docs/compatibility/#webmcp-browser-results) compare the releases.
+
 Browser hints describe expected behavior. Keep authorization and approval checks in the application.
 
 ## Check registration and responses
 
 1. Load the page in a compatible browser. Confirm the loader finds a registration method and fetches `/webmcp.js` once.
 2. Check the anonymous tool list and the current tab’s selection. Change the selection, then read it again. A fresh value confirms the handler reads live state.
-3. Inspect the actual form’s `toolname` and the input’s `toolparamdescription`. A JavaScript recorder watching only `registerTool` misses declarative forms entirely.
+3. Inspect the actual form’s `toolname` and the input’s `toolparamdescription`. A JavaScript recorder watching only `registerTool` misses declarative forms entirely. In Chrome 159 and Canary 162 we enabled declarative WebMCP separately to test the form. Check that filling the fields waits for the visitor to submit.
 4. Abort the page's registration signal. In a test fixture, confirm a retained tool can no longer issue requests or call a local handler. Check the browser list separately, then navigate back and look for duplicate registrations.
 5. Verify the form works with browser tools disabled too. To test results and side effects across protocols, use [contract tests](/docs/contract-testing/).
 

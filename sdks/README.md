@@ -1,8 +1,10 @@
 # AgentGate SDKs
 
-Each of the five directories contains a gateway and Doctor implemented in
-that language. Choose the application runtime you already use. Any Doctor
-can check another SDK's public gateway over HTTP. The optional
+**AgentGate Connect** is the name of the Python, .NET, Go and Rust SDKs.
+Each has its own gateway and Doctor and runs without Node.js. The TypeScript
+SDK ships as `@bdbrown4/agentgate`. All five serve shared JavaScript for
+WebMCP in the browser. Any Doctor can check another SDK's public gateway
+over HTTP. The optional
 [Connect process](../docs/connect.md) lets you keep a service on a separate
 port when that suits your deployment. The [installation table](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release)
 lists the released library and Doctor commands for each runtime.

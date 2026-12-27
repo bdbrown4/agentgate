@@ -6,13 +6,13 @@ Use `agentgate_connect::testing::run_read_only_contract` to [check one read-only
 
 Use `agentgate_connect::transactions::TransactionJournal` to [share one approved purchase across routes](https://bdbrown4.github.io/agentgate/docs/transactions/). In a disposable fixture, `agentgate_connect::testing::run_transaction_contract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
 
-## Install version 1.3.0
+## Install version 1.3.1
 
-Use Rust 1.89 or later. From a Cargo project, add [the crate](https://docs.rs/agentgate-connect/1.3.0/agentgate_connect/). The second command installs the optional Doctor CLI from the same release.
+Use Rust 1.89 or later. From a Cargo project, add [the crate](https://docs.rs/agentgate-connect/1.3.1/agentgate_connect/). The second command installs the optional Doctor CLI from the same release.
 
 ```sh
-cargo add agentgate-connect@=1.3.0
-cargo install agentgate-connect --version 1.3.0 --locked --bin agentgate-doctor-rs
+cargo add agentgate-connect@=1.3.1
+cargo install agentgate-connect --version 1.3.1 --locked --bin agentgate-doctor-rs
 ```
 
 Import the library as `agentgate_connect`. Run `agentgate-doctor-rs --version` to check the CLI.
@@ -23,14 +23,14 @@ Pin the [AgentGate checkout](https://github.com/bdbrown4/agentgate) to the revis
 
 ```toml
 [dependencies]
-agentgate-connect = { path = "../agentgate/sdks/rust", version = "=1.3.0" }
+agentgate-connect = { path = "../agentgate/sdks/rust", version = "=1.3.1" }
 ```
 
 Cargo checks the version of the local crate. Run Doctor directly from the checkout root to verify its version.
 
 ```sh
 cargo run --manifest-path sdks/rust/Cargo.toml --locked --bin agentgate-doctor-rs -- --version
-# agentgate-doctor-rs 1.3.0
+# agentgate-doctor-rs 1.3.1
 ```
 
 `agentgate_connect::VERSION` and Doctor's `agentgate` report field identify the installed SDK. MCP cards and the handshake use the same version by default. Set `Options.version` if your service has its own release cycle. MCP protocol revisions are negotiated separately. See the [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/) for the five native implementations.
@@ -112,7 +112,7 @@ async fn serve(listener: TcpListener, gateway: AgentGateway) -> std::io::Result<
 
 ## Upgrading from a preview or sharing storage
 
-**Stop older native preview workers and TypeScript 3.12.2 workers sharing the same journal or payment store before starting 1.3.0.** Include queue consumers and scheduled retries. The older lock and the current atomic claim cannot coordinate the same operation. Drain in-flight requests, preserve the shared journal and reconcile uncertain outcomes with the provider before retrying. Use a coordinated cutover for rollback as well.
+**Stop older native preview workers and TypeScript 3.12.2 workers sharing the same journal or payment store before starting 1.3.1.** Include queue consumers and scheduled retries. The older lock and the current atomic claim cannot coordinate the same operation. Drain in-flight requests, preserve the shared journal and reconcile uncertain outcomes with the provider before retrying. Use a coordinated cutover for rollback as well.
 
 - `discovery_links`, `discovery_targets`, `head_tags`, `link_header`, `discovery_headers` and `agent_notice` return `GatewayResult`. Propagate or handle errors at render time. Only supply destinations configured by the operator.
 - For token verification use `try_verify` or `into_authenticator` when upstream outages must remain distinguishable from invalid credentials. Keep `IntrospectionOptions::namespace` stable and unique per authority. Its default is the exact endpoint URL. Review externally stored ownership records before changing identity settings.
