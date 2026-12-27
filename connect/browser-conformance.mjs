@@ -1,15 +1,26 @@
-// A real browser and five real gateways. The three browser providers are test doubles.
+// A real browser and five real gateways. Default to test providers so CI need
+// not depend on experimental browser flags. Optional modes use native APIs.
 // Never give this fixture an external address or let a fixture page fetch one.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { exerciseNativeWebMcp } from './webmcp-native.mjs';
 
 const guide = readFileSync(new URL('../docs/native-protocols.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const snippets = [...guide.matchAll(/^```js\n([\s\S]*?)\n```$/gm)];
 assert.equal(snippets.length, 1, 'Expected the browser module in the protocol guide');
 const { chromium } = createRequire(new URL('../site/package.json', import.meta.url))('playwright');
 const chrome = process.platform === 'win32' || process.env.AGENTGATE_DOCS_CHROME === '1';
-const browser = await chromium.launch({ channel: chrome ? 'chrome' : undefined });
+const native = process.env.AGENTGATE_WEBMCP_NATIVE;
+if (native) assert.ok(['WebMCPTesting', 'WebMCP', 'WebMCPv2'].includes(native), 'Unknown WebMCP feature');
+const flags = native === 'WebMCPTesting'
+  ? ['--enable-features=WebMCPTesting', '--enable-blink-features=WebMCP']
+  : ['--enable-blink-features=' + native];
+const executablePath = process.env.AGENTGATE_DOCS_CHROME_PATH;
+const browser = await chromium.launch({
+  ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: chrome ? 'chrome' : undefined }),
+  args: native ? ['--disable-background-networking', ...flags] : [],
+});
 try {
   assert.ok(process.argv.length > 2, 'Expected a local example address');
   for (const pair of process.argv.slice(2)) {
@@ -43,6 +54,25 @@ try {
         return route.continue();
       });
       await page.goto(origin);
+      if (native) {
+        const api = await page.evaluate(exerciseNativeWebMcp, { feature: native, standalone: false });
+        const count = path => requests.filter(value => value === path).length;
+        assert.equal(count('/mcp'), 2);
+        assert.equal(count('/webmcp.js'), 1);
+        assert.equal(count('/webmcp.mjs'), 1);
+        // Use a fresh document so the browser runs the real deferred script by itself.
+        await page.route(origin + '/', route => route.fulfill({
+          contentType: 'text/html', body: '<!doctype html><script defer src="/webmcp.js"></script>',
+        }), { times: 1 });
+        await page.goto(origin);
+        assert.equal(await page.evaluate(exerciseNativeWebMcp, { feature: native, standalone: true }), api);
+        assert.deepEqual(errors, []);
+        assert.equal(count('/mcp'), 4);
+        assert.equal(count('/webmcp.js'), 2);
+        assert.equal(count('/webmcp.mjs'), 1);
+        console.log('PASS', language, api, browser.version(), 'managed and standalone scripts, metadata, full and compact quotes, stale calls');
+        continue;
+      }
       const results = await page.evaluate(async () => {
         const check = (condition, reason) => { if (!condition) throw Error(reason); };
         const { webMcpManager, loadWebMcp } = await import('/webmcp.mjs');
@@ -90,7 +120,13 @@ try {
           check(waited && tools.size === 2, 'Managed registration');
           const tool = tools.get('quote_cart');
           check(tool.title === 'Quote a basket' && tool.annotations.readOnlyHint, 'Public title and read hint');
-          check(mode !== 0 || tool.naturalLanguageProperties.outputSchema.type === 'object', 'Output schema');
+          check(tool.outputSchema?.anyOf?.length === 2, 'Full and compact schemas on the flat API');
+          if (mode === 0) {
+            const metadata = tool.naturalLanguageProperties;
+            check(metadata.outputSchema === tool.outputSchema, 'Both APIs describe the same result');
+            check(metadata.annotations.effectHint === 'none', 'The read-only quote has no side effects');
+            check(!tools.get('open_cart').naturalLanguageProperties.annotations?.effectHint, 'No inferred effects');
+          }
           check((await tools.get('open_cart').execute({})).quantity === 2, 'Page extension');
           const result = await tool.execute({quantity:2, sliced:true});
           quotes.push([result.totalCents, result.currency, result.sliced]);

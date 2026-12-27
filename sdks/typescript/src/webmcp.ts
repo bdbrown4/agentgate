@@ -18,7 +18,7 @@ export interface WebMcpBridge {
 }
 
 export interface WebMcpOptions {
-  /** Aborting removes the script, unregisters the page tools and cancels outstanding calls. */
+  /** Aborting removes the script, requests unregistration, blocks stale calls and cancels pending fetches. */
   signal: AbortSignal;
   /** A subset of the public remote tools. An empty array permits none. */
   allow?: readonly string[];

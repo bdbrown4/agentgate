@@ -135,6 +135,8 @@ On December 27, 2026, the [local bakery example](native-protocols.md) ran with t
 
 In this Canary build a control page without AgentGate still listed the tool after abort. Registering the same name again raised `InvalidStateError`. A full document reload allowed the new registration. Across the five gateways, invoking stale AgentGate tools issued no further MCP requests and ran no local handlers. Test cleanup by observing the calls as well as the visible list.
 
+**Follow-up with the metadata fix.** The [browser regression test](../connect/README.md#webmcp-across-browser-generations) ran against local packages in the same five builds. Chrome 159 exposed the declared output schema and Canary 162 reported `effectHint: 'none'` for the read-only quote. Each of the five gateways returned $20 in full and compact mode with both the managed loader and the standalone script. The table above records the original published versions.
+
 The [WebMCP guide](https://bdbrown4.github.io/agentgate/docs/webmcp/) explains the two discovery paths. The documentation site registers its own search and reading tools directly. Its [browser check](../site/browser-check.mjs) tests those tools separately from the released SDKs.
 
 ## Version negotiation
