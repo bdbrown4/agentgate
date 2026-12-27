@@ -7,9 +7,14 @@ Sourdough Batards, both sliced. On December 16, 2026, the store quoted
 Eastern. The assistant stopped there. The bakery created no order, reserved
 no bread and took no payment.
 
-Rustbelt returned this quote on AgentGate 2.5.1. The browser section
-covers the 2.6 integration. For a current quote, use a product and date
-the bakery offers today.
+The original quote ran on AgentGate 2.5.1. This walkthrough covers the
+bakery’s integration with **AgentGate for TypeScript 4.3.0**. Use a
+current product and pickup date if you request a fresh quote.
+
+How do you know a price check won’t reserve bread? And what happens if
+a shopper opens the same review in two tabs? Rustbelt tests the first
+question with two loaves. It starts the second test with 40, so running
+out of bread cannot hide a duplicate checkout.
 
 ## Follow the quote from the homepage
 
@@ -23,7 +28,8 @@ the bakery offers today.
 3. Call `search_products` with `{"query":"Original Sourdough Batard"}`. Take
    the matching product’s `id` and check `available` and `slicable`.
 4. Call `get_pickup_options` with `{}`. Choose a date from `house` and use
-   the returned `timeZone` to display the pickup window.
+   the returned `timeZone` to display the pickup window. Check any date
+   restriction on the chosen product before quoting.
 5. Call `quote_cart` with that ID and date. Stop after the quote.
 
 Here are the MCP `tools/call` parameters from the example, with the product
@@ -78,7 +84,8 @@ or automatically turn application routes into tools.
 | `src/lib/agents/store.ts` | Firestore reads, stock and slicing checks, discounts, pickup groups and USD totals | Calls the registered handler after input validation |
 | `src/lib/agents/gateway.ts` | Nine named tools with explicit access policies, order instructions and an A2A pickup skill | `createAgentGateway`, MCP tool listing and dispatch, A2A message handling |
 | `src/lib/agents/handler.ts` and `src/app/mcp/route.ts` | Next.js routes, request limits, public URLs and which documents anonymous callers can read | `nextHandlers`, `publicDocumentHandler`, catalog and connection card builders |
-| `src/features/agents/StorefrontTools.tsx` | Browser registration, cart state, pickup selection and navigation to a private review | The MCP tool definitions and endpoint that the browser component uses |
+| `src/features/agents/StorefrontTools.tsx` | Cart state, pickup selection and the handoff to a private review | `loadWebMcp` registers the public tools and lets React add actions for the current tab |
+| `src/lib/orders/reviewPurchase.ts` | Authorization, repricing, the Firestore transaction and Stripe recovery | `transactionClaim` builds a stable key and binds the purchase to the approved terms |
 
 ### Connect the business functions
 
@@ -121,13 +128,14 @@ quantity from 1 to 99. The optional `sliced` field must be a boolean.
 AgentGate can reject a malformed quantity. Only Rustbelt can tell whether
 the bakery slices that loaf or has two left.
 
-Rustbelt checks for expired holds, then `quoteCart` reads the products,
-discounts and pickup calendar from Firestore. It checks the combined
+The MCP handler periodically checks for expired holds from prior
+checkouts. Pricing this basket creates no hold. The `quoteCart` function
+reads the products, discounts and pickup calendar from Firestore. It checks the combined
 quantity for each product because sliced and unsliced loaves share stock.
 The store groups items by pickup date and computes the price in cents.
 Its A2A handler also calls `quoteCart` when it receives a structured basket.
 
-With AgentGate 2.8, `quote_cart` can also accept `responseMode: "compact"`.
+For a shorter answer, pass `responseMode: "compact"` to `quote_cart`.
 The SDK’s [`selectResponse` helper](efficiency.md) applies Rustbelt’s
 `compactQuote` only when requested. Each line appears once in
 `quote.groups[].items[]` with its ID, title, quantity, slicing choice and
@@ -140,7 +148,7 @@ server instructions. Clients can discover the option as soon as they connect.
 [Doctor checks for that guidance](doctor.md#compact-response-guidance) using
 the same handshake and tool list.
 
-AgentGate 3 also supports [automatic field omission](efficiency.md#automatic-compact-responses).
+AgentGate also supports [automatic field omission](efficiency.md#automatic-compact-responses).
 Rustbelt retains its manual formatter because it groups basket lines by
 pickup window and converts a dollar price into integer cents.
 
@@ -148,15 +156,26 @@ pickup window and converts a dollar price into integer cents.
 
 Rustbelt puts its tool array in `mcp.tools`, enables
 `access.requireExplicitPolicy` and supplies the ordering steps in
-`mcp.instructions`. The following is a condensed view of the SDK calls.
-`gatewayOptions()` is the bakery’s configuration function.
+`mcp.instructions`. The bakery uses [federation](federation.md) with
+empty upstream lists. All nine tools run locally. Only server-side
+configuration can add an external service.
+
+This excerpt combines initialization and routing to show the SDK calls.
+Rustbelt’s `gatewayOptions` takes a callback so handlers can refer to the
+same gateway after initialization. The app shares that gateway across
+requests on each worker.
 
 ```ts
 import {
-  buildAiCatalog, buildMcpConnectionCard, createAgentGateway, nextHandlers,
+  buildAiCatalog, buildMcpConnectionCard, nextHandlers, type AgentGateway,
 } from '@bdbrown4/agentgate';
+import { createFederatedGateway } from '@bdbrown4/agentgate/federation';
 
-const gateway = createAgentGateway(gatewayOptions());
+const pending: Promise<AgentGateway> = createFederatedGateway(
+  gatewayOptions(() => pending),
+  { mcp: [], a2a: [] },
+);
+const gateway = await pending;
 const handlers = nextHandlers(gateway);
 const catalog = buildAiCatalog(gateway);
 const card = buildMcpConnectionCard(gateway);
@@ -171,9 +190,11 @@ address near the start for text readers.
 
 ### Keep the browser cart in the browser
 
-In the 2.6 integration, Rustbelt uses [`loadWebMcp`](storefront.md#load-browser-tools)
-to load the same `/webmcp.js` file that the AI Catalog advertises. It carries
-the nine public tool descriptions and calls `/mcp` with cookies omitted.
+Rustbelt uses [`loadWebMcp`](storefront.md#load-browser-tools) to load
+the same `/webmcp.js` file that the AI catalog advertises. The loader
+skips the download when the browser lacks a registration API. In a
+supported browser the script registers the nine public tools and calls
+`/mcp` with cookies omitted.
 Rustbelt sets `webMcp: { credentials: 'omit', result: 'structured' }` so
 browser callers receive the same structured data over JSON or a streamed
 reply. React adds five actions tied to the shopper’s current tab.
@@ -186,30 +207,93 @@ reply. React adds five actions tied to the shopper’s current tab.
 | `select_pickup` | Select a pickup option for the basket |
 | `review_checkout` | Request a private review link and open it for the shopper |
 
-With assisted checkout enabled, that makes 14 tools on shopping pages.
-The product form can also expose `add_current_product` while it is visible.
-Leaving the shopping pages cancels outstanding calls and removes the tools.
+With assisted checkout enabled, that makes 14 registered tools on shopping
+pages. On an available product, the HTML form also declares
+`add_current_product`. The shopper confirms quantity and slicing by
+pressing **Add to Cart**. A test that watches only JavaScript registration
+will miss that form. Leaving the shopping pages removes the registered tools.
 
-## Where the shopper takes over
+## How the bakery tests the quote
 
-A shopper who wants to proceed can ask for `prepare_checkout`. It creates
-a private, time-limited review link. The link alone holds no inventory
-and makes no charge. The shopper reviews the basket and approves payment
-on Stripe, with Link where available. The assistant never needs card data.
+Rustbelt uses [one read-only contract](contract-testing.md) with its Next.js
+app, a Firestore emulator and a browser. The test sends the same basket to
+MCP `quote_cart`, the registered WebMCP tool in Chrome and an A2A 1.0 data
+message. Each adapter extracts the fields that matter to the shopper.
 
-## Verify your own integration
+| Fixture | Expected result on each route |
+| --- | --- |
+| Two loaves available | Two sliced loaves, $20.00 USD, the same pickup date and window |
+| One loaf available | The bakery’s availability error for this basket. A transport error fails the test. |
 
-Run [Doctor](doctor.md) against your public URL to check discovery, the
-MCP handshake and tool listing. This URL check makes no business tool calls.
+An independent observer checks stock, product revision, holds, proposals,
+checkout records, orders and attempts to contact the payment provider.
+A $20 response accompanied by a new stock hold fails the test. Request
+counters can still advance. The runner can detect only effects the observer
+covers, so automated tests use isolated data and block live payments.
+
+## One review, two checkout paths
+
+`prepare_checkout` creates a private review link. It usually lasts 30
+minutes, or 10 near a pickup cutoff. Use the returned `expiresAt`. The
+deadline applies to the review. At this stage the bakery has reserved
+no inventory and the shopper has approved no payment. Keep the entire
+link out of logs.
+
+The shopper can continue to hosted Stripe Checkout or choose **Use this
+basket in regular checkout**. Opening an external link leaves the browser
+cart unchanged. The browser tool `review_checkout` can link the review to
+the current cart after confirming that the basket still matches.
+
+1. **Identify the purchase.** Both paths use the same review ID after the
+   handoff. Rustbelt verifies permission and recalculates the approved
+   terms. Separately requested reviews stay independent even when their
+   totals and products match.
+2. **Choose one path.** Rustbelt uses [`transactionClaim`](transactions.md)
+   inside its own Firestore transaction for the `open-checkout` effect.
+   The winning path contacts Stripe outside the database transaction.
+   If the reply is lost, the other path stays blocked. The original
+   attempt can resume with its original Stripe idempotency key while
+   the review is valid.
+3. **Open checkout.** The bakery rechecks the basket and commits the
+   stock reservation and checkout record together before giving the
+   shopper a payment URL or confirmation secret. A successful
+   `open-checkout` claim means the shopper can proceed to payment.
+4. **Confirm payment.** Rustbelt verifies the Stripe outcome before
+   marking a purchase paid. `get_order_status` reads committed state.
+   A paid result includes an order number for each pickup group.
+   An uncertain result requires reconciliation with the original attempt.
+
+### What the recovery test proves
+
+In the 40-loaf fixture, two tabs race to start checkout for the same
+two loaves. The test requires **one provider object and one stock hold**.
+Other cases drop the provider reply on each route, restart the app and
+retry. Duplicate signed notifications and a status lookup must agree on
+the order. A confirmed wallet cancellation or expired hosted session must
+restore the two loaves exactly once without creating an order.
+
+These tests use an offline Stripe fixture. They exercise the bakery’s
+coordination and recovery code. Each adopter still needs to verify the
+provider’s retry and lookup behavior and enroll every writer in the same
+[transaction contract](transactions.md#storage-and-rollout).
+
+## What the bakery can measure
+
+[Doctor](doctor.md) checks machine-readable discovery, text-only
+discoverability and MCP connection readiness. On a website it can list
+tools without calling any of them. Run it against your own deployment.
 
 ```sh
 npx @bdbrown4/agentgate doctor https://shop.example/ --front-door
 ```
 
-Test the basket separately against fixtures you control. Rustbelt’s
-storefront test starts with a homepage URL and a seeded product, follows
-the catalog and card, then checks the selected product, slicing, pickup
-window and total. Its browser tests cover cart changes and private review
-using a Firestore emulator. Keep repeated automated runs off the live bakery.
+Rustbelt sends [MCP operation counts](mcp-analytics.md) to its own
+monitoring system. A monitor can list nine tools without requesting a
+price. A successful `tools/call` could be a search or a quote. The
+counter omits tool names, arguments and session IDs, so a quote-specific
+total would require a separate application event. Keep known probes and
+test traffic separate. An unmarked call alone cannot identify who sent
+it or how they discovered the bakery.
 
-[Return to the setup guide](../README.md#1-install-and-try-a-local-gateway)
+[Choose an SDK](https://bdbrown4.github.io/agentgate/docs/languages/) or
+[try the same two-loaf quote locally](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote).

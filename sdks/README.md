@@ -7,7 +7,11 @@ can check another SDK's public gateway over HTTP. The optional
 port when that suits your deployment. The [installation table](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release)
 lists the released library and Doctor commands for each runtime.
 
-Each SDK includes a [read-only contract runner](../docs/contract-testing.md) for MCP, WebMCP and A2A.
+All five SDKs let you [compare one quote over MCP, WebMCP and A2A](../docs/contract-testing.md),
+[coordinate checkout retries](../docs/transactions.md) and
+[count MCP operations in your own application](../docs/mcp-analytics.md).
+The [Rustbelt Bakehouse walkthrough](../docs/rustbelt-bakehouse.md) shows
+how the bakery applies each feature in Next.js.
 
 | Walkthrough | Package | Gateway source | Doctor source |
 | --- | --- | --- | --- |

@@ -62,6 +62,35 @@ blindly set `trustProxy` - only enable it when a proxy you control sets
 Every tool was filtered out for that principal (scopes), or `surfaces.mcp`
 is off. `tools/list` is per-caller by design.
 
+## Doctor passes but no one seems to call my tools
+
+A website check can find the endpoint and list its tools. A client may
+still require manual configuration or approval. [Compare a direct connection
+with a homepage-only run](https://bdbrown4.github.io/agentgate/docs/discovery/#check-what-a-client-actually-does)
+using the same task in fresh sessions.
+
+Check [MCP operation counts](mcp-analytics.md) for `tools/list` and
+`tools/call` separately. Exclude known probes and tests. A successful
+listing can be empty, and a successful call can report that an item is
+unavailable. Check your own business records for completed orders.
+
+## The quote is correct but a read-only test fails
+
+Read the [failure stage](contract-testing.md#read-a-failure). A
+`webmcp/state` failure means the observer detected a change around the
+browser call. Compare the before and after records in your isolated fixture.
+Include stock holds and payment attempts, and keep unrelated request
+counters outside the snapshot. The runner stops on a mismatch and cannot
+undo a write.
+
+## A checkout is still running after a timeout
+
+Check the original [transaction claim](transactions.md#decide-which-requests-are-the-same).
+Verify current permission and the approved terms, then look up the stored
+route and provider key. If the evidence is inconclusive, keep `running`
+or `unknown` and queue reconciliation. Changing the purchase ID or
+clearing the claim can admit a duplicate payment.
+
 ## `404` on a path that should exist
 
 - Paths are under `basePath` - `/mcp` becomes `/agent/mcp` with
@@ -89,9 +118,10 @@ and that any version header it sends is a version the card lists - see
 
 ## Errors say "internal error" with no detail
 
-That is the default: `exposeErrors: false` keeps hosts, paths and credentials
-out of client responses. Flip it only in development - the full error is in
-your `onEvent` audit stream either way.
+Keep `exposeErrors: false` in production. For unexpected exceptions, check
+your server logs in a private environment. The TypeScript `onEvent` audit
+hook reports metadata and outcome. It omits the exception text. Review
+any error messages your own handlers deliberately return to callers.
 
 ## Approvals never arrive
 
@@ -107,20 +137,31 @@ first (the page is navigation only; an agent credential is never enough).
 
 ## WebMCP does nothing in the browser
 
-- Load `/webmcp.js` on the page (`<script src="/webmcp.js"></script>`).
-- Cross-origin pages need `cors.origins` to include the page's origin.
-- Only tools the current page's caller may use are registered.
+- A static page can load `<script defer src="/webmcp.js"></script>`.
+  When using [`loadWebMcp`](storefront.md#load-browser-tools), first check
+  for a [supported registration API](https://bdbrown4.github.io/agentgate/docs/webmcp/#how-the-loader-chooses-a-browser-api).
+  Without one the loader skips the script request.
+- Check the page’s tool allowlist and the caller’s permissions. For a
+  cross-origin page, check `cors.origins` on the gateway.
+- Inspect a declarative form’s `toolname` and fields in the rendered page.
+  The form can be available without a JavaScript `registerTool` call.
 
 ## State disappears after a restart
 
-`MemoryStore` is the default. Pass a shared `state` (sqlite/postgres/redis) -
-see [deployment.md](deployment.md).
+`MemoryStore` is process-local. Check the store assigned to each feature
+in the [state inventory](multi-instance.md#state-inventory). In particular,
+configure OAuth and shared A2A tasks explicitly. MCP snapshots reset when
+the worker restarts. For durable totals, export callback increments to your
+own monitoring system.
 
 ## `TypeError: ... does not provide an export named ...`
 
-You are mixing ESM/CJS or importing a private module. Import only documented
-entry points (`@bdbrown4/agentgate`, `/express`, `/next`, `/node`,
-`/state/*`) - see [extending.md](extending.md).
+Check the installed version, module format and
+[public entry points](language-reference.md#typescript-entry-points).
+TypeScript exports
+`createMcpAnalytics` from `@bdbrown4/agentgate/traffic`, the two contract
+runners from `@bdbrown4/agentgate/testing` and `TransactionJournal` from
+`@bdbrown4/agentgate/transactions`.
 
 ## Still stuck?
 

@@ -104,6 +104,12 @@ code,pre,kbd{font-family:var(--mono)}
 .card i{display:grid;place-items:center;width:39px;height:39px;border-radius:9px;background:var(--tint);color:var(--accent)}
 .card h3,.frameworks h3{font-size:19px;font-weight:610;letter-spacing:-.032em;margin-bottom:4px}
 .card p,.demo-row p,.diagnosis p,.foot p{font-size:15px;color:var(--muted);letter-spacing:-.13px;line-height:1.6;text-wrap:pretty}
+.bakery{margin-top:24px;padding:6px 20px;border-left:3px solid var(--accent)}
+.bakery h3{font-size:19px;line-height:1.35;letter-spacing:-.032em}
+.bakery h3 a{font-weight:610}
+.bakery p{margin-top:5px;font-size:15px;line-height:1.6;color:var(--muted)}
+.bakery p a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--muted);text-underline-offset:3px}
+.bakery p a:hover{color:var(--warm)}
 .sample{background:var(--soft);border-block:1px solid var(--border)}
 .demo-row{display:grid;grid-template-columns:4fr 6fr;gap:9%;padding:80px 0;align-items:center}
 .demo-row h2{font-size:clamp(36px,3.55vw,56px);margin:10px 0 20px}

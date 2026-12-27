@@ -86,6 +86,12 @@ Choose an integration using the [protocol adoption policy](${url('docs/protocol-
 - For [Python](${url('docs/native-python/index.md')}), [.NET](${url('docs/native-dotnet/index.md')}), [Go](${url('docs/native-go/index.md')}) and [Rust](${url('docs/native-rust/index.md')}), use the independent public gateways and [compare the APIs](${url('docs/language-reference/index.md')}). A [separate private service](${url('docs/connect/index.md')}) is optional. Keep its service token separate from caller credentials.
 - For inspection, use [Node Doctor](${url('doctor/index.md')}) or [native Doctor](${url('docs/native-doctor/index.md')}). Website checks never call business tools. Only start a trusted local executable. Functional cases require explicit authorization.
 
+For a production example, [follow a $20 bakery quote](${url('docs/rustbelt-bakehouse/index.md')}).
+
+- [Compare one operation over MCP, WebMCP and A2A](${url('docs/contract-testing/index.md')}) in an isolated fixture. Check business state independently of the reply.
+- [Coordinate retries across checkout paths](${url('docs/transactions/index.md')}) with a shared claim, durable storage and provider lookup. Recheck authorization on every attempt.
+- [Count MCP operations](${url('docs/mcp-analytics/index.md')}) in the application. A tool listing does not establish a successful call or identify a shopper.
+
 In a WebMCP browser, search_agentgate_docs returns matching articles and read_agentgate_doc reads one by path. Both tools are read-only.
 
 Try the [Mentor Kitchen Supply storefront demo](${url('demo/')}), read its [sample catalog and checkout requirements](${url('demo/catalog.md')}) or use the [playground](${url('playground/')}). Both examples run inside the browser. GitHub Pages serves static files only.

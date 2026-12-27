@@ -1,10 +1,11 @@
 # Deployment and recovery
 
-What to run in production, where state lives, and how to survive restarts.
+This guide uses TypeScript option names. [Compare the five SDKs](native-configuration.md)
+for the matching settings in Python, .NET, Go and Rust.
 
 ## Checklist
 
-- [ ] Real `site.url` and `site.name` (`npx agentgate check` is clean)
+- [ ] Real `site.url` and `site.name` (`npx @bdbrown4/agentgate check` is clean)
 - [ ] Decide whether the protocol endpoints require credentials. Configure keys, OAuth, a verifier or authenticators for `auth.required: true` and for any scoped tools.
 - [ ] Declare scopes or `public: true` on every tool, including imports and plugins. Keep the 3.0 default of `access.requireExplicitPolicy: true` and resolve [migration warnings](permissions.md#migrating-from-2x).
 - [ ] A shared `StateStore` when you run more than one instance
@@ -12,6 +13,9 @@ What to run in production, where state lives, and how to survive restarts.
 - [ ] `rateLimit.store` set to that store when the limit must be global
 - [ ] `cors.origins` limited to the sites that actually need browser access
 - [ ] `onEvent` wired to your log/metrics sink
+- [ ] [MCP counters](mcp-analytics.md) configured if you need operation counts. Label known monitors and tests separately.
+- [ ] [Read-only contracts](contract-testing.md) exercise each supported route against isolated business data.
+- [ ] For shared writes, [test concurrent attempts and lost replies](transactions.md#test-a-purchase-across-protocols) before enabling the new route.
 - [ ] Approvals with `authenticateApprover`, `separateRequester` and `csrfSecret`
 
 ## Stateless vs stateful
@@ -26,16 +30,17 @@ for each feature whose records need to survive a restart or cross workers.
 | Approvals | `approval:<id>`, `approval-match:...`, `approval-pending:<principal>` | Approval gates and per-principal pending limits |
 | A2A tasks | `a2a:task:<id>` | `tasks/get` and `tasks/cancel` when `a2a.store` is configured for sharing |
 | Payment journal | journal keys | Payment idempotency and recovery |
-| Operation records | `operations:...` | One economic operation per key |
+| Operation records | `operations:op:<id>` | Status and recovery for an individual operation |
+| Transaction claims | `transactions:v1:<key>` | A shared decision for one effect across participating routes |
 
 Built-in OAuth defaults to its own private `MemoryStore`, even when you set
 top-level `state`. With this default, route every step of the OAuth flow and
 requests using the issued tokens to the same worker. A restart loses those
 records. Set `auth.oauth.store` on each worker to share them.
 
-MCP sessions, event streams and in-flight cancellation targets stay in
-process memory. Route each session to its original worker using
-`Mcp-Session-Id`.
+For session-based MCP clients, route requests to the original worker using
+`Mcp-Session-Id`. Sessions, event streams and in-flight cancellation targets
+stay in process memory. The per-request protocol can operate without a session.
 
 For example, workers on a single host can share a SQLite database.
 
@@ -94,8 +99,21 @@ Unexpired records in a persistent store survive a gateway restart.
 - In-memory: everything is gone - pending approvals expire, sessions drop,
   rate counters reset (agents simply reconnect).
 
-MCP clients reconnect automatically (Streamable HTTP with `mcp-session-id`);
-A2A clients poll `tasks/get` by id.
+Plan for MCP clients to establish a fresh session after a restart. For A2A,
+check that the task survives on another worker before relying on `tasks/get`.
+
+### Recover an interrupted purchase
+
+An application that adopts [transaction claims](transactions.md) must
+coordinate **every writer** for an effect. Use the same merchant, purchase
+ID and effect across routes. Recheck identity, authorization and approved
+terms on each attempt. Use one durable store with atomic insertion and
+compare-and-set, or build the claim inside your own database transaction.
+
+Treat `running` and `unknown` as unresolved. Look up the original provider
+operation using the stored route and stable key. Keep the claim if the
+answer is inconclusive. A timeout, cold start or missing notification
+cannot justify a fresh payment. Preserve the claim through rollback.
 
 ## Reverse proxies
 
@@ -107,7 +125,12 @@ A2A clients poll `tasks/get` by id.
 
 ## Deploying a new version
 
-**For a 3.12.x upgrade, stop all 3.12.2 and earlier writers sharing a journal
+When adopting [TypeScript 4.3 or Connect 1.3](migration.md#typescript-43-and-connect-13),
+drain or migrate existing attempts before switching traffic. Older workers
+that skip the shared claim can still perform the operation. Installing the
+new package alone leaves existing payment handlers unchanged.
+
+**When upgrading from TypeScript 3.12.x to 4.x, stop all old writers sharing a journal
 or payment store before starting any new worker.** Include queues, webhooks
 and reconciliation jobs. Drain approvals too. Follow the
 [journal cutover and rollback procedure](migration.md#upgrading-shared-journals). A rolling
@@ -132,7 +155,9 @@ reconnect after a cold start. See the Next.js adapter for an example.
 
 ## Logs
 
-`onEvent` gives you one structured object per request/tool call/A2A message/
-approval decision. Keys and arguments never appear - only ids, names, paths,
-status codes and durations. Ship events to your log sink; the gateway has no
-log files of its own.
+Use `onEvent` for audit events. For [MCP analytics](mcp-analytics.md#operate-across-workers),
+sum callback increments once across workers. Adding each worker’s snapshots
+to the same stream would count operations twice. Snapshots live in memory
+and restart empty. Keep [HTTP counters](public-documents.md#anonymous-counts)
+for requests rejected before MCP dispatch. Review [data boundaries](data-boundaries.md)
+before exporting either series.

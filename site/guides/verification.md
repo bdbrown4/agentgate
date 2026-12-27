@@ -2,9 +2,12 @@
 
 A public document can be reachable while the underlying handler returns incorrect data. Test the actual request and business result with a fixture, then check deployment and discovery separately.
 
-For a browser tool and an A2A handler that share one operation, [run a read-only contract across all three protocols](/docs/contract-testing/). Use an isolated fixture that can observe the operation's effects.
+The [Rustbelt Bakehouse example](/docs/rustbelt-bakehouse/) uses two different fixtures. Each catches a mistake the other would miss.
 
-For checkout and fulfillment, [race two routes and lose a reply](/docs/transactions/). Observe dispatch attempts, receipts and business effects in an isolated fixture.
+| Question | How to test it |
+| --- | --- |
+| Did quoting two loaves reserve either one? | [Run one read-only contract over MCP, WebMCP and A2A](/docs/contract-testing/). Compare the price and pickup details, then check stock, holds and attempted payments independently. Repeat with only one loaf available. |
+| Can a second tab start a duplicate checkout? | [Race the two routes](/docs/transactions/) with enough stock for both. Lose a provider reply, restart the worker and verify the original receipt, payment object and inventory adjustment. |
 
 ## Check a real MCP call in memory
 
@@ -67,6 +70,8 @@ npx @bdbrown4/agentgate doctor https://library.example/ --front-door --disable a
 ```
 
 For a website, Doctor reads published documents, connects to MCP and lists tools without running business operations. Exit code 0 can include warnings or skips, 1 signals failed checks and 2 indicates usage errors or an incomplete run. Parse the named checks you care about.
+
+To see whether clients later call a tool, [send MCP counts to your application](/docs/mcp-analytics/). Separate your own probes from other traffic. A successful call alone cannot tell you whether an order was placed.
 
 For local servers, `doctor --stdio` checks metadata by default. CLI 3.11.0 and later can [run functional cases over stdio](/doctor/#run-functional-cases-over-stdio) to check a text fragment or an exact structured result. Use a disposable environment. Review the inputs in `--cases` and authorize the exact set of tools with `--allow-tools`.
 

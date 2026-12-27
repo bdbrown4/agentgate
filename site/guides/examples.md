@@ -6,6 +6,7 @@ Pick a result you want to see. The library examples use small, predictable fixtu
 
 | Example | How to use it |
 | --- | --- |
+| [Rustbelt Bakehouse](/docs/rustbelt-bakehouse/) | Follow a real quote from the menu to a $20 answer. See how the store tests for unwanted holds and duplicate checkouts in isolation. |
 | [Two-loaf quote](/docs/languages/#try-the-same-quote) | Start with TypeScript, Python, .NET, Go or Rust. Use your language’s own public gateway to check pricing and reader-only inventory. |
 | [First Python server](/docs/native-python/) · [.NET](/docs/native-dotnet/) · [Go](/docs/native-go/) · [Rust](/docs/native-rust/) | Serve a quote on loopback, send the request with curl and check the result with your own Doctor. |
 | [Connect private services](/docs/connect/) | Register a private handler and route it through a second process. The runtimes can be different. |
@@ -34,6 +35,9 @@ The shop's [sample MCP card](/demo/example-mcp-server-card.json) uses an address
 - [Compact catalog search](/examples/catalog/) returns the same titles and availability with or without cover images. Inspect the public schema, then compare two calls.
 - [Human approval](/examples/handoff/) explores a room booking request. Bind the decision to a caller and exact arguments before allowing the handler to run.
 - [Integration tests](/examples/verification/) exercise a valid request, bad input and a response budget in process. Run these checks before publishing.
+- [Read-only contracts](/docs/contract-testing/) check that MCP, WebMCP and A2A give the same price and leave inventory untouched.
+- [Transaction recovery](/docs/transactions/) simulates a lost reply and recovers the original receipt in each language.
+- [MCP analytics](/docs/mcp-analytics/) shows how to count listings, successful calls and errors with your own logging system.
 
 ## Put the pieces together
 

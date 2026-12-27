@@ -54,6 +54,10 @@ export const gateway = createAgentGateway({
     <section class="wrap explore">
     <div class="section-title"><h2>Explore the docs</h2><a href="${base}docs/">All documentation ${icon('arrow-right',16)}</a></div>
     <div class="cards">${cards.map(([sym,title,detail,path])=>`<a class="card" href="${base+path}"><div><i>${icon(sym,21)}</i>${icon('arrow-up-right',18)}</div><h3>${title}</h3><p>${detail}</p></a>`).join('')}</div>
+      <aside class="bakery" aria-labelledby="bakery-title">
+        <h3 id="bakery-title"><a class="link" href="${base}docs/rustbelt-bakehouse/">How Rustbelt Bakehouse handles a $20 quote ${icon('arrow-right',17)}</a></h3>
+        <p>See how the bakery <a href="${base}docs/contract-testing/">tests a quote three ways</a>, <a href="${base}docs/transactions/">prevents duplicate checkouts</a> and <a href="${base}docs/mcp-analytics/">counts MCP calls</a>.</p>
+      </aside>
     </section>
     <section class="sample"><div class="wrap demo-row">
       <div><span class="eyebrow">TypeScript SDK</span>

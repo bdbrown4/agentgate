@@ -307,6 +307,11 @@ Run Doctor again with `--front-door` if you serve Markdown. A client may
 still require a user or administrator to add the server or approve access.
 Doctor cannot predict which site a particular assistant will choose.
 
+To compare client behavior, [run a controlled discovery experiment](https://bdbrown4.github.io/agentgate/docs/discovery/#check-what-a-client-actually-does).
+To measure traffic on a deployed gateway, [count MCP operations](mcp-analytics.md)
+and label your probes separately. To verify an actual quote and its effect
+on inventory, [run a contract test](contract-testing.md) with isolated data.
+
 ### Read the assessments in code
 
 ```ts

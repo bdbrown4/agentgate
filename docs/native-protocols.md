@@ -2,6 +2,10 @@
 
 You want a price for two sliced loaves. Which tool should the assistant see? Who can see stock? What if a client sends the wrong protocol revision? Start one [complete example bakery](https://bdbrown4.github.io/agentgate/docs/languages/#try-the-same-quote) and trace the requests below. Python, .NET, Go, Rust and TypeScript all serve the same examples. The server supplies the price. No operation in this walkthrough reserves inventory, creates an order or requests payment.
 
+[Compare the result and observed state](contract-testing.md) in one test.
+To see how the same idea works in a deployed application,
+[follow Rustbelt’s quote](rustbelt-bakehouse.md).
+
 ## Set up one local server
 
 Use the full example on `http://127.0.0.1:8000`. The smaller examples on port 8010 teach one handler and omit the staff data, pickup prompt and agent. Only run these requests against the example you started. The request blocks show the method, path, relevant headers and complete body. Your HTTP client supplies the host and body length.

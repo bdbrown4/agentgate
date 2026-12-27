@@ -25,7 +25,7 @@ A client given only `library.example` may look for documents at the domain root 
 
 1. Serve `https://library.example/.well-known/ai-catalog.json`. A catalog reader follows the entry with type `application/mcp-server-card+json` to the connection card.
 2. Check the URL in the card’s `remotes` array. For the quickstart, the production endpoint would be `https://library.example/mcp`. A client with a configured connection can start there.
-3. Serve `/.well-known/mcp/server-card.json` for clients that request a card directly. AgentGate 3.7 serves this compatibility alias alongside the canonical card when MCP and the AI Catalog are enabled.
+3. Serve `/.well-known/mcp/server-card.json` for clients that request a card directly. AgentGate serves this compatibility alias alongside the canonical card when MCP and the AI Catalog are enabled.
 
 With a gateway under `/agent`, route the root catalog and alias to their mounted copies. Keep the advertised connection card and MCP endpoint under `/agent`. See the [Next.js routing example](/docs/next/). On shared hosting where you control only a project directory, publish direct links there and give users the full MCP URL for manual configuration.
 
@@ -92,4 +92,14 @@ npx @bdbrown4/agentgate doctor https://library.example/ --front-door --disable a
 
 The library skips A2A checks because that service is disabled in the quickstart. Remove `--disable a2a` once you publish a skill.
 
-Look for a catalog link on HEAD, the expected content type on GET, and a connection that reaches the intended host. If Doctor finds a file only by guessing its path, publish the missing link. If discovery is correct but no calls arrive, [count actual traffic](/docs/public-documents/) separately from this check.
+Look for a catalog link on HEAD, the expected content type on GET, and a connection that reaches the intended host. If Doctor finds a file only by guessing its path, publish the missing link. [Doctor’s three assessments](/doctor/#three-mcp-assessments) describe what a client could discover and whether the endpoint answers.
+
+## Check what a client actually does
+
+A working endpoint can still go unused. For a controlled comparison, use a test site and a read-only task such as asking for a price.
+
+1. Start a fresh session with the endpoint supplied explicitly. Record whether the client needs manual setup or approval. Keep that decision the same across runs.
+2. Start separate sessions from the homepage alone. Serve the same catalog and task each time. Move only the endpoint line in the Markdown. If your client exposes the text it received, check that the line survived conversion.
+3. Record whether the task succeeded and how many product pages the client fetched before its first catalog call. Include runs with no call. Repeat each variant and keep the client version, permissions and cache conditions consistent.
+
+Use an isolated client trace to establish the order of events. [HTTP counts](/docs/public-documents/) measure requests and [MCP counts](/docs/mcp-analytics/) measure operation outcomes. Neither aggregate identifies a client’s path through the site.

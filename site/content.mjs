@@ -55,16 +55,18 @@ const list = [
     ['native-operations','Native state & recovery','Recover an uncertain operation in four native runtimes. Move from a local SQLite exercise to shared storage.'],
     ['transactions','Transaction and recovery contracts','Share one purchase across routes. Test concurrent attempts, lost replies, recovery and cancellation in all five SDKs.'],
     ['contract-testing','Cross-protocol contract tests','Verify one read-only operation across MCP, WebMCP and A2A. Check the result, inventory and payment attempts in all five SDKs.'],
-    ['mcp-analytics','MCP connection analytics','Measure successful MCP discovery, sessions, tool listings and calls in your own logging system across all five SDKs.'],
+    ['mcp-analytics','MCP connection analytics','Count MCP operations by outcome in your own logging system. Compare discovery, handshakes, tool listings and calls in all five SDKs.'],
     ['efficiency','Response efficiency','Measure payloads, compact structured results and set CI budgets.'],
     ['doctor','AgentGate Doctor','Check website discovery and MCP connections. Use the CLI to inspect local stdio servers or run explicitly authorized tool tests.'],
     ['native-doctor','Native Doctor','Inspect websites and stdio servers with independent Python, .NET, Go and Rust engines.'],
     ['release-review','Release review','Compare MCP contracts with a reviewed baseline, inspect private access policies and inventory federated services.'],
     ['troubleshooting','Troubleshooting','Diagnose common configuration and runtime errors.']],
+  ['Examples',
+    ['rustbelt-bakehouse','Rustbelt Bakehouse','Follow a $20 quote through a production Next.js storefront. See how the bakery tests three protocols, coordinates two checkout paths and measures MCP calls.']],
   ['Releases',
     ['support','Feature maturity','Review stable, supported, preview and experimental features.'],
     ['compatibility','Compatibility','Find tested protocol revisions and supported clients.'],
-    ['migration','Migration guide','Plan the 3.4 identity cutover or move from 2.x to explicit tool permissions.'],
+    ['migration','Migration guide','Upgrade to TypeScript 4 or Connect 1. Review changes to identity, storage, MCP counters, contract tests and transaction recovery.'],
     ['protocol-upgrades','Protocol upgrades','Migrate MCP and A2A clients between revisions.']],
 ];
 const order=['Getting started','Frameworks','Protocols','Security','Integrations','Production','Examples','Releases'];
@@ -83,6 +85,14 @@ ${overview}
 - Host a gateway directly in [Python](/docs/native-python/), [.NET](/docs/native-dotnet/), [Go](/docs/native-go/) or [Rust](/docs/native-rust/) with the corresponding SDK.
 - [Compare the five SDKs](/docs/language-reference/) or [run a separate gateway](/docs/connect/) to connect services.
 - [Run native Doctor](/docs/native-doctor/) independently of the gateway.
+
+## How a bakery handles a $20 quote
+
+[Follow the Rustbelt Bakehouse integration](/docs/rustbelt-bakehouse/) from a request for two sliced loaves to a shopper-approved checkout.
+
+- [Check a quote over MCP, WebMCP and A2A](/docs/contract-testing/) and watch for unintended stock holds.
+- [Recover a lost checkout reply](/docs/transactions/) without starting a second purchase.
+- [Count MCP operations](/docs/mcp-analytics/) in your application and separate probes from tool calls.
 
 ## Learn more
 

@@ -168,9 +168,11 @@ credentials are unaffected.
 - MCP `2026-07-28` `subscriptions/listen` (the long-lived stream that replaced
   HTTP GET and `resources/subscribe`) is not served; the gateway advertises no
   subscriptions capability and answers GET/DELETE with 405 for modern requests.
-- A real target assistant (an actual MCP/A2A client outside this repository,
-  such as a shipping agent product) has not been driven against the gateway in
-  this environment; that remains the pass condition for the I1 gate.
+- The client tests above use specific libraries and configurations. A
+  particular assistant may require manual setup or use the website instead.
+  [Rustbelt’s $20 quote](rustbelt-bakehouse.md) records one production
+  interaction. Use a [controlled discovery test](https://bdbrown4.github.io/agentgate/docs/discovery/#check-what-a-client-actually-does)
+  to evaluate the client you plan to support.
 
 ## Upgrading from 2.1 to 2.2
 

@@ -109,6 +109,21 @@ test('Each native SDK links to a first public gateway and an independent check',
   }
 });
 
+test('every current technical guide has HTML, Markdown, search and llms.txt entries', () => {
+  const sources = readdirSync(new URL('../docs/', import.meta.url))
+    .filter(file => file.endsWith('.md') && file !== 'README.md');
+  const entries = new Set(search.map(item => item.path));
+  const llms = read('llms.txt');
+  for (const file of sources) {
+    const slug = file.slice(0, -3);
+    const path = slug === 'doctor' ? 'doctor/' : 'docs/' + slug + '/';
+    assert.ok(files.has(path + 'index.html'), file + ' missing from Pages');
+    assert.ok(files.has(path + 'index.md'), file + ' missing Markdown');
+    assert.ok(entries.has(path), file + ' missing from search');
+    assert.ok(llms.includes(absolute(path + 'index.md')), file + ' missing from llms.txt');
+  }
+});
+
 test('transaction guide covers runtime limits, recovery tests and all five bindings', () => {
   const path = 'docs/transactions/';
   const guide = read(path + 'index.md');
@@ -167,6 +182,32 @@ const linksOf = text => {
   });
   return links;
 };
+
+test('the bakery walkthrough connects discovery, contracts and production monitoring', () => {
+  const path = 'docs/rustbelt-bakehouse/';
+  const links = [path, 'docs/contract-testing/', 'docs/transactions/', 'docs/mcp-analytics/'];
+  const destinations = from => {
+    const source = read(from);
+    const hrefs = from.endsWith('.html')
+      ? [...source.matchAll(/<a\s[^>]*?href="([^"]+)"/g)].map(m => m[1])
+      : linksOf(source);
+    return new Set(hrefs.map(href => {
+      const url = new URL(href, absolute(from));
+      url.hash = '';
+      return url.href.replace(/index\.md$/, '');
+    }));
+  };
+  for (const from of ['index.html', 'index.md', 'agents.md', 'docs/index.md', 'examples/index.md',
+    'examples/verification/index.md', 'docs/languages/index.md', path + 'index.md']) {
+    const targets = destinations(from);
+    for (const guide of links) {
+      if (from !== guide + 'index.md') assert.ok(targets.has(absolute(guide)), from + ' should link to ' + guide);
+    }
+  }
+  for (const from of ['docs/data-boundaries/', 'docs/deployment/', 'doctor/', 'docs/native-doctor/']) {
+    assert.ok(destinations(from + 'index.md').has(absolute('docs/mcp-analytics/')), from + ' should explain MCP counts');
+  }
+});
 
 function target(from, href) {
   const url = new URL(decode(href), absolute(from));

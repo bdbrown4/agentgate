@@ -2,9 +2,11 @@
 
 At noon a monitor opens a session and lists tools. A shopper's assistant discovers the same server, lists tools and asks for a quote. The quote fails validation. All five HTTP requests can return 200. Did anyone get a price?
 
-[HTTP counters](public-documents.md) tell you that five requests reached the application. MCP analytics shows two successful starts, two successful listings and one failed tool call. **Zero successful calls** is the useful answer here. Keep the two series separate.
+[HTTP counters](public-documents.md) tell you that five requests reached the application. MCP analytics shows two successful starts, two successful listings and one failed tool call. **Zero successful calls** is the useful answer here. For a successful call, the counter cannot distinguish a quote from another tool. Count completed quotes in the application if you need that total.
 
 Available in TypeScript 4.1 and AgentGate Connect 1.1 for Python, .NET, Go and Rust. Off by default. The gateway records one increment when an eligible MCP operation finishes. Your app owns the logging destination, retention and dashboards. AgentGate has no hosted collector or reporting endpoint.
+
+[Doctor](doctor.md#three-mcp-assessments) checks whether a website advertises a working endpoint. Its own probes can contribute successful listings. Mark them separately when measuring other clients. [Rustbelt Bakehouse](rustbelt-bakehouse.md#what-the-bakery-can-measure) uses this distinction for its storefront.
 
 ## Decide what to count
 
@@ -19,7 +21,7 @@ The gateway emits one row per eligible JSON-RPC request, before JSON or event-st
 
 ## Send increments to your application
 
-Create one counter for the gateway's lifetime. Supply a quick synchronous classifier only when you have an agreed marker. Here the example client deliberately sends `X-Probe: catalog-check`. The app labels that traffic as monitoring. An ordinary request has no source label.
+Create one counter for the gateway's lifetime. Supply a quick synchronous classifier only when you have an agreed marker. Here the example client deliberately sends `X-Probe: catalog-check`. The app labels that traffic as monitoring. An ordinary request receives the `unattributed` label.
 
 ### TypeScript
 
