@@ -51,6 +51,8 @@ Case 1  empty
 
 Change the first `resultIds` to `["original", "sandwich"]` and run it again. Both cases pass. For an example with pack sizes and a ranking requirement, download the [passing menu fixture](../examples/search-quality/menu.json).
 
+For a larger example, [replay Rustbelt’s 70 searches](rustbelt-bakehouse.md#replay-both-results-offline) before and after a change to the bakery’s matcher. Both files use the same expected products.
+
 ## Build a useful test set
 
 1. Pick a fixed catalog, caller, locale, filters and result window. Take the IDs in the order a shopper sees them. Decide whether you are testing just the first page or the complete result set.
