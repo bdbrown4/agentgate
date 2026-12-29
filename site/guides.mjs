@@ -26,6 +26,7 @@ const groups = [
   ]],
   ['Examples', [
     ['examples', 'examples/', 'Examples and recipes', 'Choose a working integration or follow a recipe from request to result.'],
+    ['webmcp-search', 'examples/webmcp-search/', 'When does WebMCP need a gateway?', 'Compare a browser tool that ranks search results locally with an app that calls an existing MCP server through AgentGate.'],
     ['catalog', 'examples/catalog/', 'Compact catalog search', 'Keep a full result for browsing and offer a smaller answer for shortlists.'],
     ['handoff', 'examples/handoff/', 'Human approval', 'Keep a proposed change pending until an authorized person reviews the exact request.'],
     ['verification', 'examples/verification/', 'Integration tests', 'Exercise the public contract, negative cases and response budgets before deploying.'],

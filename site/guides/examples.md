@@ -7,6 +7,7 @@ Pick a result you want to see. The library examples use small, predictable fixtu
 | Example | How to use it |
 | --- | --- |
 | [Rustbelt Bakehouse](/docs/rustbelt-bakehouse/) | Follow a real quote from the menu to a $20 answer. See how the store tests for unwanted holds and duplicate checkouts in isolation. |
+| [When does WebMCP need a gateway?](/examples/webmcp-search/) | Compare a browser tool that ranks search results locally with an app that calls an existing MCP server through AgentGate. |
 | [Two-loaf quote](/docs/languages/#try-the-same-quote) | Start with TypeScript, Python, .NET, Go or Rust. Use your language’s own public gateway to check pricing and reader-only inventory. |
 | [First Python server](/docs/native-python/) · [.NET](/docs/native-dotnet/) · [Go](/docs/native-go/) · [Rust](/docs/native-rust/) | Serve a quote on loopback, send the request with curl and check the result with your own Doctor. |
 | [Connect private services](/docs/connect/) | Register a private handler and route it through a second process. The runtimes can be different. |
