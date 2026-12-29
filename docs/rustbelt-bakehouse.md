@@ -8,7 +8,7 @@ Eastern. The assistant stopped there. The bakery created no order, reserved
 no bread and took no payment.
 
 The original quote ran on AgentGate 2.5.1. This walkthrough covers the
-bakery’s integration with **AgentGate for TypeScript 4.3.1**. Use a
+bakery’s integration with **AgentGate for TypeScript 4.4.0**. Use a
 current product and pickup date if you request a fresh quote.
 
 How do you know a price check won’t reserve bread? And what happens if
@@ -72,6 +72,54 @@ Two loaves at 1,000 cents each came to 2,000 cents. A basket can span
 several pickup dates, so the assistant needs to show every group in the
 quote. A general pickup window alone cannot establish that a particular
 product is available that day.
+
+## Can a shopper find the bread?
+
+Rustbelt’s first search found 17 products for “sourdough” and none for
+“sourdough bread.” The server accepted both requests. The old matcher
+looked for the phrase in a title or category. A product called
+“Original Sourdough Batard” never used the word “bread.”
+
+The bakery now shares one matcher across its shop, Markdown and agent
+routes. It looks for a direct match first, then checks each requested
+term against the title and the bakery’s vocabulary. A baguette counts
+as bread. It stays out of the narrower search for a loaf. Doctor scores
+the results. The bakery decides which products belong in each answer.
+
+| Query | Original results | Shared search |
+| --- | ---: | ---: |
+| sourdough | 17 | 17 |
+| sourdough bread | 0 | 7 |
+| batard | 6 | 6 |
+| sourdough loaf | 0 | 6 |
+| bread | 1 | 16 |
+
+The comparison uses a December 2026 snapshot of 37 public menu entries
+and 70 hand-written searches. **41 of 70** passed before the change.
+Of the 50 searches with expected products, 27 came back empty and two
+missed some products. **70 of 70** passed afterward, including the same
+20 negative controls. For example, “6 dinner rolls” finds two options
+while “7 dinner rolls” stays empty. These checks measure coverage of
+this fixture. They cannot tell us how often customers run these searches.
+
+### Replay both results offline
+
+Download the [original results](../examples/search-quality/rustbelt-before.json)
+and the [shared search results](../examples/search-quality/rustbelt-after.json)
+to the same directory. The two files use identical queries, expected
+products and synthetic IDs. Only the returned IDs change. Run these
+commands from that directory with [Doctor](search-quality.md) installed.
+
+```sh
+agentgate doctor --search-quality rustbelt-before.json
+agentgate doctor --search-quality rustbelt-after.json
+```
+
+The first exits with code 1 and reports 29 failed cases. The second
+exits with code 0. All five SDKs can [score these files](search-quality.md#reproduce-a-miss-in-one-minute)
+without contacting Rustbelt. The storefront also runs nine searches
+through MCP, WebMCP, A2A, UCP, Markdown and the browser grid in an
+isolated test. It compares the result order and checks for writes.
 
 ## What the integration took
 
