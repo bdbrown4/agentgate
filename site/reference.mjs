@@ -8,7 +8,7 @@ import { build } from './ui.mjs';
 const modules = {
   ucp: ['Universal Commerce Protocol', 'Serve the shopping profile, catalog and optional merchant operations on dedicated routes.', 'ucp', 'createUcpGateway'],
   core: ['Core SDK', 'Create a gateway, register tools, and configure authentication and discovery.', 'concepts', 'createAgentGateway'],
-  testing: ['Contract tests', 'Check results, effects, retries and recovery across routes in an isolated fixture.', 'contract-testing', 'runReadOnlyContract'],
+  testing: ['Contract tests', 'Check ranked search results, effects, retries and recovery across routes in an isolated fixture.', 'contract-testing', 'runReadOnlyContract'],
   transactions: ['Transaction journal', 'Claim a business effect once across protocols and recover the original outcome by lookup.', 'transactions', 'TransactionJournal'],
   baseline: ['Doctor baselines', 'Capture an MCP contract and compare it with a reviewed snapshot for the same caller.', 'release-review', 'captureBaseline'],
   governance: ['Governance reports', 'Inspect registered policy privately and compare releases without running application code in the reviewer.', 'release-review', 'buildGovernanceReport'],
@@ -371,6 +371,10 @@ const overview = {
   McpOutcome: 'Distinguish successful, failed, pending and cancelled MCP operations.',
   ContractProtocol: 'Identify the entry point exercised by a read-only contract.',
   ContractStage: 'Locate a contract failure without logging the input, raw response or state snapshot.',
+  assessSearchQuality: 'Compare captured search results with required IDs and negative controls. Returns a redacted report without invoking a tool.',
+  SearchCase: 'Record the query, expected IDs, ranked result IDs and optional relevance constraints for one search.',
+  SearchIssue: 'Identify empty, incomplete, unrelated, duplicate or poorly ranked search results and failed negative controls.',
+  SearchQuality: 'Review aggregate search outcomes and one-based case numbers without query text or result IDs.',
   TransactionIntent: 'Bind one merchant purchase and effect to its subject and approved terms digest.',
   TransactionContext: 'Identify the original route and stable provider key for dispatch or lookup.',
   TransactionResolution: 'Report a verified receipt, definitive failure, cancellation or an unresolved outcome.',
@@ -557,6 +561,13 @@ function describe(entry) {
 // Put examples before long declarations. These snippets follow the import
 // above them and are type-checked against the package's source entry points.
 const examples = {
+  assessSearchQuality: `const quality = assessSearchQuality({
+  cases: [
+    { query: 'sourdough bread', expectedIds: ['loaf'], resultIds: ['loaf'] },
+    { query: 'sourdough starter', expectedIds: [], resultIds: [] },
+  ],
+});
+if (quality.failed) throw new Error('Review the search fixture.');`,
   createAgentGateway: `const gateway = createAgentGateway({
   site: { name: 'Inventory', url: 'https://api.example.com' },
 });

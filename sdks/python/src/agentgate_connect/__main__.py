@@ -53,6 +53,7 @@ def main():
   --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
   connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
   doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+  --search-quality FILE [--json]   Score recorded search results offline. Makes no calls.
   baseline capture|compare    Capture or compare one caller's tool listing.
   registry export|validate    Prepare local MCP Registry files without submitting.
   governance summary|diff     Inspect private policy reports offline.
@@ -73,6 +74,9 @@ def main():
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--allow-tools", default="")
     argv = sys.argv[2:] if sys.argv[1:2] == ["doctor"] else sys.argv[1:]
+    if argv[:1] == ["--search-quality"]:
+        from .search_quality import run
+        return run(argv[1:])
     if not argv:
         parser.print_help(file=sys.stderr)
         return 2

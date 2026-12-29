@@ -7,6 +7,7 @@ import { StdioFailure, StdioTransport } from './doctor-stdio-transport.ts';
 import { MCP_MODERN_VERSION } from './mcp-versions.ts';
 import { handshakeProblem, legacyOffered, listingProblem, MCP_LEGACY_VERSION } from './doctor-protocol.ts';
 import { VERSION } from './version.ts';
+import { newQuality, scoreSearchResult, formatQuality } from './search-quality.ts';
 
 const usage = `agentgate doctor --stdio [--json] [--timeout <ms>] [--legacy] [--env NAME] [--expect-tools a,b]
   [--cases <file.json> --allow-tools a,b] -- <command> [args...]
@@ -108,10 +109,15 @@ async function list(channel: StdioTransport, modern: boolean) {
 // A later invalid case must not permit an earlier tool to run. Only local cases
 // specify the name and arguments. The peer cannot add cases or authorize calls.
 function preflight(cases: DoctorCase[], tools: unknown[]) {
-  const schemas = new Map(tools.filter(isRecord).map(tool => [tool.name, tool.inputSchema]));
+  const listed = new Map(tools.filter(isRecord).map(tool => [tool.name, tool]));
   for (const [i, test] of cases.entries()) {
-    const schema = schemas.get(test.tool);
+    const tool = listed.get(test.tool);
+    const schema = tool?.inputSchema;
     if (!isRecord(schema)) return 'Case ' + (i + 1) + ' requires a tool that was not listed.';
+    const hints = tool?.annotations;
+    if (test.expect.search && (!isRecord(hints) || hints.readOnlyHint !== true || hints.destructiveHint === true)) {
+      return 'Search cases require an explicitly read-only tool without a destructive hint.';
+    }
     if (validateJsonSchema(schema, test.arguments) !== null) {
       return 'Case ' + (i + 1) + ' arguments could not be validated against the input schema.';
     }
@@ -130,6 +136,7 @@ async function inspect(options: NonNullable<ReturnType<typeof parse>>, cases: Do
     status: 'skip', observed: 'Not run because a previous check failed.',
   }));
   let current: DoctorCheck | undefined;
+  const searchQuality = cases[0]?.expect.search ? newQuality(cases.length) : undefined;
   try {
     channel = new StdioTransport(options.command, options.args, options.names, options.timeout);
     const server = await negotiate(channel, options.legacy);
@@ -159,6 +166,17 @@ async function inspect(options: NonNullable<ReturnType<typeof parse>>, cases: Do
           });
           const verdict = reply && 'result' in reply
             ? matchDoctorCase(test, reply.result, server.modern) : 'RPC error';
+          if (verdict === 'pass' && searchQuality && test.expect.search && reply && 'result' in reply) {
+            const issues = scoreSearchResult(searchQuality, test.expect.search, reply.result.structuredContent);
+            if (!issues) {
+              current.status = 'fail';
+              current.observed = 'Invalid search results.';
+              break;
+            }
+            current.status = issues.length ? 'fail' : 'pass';
+            current.observed = issues.join(', ') || 'Search matched';
+            continue;
+          }
           current.status = verdict === 'pass' ? 'pass' : 'fail';
           current.observed = test.tool + ' · ' + (verdict === 'pass' ? 'expectations matched' : verdict);
           if (current.status === 'fail') break;
@@ -184,6 +202,7 @@ async function inspect(options: NonNullable<ReturnType<typeof parse>>, cases: Do
   for (const check of checks) summary[check.status]++;
   return {
     schemaVersion: 1, tool: 'agentgate-doctor', transport: 'stdio', agentgate: VERSION,
+    ...(searchQuality && { assessments: { searchQuality } }),
     ok: !incomplete && !summary.fail, incomplete, handshake, checks, summary,
     tools: { count: listed.length, listed }, toolCalls: channel?.toolCalls ?? 0, durationMs: Math.round(performance.now() - start),
   };
@@ -191,6 +210,7 @@ async function inspect(options: NonNullable<ReturnType<typeof parse>>, cases: Do
 
 function format(report: Awaited<ReturnType<typeof inspect>>) {
   const lines = ['agentgate doctor · local MCP over stdio'];
+  if (report.assessments) lines.push(formatQuality(report.assessments.searchQuality));
   for (const check of report.checks) {
     lines.push(check.status.padEnd(5) + check.id + '  ' + check.observed);
     if (check.remediation) lines.push('      ' + check.remediation);

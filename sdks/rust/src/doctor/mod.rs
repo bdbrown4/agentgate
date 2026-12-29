@@ -11,6 +11,8 @@ mod display;
 mod guidance;
 mod markup;
 mod protocol;
+mod search;
+pub use search::{assess_search_quality, format_search_quality, read_search_quality};
 mod site;
 mod transport;
 pub(crate) mod ucp;

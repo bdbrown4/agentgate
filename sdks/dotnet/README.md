@@ -6,17 +6,19 @@ Use `AgentGate.Connect.Testing.ReadOnlyContract.RunAsync` to [check one read-onl
 
 Use `AgentGate.Connect.TransactionJournal` to [share one approved purchase across routes](https://bdbrown4.github.io/agentgate/docs/transactions/). In a disposable fixture, `AgentGate.Connect.Testing.TransactionContract.RunAsync` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
 
+Use `Doctor.AssessSearchQuality` or `agentgate-doctor-dotnet --search-quality menu.json --json` to [check search quality](https://bdbrown4.github.io/agentgate/docs/search-quality/). Score recorded results offline, including missing IDs, unexpected matches, duplicate hits and first-match rank. Only reviewed local stdio cases can execute a search tool.
+
 ## Choose a package
 
 | Goal | NuGet ID | Version |
 | --- | --- | --- |
-| Host a gateway or call Doctor from C# | [`AgentGate.Connect`](https://www.nuget.org/packages/AgentGate.Connect/1.3.1) | `1.3.1` |
-| Run Doctor from a shell or CI | [`AgentGate.Connect.Doctor`](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.3.1) | `1.3.1` |
+| Host a gateway or call Doctor from C# | [`AgentGate.Connect`](https://www.nuget.org/packages/AgentGate.Connect/1.4.0) | `1.4.0` |
+| Run Doctor from a shell or CI | [`AgentGate.Connect.Doctor`](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.4.0) | `1.4.0` |
 
 From an ASP.NET Core project targeting `net10.0`, add the library from NuGet.
 
 ```sh
-dotnet add package AgentGate.Connect --version 1.3.1
+dotnet add package AgentGate.Connect --version 1.4.0
 ```
 
 You can also use a project reference to `sdks/dotnet/AgentGate.Connect/AgentGate.Connect.csproj` in a source checkout. The [SDK comparison](https://bdbrown4.github.io/agentgate/docs/language-reference/) maps the TypeScript APIs to their .NET counterparts. Review the [shared deployment checklist](#safely-upgrading-shared-deployments) before changing the workers that access existing records.
@@ -169,7 +171,7 @@ Use `AgentGate.Connect.Payments` with merchant-controlled prices, provider crede
 From the repository root, run `dotnet run --project sdks/dotnet/Checks -c Release` for the native regression suite. The checks use disposable local fixtures and simulated processors. To verify package metadata, licenses, third-party notices and the exact SDK assembly bundled by the tool, run the following against both packages from the same build.
 
 ```sh
-python sdks/dotnet/Checks/check_notices.py path/to/AgentGate.Connect.Doctor.1.3.1.nupkg --sdk path/to/AgentGate.Connect.1.3.1.nupkg
+python sdks/dotnet/Checks/check_notices.py path/to/AgentGate.Connect.Doctor.1.4.0.nupkg --sdk path/to/AgentGate.Connect.1.4.0.nupkg
 ```
 
 Both packages include the MIT `LICENSE` and `notices/UNICODE-LICENSE.txt`. The tool also includes `THIRD-PARTY-NOTICES.txt` and the bundled runtime notices in `notices/`.

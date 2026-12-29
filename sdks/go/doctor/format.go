@@ -14,7 +14,10 @@ func (r Report) String() string {
 	} else {
 		lines.WriteString("agentgate doctor - local MCP over stdio\n")
 	}
-	if r.Assessments != nil {
+	if q, ok := r.Assessments["searchQuality"].(*SearchQuality); ok {
+		fmt.Fprintln(&lines, q)
+	}
+	if r.Assessments["machineReadable"] != nil {
 		lines.WriteString("MCP assessments (advisory)\n")
 		for _, section := range [][2]string{
 			{"machineReadable", "Machine-readable discovery"},

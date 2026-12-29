@@ -27,6 +27,7 @@ const string Help = """
       --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
       connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
       doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+      --search-quality FILE [--json]   Score recorded search results offline. Makes no calls.
       baseline capture|compare    Capture or compare one caller's tool listing.
       registry export|validate    Prepare local MCP Registry files without submitting.
       governance summary|diff     Inspect private policy reports offline.
@@ -47,6 +48,19 @@ if (args[0] == "help") { Console.WriteLine(Help); return 0; }
 try
 {
     var flags = new Dictionary<string, string>(StringComparer.Ordinal);
+    if (args[0] == "--search-quality")
+    {
+        if (args.Length is < 2 or > 3 || args[1].StartsWith('-') || (args.Length == 3 && args[2] != "--json"))
+            throw new ArgumentException();
+        var searchQuality = Doctor.ReadSearchQuality(args[1]);
+        bool ok = searchQuality["failed"]!.GetValue<int>() == 0;
+        Console.WriteLine(args.Length == 3 ? System.Text.Json.JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, tool = "agentgate-doctor", transport = "offline", toolCalls = 0,
+            ok, assessments = new { searchQuality }
+        }) : Doctor.FormatSearchQuality(searchQuality));
+        return ok ? 0 : 1;
+    }
     var env = new List<string>();
     var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     string? url = null;

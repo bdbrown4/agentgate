@@ -101,20 +101,8 @@ func loadPlan(path string, allow []string) ([]testCase, error) {
 	if path == "" || len(allow) == 0 || strings.HasPrefix(path, "//") || strings.HasPrefix(path, `\\`) {
 		return nil, errUsage
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
-		return nil, errUsage
-	}
-	f, err := os.Open(path)
+	data, err := readPlanFile(path, 65536)
 	if err != nil {
-		return nil, errUsage
-	}
-	defer f.Close()
-	if actual, e := f.Stat(); e != nil || !os.SameFile(info, actual) {
-		return nil, errUsage
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil || len(data) > 65536 {
 		return nil, errUsage
 	}
 	root, err := decode(data, true)
@@ -132,7 +120,13 @@ func loadPlan(path string, allow []string) ([]testCase, error) {
 		if len(c) != 3 || !toolName.MatchString(name) || args == nil || len(expect) == 0 || !slices.Contains(allow, name) {
 			return nil, errUsage
 		}
+		if len(plan) > 0 && has(expect, "search") != has(plan[0].expect, "search") {
+			return nil, errUsage
+		}
 		for k, x := range expect {
+			if k == "search" && len(expect) == 1 && validSearch(obj(x), true) {
+				continue
+			}
 			if !(k == "textIncludes" && nonblank(x) || k == "structuredContent" && len(obj(x)) > 0) {
 				return nil, errUsage
 			}
@@ -144,6 +138,30 @@ func loadPlan(path string, allow []string) ([]testCase, error) {
 		return nil, errUsage
 	}
 	return plan, nil
+}
+
+func readPlanFile(path string, limit int64) ([]byte, error) {
+	if path == "" || strings.HasPrefix(path, "//") || strings.HasPrefix(path, "\\\\") || strings.Contains(path, "://") ||
+		strings.IndexFunc(path, func(c rune) bool { return c < 32 }) >= 0 {
+		return nil, errUsage
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errUsage
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errUsage
+	}
+	defer f.Close()
+	if actual, e := f.Stat(); e != nil || !os.SameFile(info, actual) {
+		return nil, errUsage
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) != info.Size() {
+		return nil, errUsage
+	}
+	return data, nil
 }
 
 func schemaTypes(v any) []any {

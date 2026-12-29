@@ -4,12 +4,14 @@ Check which tools an agent can discover and connect to on a website or a local M
 
 This .NET tool includes the C# Doctor engine and the AgentGate Connect library. Use the .NET 10 SDK and ASP.NET Core runtime. No Node.js installation or AgentGate gateway is required for inspection.
 
+Use `Doctor.AssessSearchQuality` or `agentgate-doctor-dotnet --search-quality menu.json --json` to [check search quality](https://bdbrown4.github.io/agentgate/docs/search-quality/). Score recorded results offline, including missing IDs, unexpected matches, duplicate hits and first-match rank. Only reviewed local stdio cases can execute a search tool.
+
 ## Install the command
 
-Install [AgentGate.Connect.Doctor from NuGet](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.3.1) in a project with a local tool manifest. Create one with `dotnet new tool-manifest` first if necessary.
+Install [AgentGate.Connect.Doctor from NuGet](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.4.0) in a project with a local tool manifest. Create one with `dotnet new tool-manifest` first if necessary.
 
 ```sh
-dotnet tool install --local AgentGate.Connect.Doctor --version 1.3.1
+dotnet tool install --local AgentGate.Connect.Doctor --version 1.4.0
 dotnet tool run agentgate-doctor-dotnet -- --version
 dotnet tool run agentgate-doctor-dotnet -- --help
 ```

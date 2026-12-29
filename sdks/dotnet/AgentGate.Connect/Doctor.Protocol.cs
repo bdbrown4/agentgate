@@ -174,6 +174,12 @@ public sealed partial class Doctor
         List<Case> plan, CancellationToken token)
     {
         string stage = "mcp.handshake";
+        JsonObject? quality = null;
+        if (plan.Count > 0 && plan[0].Expect.ContainsKey("search"))
+        {
+            quality = NewQuality(plan.Count);
+            report.Assessments = new JsonObject { ["searchQuality"] = quality };
+        }
         try
         {
             var info = await Handshake(channel, legacy, token);
@@ -203,6 +209,13 @@ public sealed partial class Doctor
             var tools = InspectTools(report, info, await ListTools(channel, token), modern);
             if (plan.Count == 0 || !report.Ok) return tools;
             stage = "mcp.preflight";
+            if (quality != null && !plan.All(c => tools.TryGetValue(c.Name, out var tool)
+                && tool["annotations"] is JsonObject hints && Flag(hints["readOnlyHint"]) == true
+                && Flag(hints["destructiveHint"]) != true))
+            {
+                report.Add(stage, "fail", "Search cases require an explicitly read-only tool without a destructive hint");
+                return tools;
+            }
             if (!plan.All(c => tools.TryGetValue(c.Name, out var t) && Accepts(t["inputSchema"], c.Args)))
             {
                 report.Add(stage, "fail", "No calls sent");
@@ -216,6 +229,13 @@ public sealed partial class Doctor
                     ["name"] = c.Name, ["arguments"] = c.Args.DeepClone()
                 }, token);
                 bool pass = Matches(result, c.Expect, modern);
+                if (pass && quality != null)
+                {
+                    var issues = ScoreLocalSearch(quality, c.Expect["search"]!.AsObject(), result["structuredContent"]);
+                    if (issues == null) { report.Add(stage, "fail", "Invalid search results"); break; }
+                    report.Add(stage, Status(issues.Count == 0), issues.Count == 0 ? "Search matched" : string.Join(", ", issues));
+                    continue;
+                }
                 report.Add(stage, Status(pass), pass ? "Expectations matched" : "Result mismatch or tool error");
                 if (!pass) break;
             }

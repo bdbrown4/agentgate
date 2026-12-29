@@ -2,18 +2,20 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway inside a Python 3.11+ ASGI application. The `agentgate-connect` distribution includes an independent Python Doctor and an optional private server built on the MCP Python SDK. All three run without a Node process.
 
-**Python SDK 1.3.1** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+**Python SDK 1.4.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
 
 Use `agentgate_connect.testing.run_read_only_contract` to [check one read-only operation](https://bdbrown4.github.io/agentgate/docs/contract-testing/) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
 
 Use `agentgate_connect.transactions.TransactionJournal` to [share one approved purchase across routes](https://bdbrown4.github.io/agentgate/docs/transactions/). In a disposable fixture, `agentgate_connect.testing.run_transaction_contract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
 
+Use `assess_search_quality` or `agentgate-doctor-py --search-quality menu.json --json` to [check search quality](https://bdbrown4.github.io/agentgate/docs/search-quality/). Score recorded results offline, including missing IDs, unexpected matches, duplicate hits and first-match rank. Only reviewed local stdio cases can execute a search tool.
+
 ## Use this version
 
-Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.3.1/) and check the version.
+Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.4.0/) and check the version.
 
 ```sh
-python -m pip install agentgate-connect==1.3.1
+python -m pip install agentgate-connect==1.4.0
 python -m agentgate_connect --version
 ```
 

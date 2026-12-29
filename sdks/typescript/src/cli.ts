@@ -46,6 +46,8 @@ Usage:
                          --domain-root checks discovery from the bare domain
                          --registry checks an exact name in the official MCP Registry
                          Exit: 0 ok, 1 failed checks, 2 usage or incomplete run
+  agentgate doctor --search-quality FILE [--json]
+                         Score recorded search results offline. Makes no calls.
   agentgate doctor --stdio [--json] [--timeout <ms>] [--legacy]
                          [--env NAME] [--expect-tools a,b]
                          [--cases <file.json> --allow-tools a,b] -- <command> [args...]
@@ -561,6 +563,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return simulate(target);
   }
   if (command === 'doctor') {
+    if (rest[0] === '--search-quality') {
+      const { runSearchDoctor } = await import('./doctor-search.ts');
+      return runSearchDoctor(rest.slice(1));
+    }
     if (rest[0] === '--stdio') {
       const { runStdioDoctor } = await import('./doctor-stdio.ts');
       return runStdioDoctor(rest.slice(1));

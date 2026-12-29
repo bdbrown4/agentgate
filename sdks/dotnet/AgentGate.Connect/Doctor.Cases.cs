@@ -42,11 +42,13 @@ public sealed partial class Doctor
                 Require(c is { Count: 3 } && Text(c["tool"]) is string name && ToolName.IsMatch(name)
                     && c["arguments"] is JsonObject && c["expect"] is JsonObject { Count: > 0 });
                 var expect = c!["expect"]!.AsObject();
+                Require(plan.Count == 0 || plan[0].Expect.ContainsKey("search") == expect.ContainsKey("search"));
                 foreach (var (key, value) in expect)
                     Require(key switch
                     {
                         "textIncludes" => Nonblank(value),
                         "structuredContent" => value is JsonObject { Count: > 0 },
+                        "search" => expect.Count == 1 && value is JsonObject rule && ValidSearch(rule, true),
                         _ => false
                     });
                 plan.Add(new(Text(c["tool"])!, c["arguments"]!.AsObject(), expect));

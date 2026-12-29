@@ -264,6 +264,12 @@ pub(super) async fn inspect(
         version: String::new(),
     };
     let mut stage = String::from("mcp.handshake");
+    let search = cases
+        .first()
+        .is_some_and(|c| c["expect"].get("search").is_some());
+    if search {
+        r.assessments = json!({"searchQuality":super::search::new_quality(cases.len())});
+    }
     let result:Probe<Tools>=async{
   let info=rpc.handshake(legacy).await?;
   let modern=rpc.version==MODERN;
@@ -284,6 +290,11 @@ pub(super) async fn inspect(
   }
   let tools=inspect_tools(r,rpc.list().await?,&info,expected,modern)?;
   if cases.is_empty()||!r.ok{return Ok(tools)}
+  if search && !cases.iter().all(|c|tools.get(c["tool"].as_str().unwrap_or("")).is_some_and(|t|
+    t["annotations"]["readOnlyHint"]==true && t["annotations"]["destructiveHint"]!=true)) {
+    r.add("mcp.preflight","fail","Search cases require an explicitly read-only tool without a destructive hint");
+    return Ok(tools)
+  }
   if !cases.iter().all(|c|tools.get(c["tool"].as_str().unwrap_or("")).is_some_and(|t|accepts(&t["inputSchema"],&c["arguments"]))){
    r.add("mcp.preflight","fail","No calls sent");
    return Ok(tools)
@@ -293,6 +304,12 @@ pub(super) async fn inspect(
    stage=format!("mcp.case.{}",r.tool_calls);
    let out=rpc.request("tools/call",json!({"name":c["tool"],"arguments":c["arguments"]})).await?;
    if !matches(&out,&c["expect"],modern){r.add(&stage,"fail","Result mismatch or tool error");break}
+   if search {
+     let Some(issues)=super::search::score_local(&mut r.assessments["searchQuality"],&c["expect"]["search"],&out["structuredContent"]) else {
+        r.add(&stage,"fail","Invalid search results");break
+     };
+     if !issues.is_empty() {r.add(&stage,"fail",&issues.join(", "));continue}
+   }
    r.add(&stage,"pass","Expectations matched")
   }
   Ok(tools)
