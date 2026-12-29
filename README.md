@@ -600,6 +600,11 @@ for explicit tool policies and renewed OAuth consent.
 
 ## Examples and development
 
+[When does WebMCP need a gateway?](https://bdbrown4.github.io/agentgate/examples/webmcp-search/)
+compares two ways to search [Karandeep Singh’s blog](https://karandeepsingh.ca/).
+His local WebMCP tool matched his [public MCP server](https://karandeepsingh.ca/mcp-server/) on eight searches.
+Our standalone demo called that server through AgentGate. His live site does not run AgentGate.
+
 Start with a [working application](examples/README.md), [run a demo](demo/README.md)
 or [inspect the cross-language tests](connect/README.md).
 The [repository layout](CONTRIBUTING.md#repository-layout) shows where each part lives.
