@@ -20,13 +20,15 @@ Use `runReadOnlyContract` from `@bdbrown4/agentgate/testing` to [check one read-
 
 Use `TransactionJournal` from `@bdbrown4/agentgate/transactions` to [share one approved purchase across routes](https://bdbrown4.github.io/agentgate/docs/transactions/). In a disposable fixture, `runTransactionContract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
 
+Use `assessSearchQuality` or `npx @bdbrown4/agentgate doctor --search-quality menu.json --json` to [check search quality](https://bdbrown4.github.io/agentgate/docs/search-quality/). Score recorded results offline, including missing IDs, unexpected matches, duplicate hits and first-match rank. Only reviewed local stdio cases can execute a search tool.
+
 ## Run a local gateway
 
 Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
 from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate@4.3.1
+npm install @bdbrown4/agentgate@4.4.0
 npx agentgate init
 ```
 

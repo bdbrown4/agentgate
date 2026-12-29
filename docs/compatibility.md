@@ -9,7 +9,7 @@ integrations. This page records the clients and revisions we test. See the
 
 Each SDK can host its own public HTTP gateway and run its own Doctor. The
 [SDK reference](language-reference.md) maps the TypeScript entry points to
-the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.3.1** and TypeScript **4.3.1**.
+the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.4.0** and TypeScript **4.4.0**.
 The language versions, application interfaces and release schedules differ.
 The following comparisons use the same checkout and local fixtures.
 
@@ -22,6 +22,7 @@ The following comparisons use the same checkout and local fixtures.
 | Discovery defaults | The [card comparison](../connect/card-conformance.py) checks 208 responses per SDK for an empty configuration and custom identities, Unicode descriptions, revision lists, instructions and skills. Each package reports its own version unless the host sets one. |
 | Independent MCP and A2A clients | The [client tests](../connect/client-interop.mjs) use the official JavaScript clients against all five [live local processes](../connect/client-interop.py). Both MCP client generations list tools, resources and prompts, call a compact and a full quote, and verify access with and without a key. Both A2A client modes resolve the card and consume single and streamed replies. |
 | Website and stdio Doctors | The [report matrix](../connect/doctor-matrix.py) compares the five engines on identical responses. The [advanced suite](../connect/doctor-advanced.py) checks UCP, media types, redirects, credential boundaries and cross-runtime baselines. |
+| [Search quality](search-quality.md) | The [shared search checks](../connect/doctor-search.py) compare the recorded ID sets and rankings with a fixed oracle, test positive and negative controls, check redaction and count actual local MCP calls. |
 | Every Doctor against every public gateway | The [pairing test](../connect/gateway-matrix.py) checks three caller or surface configurations for all 25 pairs. |
 | Optional two-process hosting | The [private bakery contract](../connect/contract.json) covers anonymous and scoped calls across all gateway and service combinations. A service token identifies the gateway to the private application. |
 | Application code | The [guide checks](../connect/doc-snippets.py) build the examples from Markdown. The first-server exercises run a real quote, reject invalid inputs and verify the result of a separate Doctor inspection. The [OAuth exercise](native-oauth.md) registers, exchanges and rotates a test grant over loopback. The [state exercise](native-operations.md) reopens SQLite and verifies a reconciled operation. |

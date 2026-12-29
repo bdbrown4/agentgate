@@ -1,0 +1,21 @@
+{
+  "cases": [
+    {
+      "query": "sourdough bread",
+      "expectedIds": ["original", "sandwich"],
+      "resultIds": ["original", "sandwich"],
+      "maxFirstRank": 1
+    },
+    {
+      "query": "cinnamon rolls",
+      "expectedIds": ["rolls-four", "rolls-dozen"],
+      "resultIds": ["rolls-dozen", "rolls-four", "rolls-six"],
+      "allowExtra": true
+    },
+    {
+      "query": "sourdough starter",
+      "expectedIds": [],
+      "resultIds": []
+    }
+  ]
+}

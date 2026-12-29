@@ -33,6 +33,7 @@ use std::{path::PathBuf, process::ExitCode};
   --portable              Optional on these four commands. Required in the TypeScript CLI to use JSON.
   connect FILE            Serve reviewed MCP, A2A and OpenAPI sources. --validate offline or --check discovery.
   doctor URL              Inspect a website. The doctor prefix is optional. Use --stdio for local MCP.
+  --search-quality FILE [--json]   Score recorded search results offline. Makes no calls.
   baseline capture|compare    Capture or compare one caller's tool listing.
   registry export|validate    Prepare local MCP Registry files without submitting.
   governance summary|diff     Inspect private policy reports offline.
@@ -199,6 +200,36 @@ async fn main() -> ExitCode {
     }
     if std::env::args_os().nth(1).is_some_and(|a| a == "baseline") {
         return baseline::main().await;
+    }
+    let mut flags = std::env::args_os().skip(if first == Some("doctor") { 2 } else { 1 });
+    if flags.next().is_some_and(|s| s == "--search-quality") {
+        use agentgate_connect::doctor::{format_search_quality, read_search_quality};
+        let path = flags.next().map(PathBuf::from);
+        let option = flags.next();
+        let q = path
+            .filter(|p| {
+                !p.to_string_lossy().starts_with('-')
+                    && flags.next().is_none()
+                    && option.as_ref().is_none_or(|s| s == "--json")
+            })
+            .and_then(|p| read_search_quality(&p).ok());
+        let Some(search) = q else {
+            eprintln!(
+                "Invalid search quality plan. Use --search-quality FILE [--json] with a local JSON file up to 1 MiB."
+            );
+            return ExitCode::from(2);
+        };
+        let ok = search["failed"] == 0;
+        if option.is_some() {
+            println!(
+                "{}",
+                serde_json::json!({"schemaVersion":1,"tool":"agentgate-doctor","transport":"offline",
+                "toolCalls":0,"ok":ok,"assessments":{"searchQuality":search}})
+            );
+        } else {
+            println!("{}", format_search_quality(&search));
+        }
+        return ExitCode::from(if ok { 0 } else { 1 });
     }
     let parsed = if first == Some("doctor") {
         Args::try_parse_from(

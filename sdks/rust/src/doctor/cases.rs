@@ -117,9 +117,11 @@ pub(super) fn plan(path: Option<&Path>, allow: &[String]) -> Result<Vec<Value>, 
             || case.as_object().is_none_or(|o| o.len() != 3)
             || !case["arguments"].is_object()
             || expect.is_empty()
+            || expect.contains_key("search") != list[0]["expect"].get("search").is_some()
             || !expect.iter().all(|(k, v)| match k.as_str() {
                 "textIncludes" => nonblank(v),
                 "structuredContent" => v.as_object().is_some_and(|o| !o.is_empty()),
+                "search" => expect.len() == 1 && super::search::valid_rule(v, true),
                 _ => false,
             })
         {

@@ -102,6 +102,7 @@ Use `required` when testing an authenticated configuration. Store the actual key
 | --- | --- |
 | `connect FILE --validate` | Validate a local [service configuration](connect.md) and the files it references. |
 | `connect FILE --check` | Resolve credentials, read selected upstream contracts and check compatibility. Only `connect FILE` without those inspection flags serves them. |
+| `doctor --search-quality menu.json --json` | [Check search results](search-quality.md) offline and keep queries and IDs out of CI output. |
 | `doctor --stdio -- ./server` | Launch a trusted local MCP executable and list its tools. Review [functional cases](native-doctor.md#verify-a-result-on-purpose) before allowing a call. |
 | `baseline capture URL --profile public --out candidate.json` | Collect a private record. Review and approve it separately before [comparing](native-doctor.md#capture-and-compare-a-contract). |
 | `governance summary current.json` or `governance diff old.json current.json` | Read [host policy reports](release-review.md#compare-private-access-and-approvals) offline. |

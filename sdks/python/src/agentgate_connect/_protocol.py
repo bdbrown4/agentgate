@@ -14,6 +14,7 @@ from ._guidance import GUIDANCE
 from ._compact import compact_guidance
 from ._version import __version__
 from .schema import validate_json_schema
+from .search_quality import format_quality, new_quality, score_local, valid_rule
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -141,7 +142,9 @@ class DoctorReport:
         """Render a human report without printing process arguments or the contents of a case."""
         lines = ["agentgate doctor " + (self.url or "- local MCP over stdio")]
         counts = {s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")}
-        if self.assessments:
+        if "searchQuality" in self.assessments:
+            lines.append(format_quality(self.assessments["searchQuality"]))
+        if "machineReadable" in self.assessments:
             lines.extend([f"origin {self.origin}", "", "MCP assessments (advisory)"])
             for key, title in (("machineReadable", "Machine-readable discovery"),
                                ("textOnly", "Text-only discoverability"),
@@ -226,13 +229,15 @@ def case_plan(path: Path | None, allow: tuple[str, ...]) -> list[dict]:
                     or not TOOL.fullmatch(item["tool"]) or not isinstance(item["arguments"], dict)):
                 raise ValueError()
             e = item["expect"]
+            if isinstance(e, dict) and set(e) == {"search"} and valid_rule(e["search"]):
+                continue
             if not isinstance(e, dict) or not e or set(e) - {"textIncludes", "structuredContent"}:
                 raise ValueError()
             if "textIncludes" in e and (not isinstance(e["textIncludes"], str) or not e["textIncludes"].strip()):
                 raise ValueError()
             if "structuredContent" in e and (not isinstance(e["structuredContent"], dict) or not e["structuredContent"]):
                 raise ValueError()
-        if {x["tool"] for x in cases} != set(allow):
+        if len({"search" in x["expect"] for x in cases}) > 1 or {x["tool"] for x in cases} != set(allow):
             raise ValueError()
         return cases
     except (OSError, ValueError, TypeError, RecursionError):
@@ -368,6 +373,10 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
 async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
                       legacy: bool = False, cases: list[dict] | None = None) -> dict:
     cases = cases or []
+    quality = None
+    if cases and "search" in cases[0]["expect"]:
+        quality = new_quality(len(cases))
+        report.assessments["searchQuality"] = quality
     names: dict = {}
     sent = 0
     stage = "mcp.handshake"
@@ -444,6 +453,12 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         names = inspect_tools(report, raw, expected, info, modern)
         if cases and report.ok:
             stage = "mcp.preflight"
+            if quality is not None:
+                for c in cases:
+                    hints = names.get(c["tool"], {}).get("annotations")
+                    if not isinstance(hints, dict) or hints.get("readOnlyHint") is not True or hints.get("destructiveHint"):
+                        report.add(stage, False, "Search cases require an explicitly read-only tool without a destructive hint")
+                        return names
             if not all(c["tool"] in names and accepts(names[c["tool"]]["inputSchema"], c["arguments"])
                                         for c in cases):
                 report.add(stage, False, "No calls sent")
@@ -456,6 +471,13 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
                 sent = i
                 result = await channel.request("tools/call", args)
                 ok = _matches(result, case["expect"], modern)
+                if ok and quality is not None:
+                    issues = score_local(quality, case["expect"]["search"], result.get("structuredContent"))
+                    if issues is None:
+                        report.add(stage, False, "Invalid search results")
+                        break
+                    report.add(stage, not issues, ", ".join(issues) or "Search matched")
+                    continue
                 report.add(stage, ok, "Expectations matched" if ok else "Result mismatch or tool error")
                 if not ok:
                     break

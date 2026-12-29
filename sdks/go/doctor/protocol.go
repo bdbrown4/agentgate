@@ -231,6 +231,11 @@ func inspectTools(r *Report, raw []any, info object, v string, expected []string
 }
 
 func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testCase) map[string]object {
+	var quality *SearchQuality
+	if len(cases) > 0 && has(cases[0].expect, "search") {
+		quality = newQuality(len(cases))
+		r.Assessments = object{"searchQuality": quality}
+	}
 	defer func() {
 		for i := r.ToolCalls + 1; i <= len(cases); i++ {
 			r.add(fmt.Sprintf("mcp.case.%d", i), "skip", "")
@@ -292,6 +297,11 @@ func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testC
 		return tools
 	}
 	for _, c := range cases {
+		hints := obj(tools[c.name]["annotations"])
+		if quality != nil && (hints["readOnlyHint"] != true || hints["destructiveHint"] == true) {
+			r.add("mcp.preflight", "fail", "Search cases require an explicitly read-only tool without a destructive hint")
+			return tools
+		}
 		if tools[c.name] == nil || !accepts(tools[c.name]["inputSchema"], c.args) {
 			r.add("mcp.preflight", "fail", "No calls sent")
 			return tools
@@ -308,6 +318,17 @@ func inspectMCP(r *Report, p *rpc, expected []string, legacy bool, cases []testC
 		if !matches(response, c.expect, p.version == modern) {
 			r.add(stage, "fail", "Result mismatch or tool error")
 			break
+		}
+		if quality != nil {
+			row, valid := quality.scoreLocal(obj(c.expect["search"]), response["structuredContent"])
+			if !valid {
+				r.add(stage, "fail", "Invalid search results")
+				break
+			}
+			if len(row.Issues) > 0 {
+				r.add(stage, "fail", strings.Join(row.Issues, ", "))
+				continue
+			}
 		}
 		r.add(stage, "pass", "Expectations matched")
 	}

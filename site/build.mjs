@@ -84,6 +84,7 @@ Choose an integration using the [protocol adoption policy](${url('docs/protocol-
 
 - For an embedded gateway, follow the [TypeScript quickstart](${url('docs/quickstart/index.md')}), [permissions](${url('docs/permissions/index.md')}) and [configuration](${url('docs/config-reference/index.md')}). The [API signatures](${url('api.json')}) cover npm exports.
 - For [Python](${url('docs/native-python/index.md')}), [.NET](${url('docs/native-dotnet/index.md')}), [Go](${url('docs/native-go/index.md')}) and [Rust](${url('docs/native-rust/index.md')}), use the independent public gateways and [compare the APIs](${url('docs/language-reference/index.md')}). A [separate private service](${url('docs/connect/index.md')}) is optional. Keep its service token separate from caller credentials.
+- To evaluate ranked search results, run [search quality](${url('docs/search-quality/index.md')}) on a reviewed capture. Query text and results stay out of the report.
 - For inspection, use [Node Doctor](${url('doctor/index.md')}) or [native Doctor](${url('docs/native-doctor/index.md')}). Website checks never call business tools. Only start a trusted local executable. Functional cases require explicit authorization.
 
 For a production example, [follow a $20 bakery quote](${url('docs/rustbelt-bakehouse/index.md')}).

@@ -8,7 +8,10 @@ impl fmt::Display for Report {
             "agentgate doctor {}",
             self.url.as_deref().unwrap_or("- local MCP over stdio")
         )?;
-        if !self.assessments.is_null() {
+        if let Some(q) = self.assessments.get("searchQuality") {
+            writeln!(f, "{}", super::format_search_quality(q))?;
+        }
+        if self.assessments.get("machineReadable").is_some() {
             writeln!(
                 f,
                 "origin {}\n\nMCP assessments (advisory)",

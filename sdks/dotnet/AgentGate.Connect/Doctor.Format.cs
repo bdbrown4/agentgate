@@ -8,7 +8,8 @@ public sealed partial class DoctorReport
     public string Format()
     {
         var lines = new StringBuilder("agentgate doctor ").AppendLine(Url ?? "- local MCP over stdio");
-        if (Assessments != null)
+        if (Assessments?["searchQuality"] is { } quality) lines.AppendLine(Doctor.FormatSearchQuality(quality));
+        if (Assessments?["machineReadable"] != null)
         {
             lines.AppendLine($"origin {Origin}").AppendLine().AppendLine("MCP assessments (advisory)");
             foreach (var (id, title) in new[] {

@@ -2,6 +2,8 @@
  * Test-only, application-owned contract for three independent entry points.
  * No network client, tool discovery, retries, browser or credentials are implicit.
  */
+export { assessSearchQuality, type SearchQuality, type SearchCase, type SearchIssue } from './search-quality.ts';
+
 type Fields = Record<string, unknown>;
 type MaybePromise<T> = T | Promise<T>;
 

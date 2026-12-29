@@ -4,7 +4,7 @@ A site can advertise the right endpoint to a program, hide that address from som
 
 Use the command that fits your project. For example, a Rust application can use its own Doctor in a CI job against a Python staging service. A .NET application can capture a baseline and a Go job can compare it. No other language needs to be installed for either step.
 
-These engines are versioned with [AgentGate Connect](connect.md) **1.3.1**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
+These engines are versioned with [AgentGate Connect](connect.md) **1.4.0**. They work against sites and local MCP servers built with other SDKs. You can use Doctor without installing an AgentGate gateway.
 
 A successful website check establishes what Doctor could find and list.
 Use [MCP counters](mcp-analytics.md) to see whether calls arrive at your
@@ -25,6 +25,14 @@ The following commands use a checkout of [the repository](https://github.com/bdb
 The Python distribution name is `agentgate-connect`. The .NET library is `AgentGate.Connect`, and the companion .NET tool is `AgentGate.Connect.Doctor`. The Go module is `github.com/bdbrown4/agentgate/sdks/go`. Rust’s crate name is `agentgate-connect`. These are separate builds and release approvals. The TypeScript SDK keeps the npm name `@bdbrown4/agentgate`. For a source build, keep your library and Doctor on the same revision.
 
 These executables also host the [standalone gateway](connect.md). For website or stdio inspection the native `doctor` subcommand is optional. For example, `agentgate-doctor-go doctor https://shop.example` and `agentgate-doctor-go https://shop.example` run the same Go engine. With the TypeScript CLI the subcommand is required.
+
+### Check ranked search results
+
+`agentgate-doctor-py doctor --search-quality menu.json --json` scores recorded IDs
+without a network request. The [search quality guide](search-quality.md) shows
+the same file in all five SDKs and a separate example using a disposable
+local MCP server. A search-only plan records all relevance misses. It stops
+on errors or malformed results. The normal website mode never calls tools.
 
 ### Check a site
 
@@ -223,6 +231,7 @@ The example uses Tokio with `macros` and `rt-multi-thread` enabled. Use `doctor.
 | `--allow-cross-origin` | Permit anonymous requests to public HTTPS origins selected by reviewed discovery metadata or redirects. This is an explicit network expansion. |
 | `--disable a2a,ucp` | Omit unused surfaces. Supported names are `mcp`, `a2a`, `aiCatalog`, `guides`, `llmsTxt` and `ucp`. Disabling `mcp` conflicts with `--expect-tools` and `--registry`. |
 | `--stdio`, `--legacy`, `--env NAME` | Select a local executable, optional legacy negotiation and extra environment variables. End options with `--`. |
+| `--search-quality FILE` | [Offline search quality](search-quality.md) for one local capture. Only the optional `--json` flag may follow. |
 | `--cases FILE` and `--allow-tools a,b` | Explicit local execution only. Neither flag works with URL checks. |
 
 ### Targets, redirects and credentials

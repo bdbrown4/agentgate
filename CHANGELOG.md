@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.0] - 2026-12-29
+
+TypeScript 4.4.0 and AgentGate Connect 1.4.0 add [search quality](docs/search-quality.md)
+to Doctor in TypeScript, Python, .NET, Go and Rust. Existing website checks
+and the hosted checker continue to make zero business tool calls.
+
+### Added
+
+- Score up to 500 captured queries offline with `doctor --search-quality FILE`
+  or the SDK's test API. Use expected IDs, negative controls, optional extra
+  matches and a first-relevant-result rank limit. Reports use case numbers
+  and counts so queries and returned records stay out of CI logs.
+- Run search-only `expect.search` cases against a trusted local MCP server.
+  These require a reviewed file and exact tool allowlist, plus a read-only
+  hint without a destructive hint. Valid relevance misses let the remaining
+  cases run. Invalid results and tool errors stop the batch.
+- Check all five CLIs against the same offline and stdio examples, including
+  invalid inputs, tool errors and zero-call preflight failures.
+
 ## [4.3.1] - 2026-12-27
 
 TypeScript 4.3.1 and AgentGate Connect 1.3.1 for Python, .NET, Go and Rust

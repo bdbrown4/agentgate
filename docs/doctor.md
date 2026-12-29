@@ -8,6 +8,7 @@ Choose the check that matches how your client connects.
 | Python, .NET, Go or Rust | [Run native Doctor](native-doctor.md) as a library or local command |
 | A local HTTP endpoint or private website | [Run Doctor locally](#run-doctor-locally) with the site URL |
 | A command and arguments in your MCP client | [Check a local stdio server](#check-a-local-stdio-server) with the CLI |
+| Expected search hits and negative controls | [Check search quality](search-quality.md) offline or with a reviewed local MCP tool |
 | An expected result from a local tool | [Run functional cases over stdio](#run-functional-cases-over-stdio) with CLI 3.11.0 or later |
 
 The command examples below use the TypeScript CLI and hosted checker.
@@ -20,6 +21,20 @@ The hosted browser form is a separate service with stricter limits.
 Website checks, the hosted browser form and `probeSite` only inspect
 discovery and metadata. The local stdio CLI also defaults to zero tool calls.
 Only the combination of `--stdio`, `--cases` and `--allow-tools` enables calls.
+
+## Check search quality
+
+Save the ranked IDs your application returned for each query. [Search quality](search-quality.md)
+compares them with expected IDs, checks for empty or partial results and
+flags duplicates, unexpected hits and late matches. Include cases where
+nothing should match. The offline check reads a single local file.
+
+```sh
+npx @bdbrown4/agentgate doctor --search-quality menu.json --json
+```
+
+Use TypeScript 4.4.0 or Connect 1.4.0 and later. A separate local stdio
+plan can score the actual structured results from a reviewed tool.
 
 ## Run a hosted check
 
@@ -132,6 +147,7 @@ npx @bdbrown4/agentgate doctor --stdio --json --expect-tools search,lookup -- no
 | `--timeout 10000` | Set a per-request timeout in milliseconds, including startup on the first request. The default is 5000. Allowed values are 1 through 120000. |
 | `--env NAME` | Pass an existing environment variable by name. Repeat for each extra variable. Keep secrets out of command arguments. |
 | `--expect-tools a,b` | Require those names in the complete listing. This grants no permission to call them. |
+| `--search-quality menu.json` | [Score captured results offline](search-quality.md). Use this flag first. Only `--json` can follow the file. |
 | `--cases ./cases.json` | Load [functional cases](#run-functional-cases-over-stdio) from a local file. Requires `--allow-tools` and CLI 3.11.0 or later. |
 | `--allow-tools a,b` | Authorize only the exact set of names in the case file. Requires `--cases` and CLI 3.11.0 or later. |
 | `--json` | Return a local report with `transport` set to `stdio`, checks, tool names and the number of `tools/call` requests sent in `toolCalls`. |
@@ -271,13 +287,18 @@ names are rejected. Review every case, including repeated calls to one tool.
   checks the complete listing, any `--expect-tools` requirements and every
   case's arguments against the advertised input schema with the
   [built-in validator](validation.md). A failed check here prevents all calls.
-- Cases run in file order. Doctor stops at the first error, mismatch or
+- For the text and object checks above, Doctor stops at the first error, mismatch or
   timeout and never retries automatically. Each case reports `pass`, `fail`
   or `skip`. A skipped case sent no request.
 - Add `--json` before `--` to read `toolCalls` and the individual checks
   in CI. The count includes requests sent even when a reply never arrives.
   Reports omit arguments, expected values and tool output. The server
   receives the arguments and may log them.
+
+In a [search-only plan](search-quality.md#exercise-a-real-local-search), use
+`expect.search` on every case. Each selected tool must advertise a read-only
+hint without a destructive hint. A relevance miss is scored and the next
+search runs. Errors, malformed results and timeouts still stop the batch.
 
 ## Three MCP assessments
 

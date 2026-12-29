@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {
+      "tool": "find",
+      "arguments": {"query": "sourdough bread"},
+      "expect": {"search": {
+        "itemsPath": ["page", "items"], "idField": "sku",
+        "expectedIds": ["original", "sandwich"], "maxFirstRank": 1
+      }}
+    },
+    {
+      "tool": "find",
+      "arguments": {"query": "cinnamon rolls"},
+      "expect": {"search": {
+        "itemsPath": ["page", "items"], "idField": "sku",
+        "expectedIds": ["rolls-four", "rolls-dozen"], "allowExtra": true
+      }}
+    },
+    {
+      "tool": "find",
+      "arguments": {"query": "sourdough starter"},
+      "expect": {"search": {
+        "itemsPath": ["page", "items"], "idField": "sku", "expectedIds": []
+      }}
+    }
+  ]
+}

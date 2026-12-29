@@ -198,6 +198,7 @@ Each native server generates its own page and tool descriptors and ships the bro
 | `transactionClaim` | `transactions.transaction_claim` | `TransactionJournal.Claim` | `transactions.Claim` | `transactions::transaction_claim` |
 | `TransactionJournal` | `transactions.TransactionJournal` | `TransactionJournal` | `transactions.NewJournal` | `transactions::TransactionJournal` |
 | `TransactionError` | `transactions.TransactionError` | `TransactionException` | `transactions.ErrConflict and peers` | `transactions::TransactionError` |
+| [`assessSearchQuality`](search-quality.md) | `assess_search_quality` | `Doctor.AssessSearchQuality` | `doctor.AssessSearchQuality` | `doctor::assess_search_quality` |
 | `probeSite` | `Doctor.check` | `Doctor.CheckAsync` | `doctor.Check` | `Doctor::check` |
 | `formatDoctorReport` | `DoctorReport.format` | `DoctorReport.Format` | `doctor.Report.String` | `doctor::Report Display` |
 | `DoctorUsageError` | `ValueError` | `ArgumentException` | `error from doctor.Check` | `doctor::OptionsError` |
