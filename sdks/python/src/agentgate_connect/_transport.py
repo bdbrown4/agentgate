@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import zlib
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -122,9 +123,9 @@ class Stdio:
                         continue
                     peer_id = msg["id"]
                     valid_id = (
-                        isinstance(peer_id, str)
-                        and len(peer_id.encode("utf-16-le")) <= 512
-                        or type(peer_id) in (int, float)
+                        isinstance(peer_id, str) and len(peer_id.encode("utf-16-le")) <= 512
+                    ) or (
+                        type(peer_id) in (int, float)
                         and abs(peer_id) <= 2**53 - 1
                         and peer_id == int(peer_id)
                     )
@@ -197,7 +198,7 @@ async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
         raise ValueError("Expected a trusted executable and literal arguments")
     keep = {"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER"}
     flags = 0
-    if os.name == "nt":
+    if sys.platform == "win32":
         from . import _windows_job
 
         flags = _windows_job.CREATION_FLAGS
@@ -239,7 +240,7 @@ async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
         limit=1 << 20,
         creationflags=flags,
     )
-    if os.name == "nt":
+    if sys.platform == "win32":
         try:
             close_tree = _windows_job.start(proc.pid)
         except BaseException:
@@ -262,8 +263,7 @@ def absolute(base: str, ref: str) -> str:
         or not ref
         or len(ref) > 4096
         or re.search(r"[\s\\\x00-\x1f\x7f{}]", ref)
-        or not base
-        and ("?" in ref or "#" in ref)
+        or (not base and ("?" in ref or "#" in ref))
     ):
         raise ValueError("Invalid URL")
     try:

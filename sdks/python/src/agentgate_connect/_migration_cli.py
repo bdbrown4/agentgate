@@ -1,5 +1,6 @@
 """Offline journal migration. No shell execution or application imports."""
 
+import asyncio
 import os
 import sys
 from collections import Counter
@@ -62,7 +63,7 @@ def _parse(args):
 @asynccontextmanager
 async def _open(kind, location):
     if kind == "sqlite":
-        if not Path(location).is_file():
+        if not await asyncio.to_thread(Path(location).is_file):
             raise ValueError("Expected an existing SQLite database")
         store = SQLiteStore(location)
         try:
