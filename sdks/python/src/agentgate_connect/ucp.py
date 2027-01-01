@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 import re
+from copy import deepcopy
 from urllib.parse import urlsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ._protocol import strict_json
-from ._ucp import _secure, _dated
-from ._ucp_catalog import CONTRACT, UcpError, UCP_VERSION, run_catalog
+from ._ucp import _dated, _secure
+from ._ucp_catalog import CONTRACT, UCP_VERSION, UcpError, run_catalog
 from ._ucp_commerce import UcpCommerce, UcpRequest, prepare, run_commerce
 from .gateway import AgentGateway, _origin
 from .schema import validate_json_schema
@@ -101,7 +101,7 @@ def _handler_id(value):
 
 def _handlers(input_handlers):
     seen = set()
-    result = {}
+    result: dict[str, list[dict]] = {}
     for name, values in input_handlers.items():
         _require(
             re.fullmatch(r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+", name)
@@ -237,7 +237,7 @@ def _reply(obj, status=200, allow=None):
 
 
 def _schema(op):
-    props = {
+    props: dict[str, dict] = {
         "meta": {
             "type": "object",
             "required": ["ucp-agent"] + (["idempotency-key"] if op["mutation"] else []),
@@ -277,7 +277,10 @@ class UcpGateway:
         self._handlers = _handlers(payment_handlers or {})
         self._catalog = catalog
         self._commerce = commerce
-        self._callbacks, self._handoff = prepare(commerce) if commerce else ({}, False)
+        self._callbacks: dict = {}
+        self._handoff = False
+        if commerce:
+            self._callbacks, self._handoff = prepare(commerce)
         _require(catalog is None or callable(catalog))
         _require(set(mcp_auth or {}) <= {"verify", "keys", "authenticators", "required"})
         self._mcp = AgentGateway(
@@ -298,7 +301,7 @@ class UcpGateway:
                 or (catalog and op["capability"].startswith("catalog."))
             ):
                 continue
-            if op["name"] == "create_checkout" and commerce.cart is None:
+            if op["name"] == "create_checkout" and commerce is not None and commerce.cart is None:
                 op["schema"] = CONTRACT["noCart"]
             self._register(op)
             self._routes.append((re.compile("/ucp" + op["path"].replace("{id}", "([^/]+)")), op))

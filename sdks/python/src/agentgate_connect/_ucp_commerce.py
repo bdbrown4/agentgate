@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
-from dataclasses import dataclass, replace
-from datetime import datetime
 import json
 import re
 import time
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from ._ucp import _secure
-from ._ucp_catalog import CONTRACT, UcpError, public_condition as check
+from ._ucp_catalog import CONTRACT, UcpError
+from ._ucp_catalog import public_condition as check
 from .gateway import _origin, invoke
 from .operations import hash_arguments
 from .schema import _equal, dumps, validate_json_schema
@@ -53,7 +54,7 @@ class UcpRequest:
     approved_checkout: dict[str, Any] | None = None
 
 
-def prepare(config):
+def prepare(config: UcpCommerce) -> tuple[dict[str, Callable], bool]:
     def required(fn):
         if not callable(fn):
             raise ValueError("Missing required UCP commerce callback")

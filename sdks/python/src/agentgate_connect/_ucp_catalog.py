@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-from importlib.resources import files
 import json
 import math
 import re
+from copy import deepcopy
+from importlib.resources import files
 
 from ._ucp import _secure
 from .gateway import invoke
@@ -89,33 +89,47 @@ def _snapshot(products):
             public_condition(len(axes) <= 16)
 
 
-def _matches(v, selected):
+def _matches(variant, selected) -> bool:
+    options = variant.get("options", [])
     return all(
-        any(o["name"] == s["name"] and o["label"] == s["label"] for o in v.get("options", []))
-        for s in selected
+        any(
+            option["name"] == choice["name"] and option["label"] == choice["label"]
+            for option in options
+        )
+        for choice in selected
     )
 
 
-def _axes(p, selected):
-    axes = {}
-    for v in p["variants"]:
-        for o in v.get("options", []):
-            axes.setdefault(o["name"], {})[o["label"]] = None
+def _available_labels(variants, name: str, selected) -> dict[str, bool]:
+    # When changing size, keep all other choices fixed. An unavailable
+    # combination still exists and is different from an impossible one.
+    other_choices = [choice for choice in selected if choice["name"] != name]
+    stock: dict[str, bool] = {}
+    for variant in variants:
+        for option in variant.get("options", []):
+            if option["name"] == name and _matches(variant, other_choices):
+                label = option["label"]
+                stock[label] = stock.get(label, False) or variant["available"]
+    return stock
+
+
+def _axes(product, selected):
+    # Preserve the merchant's first-seen order for both axes and labels.
+    axes: dict[str, dict[str, None]] = {}
+    variants = product["variants"]
+    for variant in variants:
+        for option in variant.get("options", []):
+            axes.setdefault(option["name"], {})[option["label"]] = None
+
     output = []
     for name, labels in axes.items():
-        values = [dict(label=k) for k in labels]
+        values: list[dict] = [{"label": label} for label in labels]
         if selected is not None:
-            stock = {}
-            rest = [s for s in selected if s["name"] != name]
-            for v in p["variants"]:
-                for o in v.get("options", []):
-                    if o["name"] == name and _matches(v, rest):
-                        label = o["label"]
-                        stock[label] = stock.get(label, False) or v["available"]
+            stock = _available_labels(variants, name, selected)
             for value in values:
                 label = value["label"]
                 value.update(exists=label in stock, available=stock.get(label, False))
-        output.append(dict(name=name, values=values))
+        output.append({"name": name, "values": values})
     return output
 
 
@@ -214,7 +228,9 @@ async def run_catalog(catalog, op, body):
     offset = int(page.get("cursor", "p0")[1:])
     limit = min(50, page.get("limit", 10))
     ids = set(body.get("ids", []))
-    count, remaining, results = 0, MAX_PRODUCT, []
+    count = 0
+    remaining = MAX_PRODUCT
+    results: list[dict] = []
     currency = body.get("context", {}).get("currency") if "price" in filters else None
     if (
         currency
@@ -256,7 +272,7 @@ async def run_catalog(catalog, op, body):
     if lookup:
         return dict(products=results)
     end = offset + len(results)
-    pagination = dict(has_next_page=end < count, total_count=count)
+    pagination: dict[str, bool | int | str] = {"has_next_page": end < count, "total_count": count}
     if end < count:
         pagination["cursor"] = "p" + str(end)
     return dict(products=results, pagination=pagination)
