@@ -99,6 +99,11 @@ func validURI(s, key string) bool {
 	return key == "uri-reference" || key == "uri" && u.Scheme != ""
 }
 
+var schemaFormats = []string{
+	"password", "byte", "date", "time", "date-time", "email", "hostname",
+	"ipv4", "ipv6", "uuid", "uri", "uri-reference", "url",
+}
+
 func validFormat(s, key string) bool {
 	switch key {
 	case "byte":
@@ -185,374 +190,448 @@ func Validate(schema Object, value any, output bool) error {
 // ValidateWithOptions optionally treats unknown string formats as schema errors.
 // Output controls the separate result work budget and does not change coercion.
 func ValidateWithOptions(schema Object, value any, output, strictFormats bool) error {
-	remaining, budget := 50000, 4000000
-	if output {
-		remaining = 500000
-	}
-	if schema == nil {
-		return errInvalid
-	}
 	root := clone(schema)
 	if root == nil {
 		return errInvalid
 	}
-	patterns := map[string]schemaPattern{}
-	sourceBudget := 32768
-	charge := func(depth int) error {
-		remaining--
-		if depth > 64 {
-			return errInvalid
-		}
-		if remaining < 0 {
-			return errWorkLimit
-		}
-		return nil
+	check := schemaValidator{
+		root:          root,
+		strictFormats: strictFormats,
+		remaining:     50_000,
+		patternWork:   4_000_000,
+		patternSource: 32_768,
+		patterns:      make(map[string]schemaPattern),
 	}
-	var equal func(any, any, int) (bool, error)
-	equal = func(a, b any, depth int) (bool, error) {
-		if err := charge(depth); err != nil {
-			return false, err
-		}
-		switch left := a.(type) {
-		case Object:
-			right, ok := b.(Object)
-			if !ok || len(left) != len(right) {
-				return false, nil
-			}
-			for k, v := range left {
-				other, ok := right[k]
-				if !ok {
-					return false, nil
-				}
-				if matches, err := equal(v, other, depth+1); !matches || err != nil {
-					return false, err
-				}
-			}
-			return true, nil
-		case []any:
-			right, ok := b.([]any)
-			if !ok || len(left) != len(right) {
-				return false, nil
-			}
-			for i, v := range left {
-				if matches, err := equal(v, right[i], depth+1); !matches || err != nil {
-					return false, err
-				}
-			}
-			return true, nil
-		case nil, bool, string:
-			return a == b, nil
-		default:
-			x, ok := numeric(a)
-			y, other := numeric(b)
-			return ok && other && x == y, nil
-		}
+	if output {
+		check.remaining = 500_000
 	}
-	var chargeTree func(any, int) error
-	chargeTree = func(value any, depth int) error {
-		if err := charge(depth); err != nil {
-			return err
-		}
-		switch container := value.(type) {
-		case Object:
-			for _, v := range container {
-				if err := chargeTree(v, depth+1); err != nil {
-					return err
-				}
-			}
-		case []any:
-			for _, v := range container {
-				if err := chargeTree(v, depth+1); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+	return check.visit(root, value, 0, nil)
+}
+
+// One validator per invocation. Nested references, comparisons, and every
+// alternative share the same work limits, including unsuccessful branches.
+type schemaValidator struct {
+	root          Object
+	strictFormats bool
+	remaining     int
+	patternWork   int
+	patternSource int
+	patterns      map[string]schemaPattern
+}
+
+func (check *schemaValidator) charge(depth int) error {
+	check.remaining--
+	if depth > 64 {
+		return errInvalid
 	}
-	var visit func(any, any, int, *schemaPath) error
-	visit = func(node, data any, depth int, path *schemaPath) error {
-		if err := charge(depth); err != nil {
-			return err
+	if check.remaining < 0 {
+		return errWorkLimit
+	}
+	return nil
+}
+
+func (check *schemaValidator) equal(a, b any, depth int) (bool, error) {
+	if err := check.charge(depth); err != nil {
+		return false, err
+	}
+	switch left := a.(type) {
+	case Object:
+		right, ok := b.(Object)
+		if !ok || len(left) != len(right) {
+			return false, nil
 		}
-		fail := func(what string) error { return mismatch{path, what} }
-		if ok, b := node.(bool); b {
-			if ok {
-				return nil
-			}
-			return fail("not allowed")
-		}
-		s := obj(node)
-		if s == nil {
-			return errInvalid
-		}
-		for _, key := range []string{"minItems", "maxItems", "minLength", "maxLength"} {
-			if raw, present := s[key]; present {
-				if n, ok := numeric(raw); !ok || n < 0 || n != math.Trunc(n) {
-					return errInvalid
-				}
-			}
-		}
-		if raw, present := s["required"]; present {
-			names, ok := raw.([]any)
+		for k, v := range left {
+			other, ok := right[k]
 			if !ok {
-				return errInvalid
+				return false, nil
 			}
-			for _, name := range names {
-				if _, ok := name.(string); !ok {
-					return errInvalid
-				}
+			if matches, err := check.equal(v, other, depth+1); !matches || err != nil {
+				return false, err
 			}
 		}
-		number, isNumber := numeric(data)
-		if t, set := s["type"]; set {
-			types := asStrings(t)
-			if x, ok := t.(string); ok {
-				types = []string{x}
-			}
-			if len(types) == 0 {
-				return errInvalid
-			}
-			matched := false
-			for _, typ := range types {
-				var ok bool
-				switch typ {
-				case "number":
-					ok = isNumber
-				case "integer":
-					ok = isNumber && math.Trunc(number) == number
-				case "null":
-					ok = data == nil
-				case "object":
-					_, ok = data.(Object)
-				case "array":
-					_, ok = data.([]any)
-				case "string":
-					_, ok = data.(string)
-				case "boolean":
-					_, ok = data.(bool)
-				default:
-					return errInvalid
-				}
-				matched = matched || ok
-			}
-			if !matched {
-				return fail("expected " + strings.Join(types, " or "))
+		return true, nil
+	case []any:
+		right, ok := b.([]any)
+		if !ok || len(left) != len(right) {
+			return false, nil
+		}
+		for i, v := range left {
+			if matches, err := check.equal(v, right[i], depth+1); !matches || err != nil {
+				return false, err
 			}
 		}
-		if has(s, unsupported...) {
-			return errInvalid
-		}
-		for _, key := range []string{"exclusiveMinimum", "exclusiveMaximum"} {
-			if v, ok := s[key]; ok {
-				x, valid := numeric(v)
-				if !valid {
-					return errInvalid
-				}
-				if isNumber && (key == "exclusiveMinimum" && number <= x || key == "exclusiveMaximum" && number >= x) {
-					return fail(key)
-				}
-			}
-		}
-		if ref, set := s["$ref"]; set {
-			raw := str(ref)
-			if !strings.HasPrefix(raw, "#") {
-				return errInvalid
-			}
-			pointer, err := url.PathUnescape(raw[1:])
-			if err != nil || !utf8.ValidString(pointer) || badPointer.MatchString(pointer) || pointer != "" && !strings.HasPrefix(pointer, "/") {
-				return errInvalid
-			}
-			var cursor any = root
-			for _, key := range strings.Split(pointer, "/")[1:] {
-				key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-				if a, ok := cursor.([]any); ok {
-					idx, e := strconv.Atoi(key)
-					if e != nil || strconv.Itoa(idx) != key || idx < 0 || idx >= len(a) {
-						return errInvalid
-					}
-					cursor = a[idx]
-				} else {
-					cursor = obj(cursor)[key]
-				}
-			}
-			if err := visit(cursor, data, depth+1, path); err != nil {
+		return true, nil
+	case nil, bool, string:
+		return a == b, nil
+	default:
+		x, ok := numeric(a)
+		y, other := numeric(b)
+		return ok && other && x == y, nil
+	}
+}
+
+func (check *schemaValidator) chargeTree(value any, depth int) error {
+	if err := check.charge(depth); err != nil {
+		return err
+	}
+	switch container := value.(type) {
+	case Object:
+		for _, v := range container {
+			if err := check.chargeTree(v, depth+1); err != nil {
 				return err
 			}
 		}
-		for _, k := range []string{"allOf", "anyOf", "oneOf"} {
-			if !has(s, k) {
-				continue
-			}
-			a := list(s[k])
-			if len(a) == 0 {
-				return errInvalid
-			}
-			n := 0
-			for _, v := range a {
-				err := visit(v, data, depth+1, path)
-				if err == nil {
-					n++
-				} else if _, ok := err.(mismatch); !ok || k == "allOf" {
-					return err
-				}
-			}
-			if n == 0 || k == "oneOf" && n != 1 || k == "allOf" && n != len(a) {
-				return fail(k)
-			}
-		}
-		if v, set := s["const"]; set {
-			if same, err := equal(v, data, depth); err != nil {
+	case []any:
+		for _, v := range container {
+			if err := check.chargeTree(v, depth+1); err != nil {
 				return err
-			} else if !same {
-				return fail("unexpected value")
 			}
 		}
-		if v, set := s["enum"]; set {
-			choices, ok := v.([]any)
-			if !ok {
-				return errInvalid
-			}
-			match := false
-			for _, item := range choices {
-				same, err := equal(item, data, depth)
-				if err != nil {
-					return err
-				}
-				if same {
-					match = true
-					break
-				}
-			}
-			if !match {
-				return fail("outside enum")
-			}
-		}
-		if isNumber {
-			for _, key := range []string{"minimum", "maximum"} {
-				if !has(s, key) {
-					continue
-				}
-				x, ok := numeric(s[key])
-				if !ok {
-					return errInvalid
-				}
-				if key == "minimum" && number < x || key == "maximum" && number > x {
-					return fail(key)
-				}
-			}
-		}
-		bounds := func(n int, suffix string) error {
-			min, ok := numeric(s["min"+suffix])
-			if ok && float64(n) < min {
-				return fail("too short")
-			}
-			max, ok := numeric(s["max"+suffix])
-			if ok && float64(n) > max {
-				return fail("too long")
-			}
+	}
+	return nil
+}
+
+func (check *schemaValidator) visit(node, data any, depth int, path *schemaPath) error {
+	if err := check.charge(depth); err != nil {
+		return err
+	}
+	if allowed, ok := node.(bool); ok {
+		if allowed {
 			return nil
 		}
-		switch v := data.(type) {
-		case Object:
-			for _, key := range asStrings(s["required"]) {
-				if !has(v, key) {
-					return mismatch{&schemaPath{parent: path, key: key}, "required"}
-				}
+		return mismatch{path, "not allowed"}
+	}
+	s := obj(node)
+	if s == nil {
+		return errInvalid
+	}
+	if err := validateKeywords(s, data, path); err != nil {
+		return err
+	}
+	if ref, present := s["$ref"]; present {
+		if err := check.reference(ref, data, depth, path); err != nil {
+			return err
+		}
+	}
+	if err := check.alternatives(s, data, depth, path); err != nil {
+		return err
+	}
+	if err := check.choices(s, data, depth, path); err != nil {
+		return err
+	}
+	switch v := data.(type) {
+	case Object:
+		return check.object(s, v, depth, path)
+	case []any:
+		return check.array(s, v, depth, path)
+	case string:
+		return check.text(s, v, path)
+	}
+	if number, isNumber := numeric(data); isNumber {
+		for _, key := range []string{"minimum", "maximum"} {
+			if !has(s, key) {
+				continue
 			}
-			props := obj(s["properties"])
-			for key, item := range v {
-				child, ok := props[key]
-				if !ok {
-					child, ok = s["additionalProperties"]
-					if !ok || child == true {
-						continue
-					}
-					if child == false {
-						return mismatch{&schemaPath{parent: path, key: key}, "not allowed"}
-					}
-				}
-				if err := visit(child, item, depth+1, &schemaPath{parent: path, key: key}); err != nil {
-					return err
-				}
+			x, ok := numeric(s[key])
+			if !ok {
+				return errInvalid
 			}
-		case []any:
-			if e := bounds(len(v), "Items"); e != nil {
-				return e
-			}
-			if x, ok := s["uniqueItems"]; ok {
-				if _, valid := x.(bool); !valid {
-					return errInvalid
-				}
-			}
-			seen := map[string]bool{}
-			for i, item := range v {
-				if s["uniqueItems"] == true {
-					if e := chargeTree(item, depth+1); e != nil {
-						return e
-					}
-					key, e := StableStringify(item)
-					if e != nil {
-						return errInvalid
-					}
-					if seen[key] {
-						return fail("duplicate items")
-					}
-					seen[key] = true
-				}
-				if child, ok := s["items"]; ok {
-					if e := visit(child, item, depth+1, &schemaPath{parent: path, item: i + 1}); e != nil {
-						return e
-					}
-				}
-			}
-		case string:
-			size := utf8.RuneCountInString(v)
-			if e := bounds(size, "Length"); e != nil {
-				return e
-			}
-			if x, present := s["pattern"]; present {
-				p, ok := x.(string)
-				if !ok || size > 4096 || len(p) > 4*512 {
-					return errInvalid
-				}
-				width, units := schemaUnits(p), schemaUnits(v)
-				budget -= (width + 1) * (units + 1)
-				if width > 512 || units > 4096 {
-					return errInvalid
-				}
-				if budget < 0 {
-					return errWorkLimit
-				}
-				reg, exists := patterns[p]
-				if !exists {
-					sourceBudget -= width + 1
-					if sourceBudget < 0 {
-						return errWorkLimit
-					}
-					var err error
-					reg, err = compileSchemaPattern(p)
-					if err != nil {
-						return err
-					}
-					patterns[p] = reg
-				}
-				if !reg.matches(v) {
-					return fail("pattern mismatch")
-				}
-			}
-			if raw, set := s["format"]; set {
-				fmt, ok := raw.(string)
-				if !ok || strictFormats && !slices.Contains([]string{"password", "byte", "date", "time", "date-time", "email", "hostname", "ipv4", "ipv6", "uuid", "uri", "uri-reference", "url"}, fmt) {
-					return errInvalid
-				}
-				if !validFormat(v, fmt) {
-					return fail("invalid format")
-				}
+			if key == "minimum" && number < x || key == "maximum" && number > x {
+				return mismatch{path, key}
 			}
 		}
-		return nil
 	}
-	return visit(root, value, 0, nil)
+	return nil
+}
+
+func validateKeywords(s Object, data any, path *schemaPath) error {
+	for _, key := range []string{"minItems", "maxItems", "minLength", "maxLength"} {
+		if raw, present := s[key]; present {
+			if n, ok := numeric(raw); !ok || n < 0 || n != math.Trunc(n) {
+				return errInvalid
+			}
+		}
+	}
+	if raw, present := s["required"]; present {
+		names, ok := raw.([]any)
+		if !ok {
+			return errInvalid
+		}
+		for _, name := range names {
+			if _, ok := name.(string); !ok {
+				return errInvalid
+			}
+		}
+	}
+	number, isNumber := numeric(data)
+	if t, set := s["type"]; set {
+		if err := checkSchemaType(t, data, path); err != nil {
+			return err
+		}
+	}
+	if has(s, unsupported...) {
+		return errInvalid
+	}
+	for _, key := range []string{"exclusiveMinimum", "exclusiveMaximum"} {
+		if v, ok := s[key]; ok {
+			x, valid := numeric(v)
+			if !valid {
+				return errInvalid
+			}
+			if isNumber && (key == "exclusiveMinimum" && number <= x || key == "exclusiveMaximum" && number >= x) {
+				return mismatch{path, key}
+			}
+		}
+	}
+	return nil
+}
+
+// Check the entire union. An unknown member makes the schema invalid even
+// if an earlier member matched the value.
+func checkSchemaType(t, data any, path *schemaPath) error {
+	number, isNumber := numeric(data)
+	types := asStrings(t)
+	if x, ok := t.(string); ok {
+		types = []string{x}
+	}
+	if len(types) == 0 {
+		return errInvalid
+	}
+	matched := false
+	for _, typ := range types {
+		var ok bool
+		switch typ {
+		case "number":
+			ok = isNumber
+		case "integer":
+			ok = isNumber && math.Trunc(number) == number
+		case "null":
+			ok = data == nil
+		case "object":
+			_, ok = data.(Object)
+		case "array":
+			_, ok = data.([]any)
+		case "string":
+			_, ok = data.(string)
+		case "boolean":
+			_, ok = data.(bool)
+		default:
+			return errInvalid
+		}
+		matched = matched || ok
+	}
+	if !matched {
+		return mismatch{path, "expected " + strings.Join(types, " or ")}
+	}
+	return nil
+}
+
+func (check *schemaValidator) reference(ref, data any, depth int, path *schemaPath) error {
+	raw := str(ref)
+	if !strings.HasPrefix(raw, "#") {
+		return errInvalid
+	}
+	pointer, err := url.PathUnescape(raw[1:])
+	if err != nil || !utf8.ValidString(pointer) || badPointer.MatchString(pointer) {
+		return errInvalid
+	}
+	if pointer == "" {
+		return check.visit(check.root, data, depth+1, path)
+	}
+	if pointer[0] != '/' {
+		return errInvalid
+	}
+	// Consume one token at a time. An empty token addresses the empty key,
+	// so "#/" and "#" must remain distinct.
+	var cursor any = check.root
+	for key := range strings.SplitSeq(pointer[1:], "/") {
+		key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
+		if a, ok := cursor.([]any); ok {
+			idx, e := strconv.Atoi(key)
+			if e != nil || strconv.Itoa(idx) != key || idx < 0 || idx >= len(a) {
+				return errInvalid
+			}
+			cursor = a[idx]
+		} else {
+			cursor = obj(cursor)[key]
+		}
+	}
+	return check.visit(cursor, data, depth+1, path)
+}
+
+func (check *schemaValidator) alternatives(s Object, data any, depth int, path *schemaPath) error {
+	for _, k := range []string{"allOf", "anyOf", "oneOf"} {
+		if !has(s, k) {
+			continue
+		}
+		branches := list(s[k])
+		if len(branches) == 0 {
+			return errInvalid
+		}
+		matched := 0
+		// Only a value mismatch can be an unsuccessful alternative.
+		// Invalid schema and budget errors must propagate.
+		for _, v := range branches {
+			err := check.visit(v, data, depth+1, path)
+			if err == nil {
+				matched++
+			} else if _, ok := err.(mismatch); !ok || k == "allOf" {
+				return err
+			}
+		}
+		if matched == 0 || k == "oneOf" && matched != 1 || k == "allOf" && matched != len(branches) {
+			return mismatch{path, k}
+		}
+	}
+	return nil
+}
+
+func (check *schemaValidator) choices(s Object, data any, depth int, path *schemaPath) error {
+	if v, set := s["const"]; set {
+		if same, err := check.equal(v, data, depth); err != nil {
+			return err
+		} else if !same {
+			return mismatch{path, "unexpected value"}
+		}
+	}
+	if v, set := s["enum"]; set {
+		choices, ok := v.([]any)
+		if !ok {
+			return errInvalid
+		}
+		match := false
+		for _, item := range choices {
+			same, err := check.equal(item, data, depth)
+			if err != nil {
+				return err
+			}
+			if same {
+				match = true
+				break
+			}
+		}
+		if !match {
+			return mismatch{path, "outside enum"}
+		}
+	}
+	return nil
+}
+
+func checkSize(s Object, path *schemaPath, n int, suffix string) error {
+	min, ok := numeric(s["min"+suffix])
+	if ok && float64(n) < min {
+		return mismatch{path, "too short"}
+	}
+	max, ok := numeric(s["max"+suffix])
+	if ok && float64(n) > max {
+		return mismatch{path, "too long"}
+	}
+	return nil
+}
+
+func (check *schemaValidator) object(s Object, v Object, depth int, path *schemaPath) error {
+	for _, key := range asStrings(s["required"]) {
+		if !has(v, key) {
+			return mismatch{&schemaPath{parent: path, key: key}, "required"}
+		}
+	}
+	props := obj(s["properties"])
+	for key, item := range v {
+		child, ok := props[key]
+		if !ok {
+			child, ok = s["additionalProperties"]
+			if !ok || child == true {
+				continue
+			}
+			if child == false {
+				return mismatch{&schemaPath{parent: path, key: key}, "not allowed"}
+			}
+		}
+		if err := check.visit(child, item, depth+1, &schemaPath{parent: path, key: key}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (check *schemaValidator) array(s Object, v []any, depth int, path *schemaPath) error {
+	if e := checkSize(s, path, len(v), "Items"); e != nil {
+		return e
+	}
+	if x, ok := s["uniqueItems"]; ok {
+		if _, valid := x.(bool); !valid {
+			return errInvalid
+		}
+	}
+	seen := map[string]bool{}
+	for i, item := range v {
+		if s["uniqueItems"] == true {
+			if e := check.chargeTree(item, depth+1); e != nil {
+				return e
+			}
+			key, e := StableStringify(item)
+			if e != nil {
+				return errInvalid
+			}
+			if seen[key] {
+				return mismatch{path, "duplicate items"}
+			}
+			seen[key] = true
+		}
+		if child, ok := s["items"]; ok {
+			if e := check.visit(child, item, depth+1, &schemaPath{parent: path, item: i + 1}); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+func (check *schemaValidator) text(s Object, v string, path *schemaPath) error {
+	size := utf8.RuneCountInString(v)
+	if e := checkSize(s, path, size, "Length"); e != nil {
+		return e
+	}
+	if x, present := s["pattern"]; present {
+		p, ok := x.(string)
+		if !ok || size > 4096 || len(p) > 4*512 {
+			return errInvalid
+		}
+		width, units := schemaUnits(p), schemaUnits(v)
+		check.patternWork -= (width + 1) * (units + 1)
+		if width > 512 || units > 4096 {
+			return errInvalid
+		}
+		if check.patternWork < 0 {
+			return errWorkLimit
+		}
+		reg, exists := check.patterns[p]
+		if !exists {
+			check.patternSource -= width + 1
+			if check.patternSource < 0 {
+				return errWorkLimit
+			}
+			var err error
+			reg, err = compileSchemaPattern(p)
+			if err != nil {
+				return err
+			}
+			check.patterns[p] = reg
+		}
+		if !reg.matches(v) {
+			return mismatch{path, "pattern mismatch"}
+		}
+	}
+	if raw, set := s["format"]; set {
+		format, ok := raw.(string)
+		if !ok || check.strictFormats && !slices.Contains(schemaFormats, format) {
+			return errInvalid
+		}
+		if !validFormat(v, format) {
+			return mismatch{path, "invalid format"}
+		}
+	}
+	return nil
 }
 
 var compactOutputConstraints = strings.Fields("allOf anyOf oneOf prefixItems not if then else const enum dependencies dependentRequired dependentSchemas minProperties maxProperties patternProperties propertyNames unevaluatedProperties contains minContains maxContains additionalItems unevaluatedItems")
