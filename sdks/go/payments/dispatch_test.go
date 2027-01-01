@@ -187,6 +187,64 @@ func TestInterruptedJournalWritesAndStaleOwner(t *testing.T) {
 	})
 }
 
+// Return the last ownership read after a client cancellation or a storage
+// interruption. Both happen after Reserve and before the provider call.
+type interruptedClaimRead struct {
+	state.Store
+	onRead func() error
+}
+
+func (s *interruptedClaimRead) Get(ctx context.Context, key string) (any, error) {
+	value, err := s.Store.Get(ctx, key)
+	if err == nil && s.onRead != nil && asObject(value)["status"] == "running" {
+		callback := s.onRead
+		s.onRead = nil
+		if err := callback(); err != nil {
+			return nil, err
+		}
+	}
+	return value, err
+}
+
+func TestInterruptedBeforePaymentDispatch(t *testing.T) {
+	unavailable := errors.New("ownership read interrupted")
+	for _, want := range []error{unavailable, context.Canceled} {
+		t.Run(want.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			store := state.NewMemoryStore()
+			defer store.Dispose()
+			fault := &interruptedClaimRead{Store: store, onRead: func() error {
+				if want == context.Canceled {
+					cancel()
+					return nil
+				}
+				return unavailable
+			}}
+			method := testProcessor(t)
+			engine := NewPaymentsEngine(fault, method)
+			engine.Budget = windowBudget(store, 300)
+			input := testPayment("interrupted-read")
+			out, err := engine.Pay(ctx, input)
+			if !errors.Is(err, want) || len(method.Dispatches()) != 0 {
+				t.Fatalf("interruption reached the provider: %v, %v, calls=%d", out, err, len(method.Dispatches()))
+			}
+			if n, err := engine.Budget.WindowTotal(t.Context(), "USD"); err != nil || n != 0 {
+				t.Fatalf("undispatched attempt retained a hold: total=%v, err=%v", n, err)
+			}
+			for _, expected := range []string{"paid", "already-paid"} {
+				out, err = engine.Pay(t.Context(), input)
+				if err != nil || out["result"] != expected || len(method.Dispatches()) != 1 {
+					t.Fatalf("expected %s after recovery, got %v, %v, calls=%d", expected, out, err, len(method.Dispatches()))
+				}
+			}
+			if n, err := engine.Budget.WindowTotal(t.Context(), "USD"); err != nil || n != 250 {
+				t.Fatalf("expected one capture after retry, total=%v, err=%v", n, err)
+			}
+		})
+	}
+}
+
 type paymentTermsStore struct {
 	state.Store
 	onTerms func()

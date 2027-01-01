@@ -397,8 +397,9 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 			return declined("AP2: this signed consent was already redeemed by another payment operation; present fresh mandates"), e
 		}
 	}
+	var reserved *Reservation
 	if e == nil && p.Budget != nil {
-		_, e = p.Budget.Reserve(ctx, Hold{ID: reservationID(claim), PrincipalID: in.Principal.ID, OperationID: id, Amount: in.Total})
+		reserved, e = p.Budget.Reserve(ctx, Hold{ID: reservationID(claim), PrincipalID: in.Principal.ID, OperationID: id, Amount: in.Total})
 		var limit *BudgetExceededError
 		if errors.As(e, &limit) {
 			finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -419,10 +420,14 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 			return uncertain(id, "Payment operation changed before dispatch; check its status"), errors.Join(p.close(finish, claim, "released"), p.releaseConsents(finish, claim, proof))
 		}
 	}
+	// A store can complete the ownership read after the request was canceled.
+	if e == nil {
+		e = ctx.Err()
+	}
 	if e != nil {
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer stop()
-		recoverErr := p.interrupt(finish, claim, proof)
+		recoverErr := p.interrupt(finish, claim, proof, reserved)
 		return nil, errors.Join(e, recoverErr)
 	}
 	// A host callback may replace the policy while preparing this claim.
