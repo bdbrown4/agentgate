@@ -8,16 +8,16 @@ a result cannot change a pending record behind the caller's back.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from heapq import heappop, heappush
 import json
 import math
-from pathlib import Path
 import re
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from heapq import heappop, heappush
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 
@@ -250,7 +250,7 @@ class _SqlStore:
         return await self._query(sql, *values)
 
     async def get_many(self, keys):
-        found = {}
+        found: dict[str, Any] = {}
         now = _now()
         for offset in range(0, len(keys), 256):
             part = keys[offset : offset + 256]
@@ -394,30 +394,31 @@ class SQLiteStore(_SqlStore):
             raise RuntimeError("SQLite 3.35 or newer is required for atomic RETURNING")
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agentgate-sqlite")
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
-        self._lock = threading.Lock()
+        self._submission = threading.Lock()
+        self._closing: Future[None] | None = None
 
     def _execute(self, sql, args):
-        with self._lock:
-            return self._db.execute(sql, args).fetchall()
+        return self._db.execute(sql, args).fetchall()
 
     async def _query(self, query, *args):
         # SQLite numbers positional markers with ?N. $N means a named
         # parameter and can bind out of order in UPDATE and UPSERT.
-        if self._worker is None:
-            raise RuntimeError("SQLite store is closed")
-        return await asyncio.get_running_loop().run_in_executor(
-            self._worker, self._execute, query.replace("$", "?"), args
-        )
+        with self._submission:
+            if self._closing is not None:
+                raise RuntimeError("SQLite store is closed")
+            work = self._worker.submit(self._execute, query.replace("$", "?"), args)
+        return await asyncio.wrap_future(work)
 
-    async def close(self):
-        def close_db():
-            with self._lock:
-                self._db.close()
-
-        if self._worker is not None:
-            await asyncio.get_running_loop().run_in_executor(self._worker, close_db)
-            self._worker.shutdown(wait=False)
-            self._worker = None
+    async def close(self) -> None:
+        # The single worker drains accepted queries before closing. Serialize
+        # submissions only, never block the event loop waiting for SQLite.
+        with self._submission:
+            if self._closing is None:
+                self._closing = self._worker.submit(self._db.close)
+                self._worker.shutdown(wait=False)
+            closing = self._closing
+        # Cancelling one waiter must not cancel the shared close operation.
+        await asyncio.shield(asyncio.wrap_future(closing))
 
     async def __aenter__(self):
         return self
