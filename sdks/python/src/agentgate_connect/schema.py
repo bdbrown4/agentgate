@@ -132,7 +132,7 @@ def _format(s: str, fmt: str, strict: bool):
                         5 - len(octets)
                     )
                 return True
-            return fmt == "uri-reference" or fmt == "uri" and bool(parts.scheme)
+            return fmt == "uri-reference" or (fmt == "uri" and bool(parts.scheme))
         if fmt != "password" and strict:
             return None
         return True
@@ -429,8 +429,7 @@ def compact_descriptor(tool: dict) -> tuple[dict, Any]:
         if (
             kind not in types
             or types - {kind, "null"}
-            or changes
-            and array
+            or (changes and array)
             or node.keys() & _COMPACT_OUTPUT
         ):
             raise ValueError("Ambiguous compact output constraints")

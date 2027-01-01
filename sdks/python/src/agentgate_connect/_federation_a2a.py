@@ -268,14 +268,10 @@ def install(g, sources, sets):
         if (
             not isinstance(selector, str)
             or selector not in routes
-            or binding
-            and binding["selector"] != selector
-            or tid is not None
-            and not task
-            or cid is not None
-            and (not context or cid != binding.get("localContext"))
-            or data.get("messageId") is not None
-            and not isinstance(data["messageId"], str)
+            or (binding and binding["selector"] != selector)
+            or (tid is not None and not task)
+            or (cid is not None and (not context or cid != binding.get("localContext")))
+            or (data.get("messageId") is not None and not isinstance(data["messageId"], str))
             or data.get("role") != "user"
             or not data["parts"]
         ):

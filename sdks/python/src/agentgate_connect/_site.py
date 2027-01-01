@@ -42,10 +42,8 @@ def _entry_allowed(path, media, disabled):
     ):
         return False
     return not (
-        "llmsTxt" in disabled
-        and path.endswith("/llms.txt")
-        or "guides" in disabled
-        and path.endswith(("/agents", "/agents.md"))
+        ("llmsTxt" in disabled and path.endswith("/llms.txt"))
+        or ("guides" in disabled and path.endswith(("/agents", "/agents.md")))
     )
 
 

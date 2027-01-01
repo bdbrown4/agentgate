@@ -251,7 +251,7 @@ def _selections(choices, offered, known):
             raise InvalidCheckout("Unknown fulfillment option")
         seen.add(key)
         ids = details.get("item_ids", [])
-        if not isinstance(ids, list) or "item_ids" in details and not ids:
+        if not isinstance(ids, list) or ("item_ids" in details and not ids):
             raise InvalidCheckout("Expected item IDs for fulfillment")
         for item in ids:
             if not isinstance(item, str) or item not in known or item in allocated:

@@ -66,9 +66,9 @@ def endpoint(value, local=False):
             and url.host
             and (
                 url.scheme == "https"
-                or local
-                and url.scheme == "http"
-                and url.host in ("localhost", "127.0.0.1", "::1")
+                or (
+                    local and url.scheme == "http" and url.host in ("localhost", "127.0.0.1", "::1")
+                )
             )
         )
         authority = url.scheme + "://" + url.netloc.decode("ascii")
@@ -125,12 +125,9 @@ def _parse(data, *, repair_text=True):
 async def _read(res, ident, *, repair_text=True):
     mime = res.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     sse = mime == "text/event-stream" and ident is not None
-    if (
-        not sse
-        and mime != "application/json"
-        and not mime.endswith("+json")
-        or int(res.headers.get("content-length", "0")) > _LIMIT
-    ):
+    if (not sse and mime != "application/json" and not mime.endswith("+json")) or int(
+        res.headers.get("content-length", "0")
+    ) > _LIMIT:
         raise ValueError()
     size = 0
     buffer = bytearray()
@@ -216,17 +213,14 @@ class Source:
             and type(self.loopback) is bool
             and (
                 "timeoutMs" not in config
-                or type(self.timeout_ms) is int
-                and 0 < self.timeout_ms <= 2147483647
+                or (type(self.timeout_ms) is int and 0 < self.timeout_ms <= 2147483647)
             )
             and all(v is None or callable(v) for v in (self.headers, self.transport))
         )
         self.url, self.origin = endpoint(config.get("url"), self.loopback)
         _require(
             allowed is None
-            or self.origin in allowed
-            and self.transport is None
-            and not self.loopback
+            or (self.origin in allowed and self.transport is None and not self.loopback)
         )
         self.card = None
         if protocol == "a2a":

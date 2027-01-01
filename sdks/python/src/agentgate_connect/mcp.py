@@ -137,7 +137,7 @@ def _argument_kind(value: object) -> str:
         return "boolean"
     if isinstance(value, str):
         return "string"
-    if isinstance(value, int) or isinstance(value, float) and value.is_integer():
+    if isinstance(value, int) or (isinstance(value, float) and value.is_integer()):
         return "integer"
     return "number"
 
@@ -223,7 +223,9 @@ class McpServer:
             if not busy and old.last_used < cutoff:
                 self.close(key)
                 continue
-            if old.anonymous != caller.anonymous or not caller.anonymous and old.owner != caller.id:
+            if old.anonymous != caller.anonymous or (
+                not caller.anonymous and old.owner != caller.id
+            ):
                 continue
             used += 1
             if not busy and idle is None:
@@ -352,7 +354,7 @@ class McpServer:
             active = version or (session.version if session else None)
             if version and session and session.version != version:
                 return error(None, -32600, "Version does not match session", 400)
-            if not body or active and active >= "2025-06-18" or len(body) > 256:
+            if not body or (active and active >= "2025-06-18") or len(body) > 256:
                 response = error(None, -32600, "Invalid or unsupported batch")
             else:
                 responses = await asyncio.gather(

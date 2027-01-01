@@ -383,11 +383,8 @@ def _can_allocate(graph: list[dict[int, int]], sink: int, required: int) -> bool
 def _alternative(path):
     if len(path) < 4 or path[0] != "constraints" or type(path[1]) is not int:
         return False
-    return (
-        len(path) == 4
-        and path[2] == "allowed"
-        and type(path[3]) is int
-        or len(path) == 6
+    return (len(path) == 4 and path[2] == "allowed" and type(path[3]) is int) or (
+        len(path) == 6
         and path[2] == "items"
         and type(path[3]) is int
         and path[4] == "acceptable_items"

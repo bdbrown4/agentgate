@@ -211,11 +211,8 @@ def document(g, path, req, principal):
         if prefers_markdown(accept):
             return markdown_page(guide_markdown(g), tokens=g.guides.get("tokens"))
         return Response(guide_page(g), media_type="text/html", headers={"vary": "Accept"})
-    if (
-        path == "/agents.md"
-        and g.guides.get("agentsMarkdown")
-        or path == "/llms.txt"
-        and g.surfaces["llmsTxt"]
+    if (path == "/agents.md" and g.guides.get("agentsMarkdown")) or (
+        path == "/llms.txt" and g.surfaces["llmsTxt"]
     ):
         result = markdown_page(
             guide_markdown(g, llms=path == "/llms.txt"), tokens=g.guides.get("tokens")

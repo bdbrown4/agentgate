@@ -384,11 +384,8 @@ class UcpGateway:
                 for i in items
             ):
                 raise UcpError(400, "payment_handler_unsupported", "No matching payment handler")
-        if (
-            op["mutation"]
-            and not _UUID.fullmatch(key or "")
-            or "{id}" in op["path"]
-            and not _ID.fullmatch(ident or "")
+        if (op["mutation"] and not _UUID.fullmatch(key or "")) or (
+            "{id}" in op["path"] and not _ID.fullmatch(ident or "")
         ):
             _bad()
         if op["capability"].startswith("catalog."):
@@ -451,23 +448,19 @@ class UcpGateway:
                 if req.method == "HEAD"
                 else JSONResponse(self._document, headers=headers)
             )
-        if (
-            "authorization" in h
-            and "x-api-key" in h
-            or any(
-                len(h.getlist(k)) > 1
-                for k in (
-                    "authorization",
-                    "x-api-key",
-                    "origin",
-                    "content-type",
-                    "content-length",
-                    "content-encoding",
-                    "request-id",
-                    "signature",
-                    "ucp-agent",
-                    "idempotency-key",
-                )
+        if ("authorization" in h and "x-api-key" in h) or any(
+            len(h.getlist(k)) > 1
+            for k in (
+                "authorization",
+                "x-api-key",
+                "origin",
+                "content-type",
+                "content-length",
+                "content-encoding",
+                "request-id",
+                "signature",
+                "ucp-agent",
+                "idempotency-key",
             )
         ):
             _bad()
@@ -482,9 +475,7 @@ class UcpGateway:
             rid = body.get("id")
             if body.get("method") == "tools/call" and not (
                 isinstance(rid, str)
-                or type(rid) in (int, float)
-                and abs(rid) < 2**53
-                and int(rid) == rid
+                or (type(rid) in (int, float) and abs(rid) < 2**53 and int(rid) == rid)
             ):
                 _bad()
             sent = False

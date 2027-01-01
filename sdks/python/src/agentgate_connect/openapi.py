@@ -279,7 +279,7 @@ def _normalize(schema, legacy):
 
 def _kind(schema, kind):
     t = schema.get("type") if isinstance(schema, dict) else None
-    return t == kind or isinstance(t, list) and kind in t
+    return t == kind or (isinstance(t, list) and kind in t)
 
 
 def _check(p):
@@ -328,7 +328,7 @@ def _parameters(document, item, op, sensitive, legacy):
                 if not re.fullmatch(_TOKEN, name):
                     raise ValueError("Invalid OpenAPI header name")
                 name = name.lower()
-                if name in _TRANSPORT_HEADERS or name in _SENSITIVE and not sensitive:
+                if name in _TRANSPORT_HEADERS or (name in _SENSITIVE and not sensitive):
                     continue
             if "required" in p and not isinstance(p["required"], bool):
                 raise ValueError("Invalid OpenAPI parameter requirement")
@@ -357,8 +357,7 @@ def _json_media(media):
                 not equal
                 or not re.fullmatch(_TOKEN, name)
                 or not re.fullmatch(rf'{_TOKEN}|"[^"]*"', value)
-                or name == "charset"
-                and value.lower().strip('"') not in ("utf-8", "utf8")
+                or (name == "charset" and value.lower().strip('"') not in ("utf-8", "utf8"))
             ):
                 break
         else:

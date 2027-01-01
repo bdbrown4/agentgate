@@ -18,8 +18,10 @@ def run(args):
             action not in ("export", "validate")
             or not name
             or name.startswith("-")
-            or re.match(r"[\\/]{2}|[a-zA-Z][a-zA-Z0-9+.-]*:", name)
-            and not re.match(r"[a-zA-Z]:[\\/]", name)
+            or (
+                re.match(r"[\\/]{2}|[a-zA-Z][a-zA-Z0-9+.-]*:", name)
+                and not re.match(r"[a-zA-Z]:[\\/]", name)
+            )
         ):
             raise ValueError()
         path = Path(name)

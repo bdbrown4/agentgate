@@ -116,7 +116,7 @@ class ToolPolicy:
         r = state.rule
         return (
             (not r.tool or r.tool in ("*", tool))
-            and (not r.read or self._read and self._read(tool))
+            and (not r.read or (self._read and self._read(tool)))
             and all(s in principal.scopes for s in r.scopes)
             and (r.expires_at is None or self._now() < r.expires_at)
             and (r.max_uses is None or state.uses < r.max_uses)

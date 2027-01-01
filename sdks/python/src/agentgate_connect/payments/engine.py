@@ -226,10 +226,8 @@ class PaymentsEngine:
             return "in-progress"
         if (
             row["status"] == "failed"
-            or row["status"] == "reconciled"
-            and row.get("reconciledAs") == "failed"
-            or row["status"] == "cancelled"
-            and row.get("cancelledFrom") != "running"
+            or (row["status"] == "reconciled" and row.get("reconciledAs") == "failed")
+            or (row["status"] == "cancelled" and row.get("cancelledFrom") != "running")
         ):
             return "failed"
         return "unpaid" if row["status"] == "pending" else "in-progress"
@@ -362,7 +360,7 @@ class PaymentsEngine:
             )
         if state == "cancelled":
             return _declined("This payment was cancelled")
-        if state == "failed" or state == "reconciled" and row.get("reconciledAs") == "failed":
+        if state == "failed" or (state == "reconciled" and row.get("reconciledAs") == "failed"):
             reason = (
                 "This payment already failed definitively"
                 if state == "failed"
@@ -756,10 +754,8 @@ class PaymentsEngine:
         if not row:
             return _unknown("No operation with that id")
         terms = await self.store.get(self._terms(ident)) or {}
-        if (
-            row["status"] == "succeeded"
-            or row["status"] == "reconciled"
-            and row.get("reconciledAs") == "succeeded"
+        if row["status"] == "succeeded" or (
+            row["status"] == "reconciled" and row.get("reconciledAs") == "succeeded"
         ):
             basis = await self.receipt(ident) or {}
             merchant = terms.get("merchant") or basis.get("payee")

@@ -253,7 +253,7 @@ def _check_ids(labels, *secrets):
     for secret in secrets:
         if secret:
             _require(
-                not any(v and (v == secret or len(secret) >= 4 and secret in v) for v in labels),
+                not any(v and (v == secret or (len(secret) >= 4 and secret in v)) for v in labels),
                 "credential material in an identifier",
             )
 
@@ -296,7 +296,7 @@ async def _collect(site, *, profile, timeout_ms=5000, endpoint=None, headers=Non
         async with httpx.AsyncClient(timeout=timeout_ms / 1000, trust_env=False) as client:
             h = _ContractHttp(client, site, timeout_ms / 1000, headers or {}, pin)
             await inspect_site(report, h, opts)
-    if h.blocked or pin and pin != h.url:
+    if h.blocked or (pin and pin != h.url):
         raise BaselineError(h.blocked or "MCP endpoint changed", "blocked")
     tools = h.tools
     listed = any(c.id == "mcp.tools-list" and c.status in ("pass", "warn") for c in report.checks)

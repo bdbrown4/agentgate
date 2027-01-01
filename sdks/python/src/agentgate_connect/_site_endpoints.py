@@ -205,7 +205,7 @@ def select_endpoint(
     tool_card = page_data(tool_page)
     target = preferred
     if remote and (
-        not preferred or origin(remote) == base and (not declared or origin(preferred) != base)
+        not preferred or (origin(remote) == base and (not declared or origin(preferred) != base))
     ):
         target = remote
     tool_remote, _ = _remote(tool_card, tool_page.address, target)

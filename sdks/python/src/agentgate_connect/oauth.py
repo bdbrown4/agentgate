@@ -78,8 +78,7 @@ def _redirects(doc):
                 or u.port == 0
                 or not (
                     u.scheme == "https"
-                    or u.scheme == "http"
-                    and u.hostname in {"localhost", "127.0.0.1", "::1"}
+                    or (u.scheme == "http" and u.hostname in {"localhost", "127.0.0.1", "::1"})
                 )
             ):
                 return None
@@ -161,8 +160,7 @@ class OAuthServer:
             )
             or not code_ttl_ms
             or not access_token_ttl_ms
-            or refresh_token_ttl_ms
-            and not family
+            or (refresh_token_ttl_ms and not family)
         ):
             raise ConfigurationError("Invalid OAuth lifetime")
         self.issuer = issuer.rstrip("/") if issuer else None

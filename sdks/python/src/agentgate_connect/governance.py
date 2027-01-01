@@ -155,7 +155,7 @@ def build_governance_report(
                 meta = info.get("annotations", {})
                 label = info.get("title", meta.get("title"))
                 flag = info.get("requiresApproval", False)
-                review = flag or mode == "all" or mode == "listed" and key in rules
+                review = flag or mode == "all" or (mode == "listed" and key in rules)
                 access = "public" if info.get("public") else "legacy"
                 if entry.scopes:
                     access = "scoped"

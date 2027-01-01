@@ -445,7 +445,7 @@ class Mpp:
         original = prior.get("claim") or {}
         at = max((held or {}).get("at", 0), original.get("at", prior.get("at", 0)))
         if self.now() - at < self.lease_ms and (
-            prior["status"] == "pending" or held and held["token"] != original.get("token")
+            prior["status"] == "pending" or (held and held["token"] != original.get("token"))
         ):
             return None
         mine = {"token": str(uuid4()), "at": self.now()}

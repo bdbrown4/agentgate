@@ -61,10 +61,8 @@ def _audience(aud, allow):
 def _matches(value, expected):
     return (
         expected is None
-        or isinstance(value, str)
-        and value in expected
-        or isinstance(value, list)
-        and any(isinstance(v, str) and v in expected for v in value)
+        or (isinstance(value, str) and value in expected)
+        or (isinstance(value, list) and any(isinstance(v, str) and v in expected for v in value))
     )
 
 
@@ -126,7 +124,8 @@ def _compatible(key, alg, kid):
         and key.get("alg", alg) == alg
         and key.get("use", "sig") == "sig"
         and (
-            "key_ops" not in key or isinstance(key["key_ops"], list) and "verify" in key["key_ops"]
+            "key_ops" not in key
+            or (isinstance(key["key_ops"], list) and "verify" in key["key_ops"])
         )
         and (alg not in _CURVES or key.get("crv") == _CURVES[alg])
     )
@@ -236,9 +235,7 @@ class JwtAuthenticator:
             and exp + self._skew > now
             and (
                 "nbf" not in claims
-                or type(nbf) in (int, float)
-                and math.isfinite(nbf)
-                and nbf - self._skew <= now
+                or (type(nbf) in (int, float) and math.isfinite(nbf) and nbf - self._skew <= now)
             )
         )
 
@@ -251,8 +248,7 @@ class JwtAuthenticator:
             if (
                 alg not in self._algs
                 or header.get("crit")
-                or "kid" in header
-                and (not isinstance(kid, str) or not kid)
+                or ("kid" in header and (not isinstance(kid, str) or not kid))
             ):
                 return None
             # Reject irrelevant tokens before contacting a provider. Trust

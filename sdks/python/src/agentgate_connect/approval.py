@@ -341,10 +341,8 @@ class ApprovalGate:
                     grant = await self.store.take(key)
                     if not grant or grant["status"] != "granted" or grant["expiresAt"] <= _now():
                         continue
-                    if (
-                        not independent
-                        or grant.get("approverId")
-                        and grant["approverId"] != principal.id
+                    if not independent or (
+                        grant.get("approverId") and grant["approverId"] != principal.id
                     ):
                         return {"kind": "approved"}
                     await self._emit(row, principal.name, False)

@@ -312,8 +312,10 @@ class Document(HTMLParser):
             if not (
                 link.rel == rel
                 or (ending and link.path.endswith(ending))
-                or ending == "/.well-known/agent-card.json"
-                and link.path.endswith("/.well-known/agent.json")
+                or (
+                    ending == "/.well-known/agent-card.json"
+                    and link.path.endswith("/.well-known/agent.json")
+                )
             ):
                 continue
             # The site's own declaration wins over a foreign link. For an
@@ -336,8 +338,7 @@ class Document(HTMLParser):
             price = o.get("price")
             if price is None or not (
                 type(price) in (float, int)
-                or isinstance(price, str)
-                and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", price)
+                or (isinstance(price, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", price))
             ):
                 return False
             try:

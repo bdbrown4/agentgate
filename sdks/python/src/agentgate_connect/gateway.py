@@ -480,10 +480,11 @@ class AgentGateway:
         """True when an HTTP adapter should dispatch a path to this gateway."""
         raw = urlsplit(pathname).path.rstrip("/") or "/"
         if self.base_path and (
-            (self.oauth or self.authorization_servers)
-            and raw == "/.well-known/oauth-protected-resource" + self.base_path
-            or self.oauth
-            and raw == "/.well-known/oauth-authorization-server" + self.base_path
+            (
+                (self.oauth or self.authorization_servers)
+                and raw == "/.well-known/oauth-protected-resource" + self.base_path
+            )
+            or (self.oauth and raw == "/.well-known/oauth-authorization-server" + self.base_path)
         ):
             return True
         if not raw.startswith(self.base_path + "/"):
@@ -492,8 +493,7 @@ class AgentGateway:
         return (
             self.is_document(raw)
             or path == "/health"
-            or path in ("/mcp", "/a2a")
-            and self.surfaces[path[1:]]
+            or (path in ("/mcp", "/a2a") and self.surfaces[path[1:]])
             or self._custom(None, path) is not None
         )
 
@@ -574,15 +574,11 @@ class AgentGateway:
         if (
             type(public) is not bool
             or type(requires_approval) is not bool
-            or public
-            and scopes
-            or self.strict
-            and not (public or scopes)
-            or requires_approval
-            and not self.approvals
+            or (public and scopes)
+            or (self.strict and not (public or scopes))
+            or (requires_approval and not self.approvals)
             or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
-            or timeout_ms is not None
-            and (type(timeout_ms) is not int or timeout_ms < 1)
+            or (timeout_ms is not None and (type(timeout_ms) is not int or timeout_ms < 1))
         ):
             raise ConfigurationError("Invalid tool name, approval, timeout or access policy")
         _known_fields(metadata, {"icons", "_meta", "execution"}, "tool metadata")
@@ -988,17 +984,12 @@ class AgentGateway:
             else self._custom(verb, path)
         )
         needs_auth = (
-            path == "/mcp"
-            and self.surfaces["mcp"]
-            and verb in ("GET", "POST", "DELETE")
-            or path == discovery.TOOLS
-            and document_enabled(self, path)
-            and verb in ("GET", "HEAD")
-            or path == "/a2a"
-            and self.surfaces["a2a"]
-            and verb == "POST"
-            or custom
-            and custom[1]
+            (path == "/mcp" and self.surfaces["mcp"] and verb in ("GET", "POST", "DELETE"))
+            or (
+                path == discovery.TOOLS and document_enabled(self, path) and verb in ("GET", "HEAD")
+            )
+            or (path == "/a2a" and self.surfaces["a2a"] and verb == "POST")
+            or (custom and custom[1])
         )
         quota = {}
         units = 1
