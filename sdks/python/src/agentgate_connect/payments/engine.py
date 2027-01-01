@@ -24,6 +24,7 @@ from .money import (
     BudgetExceededError,
     Money,
     SpendBudget,
+    _InactiveReservationError,
     assert_money,
     money_to_json,
     now_ms,
@@ -254,7 +255,7 @@ class PaymentsEngine:
 
     async def _close(self, row, status):
         if self.budget:
-            with suppress(ValueError):
+            with suppress(_InactiveReservationError):
                 await self.budget.reconcile(f"{row['id']}:{row['attempt']}", status)
 
     @staticmethod

@@ -164,6 +164,10 @@ class BudgetExceededError(ValueError):
     """The reservation conflicts with the host's limits or an existing hold."""
 
 
+class _InactiveReservationError(ValueError):
+    """Only the absence of an active hold is harmless during payment cleanup."""
+
+
 class SpendBudget:
     """Coordinate holds across workers. Limits are shared across the store namespace."""
 
@@ -445,7 +449,7 @@ class SpendBudget:
         for _ in range(5):
             old = await self.store.get(key)
             if not old or old["state"] != "held":
-                raise ValueError("Reservation is missing or already closed")
+                raise _InactiveReservationError("Reservation is missing or already closed")
             item = dict(old, state=outcome)
             ttl = 60
             if outcome == "settled":

@@ -59,6 +59,27 @@ def test_policy_must_still_authorize_dispatch_after_reserving_budget(change):
     asyncio.run(run())
 
 
+def test_cleanup_keeps_store_failures_distinct_from_an_inactive_hold():
+    class Store(MemoryStore):
+        async def get(self, key):
+            if provider.dispatches and key.startswith("payments:budget:reservation:"):
+                raise ValueError("store could not decode the reservation")
+            return await super().get(key)
+
+    async def run():
+        store = Store()
+        budget = budget_for(store)
+        with pytest.raises(ValueError, match="missing or already closed"):
+            await budget.release("absent")
+        engine = payments.PaymentsEngine(store, [provider], budget=budget)
+        with pytest.raises(ValueError, match="store could not decode"):
+            await buy(engine)
+        assert len(provider.dispatches) == 1
+
+    provider = payments.SandboxMethod(["fail-before"], allow_in_production=True)
+    asyncio.run(run())
+
+
 def test_interrupted_hold_rechecks_cap_and_released_hold_is_not_a_permit():
     async def run():
         class Store(MemoryStore):
