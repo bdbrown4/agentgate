@@ -4,11 +4,15 @@ The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Page
 
 ## Release labels
 
-The version selector calls a build a release when the TypeScript package,
-source, compiler options and CLI match its release tag. A development tree
-gets an Unreleased label, a link to the newest tagged guides and source
-links pinned to the build commit. The JSON API records the source reference.
-Tagged guides are read as Markdown. The build never executes their source.
+The version selector compares all five SDKs with the repository tag for
+the TypeScript package version. Runtime sources, CLIs, bundled data and
+package manifests count. Editing a guide, test or example alone leaves
+the release label intact. A preview lists the SDKs that changed and links
+to the newest tagged guides. The TypeScript API reference and its JSON
+export track TypeScript separately, so a Python change alone keeps the
+published TypeScript source links. The builder reads archived Markdown
+without executing code from old tags. Search and the full-text export cover the current release.
+- Keep sample data local. `site/assets/playground.js` shares a browser-compiled SDK with the demo. The configuration builder serializes validated inputs to TypeScript. The page never runs code pasted by a visitor.
 
 ## Preview a change
 

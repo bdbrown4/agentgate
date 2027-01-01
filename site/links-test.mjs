@@ -360,7 +360,8 @@ test('every article has a canonical URL, Markdown alternate, discovery metadata 
       assert.deepEqual(options.filter(m => m[2]).map(m => m[1]), [home.pathname + slug], slug);
       assert.deepEqual(options.map(m => m[3]).sort(), [build.label, ...versions.map(v => 'v' + v)].sort(), slug);
       if (!build.released && !archived) {
-        assert.match(markup, /unreleased changes/i, slug);
+        assert.ok(markup.includes('<b>unreleased changes</b>' + build.scope), slug);
+        assert.ok(read(slug + 'index.md').includes('unreleased changes' + build.scope), slug);
         if (build.previous) assert.ok(versions.includes(build.previous), 'missing latest tagged archive');
       }
       for (const [, value, , label] of options) {
@@ -396,6 +397,8 @@ test('search, sitemap and full-text documentation cover current pages exactly on
 test('machine-readable API matches package subpaths, exact signatures, source links, and search results', () => {
   assert.equal(api.package, pkg.name);
   assert.equal(api.version, pkg.version);
+  assert.equal(api.release, build.typescriptReleased);
+  assert.equal(api.sourceRef, build.ref);
   const reference = latest.filter(slug => slug.startsWith('reference/') && slug !== 'reference/');
   assert.deepEqual(api.entries.map(e => e.url).sort(), reference.map(absolute).sort());
   const modules = api.entries.filter(e => !e.symbol).map(e => e.module === 'core' ? '.' : './' + e.module);

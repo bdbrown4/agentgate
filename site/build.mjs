@@ -31,10 +31,12 @@ emit('assets/icon.svg',`<svg viewBox="0 0 42 42" xmlns="http://www.w3.org/2000/s
 emit('.nojekyll','');
 
 const latest=pages.filter(p=>!p.archived);
+const status = build.released ? 'These guides cover v'+version+'.' :
+  'These guides include unreleased changes'+build.scope+'.';
 function markdown(page){
   const body = page.markdown.trim();
   if (build.released || page.archived) return body;
-  return body.replace(/^# .+/, heading => heading + '\n\n> TypeScript '+version+' · '+build.label+'.');
+  return body.replace(/^# .+/, heading => heading + '\n\n> '+status);
 }
 const search=[], seen=new Set();
 const compact=s=>s.replace(/```[\s\S]*?```/g,' ').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/[`#|*>~]/g,' ').replace(/\s+/g,' ').trim();
@@ -51,15 +53,15 @@ for(const p of pages){
 }
 const api=latest.filter(p=>p.group==='API reference');
 emit('search.json',search);
-emit('api.json',{package:pkg.name,version,release:build.released,sourceRef:build.ref,entries:api.filter(p=>p.module).map(p=>({
+emit('api.json',{package:pkg.name,version,release:build.typescriptReleased,sourceRef:build.ref,entries:api.filter(p=>p.module).map(p=>({
   module:p.module,symbol:p.symbol,kind:p.kind,maturity:p.maturity,description:p.description,
   signature:p.signature,url:url(p.path),markdown:url(p.path+'index.md'),source:p.sourceUrl}))});
 const index=latest.filter(p=>!p.symbol).map(p=>' - ['+p.title+']('+url(p.path+'index.md')+') — '+p.description).join('\n');
-const intro=`# AgentGate · TypeScript ${build.label}
+const intro=`# AgentGate · ${build.label}
 
 > ${overview}
 
-Start with “Choose your language” below. Each SDK has a native gateway and Doctor. The Python, .NET, Go and Rust packages are versioned independently of TypeScript. This site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
+${status} Start with “Choose your language” below. Each SDK has a native gateway and Doctor. The Python, .NET, Go and Rust packages are versioned independently of TypeScript. This site hosts static documentation. The demo and playground run in the browser. Do not send RPC requests to this GitHub Pages origin.
 
 ## Documentation
 
@@ -78,7 +80,7 @@ emit('llms.txt',intro);
 emit('llms-full.txt',intro+'\n'+latest.map(p=>'\n---\n\nSource: '+url(p.path+'index.md')+'\n\n'+markdown(p)).join('\n'));
 emit('agents.md',`# Using AgentGate documentation
 
-Start with the [documentation index](${url('llms.txt')}) and [choose a language](${url('docs/languages/index.md')}). Each HTML article has an index.md alternate. The TypeScript documentation covers ${version} (${build.label}). The Python, .NET, Go and Rust SDKs have their own versions.
+Start with the [documentation index](${url('llms.txt')}) and [choose a language](${url('docs/languages/index.md')}). Each HTML article has an index.md alternate. ${status} The TypeScript API reference covers ${version}. The Python, .NET, Go and Rust SDKs have their own versions.
 
 Choose an integration using the [protocol adoption policy](${url('docs/protocol-adoption/index.md')}) and [tested revisions](${url('docs/compatibility/index.md')}).
 

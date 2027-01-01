@@ -53,7 +53,7 @@ export function documentPage(p,all,extras=''){
     <button type="button" data-markdown="${base+p.path}index.md">${icon('copy',15)} Copy page</button>
     <a href="${base+p.path}index.md">${icon('file-code',15)} Markdown</a>${edit}</div>`;
   const help=p.archived?`<aside class="archived">Archived guides from <b>v${current}</b>. <a href="${base}docs/">Read the current documentation</a></aside>`:
-    build.released?'':`<aside class="archived">These guides include <b>unreleased changes</b> for TypeScript ${version}.${build.previous?` <a href="${base}v/${build.previous}/">Read v${build.previous} guides</a>`:''}</aside>`;
+    build.released?'':`<aside class="archived">These guides include <b>unreleased changes</b>${esc(build.scope)}.${build.previous?` <a href="${base}v/${build.previous}/">Read v${build.previous} guides</a>`:''}</aside>`;
   const showToc=toc.length<=22?toc:toc.filter(h=>h.depth===2);
   const nextLink=(page,back)=>page?`<a href="${base+page.path}"><small>${back?'Previous':'Next'}</small>${esc(page.title)} ${icon(back?'arrow-left':'arrow-right',15)}</a>`:'<span></span>';
   const crumb=isRef?['reference/','API reference']:p.group==='Examples'?['examples/','Examples']:['docs/','Docs'];
