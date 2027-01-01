@@ -3,23 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-from contextvars import ContextVar
-from copy import deepcopy
 import ipaddress
 import json
 import re
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 
-from ._public import public_address, public_client
-from ._http_pool import chunks, tls_context, USER_AGENT
+from ._http_pool import USER_AGENT, chunks, tls_context
 from ._protocol import strict_json
+from ._public import public_address, public_client
+from .federation_inventory import FederationInventory, _now, _require
 from .gateway import ConfigurationError, invoke
-from .federation_inventory import _require, _now
 
 _LIMIT = 4 << 20
 _RESERVED = {
@@ -35,12 +35,12 @@ _RESERVED = {
     "mcp-name",
     "a2a-version",
 }
-_background = set()
+_background: set[asyncio.Task[None]] = set()
 exchange_deadline: ContextVar[float | None] = ContextVar("federation_deadline", default=None)
 
 
 def background(coro):
-    async def monitor():
+    async def monitor() -> None:
         try:
             await coro
         except Exception:
@@ -204,7 +204,8 @@ class Source:
         self.headers = config.get("headers")
         self.transport = config.get("fetch")
         self.enabled, self.sink, self.origins = enabled, sink, allowed
-        self.observation = self.inventory = None
+        self.observation: dict | None = None
+        self.inventory: FederationInventory | None = None
         _require(
             isinstance(self.namespace, str)
             and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", self.namespace)
@@ -234,9 +235,10 @@ class Source:
         self.access = deepcopy({k: config[k] for k in ("public", "scopes") if k in config})
 
     def update(self, **fields):
-        if self.inventory:
-            with self.inventory._lock:
-                self.observation.update(fields)
+        if self.inventory is None or self.observation is None:
+            return
+        with self.inventory._lock:
+            self.observation.update(fields)
 
     def switched(self, outcome):
         self.update(lastSwitch=dict(outcome=outcome, at=_now()))
@@ -294,9 +296,10 @@ class Source:
                 elif verb == "GET":
                     h["accept"] = "application/json"
                 h.update(headers or {})
-                req = httpx.Request(
-                    verb, self.card if method == "card" else self.url, headers=h, content=body
-                )
+                destination = self.card if method == "card" else self.url
+                if destination is None:
+                    raise ConfigurationError("No federation destination for this method")
+                req = httpx.Request(verb, destination, headers=h, content=body)
                 req.headers.setdefault("user-agent", USER_AGENT)
                 req.headers["accept-encoding"] = "identity"
                 await self.authorize()

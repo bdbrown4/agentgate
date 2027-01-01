@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timezone
-import logging
 from weakref import WeakValueDictionary
 
 from starlette.responses import StreamingResponse
 
 from .gateway import CallContext
-from .mcp import error, result, _id
+from .mcp import _id, error, result
 from .schema import dumps
 
 log = logging.getLogger("agentgate")
@@ -183,7 +183,7 @@ class _EventStream(StreamingResponse):
 
     def __init__(self, active):
         self._active = active
-        self._frames = asyncio.Queue(maxsize=64)
+        self._frames: asyncio.Queue[str | None] = asyncio.Queue(maxsize=64)
         self._closed = asyncio.Event()
         super().__init__(
             self._read(), media_type="text/event-stream", headers={"cache-control": "no-cache"}
@@ -321,7 +321,7 @@ class A2AServer:
         self.store = options.get("store") or MemoryTaskStore()
         self.inflight = {}
         self.delegated = False
-        self._locks = WeakValueDictionary()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     @staticmethod
     def modern(req):
@@ -619,7 +619,9 @@ class A2AServer:
         if _major(req) not in ("0", "1"):
             return error(rid, -32009, "Unsupported A2A version")
         modern = self.modern(req)
-        method = _V1.get(body["method"], body["method"]) if modern else body["method"]
+        method: str = body["method"]
+        if modern:
+            method = _V1.get(method, method)
         params = body.get("params") or {}
         if not isinstance(params, dict):
             return error(rid, -32602, "Invalid params")

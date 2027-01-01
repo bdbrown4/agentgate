@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 import re
 
-from . import _federation_mcp as mcp, _federation_a2a as a2a
+from . import _federation_a2a as a2a
+from . import _federation_mcp as mcp
 from ._federation_http import Source, can_start, origins
-from .federation_inventory import FederationInventory, compare_federation_inventories, _require
+from .federation_inventory import (
+    FederationInventory,
+    _require,
+)
+from .federation_inventory import compare_federation_inventories as compare_federation_inventories
 from .gateway import AgentGateway
 from .plugins import GatewayPlugin
 
@@ -41,7 +46,8 @@ def _prepare(options, config, *, planning=False):
     _require("enabled" not in controls or type(enabled) is bool or callable(enabled))
     _require(sink is None or callable(sink))
     g = (_PlanGateway if planning else AgentGateway)(**options)
-    servers, agents = [], []
+    servers: list[Source] = []
+    agents: list[Source] = []
     selectors = set()
     for protocol, rows in (("mcp", servers), ("a2a", agents)):
         items = config.get(protocol, [])

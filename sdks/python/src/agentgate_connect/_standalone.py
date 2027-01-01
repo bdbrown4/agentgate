@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from pathlib import Path
 import re
 import stat
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from starlette.responses import HTMLResponse
 
+from ._federation_http import endpoint
 from ._protocol import strict_json
 from ._public import public_address
-from ._federation_http import endpoint
-from .federation import plan_federation, create_federated_gateway
+from .federation import create_federated_gateway, plan_federation
 from .guides import guide_markdown, guide_page
-from .links import agent_head_tags, agent_discovery_headers, markdown_page, prefers_markdown
+from .links import agent_discovery_headers, agent_head_tags, markdown_page, prefers_markdown
 from .rate_limit import RateLimiter
 
 SOURCE = "namespace url tokenEnv timeoutMs allowLoopback"
@@ -166,8 +166,8 @@ class Standalone:
 
         self._path = path
         self._offline = offline
-        self._namespaces = set()
-        self._secrets = set()
+        self._namespaces: set[str] = set()
+        self._secrets: set[str] = set()
         root = obj(read(path), "version site clients rateLimit instructions mcp a2a openapi")
         require(
             type(root.get("version")) in (int, float) and root["version"] == 1,
@@ -176,7 +176,7 @@ class Standalone:
         site = obj(root["site"], "name url description")
         url = address(site["url"], site=True)
         self.port = urlsplit(url).port or 3000
-        self._clients = []
+        self._clients: list[dict] = []
         for entry in array(root.get("clients", [])):
             client = obj(entry, "name keyEnv scopes")
             name = text(client["name"])
@@ -256,10 +256,8 @@ class Standalone:
         value = (
             "offline-configuration-validation-" + name if self._offline else os.environ.get(name)
         )
-        require(
-            value and re.fullmatch(r"[A-Za-z0-9._~+/-]{32,2048}={0,2}", value),
-            f"Missing or invalid credential in {name}",
-        )
+        if not value or not re.fullmatch(r"[A-Za-z0-9._~+/-]{32,2048}={0,2}", value):
+            raise ConnectError(f"Missing or invalid credential in {name}")
         require(value not in self._secrets, "Use a different credential for each client and source")
         self._secrets.add(value)
         return value

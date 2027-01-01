@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from .a2a import A2ARequestError, _read, _translate
 from ._federation_http import endpoint
+from .a2a import A2ARequestError, _read, _translate
+from .federation_inventory import _contract, _json, _require, _version
 from .gateway import ConfigurationError, invoke
 from .guides import clean_metadata
-from .federation_inventory import _require, _json, _version, _contract
 from .state import MemoryStore
 
 _SELECT = "agentgate.skill"
@@ -36,7 +36,9 @@ async def discover(s):
             (raw,) = [k for k in card["skills"] if isinstance(k, dict) and k.get("id") == key]
             _require(isinstance(raw.get("name"), str) and isinstance(raw.get("description"), str))
             selector = s.namespace + "__" + key
-            tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+            tags = raw.get("tags")
+            if not isinstance(tags, list):
+                tags = []
             items.append(
                 dict(
                     id=selector,

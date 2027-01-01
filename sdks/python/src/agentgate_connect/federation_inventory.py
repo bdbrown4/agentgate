@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
-import re
 from threading import RLock
 
-from .baseline import _canonical, _order
 from ._version import __version__
+from .baseline import _canonical, _order
 from .gateway import ConfigurationError
 
 
@@ -84,21 +84,40 @@ def _operation(source, key, approvals):
         approval="not-applicable",
     )
     if mcp:
-        row["approval"] = (
-            "required"
-            if cfg.get("requiresApproval")
-            or not callable(required)
-            and ("*" in required or local in required)
-            else "conditional"
-            if callable(required)
-            else "not-required"
-        )
+        if cfg.get("requiresApproval"):
+            row["approval"] = "required"
+        elif callable(required):
+            row["approval"] = "conditional"
+        elif "*" in required or local in required:
+            row["approval"] = "required"
+        else:
+            row["approval"] = "not-required"
         if "annotations" in cfg:
             hints = cfg["annotations"].copy()
             if "title" in hints:
                 row["titleFingerprint"] = _hash(hints.pop("title"))
             row["annotations"] = hints
     return row
+
+
+def _switch_mode(enabled) -> str:
+    if callable(enabled):
+        return "dynamic"
+    if enabled is None:
+        return "unconfigured"
+    return "enabled" if enabled else "disabled"
+
+
+def _transport(source) -> str:
+    if source.origins is not None or source.pin_public:
+        return "restricted-https"
+    return "custom" if source.transport else "default"
+
+
+def _initialized(report: dict | None) -> dict:
+    if report is None:
+        raise ConfigurationError("Invalid federation declaration or inventory")
+    return report
 
 
 class FederationInventory:
@@ -111,7 +130,8 @@ class FederationInventory:
             _require(re.fullmatch(_KEY, key))
             self._metadata[key] = _review(value)
         self._lock = RLock()
-        self._report = self._plan = None
+        self._report: dict | None = None
+        self._plan: dict | None = None
 
     def _begin(self, g, sources):
         with self._lock:
@@ -130,18 +150,8 @@ class FederationInventory:
                     reportedVersion=None,
                     destinationFingerprint=_hash(_json([s.url, s.card])),
                     contractFingerprint=None,
-                    transport="restricted-https"
-                    if s.origins is not None or s.pin_public
-                    else "custom"
-                    if s.transport
-                    else "default",
-                    switchMode="dynamic"
-                    if callable(mode)
-                    else "enabled"
-                    if mode
-                    else "disabled"
-                    if mode is False
-                    else "unconfigured",
+                    transport=_transport(s),
+                    switchMode=_switch_mode(mode),
                     serviceHeaders=s.headers is not None,
                     authenticationRequired=bool(g.required),
                     gatewayScopes=_scopes(g.a2a.options.get("scopes", []))
@@ -169,8 +179,9 @@ class FederationInventory:
 
     def _finish(self, status):
         with self._lock:
-            self._report["status"] = status
-            for source in self._report["sources"]:
+            report = _initialized(self._report)
+            report["status"] = status
+            for source in report["sources"]:
                 if source["status"] == "configured":
                     source["status"] = {"ready": "imported", "disabled": "disabled"}.get(
                         status, "not-imported"
@@ -178,13 +189,11 @@ class FederationInventory:
 
     def plan(self) -> dict:
         with self._lock:
-            _require(self._plan)
-            return deepcopy(self._plan)
+            return deepcopy(_initialized(self._plan))
 
     def snapshot(self) -> dict:
         with self._lock:
-            _require(self._report)
-            return deepcopy(self._report)
+            return deepcopy(_initialized(self._report))
 
     def summary(self) -> dict:
         report = self.snapshot()
@@ -197,7 +206,7 @@ class FederationInventory:
 
 
 def _version(protocol, version, negotiated=False):
-    info = {}
+    info: dict[str, str] = {}
     if isinstance(protocol, str) and re.fullmatch("[0-9][0-9.-]{0,23}", protocol):
         info.update(
             observedProtocol=protocol, protocolEvidence="negotiated" if negotiated else "advertised"
@@ -269,6 +278,57 @@ def _incomplete(r):
     )
 
 
+def _source_change(
+    key: str, before: dict | None, after: dict | None, *, plans: bool
+) -> dict | None:
+    previous = {op["localName"]: op for op in (before or {}).get("operations", [])}
+    current = {op["localName"]: op for op in (after or {}).get("operations", [])}
+    added = sorted(current.keys() - previous.keys())
+    removed = sorted(previous.keys() - current.keys())
+    fields: list[str] = []
+
+    def compare(left: dict, right: dict, name: str, *properties: str) -> None:
+        if name in fields:
+            return
+        if any(_canonical(left.get(prop)) != _canonical(right.get(prop)) for prop in properties):
+            fields.append(name)
+
+    # Report each category once, in first-observed order across the source and its operations.
+    if before is None or after is None:
+        fields.append("added" if after else "removed")
+    else:
+        compare(before, after, "destination", "destinationFingerprint")
+        if added or removed:
+            fields.append("selection")
+        compare(before, after, "access", "authenticationRequired", "gatewayScopes")
+        for name in sorted(previous.keys() & current.keys()):
+            left, right = previous[name], current[name]
+            compare(left, right, "selection", "remoteName")
+            compare(left, right, "access", "access", "scopes")
+            compare(left, right, "approval", "approval")
+            compare(left, right, "annotations", "annotations", "titleFingerprint")
+        compare(before, after, "transport", "transport", "serviceHeaders")
+        compare(before, after, "switch", "switchMode")
+        compare(before, after, "protocol", "configuredProtocol")
+        if not plans:
+            compare(before, after, "availability", "status")
+            compare(before, after, "protocol", "observedProtocol", "protocolEvidence")
+            compare(before, after, "contract", "contractFingerprint")
+            compare(before, after, "version", "reportedVersion")
+        compare(before, after, "metadata", "metadata")
+
+    if not fields:
+        return None
+    protocol, namespace = key.split(":", 1)
+    return {
+        "protocol": protocol,
+        "namespace": namespace,
+        "fields": fields,
+        "addedOperations": added,
+        "removedOperations": removed,
+    }
+
+
 def compare_federation_inventories(approved: dict, candidate: dict) -> dict:
     """Compare observations of one deployment. Metadata edits alone do not change routing."""
     old, new = _index(approved), _index(candidate)
@@ -276,52 +336,9 @@ def compare_federation_inventories(approved: dict, candidate: dict) -> dict:
     plans = "planned" in (approved["status"], candidate["status"])
     changes = []
     for key in sorted(old.keys() | new.keys()):
-        a, b = old.get(key), new.get(key)
-        prev, nxt = ({o["localName"]: o for o in (s or {}).get("operations", [])} for s in (a, b))
-        added, removed = sorted(nxt.keys() - prev.keys()), sorted(prev.keys() - nxt.keys())
-        fields = []
-
-        def check(name, props, left=a, right=b):
-            if name not in fields and any(
-                _canonical(left.get(p)) != _canonical(right.get(p)) for p in props.split()
-            ):
-                fields.append(name)
-
-        if not a or not b:
-            fields.append("added" if b else "removed")
-        else:
-            check("destination", "destinationFingerprint")
-            if added or removed:
-                fields.append("selection")
-            check("access", "authenticationRequired gatewayScopes")
-            for name in sorted(prev.keys() & nxt.keys()):
-                for field, props in [
-                    ("selection", "remoteName"),
-                    ("access", "access scopes"),
-                    ("approval", "approval"),
-                    ("annotations", "annotations titleFingerprint"),
-                ]:
-                    check(field, props, prev[name], nxt[name])
-            check("transport", "transport serviceHeaders")
-            check("switch", "switchMode")
-            check("protocol", "configuredProtocol")
-            if not plans:
-                check("availability", "status")
-                check("protocol", "observedProtocol protocolEvidence")
-                check("contract", "contractFingerprint")
-                check("version", "reportedVersion")
-            check("metadata", "metadata")
-        if fields:
-            protocol, namespace = key.split(":", 1)
-            changes.append(
-                dict(
-                    protocol=protocol,
-                    namespace=namespace,
-                    fields=fields,
-                    addedOperations=added,
-                    removedOperations=removed,
-                )
-            )
+        change = _source_change(key, old.get(key), new.get(key), plans=plans)
+        if change is not None:
+            changes.append(change)
     partial = _incomplete(approved) or _incomplete(candidate)
     return dict(
         coverage="plan" if plans else "imports",

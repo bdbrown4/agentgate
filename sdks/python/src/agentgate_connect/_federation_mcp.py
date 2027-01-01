@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
-from .gateway import MCP_VERSIONS
-from .guides import clean_metadata
-from .federation_inventory import _contract, _version, _require
 from ._federation_http import background, exchange_deadline
-from .openapi import ImportedTool
-from .schema import compact_descriptor, dumps
 from ._federation_params import compile_param_headers, field_value
 from ._version import __version__
+from .federation_inventory import _contract, _require, _version
+from .gateway import MCP_VERSIONS
+from .guides import clean_metadata
+from .openapi import ImportedTool
+from .schema import compact_descriptor, dumps
 
 _MODERN = "2026-07-28"
 _HINTS = ("destructiveHint", "readOnlyHint", "openWorldHint", "idempotentHint")
@@ -143,7 +143,7 @@ async def discover(s):
                 )
             selected = {}
             cursors = set()
-            params = {}
+            params: dict[str, str] = {}
             for _ in range(20):
                 page = await request("tools/list", params)
                 _require(isinstance(page.get("tools"), list))
