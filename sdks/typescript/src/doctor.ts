@@ -7,8 +7,8 @@ import { domainChecks, domainDiscovery, registryCheck } from './doctor-discovery
 import { isRegistryName } from './registry-manifest.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
-import { handshakeProblem, legacyOffered, listingProblem, MCP_LEGACY_VERSION, versionList } from './doctor-protocol.ts';
-import { MCP_MODERN_VERSION } from './mcp-versions.ts';
+import { versionList } from './doctor-protocol.ts';
+import { listTools, negotiate, type Connection, type ProbeRequest, type SendProbe } from './doctor-mcp.ts';
 import { readWebMcpResponse } from './webmcp-response.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
 
@@ -112,9 +112,6 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_DURATION_MS = 30_000;
 const DEFAULT_MAX_REDIRECTS = 3;
 const DEFAULT_MAX_BYTES = 512 * 1024;
-
-const MCP_PROTOCOL_VERSION_META = 'io.modelcontextprotocol/protocolVersion';
-const MCP_CLIENT_CAPABILITIES_META = 'io.modelcontextprotocol/clientCapabilities';
 
 interface Fetched {
   url: string;
@@ -412,19 +409,7 @@ function classify(url: URL, base: URL): DestinationKey | undefined {
 
 // ── MCP JSON-RPC over Streamable HTTP ────────────────────────────────
 
-interface RpcOutcome {
-  status: number;
-  data: any;
-  sessionId?: string;
-}
-
-function successfulRpc({ status, data }: RpcOutcome, id: number): boolean {
-  return status === 200 && data?.jsonrpc === '2.0' && data.id === id && !('method' in data) && !('error' in data) && isRecord(data.result);
-}
-
-async function rpc(state: DoctorState, endpoint: string, body: {
-  jsonrpc: '2.0'; id?: number; method: 'server/discover' | 'initialize' | 'notifications/initialized' | 'tools/list'; params: object;
-}, extraHeaders: Record<string, string> = {}): Promise<RpcOutcome> {
+async function rpc(state: DoctorState, endpoint: string, body: ProbeRequest, extraHeaders: Record<string, string> = {}) {
   const res = await boundedFetch(state, endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders },
@@ -433,7 +418,7 @@ async function rpc(state: DoctorState, endpoint: string, body: {
   if (res.status === 401 || res.status === 403) state.evidence.denied = res.status;
   let data: unknown;
   if (body.id !== undefined && ['application/json', 'text/event-stream'].includes(mediaType(res.contentType))) {
-    try { data = JSON.parse(res.body); } catch { /* An empty or invalid envelope cannot satisfy successfulRpc. */ }
+    try { data = JSON.parse(res.body); } catch { /* An empty or invalid envelope cannot represent success. */ }
   }
   const sessionId = res.headers.get('mcp-session-id') ?? undefined;
   if (sessionId && new URL(res.url).origin !== new URL(endpoint).origin) {
@@ -442,33 +427,127 @@ async function rpc(state: DoctorState, endpoint: string, body: {
   return { status: res.status, data, sessionId };
 }
 
-// Never compare a card to an empty fallback or a partial first page.
-async function listTools(state: DoctorState, endpoint: string, params: object, headers: Record<string, string>) {
-  const tools: unknown[] = [];
-  const cursors = new Set<string>();
-  let cursor: string | undefined;
-  for (let page = 0; page < 20; page++) {
-    const id = 3 + page;
-    const list = await rpc(state, endpoint, {
-      jsonrpc: '2.0', id, method: 'tools/list', params: { ...params, cursor },
-    }, headers);
-    if (list.status !== 200) throw new Error('tools/list returned HTTP ' + list.status);
-    if (!successfulRpc(list, id)) {
-      const code = list.data?.error?.code;
-      throw new Error(typeof code === 'number' ? 'tools/list RPC error ' + code : 'invalid tools/list JSON-RPC response');
-    }
-    const problem = listingProblem(list.data.result, headers['mcp-protocol-version'] === MCP_MODERN_VERSION, tools.length);
-    if (problem) throw new Error(problem);
-    const { tools: entries, nextCursor } = list.data.result;
-    for (const entry of entries) tools.push(entry);
-    if (nextCursor === undefined) return readListedTools(tools, headers['mcp-protocol-version'] === MCP_MODERN_VERSION);
-    if (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 4096 || cursors.has(nextCursor)) {
-      throw new Error('invalid or repeated tools/list nextCursor');
-    }
-    cursors.add(nextCursor);
-    cursor = nextCursor;
+async function checkHandshake(state: DoctorState, send: SendProbe, endpoint: string,
+  source: DiscoverySource | undefined, advertised: boolean) {
+  try {
+    const server = await negotiate(send);
+    add(state, {
+      id: 'mcp.handshake',
+      title: 'MCP handshake',
+      status: server ? 'pass' : 'fail',
+      expected: 'server/discover (modern) or initialize (legacy) succeeds',
+      observed: server
+        ? `${server.method} at ${endpoint} (protocol ${server.protocolVersion}${source ? `, discovered via ${source}` : ''})`
+        : advertised
+          ? `advertised MCP server at ${endpoint} is unreachable: both server/discover and initialize failed`
+          : 'both server/discover and initialize failed',
+      ...(server ? {} : { remediation: 'Check the MCP endpoint and its auth requirements.' }),
+    });
+    return server;
+  } catch (error) {
+    add(state, {
+      id: 'mcp.handshake',
+      title: 'MCP handshake',
+      status: 'fail',
+      observed: advertised ? `advertised MCP server at ${endpoint} is unreachable: ${describeError(error)}` : describeError(error),
+    });
   }
-  throw new Error('tools/list exceeds 20 pages');
+}
+
+async function checkToolListing(state: DoctorState, send: SendProbe, server: Connection,
+  fetched: Map<DestinationKey, Fetched>) {
+  const { options } = state;
+  const { method, protocolVersion, serverName, sessionId } = server;
+  // A successful fallback handshake supersedes an earlier denial.
+  state.evidence.denied = undefined;
+  state.handshake = { method, protocolVersion, serverName, session: Boolean(sessionId) };
+  if (!server.hasTools) {
+    state.evidence.noTools = options.expectedTools?.length ? 'fail' : 'skip';
+    add(state, { id: 'mcp.tools-list', title: 'MCP tools/list', status: 'skip', observed: 'No tools capability declared.' });
+    if (options.expectedTools?.length) {
+      add(state, { id: 'mcp.expected-tools', title: 'Expected tools are listed', status: 'fail',
+        expected: options.expectedTools.join(', '), observed: 'No tools capability declared.' });
+    }
+    return;
+  }
+
+  let listed: ReturnType<typeof readListedTools>;
+  try {
+    listed = await listTools(send, server);
+    state.tools = [...listed.keys()];
+    add(state, {
+      id: 'mcp.tools-list',
+      title: 'MCP tools/list',
+      status: 'pass',
+      expected: 'a tools list',
+      observed: `${listed.size} tool(s): ${state.tools.join(', ') || 'none'}`,
+    });
+  } catch (error) {
+    add(state, {
+      id: 'mcp.tools-list', title: 'MCP tools/list', status: 'fail', observed: describeError(error),
+      remediation: 'Serve a successful tools/list response with a tools array and unique tool names.',
+    });
+    return;
+  }
+  state.observer?.listed(listed, server.serverVersion, server.instructions, sessionId);
+  compareToolDocuments(state, fetched, server, listed);
+}
+
+function compareToolDocuments(state: DoctorState, fetched: Map<DestinationKey, Fetched>,
+  server: Connection, listed: ReturnType<typeof readListedTools>) {
+  const { options } = state;
+  const guidance = compactGuidance(listed, server.instructions);
+  if (guidance) {
+    add(state, {
+      id: 'mcp.compact-guidance',
+      title: 'Compact responses are explained to agents',
+      status: guidance.missing ? 'warn' : 'pass',
+      expected: 'Compact mode is mentioned in each applicable tool description or the MCP server instructions.',
+      observed: guidance.missing ? `Missing compact guidance for ${guidance.missing}` : `Compact guidance found for ${guidance.count} tool(s)`,
+      ...(guidance.missing ? {
+        remediation: 'In the tool description or MCP instructions, explain when to use responseMode: "compact" and what the full result adds.',
+      } : {}),
+    });
+  }
+
+  const card = fetched.get('mcp.tool-card');
+  if (card?.status === 200) {
+    const differences = toolCardDifferences(card.body, listed, server.method === 'server/discover');
+    add(state, {
+      id: 'mcp.tool-card-matches',
+      title: 'MCP tool card matches tools/list',
+      status: differences ? 'fail' : 'pass',
+      expected: 'same unique tool names, inputSchema, outputSchema and annotations for this caller',
+      observed: differences || `${listed.size} tool(s) match`,
+      ...(differences ? { remediation: 'Generate the card and tools/list from the same tool definitions and caller permissions.' } : {}),
+    });
+  }
+
+  if (options.expectedTools?.length) {
+    const missing = options.expectedTools.filter((name) => !listed.has(name));
+    add(state, {
+      id: 'mcp.expected-tools',
+      title: 'Expected tools are listed',
+      status: missing.length ? 'fail' : 'pass',
+      expected: options.expectedTools.join(', '),
+      observed: missing.length ? `missing: ${missing.join(', ')}` : 'all present',
+      ...(missing.length ? { remediation: 'Check auth (--header), scopes and tool visibility.' } : {}),
+    });
+  }
+
+  const guide = fetched.get('guides.agents-md') ?? fetched.get('guides.agents');
+  if (guide && guide.status === 200) {
+    const names = guideToolNames(guide.body, mediaType(guide.contentType));
+    const unknown = names.filter((name) => !listed.has(name));
+    add(state, {
+      id: 'guide.tools-match',
+      title: 'Guide lists only tools that exist',
+      status: unknown.length ? 'fail' : 'pass',
+      expected: 'guide tool names are a subset of tools/list',
+      observed: unknown.length ? `unknown in guide: ${unknown.join(', ')}` : `${names.length} tool name(s) match`,
+      ...(unknown.length ? { remediation: 'Regenerate the guide from the same anonymous view as tools/list.' } : {}),
+    });
+  }
 }
 
 // ── The probe ───────────────────────────────────────────────────────
@@ -1293,195 +1372,18 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     } else if (!mcpEndpoint) {
       add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'no MCP endpoint advertised or found' });
     } else {
-      const modernMeta = {
-        [MCP_PROTOCOL_VERSION_META]: MCP_MODERN_VERSION,
-        [MCP_CLIENT_CAPABILITIES_META]: {},
-      };
-      let outcome: RpcOutcome | undefined;
-      let method: DoctorHandshake['method'] | undefined;
-      let protocolVersion: string | undefined;
-      let serverName: string | undefined;
-      try {
-        const discover = await rpc(
-          state,
-          mcpEndpoint,
-          { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta } },
-          { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'server/discover' },
-        );
-        const answered = successfulRpc(discover, 1);
-        if (answered && !legacyOffered(discover.data.result.supportedVersions)) {
-          const problem = handshakeProblem(discover.data.result, true);
-          if (problem) throw new Error(problem);
-          outcome = discover;
-          method = 'server/discover';
-          protocolVersion = MCP_MODERN_VERSION;
-          serverName = discover.data.result.serverInfo?.name ?? discover.data.result._meta?.['io.modelcontextprotocol/serverInfo']?.name;
-        } else {
-          if (discover.data?.error?.code === -32022 && !legacyOffered(discover.data.error.data?.supported)) {
-            throw new Error('No compatible version in the server’s protocol rejection.');
-          }
-          if (!answered && discover.status === 200 && !discover.data?.error) throw new Error('Invalid server/discover response.');
-          const init = await rpc(state, mcpEndpoint, {
-            jsonrpc: '2.0',
-            id: 2,
-            method: 'initialize',
-            params: { protocolVersion: MCP_LEGACY_VERSION, capabilities: {}, clientInfo: { name: 'agentgate-doctor', version: VERSION } },
-          });
-          if (successfulRpc(init, 2)) {
-            const problem = handshakeProblem(init.data.result, false);
-            if (problem) throw new Error(problem);
-            if (init.sessionId !== undefined && !/^[!-~]{1,2048}$/.test(init.sessionId)) throw new Error('Invalid MCP session ID.');
-            const notified = await rpc(state, mcpEndpoint, {
-              jsonrpc: '2.0', method: 'notifications/initialized', params: {},
-            }, {
-              'mcp-protocol-version': init.data.result.protocolVersion,
-              ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
-            });
-            if (notified.status < 200 || notified.status >= 300) {
-              throw new Error('notifications/initialized returned HTTP ' + notified.status);
-            }
-            outcome = init;
-            method = 'initialize';
-            protocolVersion = init.data?.result?.protocolVersion;
-            serverName = init.data?.result?.serverInfo?.name;
-          }
-        }
-        add(state, {
-          id: 'mcp.handshake',
-          title: 'MCP handshake',
-          status: outcome ? 'pass' : 'fail',
-          expected: 'server/discover (modern) or initialize (legacy) succeeds',
-          observed: outcome
-            ? `${method} at ${mcpEndpoint} (protocol ${protocolVersion ?? 'unspecified'}${mcpSource ? `, discovered via ${mcpSource}` : ''})`
-            : advertisedRemotes.length
-              ? `advertised MCP server at ${mcpEndpoint} is unreachable: both server/discover and initialize failed`
-              : 'both server/discover and initialize failed',
-          ...(outcome ? {} : { remediation: 'Check the MCP endpoint and its auth requirements.' }),
-        });
-      } catch (error) {
-        add(state, {
-          id: 'mcp.handshake',
-          title: 'MCP handshake',
-          status: 'fail',
-          observed: advertisedRemotes.length ? `advertised MCP server at ${mcpEndpoint} is unreachable: ${describeError(error)}` : describeError(error),
-        });
-      }
+      const send: SendProbe = (request, headers) => rpc(state, mcpEndpoint, request, headers);
+      const server = await checkHandshake(state, send, mcpEndpoint, mcpSource, advertisedRemotes.length > 0);
+      if (server) await checkToolListing(state, send, server, fetched);
 
-      let listed: ReturnType<typeof readListedTools> | undefined;
-      if (outcome && method) {
-        // A successful fallback handshake supersedes an earlier denial.
-        state.evidence.denied = undefined;
-        state.handshake = { method, protocolVersion, serverName, session: Boolean(outcome.sessionId) };
-        if (outcome.data.result.capabilities.tools === undefined) {
-          state.evidence.noTools = options.expectedTools?.length ? 'fail' : 'skip';
-          add(state, { id: 'mcp.tools-list', title: 'MCP tools/list', status: 'skip', observed: 'No tools capability declared.' });
-          if (options.expectedTools?.length) {
-            add(state, { id: 'mcp.expected-tools', title: 'Expected tools are listed', status: 'fail',
-              expected: options.expectedTools.join(', '), observed: 'No tools capability declared.' });
-          }
-        }
-      }
-      if (outcome && method && protocolVersion && !state.evidence.noTools) {
-        const modern = method === 'server/discover';
-        try {
-          listed = await listTools(state, mcpEndpoint, modern ? { _meta: modernMeta } : {}, {
-            ...(outcome.sessionId ? { 'mcp-session-id': outcome.sessionId } : {}),
-            'mcp-protocol-version': protocolVersion,
-            ...(modern ? { 'mcp-method': 'tools/list' } : {}),
-          });
-          state.tools = [...listed.keys()];
-          add(state, {
-            id: 'mcp.tools-list',
-            title: 'MCP tools/list',
-            status: 'pass',
-            expected: 'a tools list',
-            observed: `${listed.size} tool(s): ${state.tools.join(', ') || 'none'}`,
-          });
-        } catch (error) {
-          add(state, {
-            id: 'mcp.tools-list', title: 'MCP tools/list', status: 'fail', observed: describeError(error),
-            remediation: 'Serve a successful tools/list response with a tools array and unique tool names.',
-          });
-        }
-      }
-
-      // 7. The advertised documents must agree with a successful tools/list.
-      if (listed) {
-        if (observer) {
-          const result = outcome!.data.result;
-          const version = result.serverInfo?.version ?? result._meta?.['io.modelcontextprotocol/serverInfo']?.version;
-          observer.listed(listed, version, result.instructions, outcome!.sessionId);
-        }
-        const guidance = compactGuidance(listed, outcome?.data.result.instructions);
-        if (guidance) {
-          add(state, {
-            id: 'mcp.compact-guidance',
-            title: 'Compact responses are explained to agents',
-            status: guidance.missing ? 'warn' : 'pass',
-            expected: 'Compact mode is mentioned in each applicable tool description or the MCP server instructions.',
-            observed: guidance.missing ? `Missing compact guidance for ${guidance.missing}` : `Compact guidance found for ${guidance.count} tool(s)`,
-            ...(guidance.missing ? {
-              remediation: 'In the tool description or MCP instructions, explain when to use responseMode: "compact" and what the full result adds.',
-            } : {}),
-          });
-        }
-
-        const card = fetched.get('mcp.tool-card');
-        if (card?.status === 200) {
-          const differences = toolCardDifferences(card.body, listed, method === 'server/discover');
-          add(state, {
-            id: 'mcp.tool-card-matches',
-            title: 'MCP tool card matches tools/list',
-            status: differences ? 'fail' : 'pass',
-            expected: 'same unique tool names, inputSchema, outputSchema and annotations for this caller',
-            observed: differences || `${listed.size} tool(s) match`,
-            ...(differences ? { remediation: 'Generate the card and tools/list from the same tool definitions and caller permissions.' } : {}),
-          });
-        }
-
-        if (options.expectedTools?.length) {
-          const missing = options.expectedTools.filter((name) => !listed.has(name));
-          add(state, {
-            id: 'mcp.expected-tools',
-            title: 'Expected tools are listed',
-            status: missing.length ? 'fail' : 'pass',
-            expected: options.expectedTools.join(', '),
-            observed: missing.length ? `missing: ${missing.join(', ')}` : 'all present',
-            ...(missing.length ? { remediation: 'Check auth (--header), scopes and tool visibility.' } : {}),
-          });
-        }
-
-        const guide = fetched.get('guides.agents-md') ?? fetched.get('guides.agents');
-        if (guide && guide.status === 200) {
-          const names = guideToolNames(guide.body, mediaType(guide.contentType));
-          const unknown = names.filter((name) => !listed.has(name));
-          add(state, {
-            id: 'guide.tools-match',
-            title: 'Guide lists only tools that exist',
-            status: unknown.length ? 'fail' : 'pass',
-            expected: 'guide tool names are a subset of tools/list',
-            observed: unknown.length ? `unknown in guide: ${unknown.join(', ')}` : `${names.length} tool name(s) match`,
-            ...(unknown.length ? { remediation: 'Regenerate the guide from the same anonymous view as tools/list.' } : {}),
-          });
-        }
-      }
-
-      // The advertised card must agree with what was selected and negotiated.
-      if (remoteBlocked) {
-        add(state, {
-          id: 'mcp.connection-card',
-          title: 'MCP connection card is consistent',
-          status: 'warn',
-          expected: `a remote on ${state.origin}`,
-          observed: `advertised ${offOriginRemotes.map((remote) => remote.url).join(', ')} is outside ${state.origin}; not probed (pass --allow-cross-origin)`,
-          remediation: 'Advertise the endpoint this site serves, or pass --allow-cross-origin when the remote is intentional.',
-        });
-      } else if (advertisedRemotes.length) {
+      // Compare the selected card even when the handshake fails.
+      const protocolVersion = server?.protocolVersion;
+      if (advertisedRemotes.length) {
         const versions = selectedRemote?.supportedProtocolVersions;
         const supported = versionList(versions) ? versions : undefined;
         const endpointAgrees = !selectedRemote || selectedRemote.url === mcpEndpoint;
         const versionAgrees = versions === undefined || (supported && (!protocolVersion || supported.includes(protocolVersion)));
-        const reachable = Boolean(outcome);
+        const reachable = Boolean(server);
         const consistent = reachable && endpointAgrees && versionAgrees;
         add(state, {
           id: 'mcp.connection-card',
