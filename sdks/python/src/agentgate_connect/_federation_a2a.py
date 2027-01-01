@@ -40,19 +40,19 @@ async def discover(s):
             if not isinstance(tags, list):
                 tags = []
             items.append(
-                dict(
-                    id=selector,
-                    name=clean_metadata(raw["name"], 256) or selector,
-                    description='Set message.metadata["agentgate.skill"] to '
+                {
+                    "id": selector,
+                    "name": clean_metadata(raw["name"], 256) or selector,
+                    "description": 'Set message.metadata["agentgate.skill"] to '
                     + _json(selector)
                     + ". "
                     + clean_metadata(raw["description"]),
-                    tags=[
+                    "tags": [
                         v
                         for tag in tags[:32]
                         if isinstance(tag, str) and (v := clean_metadata(tag, 128))
                     ],
-                )
+                }
             )
         interfaces = card.get("supportedInterfaces", [])
         advertised = isinstance(interfaces, list) and any(
@@ -98,12 +98,12 @@ def _reply(value, modern, tid, cid):
         and all(isinstance(part.get("kind"), str) for part in data["parts"])
         and (data.get("messageId") is None or isinstance(data["messageId"], str))
     )
-    item = dict(
-        kind="message",
-        role=data["role"],
-        parts=data["parts"],
-        messageId=data.get("messageId") or str(uuid4()),
-    )
+    item = {
+        "kind": "message",
+        "role": data["role"],
+        "parts": data["parts"],
+        "messageId": data.get("messageId") or str(uuid4()),
+    }
     if tid:
         item["taskId"] = tid
     if cid:
@@ -116,7 +116,7 @@ def _task(raw, modern, tid, cid):
     if modern:
         state = state.removeprefix("TASK_STATE_").lower().replace("_", "-")
     _require(state in _STATES)
-    result = dict(kind="task", id=tid, status=dict(state=state))
+    result = {"kind": "task", "id": tid, "status": {"state": state}}
     if cid:
         result["contextId"] = cid
     if raw["status"].get("timestamp"):
@@ -204,7 +204,11 @@ def install(g, sources, sets):
             remote = raw.get("contextId") or binding.get("contextId")
             cid = binding.get("localContext") or (_CONTEXT + str(uuid4()) if remote else None)
             p = ctx.principal
-            base = dict(selector=selector, endpoint=source.url, owner=None if p.anonymous else p.id)
+            base = {
+                "selector": selector,
+                "endpoint": source.url,
+                "owner": None if p.anonymous else p.id,
+            }
             if p.tenant is not None:
                 base["tenant"] = p.tenant
             if remote:
@@ -279,12 +283,12 @@ def install(g, sources, sets):
         if not ctx.principal.permits(routes[selector].access.get("scopes", [])):
             raise A2ARequestError(-32600, "Insufficient scope for this skill.")
         metadata.pop("owner", None)
-        outbound = dict(
-            kind="message",
-            role="user",
-            parts=data["parts"],
-            messageId=data.get("messageId") or str(uuid4()),
-        )
+        outbound = {
+            "kind": "message",
+            "role": "user",
+            "parts": data["parts"],
+            "messageId": data.get("messageId") or str(uuid4()),
+        }
         if metadata:
             outbound["metadata"] = metadata
         for k in ("taskId", "contextId"):

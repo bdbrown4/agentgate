@@ -134,27 +134,27 @@ def _axes(product, selected):
 
 
 def _labels(options):
-    return [dict(name=o["name"], label=o["label"]) for o in options]
+    return [{"name": o["name"], "label": o["label"]} for o in options]
 
 
 def _project(p, variants, selected=None, ids=None):
     def money(amount):
-        return dict(amount=int(amount), currency=p["variants"][0]["currency"])
+        return {"amount": int(amount), "currency": p["variants"][0]["currency"]}
 
     amounts = [v["amount"] for v in p["variants"]]
-    result = dict(
-        id=p["id"],
-        title=p["title"],
-        description=dict(plain=p.get("description", p["title"])),
-        price_range=dict(min=money(min(amounts)), max=money(max(amounts))),
-        variants=[],
-    )
+    result = {
+        "id": p["id"],
+        "title": p["title"],
+        "description": {"plain": p.get("description", p["title"])},
+        "price_range": {"min": money(min(amounts)), "max": money(max(amounts))},
+        "variants": [],
+    }
     if "url" in p:
         result["url"] = p["url"]
     if "image" in p:
-        result["media"] = [dict(type="image", url=p["image"], alt_text=p["title"])]
+        result["media"] = [{"type": "image", "url": p["image"], "alt_text": p["title"]}]
     if p.get("categories"):
-        result["categories"] = [dict(value=item) for item in p["categories"]]
+        result["categories"] = [{"value": item} for item in p["categories"]]
     if axes := _axes(p, selected):
         result["options"] = axes
     if selected is not None:
@@ -162,21 +162,21 @@ def _project(p, variants, selected=None, ids=None):
     size = len(dumps(result).encode())
     public_condition(size <= MAX_PRODUCT)
     for i, v in enumerate(variants):
-        item = dict(
-            id=v["id"],
-            title=v["title"],
-            description=dict(plain=p.get("description", v["title"])),
-            price=money(v["amount"]),
-            availability=dict(available=v["available"]),
-        )
+        item = {
+            "id": v["id"],
+            "title": v["title"],
+            "description": {"plain": p.get("description", v["title"])},
+            "price": money(v["amount"]),
+            "availability": {"available": v["available"]},
+        }
         if v.get("options"):
             item["options"] = _labels(v["options"])
         if ids is not None:
             item["inputs"] = []
             if not i and p["id"] in ids:
-                item["inputs"].append(dict(id=p["id"], match="featured"))
+                item["inputs"].append({"id": p["id"], "match": "featured"})
             if v["id"] in ids:
-                item["inputs"].append(dict(id=v["id"], match="exact"))
+                item["inputs"].append({"id": v["id"], "match": "exact"})
         size += len(dumps(item).encode()) + bool(i)
         public_condition(size <= MAX_PRODUCT)
         result["variants"].append(item)
@@ -270,9 +270,9 @@ async def run_catalog(catalog, op, body):
     if op["name"] == "get_product":
         raise UcpError(200, "not_found", "Product not found.")
     if lookup:
-        return dict(products=results)
+        return {"products": results}
     end = offset + len(results)
     pagination: dict[str, bool | int | str] = {"has_next_page": end < count, "total_count": count}
     if end < count:
         pagination["cursor"] = "p" + str(end)
-    return dict(products=results, pagination=pagination)
+    return {"products": results, "pagination": pagination}

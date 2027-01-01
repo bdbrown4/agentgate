@@ -633,7 +633,7 @@ def import_openapi_tools(
                 or _label(op.get("description"))
                 or method.upper() + " " + path
             )
-            tool = dict(name=key, description=clean_metadata(desc), inputSchema=schema)
+            tool = {"name": key, "description": clean_metadata(desc), "inputSchema": schema}
             permissions = list(scopes(operation)) if scopes else []
             if permissions:
                 tool["scopes"] = permissions

@@ -170,7 +170,7 @@ class ApprovalGate:
         return (self._gateway.absolute(self.path) if self._gateway else self.path) + "/" + ident
 
     async def _emit(self, row, agent, ok):
-        event = dict(tool=row["tool"], agent=agent, approvalId=row["id"], ok=ok)
+        event = {"tool": row["tool"], "agent": agent, "approvalId": row["id"], "ok": ok}
         if self._gateway:
             await self._gateway.emit("approval", **event)
         if self.on_event:
@@ -353,17 +353,17 @@ class ApprovalGate:
                         return {"kind": "denied", "id": previous}
                     continue
             ident, now = secrets.token_urlsafe(18), _now()
-            fresh = dict(
-                id=ident,
-                principalId=principal.id,
-                principalName=principal.name,
-                status="pending",
-                argsHash=fingerprint,
-                tool=tool,
-                args=args,
-                createdAt=now,
-                expiresAt=now + self.ttl_ms,
-            )
+            fresh = {
+                "id": ident,
+                "principalId": principal.id,
+                "principalName": principal.name,
+                "status": "pending",
+                "argsHash": fingerprint,
+                "tool": tool,
+                "args": args,
+                "createdAt": now,
+                "expiresAt": now + self.ttl_ms,
+            }
             if revision is not None:
                 fresh["revision"] = revision
             if principal.tenant is not None:
@@ -392,14 +392,14 @@ class ApprovalGate:
                     try:
                         await invoke(
                             self.on_request,
-                            dict(
-                                id=ident,
-                                url=notice["url"],
-                                tool=tool,
-                                principal=principal,
-                                arguments=args,
-                                expiresAt=fresh["expiresAt"],
-                            ),
+                            {
+                                "id": ident,
+                                "url": notice["url"],
+                                "tool": tool,
+                                "principal": principal,
+                                "arguments": args,
+                                "expiresAt": fresh["expiresAt"],
+                            },
                         )
                     except Exception:
                         pass
@@ -503,7 +503,13 @@ class ApprovalGate:
             return None
         ident = outcome["id"]
         url = self.url(ident)
-        notice = dict(id=ident, url=url, tool=name, status=outcome["kind"], channel="link")
+        notice = {
+            "id": ident,
+            "url": url,
+            "tool": name,
+            "status": outcome["kind"],
+            "channel": "link",
+        }
         if outcome["kind"] == "denied":
             return {
                 **_failed("Approval denied: a human rejected this call."),
@@ -514,7 +520,7 @@ class ApprovalGate:
             encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             await self.store.set(
                 "mcp:mrtr:" + token,
-                dict(principal=principal.id, tool=name, args=encoded, approvalId=ident),
+                {"principal": principal.id, "tool": name, "args": encoded, "approvalId": ident},
                 600,
             )
             schema = {
@@ -542,13 +548,13 @@ class ApprovalGate:
             try:
                 delivered = await invoke(
                     deliver,
-                    dict(
-                        id=ident,
-                        url=url,
-                        tool=name,
-                        principal=principal,
-                        arguments=copy.deepcopy(args),
-                    ),
+                    {
+                        "id": ident,
+                        "url": url,
+                        "tool": name,
+                        "principal": principal,
+                        "arguments": copy.deepcopy(args),
+                    },
                 )
                 if delivered:
                     result = copy.deepcopy(delivered)

@@ -89,7 +89,7 @@ class PaymentsSurface:
             raise InvalidQuote(
                 "price resolver returned a total that is not unit x quantity (no rounding allowed)"
             )
-        return dict(unit=unit, total=total, revision=str(await invoke(self.price.revision)))
+        return {"unit": unit, "total": total, "revision": str(await invoke(self.price.revision))}
 
     async def _buy(self, body, principal, tool, is_mcp):
         item, key = body.get("item"), body.get("idempotencyKey")
@@ -118,7 +118,7 @@ class PaymentsSurface:
             principal,
             action="checkout:pay",
             merchant=self.merchant,
-            items=[dict(id=item, quantity=n, unit=q["unit"])],
+            items=[{"id": item, "quantity": n, "unit": q["unit"]}],
             total=q["total"],
             idempotency_key=key,
             method=method,
@@ -235,15 +235,15 @@ def mount_payments(
             name,
             description="Pay for one item through the gateway payment engine (same policy, approval, budget and journal as the HTTP endpoint).",
             scopes=("payments:pay",),
-            input_schema=dict(
-                type="object",
-                required=["item", "idempotencyKey"],
-                properties=dict(
-                    item=dict(type="string"),
-                    quantity=dict(type="number"),
-                    idempotencyKey=dict(type="string", maxLength=255),
-                ),
-            ),
+            input_schema={
+                "type": "object",
+                "required": ["item", "idempotencyKey"],
+                "properties": {
+                    "item": {"type": "string"},
+                    "quantity": {"type": "number"},
+                    "idempotencyKey": {"type": "string", "maxLength": 255},
+                },
+            },
         )
         async def mcp(args, ctx):
             try:

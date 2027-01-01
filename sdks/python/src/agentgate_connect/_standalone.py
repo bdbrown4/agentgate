@@ -117,7 +117,7 @@ def address(raw, *, site=False):
 
 
 def install_home(gateway):
-    links = dict(absolute=True, markdown_url="/agents.md")
+    links = {"absolute": True, "markdown_url": "/agents.md"}
     head = agent_head_tags(gateway, **links)
     anchors = [("/agents", "Agent guide")]
     if gateway.surfaces["mcp"]:
@@ -152,10 +152,10 @@ def local_listener(host, port):
         return {}
     names = [f"[{host}]" if ":" in host else host, "localhost"]
     authorities = [f"{name}:{port}" for name in names]
-    return dict(
-        allowed_hosts=authorities + (names if port == 80 else []),
-        origins=[f"http://{name}" for name in (names if port == 80 else authorities)],
-    )
+    return {
+        "allowed_hosts": authorities + (names if port == 80 else []),
+        "origins": [f"http://{name}" for name in (names if port == 80 else authorities)],
+    }
 
 
 class Standalone:
@@ -182,7 +182,11 @@ class Standalone:
             name = text(client["name"])
             require(all(c["name"] != name for c in self._clients), "Duplicate client name")
             self._clients.append(
-                dict(name=name, key=self._secret(client["keyEnv"]), scopes=scopes(client["scopes"]))
+                {
+                    "name": name,
+                    "key": self._secret(client["keyEnv"]),
+                    "scopes": scopes(client["scopes"]),
+                }
             )
         limit = obj(root.get("rateLimit", {}), "max windowMs trustProxy")
         trust_proxy = limit.get("trustProxy", False)
@@ -234,19 +238,19 @@ class Standalone:
                 )
             )
         require(self._namespaces, "Configure at least one source")
-        self._settings = dict(
-            name=text(site["name"]),
-            url=url,
-            keys=self._clients,
-            description=text(site["description"], 1024) if "description" in site else "",
-            instructions=text(root["instructions"], 4096) if "instructions" in root else "",
-            guides=dict(agents=True, agentsMarkdown=True, llmsTxt=True, tokens=True),
-            surfaces=dict(mcp=bool(servers or self._tools), a2a=bool(agents)),
-            web_mcp=dict(credentials="omit"),
-            rate_limit=RateLimiter(maximum, window, trust_proxy=trust_proxy),
-        )
-        self._federation = dict(mcp=servers, a2a=agents)
-        plan_federation(self._settings, self._federation, dict(deployment="connect"))
+        self._settings = {
+            "name": text(site["name"]),
+            "url": url,
+            "keys": self._clients,
+            "description": text(site["description"], 1024) if "description" in site else "",
+            "instructions": text(root["instructions"], 4096) if "instructions" in root else "",
+            "guides": {"agents": True, "agentsMarkdown": True, "llmsTxt": True, "tokens": True},
+            "surfaces": {"mcp": bool(servers or self._tools), "a2a": bool(agents)},
+            "web_mcp": {"credentials": "omit"},
+            "rate_limit": RateLimiter(maximum, window, trust_proxy=trust_proxy),
+        }
+        self._federation = {"mcp": servers, "a2a": agents}
+        plan_federation(self._settings, self._federation, {"deployment": "connect"})
 
     def _secret(self, name):
         require(
@@ -275,13 +279,13 @@ class Standalone:
             cfg.get("allowLoopback", False) is local,
             "Set allowLoopback to true only for loopback HTTP sources",
         )
-        result = dict(
-            namespace=name,
-            url=url,
-            allowLoopback=local,
-            _pinPublic=not local,
-            timeoutMs=positive(cfg.get("timeoutMs", 10000), 60000),
-        )
+        result = {
+            "namespace": name,
+            "url": url,
+            "allowLoopback": local,
+            "_pinPublic": not local,
+            "timeoutMs": positive(cfg.get("timeoutMs", 10000), 60000),
+        }
         if "tokenEnv" in cfg:
             token = self._secret(cfg["tokenEnv"])
             result["headers"] = lambda: {"authorization": "Bearer " + token}

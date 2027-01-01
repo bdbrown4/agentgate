@@ -23,31 +23,31 @@ def _one(s):
 
 def build_public_description(gateway, *, facts=()):
     g = gateway
-    desc = dict(
-        name=g.name,
-        description=g.description,
-        canonicalUrl=g.url + (g.base_path or "/"),
-        guides={},
-        tools=[],
-        facts=[],
-    )
+    desc = {
+        "name": g.name,
+        "description": g.description,
+        "canonicalUrl": g.url + (g.base_path or "/"),
+        "guides": {},
+        "tools": [],
+        "facts": [],
+    }
     for f in [*g.guides.get("facts", ()), *facts]:
-        desc["facts"].append(dict(title=_one(f["title"]), body=_one(f["body"])))
+        desc["facts"].append({"title": _one(f["title"]), "body": _one(f["body"])})
     if g.surfaces["mcp"]:
-        desc["mcp"] = dict(endpoint=g.absolute("/mcp"), transport="streamable-http")
+        desc["mcp"] = {"endpoint": g.absolute("/mcp"), "transport": "streamable-http"}
         for item in g.visible("tools"):
-            tool = dict(
-                name=item["name"],
-                description=item.get("description", ""),
-                browser=True,
-                requiresApproval=item.get("requiresApproval", False),
-            )
+            tool = {
+                "name": item["name"],
+                "description": item.get("description", ""),
+                "browser": True,
+                "requiresApproval": item.get("requiresApproval", False),
+            }
             title = item.get("title", item.get("annotations", {}).get("title"))
             if title is not None:
                 tool["title"] = title
             desc["tools"].append(tool)
     if g.surfaces["a2a"]:
-        desc["a2a"] = dict(endpoint=g.absolute("/a2a"))
+        desc["a2a"] = {"endpoint": g.absolute("/a2a")}
     if g.surfaces["aiCatalog"]:
         desc["catalog"] = g.absolute("/.well-known/ai-catalog.json")
     for key, path in [
@@ -65,7 +65,7 @@ def _start(d):
 
 
 def render_llms_txt(name, description=None, links=()):
-    lines = _start(dict(name=name, description=description))
+    lines = _start({"name": name, "description": description})
     if links:
         lines.extend(["## Links", ""])
         for link in links:
@@ -228,7 +228,7 @@ def guide_page(g):
 def guide_markdown(g, *, llms=False):
     if llms and not g.guides.get("llmsTxt"):
         links = [
-            dict(title=title, url=g.absolute(path), note=note)
+            {"title": title, "url": g.absolute(path), "note": note}
             for key, title, path, note in [
                 ("mcp", "MCP server", "/mcp", "tools for agents, Streamable HTTP"),
                 (

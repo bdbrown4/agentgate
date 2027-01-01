@@ -37,11 +37,11 @@ async def _connection(s, startup=False):
         return
     result, h = await s.exchange(
         "initialize",
-        dict(
-            protocolVersion="2025-11-25",
-            capabilities={},
-            clientInfo=dict(name="agentgate", version=__version__),
-        ),
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "agentgate", "version": __version__},
+        },
     )
     session = h.get("mcp-session-id")
     headers = {"mcp-session-id": session} if session else {}
@@ -77,7 +77,7 @@ def _descriptor(raw):
     if "outputSchema" in raw:
         # Remove remote compact annotations without changing the upstream argument schema.
         normalized, project = compact_descriptor(
-            dict(inputSchema={"type": "object"}, outputSchema=raw["outputSchema"])
+            {"inputSchema": {"type": "object"}, "outputSchema": raw["outputSchema"]}
         )
         output = normalized["outputSchema"]
         item["outputSchema"] = output["anyOf"][0] if project is not None else output
@@ -110,12 +110,15 @@ def _handler(s, name, bindings):
             )
             return {k: result[k] for k in ("content", "structuredContent") if k in result}
         except Exception:
-            return dict(
-                isError=True,
-                content=[
-                    dict(type="text", text="The upstream MCP tool could not complete the request.")
+            return {
+                "isError": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "The upstream MCP tool could not complete the request.",
+                    }
                 ],
-            )
+            }
         finally:
             exchange_deadline.reset(token)
 

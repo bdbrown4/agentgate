@@ -94,34 +94,37 @@ class SandboxAcpMerchant:
     def totals(self, lines, selections=None):
         subtotal = sum(i["unit_amount"] * i["quantity"] for i in lines)
         shipping = (self.shipping or {}).get("minor", 0)
-        return dict(
-            currency=self.currency, subtotal=subtotal, shipping=shipping, total=subtotal + shipping
-        )
+        return {
+            "currency": self.currency,
+            "subtotal": subtotal,
+            "shipping": shipping,
+            "total": subtotal + shipping,
+        }
 
     def handlers(self):
         return [
-            dict(
-                id="sandbox_token",
-                name="dev.agentgate.sandbox.token",
-                version=ACP_SNAPSHOT,
-                spec="https://agentgate.dev/specs/sandbox-token",
-                requires_delegate_payment=False,
-                requires_pci_compliance=False,
-                psp="agentgate-sandbox",
-                config_schema="https://agentgate.dev/schemas/sandbox-config.json",
-                instrument_schemas=["https://agentgate.dev/schemas/sandbox-instrument.json"],
-                config={"mode": "test"},
-            )
+            {
+                "id": "sandbox_token",
+                "name": "dev.agentgate.sandbox.token",
+                "version": ACP_SNAPSHOT,
+                "spec": "https://agentgate.dev/specs/sandbox-token",
+                "requires_delegate_payment": False,
+                "requires_pci_compliance": False,
+                "psp": "agentgate-sandbox",
+                "config_schema": "https://agentgate.dev/schemas/sandbox-config.json",
+                "instrument_schemas": ["https://agentgate.dev/schemas/sandbox-instrument.json"],
+                "config": {"mode": "test"},
+            }
         ]
 
     def fulfillment_options(self):
         return [
-            dict(
-                type="digital",
-                id="digital",
-                title="Digital delivery",
-                totals=[_line("fulfillment", "Digital delivery", 0)],
-            )
+            {
+                "type": "digital",
+                "id": "digital",
+                "title": "Digital delivery",
+                "totals": [_line("fulfillment", "Digital delivery", 0)],
+            }
         ]
 
     def issue_token(self, principal_id, session_id=None):
@@ -153,22 +156,22 @@ class SandboxAcpMerchant:
                     return deepcopy(old)
             n = len(self._orders) + 1
             ident = f"ord_{n}"
-            self._orders[ident] = dict(
-                id=ident,
-                checkout_session_id=session["id"],
-                permalink_url=f"https://sandbox.example/orders/{ident}",
-                order_number=str(1000 + n),
-                status="confirmed",
-                totals=session["totals"],
-                line_items=[
-                    dict(
-                        id=l["id"],
-                        title=l.get("name", l["id"]),
-                        quantity=dict(ordered=l["quantity"], current=l["quantity"]),
-                    )
+            self._orders[ident] = {
+                "id": ident,
+                "checkout_session_id": session["id"],
+                "permalink_url": f"https://sandbox.example/orders/{ident}",
+                "order_number": str(1000 + n),
+                "status": "confirmed",
+                "totals": session["totals"],
+                "line_items": [
+                    {
+                        "id": l["id"],
+                        "title": l.get("name", l["id"]),
+                        "quantity": {"ordered": l["quantity"], "current": l["quantity"]},
+                    }
                     for l in session["line_items"]
                 ],
-            )
+            }
             return deepcopy(self._orders[ident])
 
     def get_order(self, order_id):
@@ -176,9 +179,11 @@ class SandboxAcpMerchant:
 
 
 def _err(status, code, message, param=None):
-    obj = dict(
-        type="processing_error" if status >= 500 else "invalid_request", code=code, message=message
-    )
+    obj = {
+        "type": "processing_error" if status >= 500 else "invalid_request",
+        "code": code,
+        "message": message,
+    }
     if param:
         obj["param"] = param
     return JSONResponse(
@@ -252,7 +257,7 @@ def _selections(choices, offered, known):
             if not isinstance(item, str) or item not in known or item in allocated:
                 raise InvalidCheckout("An item must exist and may only be assigned once")
             allocated.add(item)
-        selected.append(dict(type=options[0]["type"], optionId=key, itemIds=ids.copy()))
+        selected.append({"type": options[0]["type"], "optionId": key, "itemIds": ids.copy()})
     return selected
 
 
@@ -327,7 +332,9 @@ class AcpSurface:
             raise InvalidCheckout("Expected between one and 500 items")
         wanted = [_quantity(i) for i in items]
         selected = _selections(choices, offered, {i for i, _ in wanted})
-        lines = await invoke(self.merchant.line_items, [dict(id=i, quantity=q) for i, q in wanted])
+        lines = await invoke(
+            self.merchant.line_items, [{"id": i, "quantity": q} for i, q in wanted]
+        )
         if sorted(map(_quantity, lines)) != sorted(wanted):
             raise ValueError("Different basket")
         for line in lines:
@@ -355,13 +362,16 @@ class AcpSurface:
         priced = []
         for line in lines:
             n = line["unit_amount"] * line["quantity"]
-            p = dict(
-                id=line["id"],
-                item={"id": line["id"]},
-                quantity=line["quantity"],
-                unit_amount=line["unit_amount"],
-                totals=[_line("items_base_amount", "Item(s) total", n), _line("total", "Total", n)],
-            )
+            p = {
+                "id": line["id"],
+                "item": {"id": line["id"]},
+                "quantity": line["quantity"],
+                "unit_amount": line["unit_amount"],
+                "totals": [
+                    _line("items_base_amount", "Item(s) total", n),
+                    _line("total", "Total", n),
+                ],
+            }
             if "name" in line:
                 p["name"] = line["name"]
             priced.append(p)
@@ -395,12 +405,12 @@ class AcpSurface:
                 session.update(
                     links=[],
                     messages=[
-                        dict(
-                            type="warning",
-                            code="price_change",
-                            content_type="plain",
-                            content="The total changed: a previous approval or payment attempt no longer applies to these terms.",
-                        )
+                        {
+                            "type": "warning",
+                            "code": "price_change",
+                            "content_type": "plain",
+                            "content": "The total changed: a previous approval or payment attempt no longer applies to these terms.",
+                        }
                     ],
                 )
             for k in ("buyer", "fulfillment_details"):
@@ -417,22 +427,22 @@ class AcpSurface:
             signer = getattr(self.merchant, "sign_checkout", None)
             rec.pop("checkoutJwt", None)
             if signer:
-                terms = dict(
-                    id=session["id"],
-                    merchant=self.merchant.name,
-                    currency=session["currency"],
-                    revision=rec["revision"],
-                    total=_total(totals),
-                    line_items=[
-                        dict(
-                            id=l["id"],
-                            quantity=l["quantity"],
-                            unit_amount=l["unit_amount"],
-                            subtotal=l["quantity"] * l["unit_amount"],
-                        )
+                terms = {
+                    "id": session["id"],
+                    "merchant": self.merchant.name,
+                    "currency": session["currency"],
+                    "revision": rec["revision"],
+                    "total": _total(totals),
+                    "line_items": [
+                        {
+                            "id": l["id"],
+                            "quantity": l["quantity"],
+                            "unit_amount": l["unit_amount"],
+                            "subtotal": l["quantity"] * l["unit_amount"],
+                        }
                         for l in lines
                     ],
-                )
+                }
                 rec["checkoutJwt"] = await invoke(signer, terms)
         except InvalidCheckout as error:
             return _err(400, "invalid_checkout", str(error))
@@ -450,20 +460,20 @@ class AcpSurface:
         if not isinstance(body.get("line_items"), list):
             return _err(400, "missing_line_items", "line_items is required", "$.line_items")
         ts = self.now()
-        session = dict(
-            id="cs_" + str(uuid4()),
-            protocol={"version": ACP_SNAPSHOT},
-            currency=self.merchant.currency,
-            fulfillment_options=getattr(self.merchant, "fulfillment_options", lambda: [])(),
-            messages=[],
-            links=[],
-            capabilities={"payment": dict(handlers=self.merchant.handlers())},
-            created_at=stamp(ts),
-            expires_at=stamp(ts + self.ttl * 1000),
-        )
+        session = {
+            "id": "cs_" + str(uuid4()),
+            "protocol": {"version": ACP_SNAPSHOT},
+            "currency": self.merchant.currency,
+            "fulfillment_options": getattr(self.merchant, "fulfillment_options", lambda: [])(),
+            "messages": [],
+            "links": [],
+            "capabilities": {"payment": {"handlers": self.merchant.handlers()}},
+            "created_at": stamp(ts),
+            "expires_at": stamp(ts + self.ttl * 1000),
+        }
         if body.get("metadata") is not None:
             session["metadata"] = body["metadata"]
-        rec = dict(session=session, principalId=owner, revision=1, createdAt=ts)
+        rec = {"session": session, "principalId": owner, "revision": 1, "createdAt": ts}
         err = await self._quote(rec, body, True, lease)
         return err or rec
 
@@ -515,9 +525,11 @@ class AcpSurface:
                 return _err(
                     400, "checkout_mismatch", "The mandates are bound to a different checkout"
                 )
-            mandates = dict(
-                checkout=raw["checkout"], payment=raw["payment"], checkoutJwt=rec["checkoutJwt"]
-            )
+            mandates = {
+                "checkout": raw["checkout"],
+                "payment": raw["payment"],
+                "checkoutJwt": rec["checkoutJwt"],
+            }
             for k, key in (("open_checkout", "openCheckout"), ("open_payment", "openPayment")):
                 if isinstance(raw.get(k), list):
                     mandates[key] = raw[k]
@@ -531,13 +543,13 @@ class AcpSurface:
         total = money(_total(s["totals"]), self.fmt)
 
         def token_input():
-            return dict(
-                handlerId=handler["id"],
-                token=token,
-                principalId=principal.id,
-                amount=deepcopy(total),
-                session=deepcopy(s),
-            )
+            return {
+                "handlerId": handler["id"],
+                "token": token,
+                "principalId": principal.id,
+                "amount": deepcopy(total),
+                "session": deepcopy(s),
+            }
 
         if not rec.get("redemption") and (
             validate_token := getattr(self.merchant, "validate_token", None)
@@ -591,7 +603,11 @@ class AcpSurface:
                 action="checkout:complete",
                 merchant=self.merchant.name,
                 items=[
-                    dict(id=l["id"], quantity=l["quantity"], unit=money(l["unit_amount"], self.fmt))
+                    {
+                        "id": l["id"],
+                        "quantity": l["quantity"],
+                        "unit": money(l["unit_amount"], self.fmt),
+                    }
                     for l in s["line_items"]
                 ],
                 total=total,
@@ -646,7 +662,7 @@ class AcpSurface:
                 redemption = await invoke(self.merchant.redeem_token, token_input())
                 if not isinstance(redemption.get("reference"), str) or not redemption["reference"]:
                     raise ValueError()
-                rec["redemption"] = dict(reference=redemption["reference"])
+                rec["redemption"] = {"reference": redemption["reference"]}
             except Exception as error:
                 _report("redemption", error, s["id"], op, token)
                 await mark(
@@ -660,10 +676,10 @@ class AcpSurface:
             try:
                 order = await invoke(
                     self.merchant.create_order,
-                    dict(
-                        session=deepcopy(s),
-                        payment=dict(reference=rec["redemption"]["reference"], operationId=op),
-                    ),
+                    {
+                        "session": deepcopy(s),
+                        "payment": {"reference": rec["redemption"]["reference"], "operationId": op},
+                    },
                 )
                 if not order.get("id"):
                     raise ValueError()
@@ -839,13 +855,13 @@ class AcpSurface:
                         headers = {"Idempotency-Key": idem}
                         if req.headers.get("request-id"):
                             headers["Request-Id"] = req.headers["request-id"]
-                row = dict(
-                    requestHash=digest,
-                    status=status,
-                    body=content,
-                    headers=headers,
-                    createdAt=self.now(),
-                )
+                row = {
+                    "requestHash": digest,
+                    "status": status,
+                    "body": content,
+                    "headers": headers,
+                    "createdAt": self.now(),
+                }
                 if action != "create":
                     row["revision"] = rec["revision"]
                 await request.finish(row, self.retention)

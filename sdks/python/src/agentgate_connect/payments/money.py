@@ -33,7 +33,7 @@ def money_format(code: str, decimals: int, network: str | None = None) -> MoneyF
         raise ValueError("Invalid money code")
     if not _count(decimals) or decimals > 18:
         raise ValueError("Invalid currency precision")
-    fmt: MoneyFormat = dict(code=code, decimals=int(decimals))
+    fmt: MoneyFormat = {"code": code, "decimals": int(decimals)}
     if network is not None:
         if not isinstance(network, str) or not re.fullmatch(
             r"[a-zA-Z0-9][a-zA-Z0-9:._-]*", network
@@ -46,10 +46,10 @@ def money_format(code: str, decimals: int, network: str | None = None) -> MoneyF
 def money(minor: int, fmt: MoneyFormat) -> Money:
     if not _count(minor) or not isinstance(fmt, dict):
         raise ValueError("Expected nonnegative, interoperable integer minor units")
-    return dict(
-        minor=int(minor),
-        format=money_format(fmt.get("code"), fmt.get("decimals"), fmt.get("network")),
-    )
+    return {
+        "minor": int(minor),
+        "format": money_format(fmt.get("code"), fmt.get("decimals"), fmt.get("network")),
+    }
 
 
 def assert_money(value: Any, *, allow_zero=False, max_minor: int | None = None) -> Money:
@@ -127,21 +127,23 @@ def require_payment_scope(scopes: Iterable[str], action: str) -> None:
 def terms_fingerprint(terms: dict) -> str:
     """Canonical SHA-256 digest shared with all AgentGate payment engines."""
     return hash_arguments(
-        dict(
-            merchant=terms["merchant"],
-            action=terms["action"],
-            items=[
-                dict(
-                    id=x["id"], quantity=x["quantity"], unit=money_to_json(assert_money(x["unit"]))
-                )
+        {
+            "merchant": terms["merchant"],
+            "action": terms["action"],
+            "items": [
+                {
+                    "id": x["id"],
+                    "quantity": x["quantity"],
+                    "unit": money_to_json(assert_money(x["unit"])),
+                }
                 for x in terms["items"]
             ],
-            total=money_to_json(assert_money(terms["total"])),
-            currency=terms["currency"],
-            expiresAt=terms.get("expiresAt"),
-            method=terms.get("method"),
-            metadata=terms.get("metadata") or {},
-        )
+            "total": money_to_json(assert_money(terms["total"])),
+            "currency": terms["currency"],
+            "expiresAt": terms.get("expiresAt"),
+            "method": terms.get("method"),
+            "metadata": terms.get("metadata") or {},
+        }
     )
 
 
@@ -329,7 +331,7 @@ class SpendBudget:
         m = assert_money(amount)
         code = m["format"]["code"]
         limit = self._limit(code)
-        terms = dict(id=id, principalId=principal_id, operationId=operation_id, amount=m)
+        terms = {"id": id, "principalId": principal_id, "operationId": operation_id, "amount": m}
         async with self._locked(id) as (key, check):
             old = await self.store.get(key)
             if old:
@@ -373,7 +375,7 @@ class SpendBudget:
             )
         if not id or not principal_id or not operation_id or ttl_seconds <= 0:
             raise ValueError("Invalid reservation")
-        terms = dict(id=id, principalId=principal_id, operationId=operation_id, amount=m)
+        terms = {"id": id, "principalId": principal_id, "operationId": operation_id, "amount": m}
         async with self._locked(id) as (key, check):
             old = await self.store.get(key)
             if old:

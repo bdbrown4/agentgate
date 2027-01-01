@@ -67,9 +67,12 @@ class SandboxMethod:
         self.dispatches: list[dict] = []
 
     def capabilities(self):
-        return dict(
-            name="sandbox", versions=["1"], operations=["dispatch", "status"], simulated=True
-        )
+        return {
+            "name": "sandbox",
+            "versions": ["1"],
+            "operations": ["dispatch", "status"],
+            "simulated": True,
+        }
 
     @property
     def captures(self):
@@ -82,57 +85,67 @@ class SandboxMethod:
 
     async def dispatch(self, request: dict):
         if self._blocked():
-            return dict(
-                ok=False,
-                definitive=True,
-                reason="SandboxMethod is simulated and requires explicit opt-in",
-            )
+            return {
+                "ok": False,
+                "definitive": True,
+                "reason": "SandboxMethod is simulated and requires explicit opt-in",
+            }
         key = request["idempotencyKey"]
-        self.dispatches.append(dict(idempotencyKey=key, amount=deepcopy(request["amount"])))
+        self.dispatches.append({"idempotencyKey": key, "amount": deepcopy(request["amount"])})
         if old := self.ledger.get(key):
             if old["state"] == "failed":
-                return dict(ok=False, definitive=True, reason="previously failed")
-            return dict(ok=True, status=old["state"], providerReference=old["providerReference"])
+                return {"ok": False, "definitive": True, "reason": "previously failed"}
+            return {
+                "ok": True,
+                "status": old["state"],
+                "providerReference": old["providerReference"],
+            }
         behavior = self.behaviors.pop(0) if self.behaviors else "capture"
         if behavior == "fail-before":
-            return dict(ok=False, definitive=True, reason="sandbox: declined before processing")
+            return {
+                "ok": False,
+                "definitive": True,
+                "reason": "sandbox: declined before processing",
+            }
         if behavior == "fail-ambiguous":
-            return dict(
-                ok=False, definitive=False, reason="sandbox: connection lost, outcome unknown"
-            )
+            return {
+                "ok": False,
+                "definitive": False,
+                "reason": "sandbox: connection lost, outcome unknown",
+            }
         ref = f"sbx_{len(self.ledger) + 1}"
-        self.ledger[key] = dict(
-            idempotencyKey=key,
-            amount=deepcopy(request["amount"]),
-            operationId=request["operationId"],
-            payee=request["payee"],
-            providerReference=ref,
-            state="captured",
-        )
+        self.ledger[key] = {
+            "idempotencyKey": key,
+            "amount": deepcopy(request["amount"]),
+            "operationId": request["operationId"],
+            "payee": request["payee"],
+            "providerReference": ref,
+            "state": "captured",
+        }
         if behavior == "commit-then-drop":
             raise ConnectionError("sandbox: response dropped after commit")
-        return dict(ok=True, providerReference=ref, status="captured")
+        return {"ok": True, "providerReference": ref, "status": "captured"}
 
     async def status(self, request: dict):
         if self._blocked() or not (entry := self.ledger.get(request["idempotencyKey"])):
-            return dict(state="unknown", detail="no record for that idempotency key")
-        return dict(state=entry["state"], amount=deepcopy(entry["amount"]))
+            return {"state": "unknown", "detail": "no record for that idempotency key"}
+        return {"state": entry["state"], "amount": deepcopy(entry["amount"])}
 
 
 def _uncertain(ident, note):
-    return dict(result="needs-reconcile", operationId=ident, note=note)
+    return {"result": "needs-reconcile", "operationId": ident, "note": note}
 
 
 def _declined(note):
-    return dict(result="declined", note=note)
+    return {"result": "declined", "note": note}
 
 
 def _unknown(note):
-    return dict(result="still-unknown", note=note)
+    return {"result": "still-unknown", "note": note}
 
 
 def _failed(note):
-    return dict(result="failed", note=note, definitive=True)
+    return {"result": "failed", "note": note, "definitive": True}
 
 
 class _PaymentTerms(TypedDict):
@@ -232,7 +245,7 @@ class PaymentsEngine:
     async def _save(self, receipt, key, method):
         await self.store.set(
             self._outcome(receipt["operationId"]),
-            dict(receipt=receipt, providerKey=key, method=method),
+            {"receipt": receipt, "providerKey": key, "method": method},
         )
 
     async def receipt(self, operation_id: str):
@@ -307,7 +320,7 @@ class PaymentsEngine:
             or record.get("resultRef")
         )
         resp = await invoke(
-            self.method(method).status, dict(idempotencyKey=key, providerReference=ref)
+            self.method(method).status, {"idempotencyKey": key, "providerReference": ref}
         )
         if resp["state"] not in ("failed", "refunded", "authorized", "captured"):
             return None
@@ -322,16 +335,16 @@ class PaymentsEngine:
         return receipt
 
     def _evidence(self, row, response, merchant, total, ref):
-        receipt = dict(
-            operationId=row["id"],
-            principalId=row["principalId"],
-            status=response["state"],
-            payee=merchant,
-            total=assert_money(response.get("amount") or total),
-            at=stamp(self.now()),
-            nextAction="Reconciled from provider evidence.",
-            supportReference=row["id"],
-        )
+        receipt = {
+            "operationId": row["id"],
+            "principalId": row["principalId"],
+            "status": response["state"],
+            "payee": merchant,
+            "total": assert_money(response.get("amount") or total),
+            "at": stamp(self.now()),
+            "nextAction": "Reconciled from provider evidence.",
+            "supportReference": row["id"],
+        }
         if ref:
             receipt["providerReference"] = ref
         return receipt
@@ -366,7 +379,9 @@ class PaymentsEngine:
         receipt = await self.receipt(ident)
         if not receipt:
             with suppress(Exception):
-                receipt = await self._recover(row, dict(payee=merchant, total=total, method=method))
+                receipt = await self._recover(
+                    row, {"payee": merchant, "total": total, "method": method}
+                )
         if not receipt or receipt.get("status") == "unknown":
             return _uncertain(
                 ident,
@@ -376,7 +391,7 @@ class PaymentsEngine:
             return _failed(
                 "The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key."
             )
-        return dict(result="already-paid", receipt=receipt)
+        return {"result": "already-paid", "receipt": receipt}
 
     @staticmethod
     def _consent_keys(evidence):
@@ -392,7 +407,7 @@ class PaymentsEngine:
         """The closed checkout and every open grant are single use, even
         across alternate disclosures of the same signed authorization."""
         for key in self._consent_keys(evidence):
-            marker = dict(operationId=claim["id"], attempt=claim["attempt"], at=self.now())
+            marker = {"operationId": claim["id"], "attempt": claim["attempt"], "at": self.now()}
             old = await self.store.get(key)
             if old is None:
                 if not await self.store.add(key, marker):
@@ -427,15 +442,15 @@ class PaymentsEngine:
 
     def fingerprint(self, *, merchant, action, items, total, method=None, expires_at=None):
         return terms_fingerprint(
-            dict(
-                merchant=merchant,
-                action=action,
-                items=items,
-                total=total,
-                currency=total["format"]["code"],
-                expiresAt=expires_at,
-                method=method,
-            )
+            {
+                "merchant": merchant,
+                "action": action,
+                "items": items,
+                "total": total,
+                "currency": total["format"]["code"],
+                "expiresAt": expires_at,
+                "method": method,
+            }
         )
 
     async def pay(
@@ -475,7 +490,12 @@ class PaymentsEngine:
                 ident,
                 "Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again",
             )
-        args = dict(action=action, merchant=merchant, total=money_to_json(total), fingerprint=fp)
+        args = {
+            "action": action,
+            "merchant": merchant,
+            "total": money_to_json(total),
+            "fingerprint": fp,
+        }
         previous = await self.journal.get(ident)
         if previous:
             if (previous["principalId"], previous["tool"], previous["argsHash"]) != (
@@ -553,12 +573,12 @@ class PaymentsEngine:
             return None
         approval = await self.approvals.check(principal, tool, args, independent=True)
         if approval["kind"] == "pending":
-            return dict(
-                result="needs-approval",
-                approvalId=approval["id"],
-                approvalUrl=approval["url"],
-                fingerprint=args["fingerprint"],
-            )
+            return {
+                "result": "needs-approval",
+                "approvalId": approval["id"],
+                "approvalUrl": approval["url"],
+                "fingerprint": args["fingerprint"],
+            }
         if approval["kind"] != "approved":
             await self._persist(
                 ident, "failed", lambda: self.journal.fail(ident, "approval denied")
@@ -645,14 +665,14 @@ class PaymentsEngine:
         try:
             response = await invoke(
                 provider.dispatch,
-                dict(
-                    operationId=ident,
-                    idempotencyKey=terms["providerKey"],
-                    amount=deepcopy(terms["total"]),
-                    payee=terms["merchant"],
-                    handlerId=provider.handler_id,
-                    description=description,
-                ),
+                {
+                    "operationId": ident,
+                    "idempotencyKey": terms["providerKey"],
+                    "amount": deepcopy(terms["total"]),
+                    "payee": terms["merchant"],
+                    "handlerId": provider.handler_id,
+                    "description": description,
+                },
             )
         except asyncio.CancelledError:
             # The provider may already have committed. Keep the hold and
@@ -691,19 +711,19 @@ class PaymentsEngine:
         ident = claim["id"]
         ref = response["providerReference"]
         terms["providerReference"] = ref
-        receipt = dict(
-            operationId=ident,
-            principalId=claim["principalId"],
-            status=response["status"],
-            payee=terms["merchant"],
-            total=terms["total"],
-            at=stamp(self.now()),
-            supportReference=ident,
-            providerReference=ref,
-            nextAction="Nothing further is needed."
+        receipt = {
+            "operationId": ident,
+            "principalId": claim["principalId"],
+            "status": response["status"],
+            "payee": terms["merchant"],
+            "total": terms["total"],
+            "at": stamp(self.now()),
+            "supportReference": ident,
+            "providerReference": ref,
+            "nextAction": "Nothing further is needed."
             if response["status"] == "captured"
             else "The payment is authorized; capture completes it.",
-        )
+        }
         try:
             await self._record_evidence(lambda: self.store.set(self._terms(ident), terms, 86400))
             await self._record_evidence(
@@ -724,7 +744,7 @@ class PaymentsEngine:
             )
         if self.receipts:
             await invoke(self.receipts.save, deepcopy(receipt))
-        return dict(result="paid", receipt=receipt)
+        return {"result": "paid", "receipt": receipt}
 
     async def reconcile(self, operation_id: str):
         """Ask the selected provider for evidence without dispatching again."""
@@ -749,7 +769,7 @@ class PaymentsEngine:
                     "Neither the terms nor a receipt are recorded for this operation; repeat the payment call with the same idempotency key and terms to recover its outcome from the provider"
                 )
             try:
-                receipt = await self._recover(row, dict(payee=merchant, total=total))
+                receipt = await self._recover(row, {"payee": merchant, "total": total})
             except Exception:
                 return _unknown("The provider could not be asked")
             if not receipt:
@@ -763,7 +783,7 @@ class PaymentsEngine:
             ref = terms.get("providerReference")
             status = await invoke(
                 self.method(terms.get("method")).status,
-                dict(idempotencyKey=key, providerReference=ref),
+                {"idempotencyKey": key, "providerReference": ref},
             )
             if status["state"] == "failed":
                 await self._persist(
@@ -774,9 +794,10 @@ class PaymentsEngine:
                 )
                 await self._release_consents(row, terms.get("ap2"))
                 await self._close(row, "released")
-                return dict(
-                    result="failed", note=status.get("detail") or "The provider reports failure"
-                )
+                return {
+                    "result": "failed",
+                    "note": status.get("detail") or "The provider reports failure",
+                }
             if status["state"] not in ("authorized", "captured", "refunded"):
                 return _unknown("The provider does not know yet; try again later")
             receipt = self._evidence(row, status, terms["merchant"], terms["total"], ref)
@@ -793,11 +814,13 @@ class PaymentsEngine:
         if self.receipts:
             await invoke(self.receipts.save, deepcopy(receipt))
         if receipt["status"] == "failed":
-            return dict(
-                result="failed",
-                note="The journal recorded success but the provider now reports failure; the recorded outcome was updated and needs review",
-                receipt=receipt,
-            )
-        return dict(
-            result="succeeded", note="Provider reports " + receipt["status"], receipt=receipt
-        )
+            return {
+                "result": "failed",
+                "note": "The journal recorded success but the provider now reports failure; the recorded outcome was updated and needs review",
+                "receipt": receipt,
+            }
+        return {
+            "result": "succeeded",
+            "note": "Provider reports " + receipt["status"],
+            "receipt": receipt,
+        }

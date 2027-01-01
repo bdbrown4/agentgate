@@ -199,11 +199,15 @@ def link_entries(
         add("a2a", "a2a")
     if documentation_url is not None:
         entries.append(
-            dict(url=_href(g, documentation_url, absolute), rel="service-doc", type="text/html")
+            {
+                "url": _href(g, documentation_url, absolute),
+                "rel": "service-doc",
+                "type": "text/html",
+            }
         )
     if markdown_url is not None:
         entries.append(
-            dict(url=_href(g, markdown_url, absolute), rel="alternate", type="text/markdown")
+            {"url": _href(g, markdown_url, absolute), "rel": "alternate", "type": "text/markdown"}
         )
     return entries
 

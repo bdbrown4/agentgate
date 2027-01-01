@@ -166,12 +166,12 @@ async def run_commerce(cfg, handlers, handoff, op, request, allowed, gateway):
     schema = CONTRACT["outputs"]["handoff" if kind == "cart" and handoff else kind]
     if action == "get":
         return _check(await invoke(handlers[name], deepcopy(ctx)), schema, ctx, allowed)
-    key = dict(
-        platform=ctx.platform,
-        principal=principal,
-        operation=name,
-        idempotencyKey=ctx.idempotency_key,
-    )
+    key = {
+        "platform": ctx.platform,
+        "principal": principal,
+        "operation": name,
+        "idempotencyKey": ctx.idempotency_key,
+    }
     if ctx.id is not None:
         key["id"] = ctx.id
     key["fingerprint"] = hash_arguments(dict(key, body=body))

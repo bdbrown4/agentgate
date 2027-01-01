@@ -121,7 +121,7 @@ def _parse(doc, card):
         _check(key not in seen, path + " repeats an endpoint")
         seen.add(key)
         hosts.add(key[0])
-        out["remotes"].append(dict(type=item["type"], url=item["url"]))
+        out["remotes"].append({"type": item["type"], "url": item["url"]})
     _check(len(hosts) <= 32, "remotes exceed the 32-host registry limit")
     if "transport" in doc:
         _fields(doc["transport"], "type url", "transport")

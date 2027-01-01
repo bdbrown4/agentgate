@@ -114,13 +114,15 @@ async def migrate_operations(
             or not isinstance(row.get("status"), str)
         ):
             if to == "legacy" and ident.startswith("pay2:"):
-                blocked.append(dict(key=key, id=ident, status="unknown", state="unresolved"))
+                blocked.append(
+                    {"key": key, "id": ident, "status": "unknown", "state": "unresolved"}
+                )
             skipped += 1
             if on_skip:
                 on_skip(key)
             continue
         if to == "legacy" and ident.startswith("pay2:"):
-            blocked.append(dict(key=key, id=ident, status=row["status"], state=_block(row)))
+            blocked.append({"key": key, "id": ident, "status": row["status"], "state": _block(row)})
         rows.append((ident, row))
     if blocked:
         return {"to": to, "applied": False, "copied": 0, "skipped": 0, "blocked": blocked}
@@ -201,18 +203,18 @@ class OperationJournal:
         now = self._stamp()
         await self.store.add(
             self.prefix + ident,
-            dict(
-                id=FENCE,
-                tool=FENCE,
-                principalId=FENCE,
-                argsHash=FENCE,
-                status="failed",
-                attempt=0,
-                upstreamIdempotent=False,
-                createdAt=now,
-                updatedAt=now,
-                error=_FENCE_ERROR,
-            ),
+            {
+                "id": FENCE,
+                "tool": FENCE,
+                "principalId": FENCE,
+                "argsHash": FENCE,
+                "status": "failed",
+                "attempt": 0,
+                "upstreamIdempotent": False,
+                "createdAt": now,
+                "updatedAt": now,
+                "error": _FENCE_ERROR,
+            },
         )
 
     async def get(self, ident: str, caller: Principal | None = None) -> dict | None:
@@ -245,17 +247,17 @@ class OperationJournal:
                     raise OperationConflictError(ident)
                 return {"record": row, "created": False}
             now = self._stamp()
-            row = dict(
-                id=ident,
-                tool=tool,
-                argsHash=fingerprint,
-                principalId=principal.id,
-                status="pending",
-                attempt=1,
-                upstreamIdempotent=upstream_idempotent,
-                createdAt=now,
-                updatedAt=now,
-            )
+            row = {
+                "id": ident,
+                "tool": tool,
+                "argsHash": fingerprint,
+                "principalId": principal.id,
+                "status": "pending",
+                "attempt": 1,
+                "upstreamIdempotent": upstream_idempotent,
+                "createdAt": now,
+                "updatedAt": now,
+            }
             if await self.store.add(self._key(ident), row):
                 return {"record": row, "created": True}
         raise OperationConflictError(ident)
@@ -364,7 +366,7 @@ class OperationJournal:
         elif status == "reconciled" and row.get("reconciledAs") == "succeeded":
             reason = "reconciled as succeeded"
         if reason:
-            return dict(allowed=False, reason=reason, record=row)
+            return {"allowed": False, "reason": reason, "record": row}
         restart = status in ("unknown", "cancelled")
         changed = await self._change(
             ident,
@@ -377,4 +379,4 @@ class OperationJournal:
         reason = f"attempt {changed['attempt']}"
         if restart:
             reason += f"; restarted after {status} - the earlier attempt may already have taken effect upstream"
-        return dict(allowed=True, reason=reason, record=changed)
+        return {"allowed": True, "reason": reason, "record": changed}

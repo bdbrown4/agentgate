@@ -241,14 +241,14 @@ class Source:
             self.observation.update(fields)
 
     def switched(self, outcome):
-        self.update(lastSwitch=dict(outcome=outcome, at=_now()))
+        self.update(lastSwitch={"outcome": outcome, "at": _now()})
 
     def observe(self, operation, outcome, start):
-        data = dict(
-            operation=operation,
-            outcome=outcome,
-            durationMs=max(0, int(1000 * (monotonic() - start))),
-        )
+        data = {
+            "operation": operation,
+            "outcome": outcome,
+            "durationMs": max(0, int(1000 * (monotonic() - start))),
+        }
         if operation != "startup":
             self.update(lastExchange=dict(data, at=_now()))
         if self.sink:
@@ -283,7 +283,7 @@ class Source:
                 verb = {"card": "GET", "close": "DELETE"}.get(method, "POST")
                 ident = body = None
                 if verb == "POST":
-                    data = dict(jsonrpc="2.0", method=method, params=params)
+                    data = {"jsonrpc": "2.0", "method": method, "params": params}
                     if not notification:
                         ident = data["id"] = str(uuid4())
                     h.update(

@@ -155,15 +155,15 @@ def analyze_tool_result(value, *, max_bytes=None):
         recommendations.append(
             "The JSON text mirrors structured content. Keep compatibility copies in sync when simplifying the data."
         )
-    report = dict(
-        bytes=size,
-        estimatedTokens=(size + 3) // 4,
-        repeatedObjects=objects,
-        repeatedImageUrls=repeated,
-        textMirror=mirror,
-        overBudget=over,
-        recommendations=recommendations,
-    )
+    report = {
+        "bytes": size,
+        "estimatedTokens": (size + 3) // 4,
+        "repeatedObjects": objects,
+        "repeatedImageUrls": repeated,
+        "textMirror": mirror,
+        "overBudget": over,
+        "recommendations": recommendations,
+    }
     if max_bytes is not None:
         report["maxBytes"] = max_bytes
     return report

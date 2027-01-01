@@ -240,34 +240,34 @@ class OAuthServer:
         )
 
     def authorization_server_metadata(self):
-        return dict(
-            issuer=self.issuer,
-            authorization_endpoint=self._gateway.absolute("/oauth/authorize"),
-            token_endpoint=self._gateway.absolute("/oauth/token"),
-            registration_endpoint=self._gateway.absolute("/oauth/register"),
-            response_types_supported=["code"],
-            grant_types_supported=self._grants(),
-            code_challenge_methods_supported=["S256"],
-            token_endpoint_auth_methods_supported=["none"],
-            scopes_supported=self.supported_scopes(),
-        )
+        return {
+            "issuer": self.issuer,
+            "authorization_endpoint": self._gateway.absolute("/oauth/authorize"),
+            "token_endpoint": self._gateway.absolute("/oauth/token"),
+            "registration_endpoint": self._gateway.absolute("/oauth/register"),
+            "response_types_supported": ["code"],
+            "grant_types_supported": self._grants(),
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": self.supported_scopes(),
+        }
 
     def protected_resource_metadata(self):
-        return dict(
-            resource=self.audience[0],
-            authorization_servers=[self.issuer],
-            bearer_methods_supported=["header"],
-            scopes_supported=self.supported_scopes(),
-        )
+        return {
+            "resource": self.audience[0],
+            "authorization_servers": [self.issuer],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": self.supported_scopes(),
+        }
 
     def _client(self, doc, client_id, uris):
-        c = dict(
-            client_id=client_id,
-            redirect_uris=uris,
-            token_endpoint_auth_method="none",
-            grant_types=self._grants(),
-            response_types=["code"],
-        )
+        c = {
+            "client_id": client_id,
+            "redirect_uris": uris,
+            "token_endpoint_auth_method": "none",
+            "grant_types": self._grants(),
+            "response_types": ["code"],
+        }
         if isinstance(doc.get("client_name"), str):
             c["client_name"] = doc["client_name"]
         return c
@@ -303,10 +303,10 @@ class OAuthServer:
             self._prefix + f"client:{slot}", {**client, "registeredAt": _now()}, _DAY / 1000
         ):
             return JSONResponse(
-                dict(
-                    error="temporarily_unavailable",
-                    error_description="Registration capacity reached",
-                ),
+                {
+                    "error": "temporarily_unavailable",
+                    "error_description": "Registration capacity reached",
+                },
                 429,
                 {**_NOCACHE, "retry-after": "60"},
             )
@@ -407,18 +407,18 @@ class OAuthServer:
         if self._authorize:
             decision = await invoke(
                 self._authorize,
-                dict(
-                    clientId=client_id,
-                    clientName=client.get("client_name"),
-                    redirectUri=uri,
-                    scopes=list(requested),
-                    request=req,
-                ),
+                {
+                    "clientId": client_id,
+                    "clientName": client.get("client_name"),
+                    "redirectUri": uri,
+                    "scopes": list(requested),
+                    "request": req,
+                },
             )
             if isinstance(decision, Response):
                 return decision
             if decision is True or isinstance(decision, (list, tuple)):
-                who = dict(kind="grant", id=_random())
+                who = {"kind": "grant", "id": _random()}
                 if decision is not True:
                     granted = [s for s in requested if s in decision]
             elif (
@@ -427,7 +427,7 @@ class OAuthServer:
                 and decision["subject"].strip()
                 and ("scopes" not in decision or isinstance(decision["scopes"], (list, tuple)))
             ):
-                who = dict(kind="subject", id=decision["subject"])
+                who = {"kind": "subject", "id": decision["subject"]}
                 granted = [s for s in requested if s in decision.get("scopes", requested)]
             else:
                 return await denied("access_denied")
@@ -447,7 +447,7 @@ class OAuthServer:
                         "www-authenticate": f'Bearer realm="agentgate", resource_metadata="{self._gateway.absolute(PROTECTED)}"',
                     },
                 )
-            who = dict(kind="key", id=_b64(key_hash))
+            who = {"kind": "key", "id": _b64(key_hash)}
             if not caller.permits(granted):
                 return await denied("invalid_scope")
         if not granted:
@@ -455,15 +455,15 @@ class OAuthServer:
         code = _random("agcode_")
         await self.store.set(
             self._key("code", code),
-            dict(
-                clientId=client_id,
-                redirectUri=uri,
-                approver=who,
-                codeChallenge=challenge,
-                scopes=granted,
-                audience=audience,
-                expiresAt=_now() + self._code,
-            ),
+            {
+                "clientId": client_id,
+                "redirectUri": uri,
+                "approver": who,
+                "codeChallenge": challenge,
+                "scopes": granted,
+                "audience": audience,
+                "expiresAt": _now() + self._code,
+            },
             self._code / 1000,
         )
         left = client["registeredAt"] + _DAY - _now()
@@ -494,7 +494,7 @@ class OAuthServer:
         return (
             await invoke(
                 self._refresh,
-                dict(clientId=consent["clientId"], subject=who["id"], scopes=list(scopes)),
+                {"clientId": consent["clientId"], "subject": who["id"], "scopes": list(scopes)},
             )
             is True
         )
@@ -570,21 +570,21 @@ class OAuthServer:
         access, ttl = _random("agt_"), min(self._access, left)
         await self.store.set(
             self._key("access", access),
-            dict(family=family, audience=audience, expiresAt=now + ttl),
+            {"family": family, "audience": audience, "expiresAt": now + ttl},
             ttl / 1000,
         )
-        out = dict(
-            access_token=access,
-            token_type="Bearer",
-            expires_in=ttl // 1000,
-            scope=" ".join(grant["scopes"]),
-        )
+        out = {
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": ttl // 1000,
+            "scope": " ".join(grant["scopes"]),
+        }
         if self._can_refresh(grant["approver"]):
             refresh, ticket = _random("agr_"), min(self._rotation, left)
             # The link outlives the one-use ticket so replay invalidates the entire family.
             await self.store.set(
                 self._key("refresh", refresh),
-                dict(family=family, audience=audience, expiresAt=now + ticket),
+                {"family": family, "audience": audience, "expiresAt": now + ticket},
                 left / 1000,
             )
             await self.store.set(self._key("redeem", refresh), True, ticket / 1000)

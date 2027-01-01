@@ -79,13 +79,13 @@ class MppTool:
 
 def _problem(code):
     suffix, detail = _PROBLEMS[code]
-    return dict(
-        error=code,
-        type="https://paymentauth.org/problems/" + suffix,
-        title=suffix.replace("-", " ").title(),
-        status=402,
-        detail=detail,
-    )
+    return {
+        "error": code,
+        "type": "https://paymentauth.org/problems/" + suffix,
+        "title": suffix.replace("-", " ").title(),
+        "status": 402,
+        "detail": detail,
+    }
 
 
 async def _heartbeat(mpp, v):
@@ -115,9 +115,11 @@ async def _fulfill(mpp, v, deliver, failure):
                         state = await invoke(
                             failure,
                             exc,
-                            dict(
-                                challenge=v["challenge"], receipt=v["receipt"], fulfillmentId=ident
-                            ),
+                            {
+                                "challenge": v["challenge"],
+                                "receipt": v["receipt"],
+                                "fulfillmentId": ident,
+                            },
                         )
                     except Exception:
                         state = "refund-review"
@@ -232,7 +234,7 @@ def mount_mpp(
             q = quote_from_bytes(
                 req.scope.get("query_string", b""), safe="!$%&()*+,-./:;=?@[\\]^_`{|}~"
             )
-            bound = dict(method=method, path=pathname, query="?" + q if q else "")
+            bound = {"method": method, "path": pathname, "query": "?" + q if q else ""}
             if method == "POST" and (raw := await req.body()):
                 bound["bodyHash"] = sha(raw)
         terms = mpp._bind(bound, amount, principal)
@@ -288,11 +290,11 @@ def mount_mpp(
                 )
             parked = status == "refund-review"
             return JSONResponse(
-                dict(
-                    error="refund_review" if parked else "delivery_failed",
-                    detail=_REFUND if parked else _FAILED,
-                    receipt=receipt,
-                ),
+                {
+                    "error": "refund_review" if parked else "delivery_failed",
+                    "detail": _REFUND if parked else _FAILED,
+                    "receipt": receipt,
+                },
                 502,
                 headers=headers,
             )
@@ -310,21 +312,27 @@ def mount_mpp(
         )
         async def paid_tool(args, ctx):
             if sign_in and ctx.principal.anonymous:
-                return dict(content=[], error=dict(code=-32001, message="Authentication required"))
+                return {
+                    "content": [],
+                    "error": {"code": -32001, "message": "Authentication required"},
+                }
             token = getattr(ctx, "meta", {}).get("org.paymentauth/credential")
             terms = mpp._bind(
-                dict(tool=mcp_tool.name, argumentsHash=sha(stable_stringify(args))),
+                {"tool": mcp_tool.name, "argumentsHash": sha(stable_stringify(args))},
                 amount,
                 ctx.principal,
             )
             if not token:
                 c = mpp.issue(terms, description=f"One-time {mcp_tool.name} for {label}")
-                data = dict(
-                    challenge=serialize_challenge(c), amount=checked_price, method=c["method"]
-                )
-                return dict(
-                    content=[], error=dict(code=-32042, message="Payment Required", data=data)
-                )
+                data = {
+                    "challenge": serialize_challenge(c),
+                    "amount": checked_price,
+                    "method": c["method"],
+                }
+                return {
+                    "content": [],
+                    "error": {"code": -32042, "message": "Payment Required", "data": data},
+                }
 
             async def purchase():
                 try:
@@ -336,21 +344,29 @@ def mount_mpp(
                         if e.receipt and e.code == "verification_failed"
                         else _PROBLEMS[e.code][1]
                     )
-                    data = dict(error=e.code, detail=detail)
+                    data = {"error": e.code, "detail": detail}
                     if e.receipt:
                         data["receipt"] = e.receipt
                     if e.code == "in_progress":
-                        return dict(
-                            content=[],
-                            error=dict(code=-32603, message="Payment in progress", data=data),
-                        )
+                        return {
+                            "content": [],
+                            "error": {
+                                "code": -32603,
+                                "message": "Payment in progress",
+                                "data": data,
+                            },
+                        }
                     if not e.receipt:
                         c = mpp.issue(terms)
                         data.update(challenge=serialize_challenge(c), method=c["method"])
-                    return dict(
-                        content=[],
-                        error=dict(code=-32043, message="Payment verification failed", data=data),
-                    )
+                    return {
+                        "content": [],
+                        "error": {
+                            "code": -32043,
+                            "message": "Payment verification failed",
+                            "data": data,
+                        },
+                    }
 
                 async def send(info):
                     result = await gateway._call(mcp_tool.deliver, args, info)
@@ -363,7 +379,7 @@ def mount_mpp(
                 meta = {"org.paymentauth/receipt": v["receipt"]}
                 if status == "delivered":
                     text = f"Paid {label}; receipt {ref}."
-                    return {"content": [dict(type="text", text=text)], **result, "_meta": meta}
+                    return {"content": [{"type": "text", "text": text}], **result, "_meta": meta}
                 text = f"Payment accepted ({ref}) but delivery failed."
                 if status == "refund-review":
                     text = f"Payment accepted ({ref}) but delivery failed; it is under refund review - do not pay again."
@@ -371,6 +387,6 @@ def mount_mpp(
                     text = f"Payment accepted ({ref}); delivery is still in progress elsewhere. Retry with the same credential - no second charge."
                 else:
                     text += " Retry with the same credential - no second charge."
-                return dict(content=[dict(type="text", text=text)], isError=True, _meta=meta)
+                return {"content": [{"type": "text", "text": text}], "isError": True, "_meta": meta}
 
             return await gateway._finish_write(purchase())

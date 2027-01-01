@@ -76,13 +76,13 @@ def _operation(source, key, approvals):
     mcp = source.protocol == "mcp"
     cfg = source.selection[key] if mcp else source.access
     required = getattr(approvals, "require", ()) or ()
-    row = dict(
-        remoteName=_identifier(key),
-        localName=_identifier(local),
-        access="public" if cfg.get("public") else "scoped",
-        scopes=_scopes(cfg.get("scopes", [])),
-        approval="not-applicable",
-    )
+    row = {
+        "remoteName": _identifier(key),
+        "localName": _identifier(local),
+        "access": "public" if cfg.get("public") else "scoped",
+        "scopes": _scopes(cfg.get("scopes", [])),
+        "approval": "not-applicable",
+    }
     if mcp:
         if cfg.get("requiresApproval"):
             row["approval"] = "required"
@@ -139,42 +139,42 @@ class FederationInventory:
             rows = []
             for s in sources:
                 mode = s.enabled
-                info = dict(
-                    protocol=s.protocol,
-                    namespace=s.namespace,
-                    metadata=self._metadata.get(s.protocol + ":" + s.namespace, _review({})),
-                    status="configured",
-                    configuredProtocol=s.version,
-                    observedProtocol=None,
-                    protocolEvidence="unknown",
-                    reportedVersion=None,
-                    destinationFingerprint=_hash(_json([s.url, s.card])),
-                    contractFingerprint=None,
-                    transport=_transport(s),
-                    switchMode=_switch_mode(mode),
-                    serviceHeaders=s.headers is not None,
-                    authenticationRequired=bool(g.required),
-                    gatewayScopes=_scopes(g.a2a.options.get("scopes", []))
+                info = {
+                    "protocol": s.protocol,
+                    "namespace": s.namespace,
+                    "metadata": self._metadata.get(s.protocol + ":" + s.namespace, _review({})),
+                    "status": "configured",
+                    "configuredProtocol": s.version,
+                    "observedProtocol": None,
+                    "protocolEvidence": "unknown",
+                    "reportedVersion": None,
+                    "destinationFingerprint": _hash(_json([s.url, s.card])),
+                    "contractFingerprint": None,
+                    "transport": _transport(s),
+                    "switchMode": _switch_mode(mode),
+                    "serviceHeaders": s.headers is not None,
+                    "authenticationRequired": bool(g.required),
+                    "gatewayScopes": _scopes(g.a2a.options.get("scopes", []))
                     if s.protocol == "a2a"
                     else [],
-                    operations=[
+                    "operations": [
                         _operation(s, k, g.approvals) for k in sorted(s.selection, key=_order)
                     ],
-                    lastSwitch=None,
-                    lastExchange=None,
-                )
+                    "lastSwitch": None,
+                    "lastExchange": None,
+                }
                 rows.append(info)
                 s.observation = info
                 s.inventory = self
-            self._report = dict(
-                kind="agentgate-federation-inventory",
-                schemaVersion=1,
-                agentgate=__version__,
-                deployment=self._deployment,
-                capturedAt=_now(),
-                status="initializing",
-                sources=rows,
-            )
+            self._report = {
+                "kind": "agentgate-federation-inventory",
+                "schemaVersion": 1,
+                "agentgate": __version__,
+                "deployment": self._deployment,
+                "capturedAt": _now(),
+                "status": "initializing",
+                "sources": rows,
+            }
             self._plan = deepcopy({**self._report, "status": "planned"})
 
     def _finish(self, status):
@@ -340,9 +340,9 @@ def compare_federation_inventories(approved: dict, candidate: dict) -> dict:
         if change is not None:
             changes.append(change)
     partial = _incomplete(approved) or _incomplete(candidate)
-    return dict(
-        coverage="plan" if plans else "imports",
-        incomplete=partial,
-        changes=changes,
-        reviewRequired=partial or any(f != "metadata" for c in changes for f in c["fields"]),
-    )
+    return {
+        "coverage": "plan" if plans else "imports",
+        "incomplete": partial,
+        "changes": changes,
+        "reviewRequired": partial or any(f != "metadata" for c in changes for f in c["fields"]),
+    }

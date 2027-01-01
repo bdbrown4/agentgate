@@ -139,7 +139,13 @@ class AgentCounter(_HourlyCounter):
             hour = self._prune()
             bucket = self._buckets.setdefault(hour, {})
             key = (surface, method, outcome)
-            delta = dict(hour=hour, surface=surface, method=method, outcome=outcome, count=1)
+            delta = {
+                "hour": hour,
+                "surface": surface,
+                "method": method,
+                "outcome": outcome,
+                "count": 1,
+            }
             bucket[key] = dict(delta, count=bucket.get(key, {}).get("count", 0) + 1)
         self._publish(delta)
 
@@ -181,9 +187,14 @@ class McpAnalytics(_HourlyCounter):
             hour = self._prune()
             bucket = self._buckets.setdefault(hour, {})
             key = (method, protocol, source, outcome)
-            delta = dict(
-                hour=hour, method=method, protocol=protocol, source=source, outcome=outcome, count=1
-            )
+            delta = {
+                "hour": hour,
+                "method": method,
+                "protocol": protocol,
+                "source": source,
+                "outcome": outcome,
+                "count": 1,
+            }
             bucket[key] = dict(delta, count=bucket.get(key, {}).get("count", 0) + 1)
         self._publish(delta)
 
@@ -265,22 +276,22 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
                 ip = gateway.rate_limit.client_address(request)
                 client = (ip, 0) if ip else None
             clean = Request(
-                dict(
-                    type="http",
-                    http_version="1.1",
-                    method="GET",
-                    scheme=site.scheme,
-                    path=path,
-                    raw_path=path.encode(),
-                    query_string=b"",
-                    server=(site.hostname, site.port or (443 if site.scheme == "https" else 80)),
-                    client=client,
-                    headers=[
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": site.scheme,
+                    "path": path,
+                    "raw_path": path.encode(),
+                    "query_string": b"",
+                    "server": (site.hostname, site.port or (443 if site.scheme == "https" else 80)),
+                    "client": client,
+                    "headers": [
                         (k.encode(), request.headers[k].encode("latin-1"))
                         for k in allowed
                         if request.headers.get(k)
                     ],
-                )
+                }
             )
             result = await invoke(render or gateway.handle, clean)
             vary = ",".join(result.headers.getlist("vary"))

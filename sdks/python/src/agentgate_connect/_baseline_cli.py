@@ -66,12 +66,12 @@ def _parse(args):
     return (
         args[1],
         Path(path),
-        dict(
-            profile=values["--profile"],
-            headers=headers,
-            timeout_ms=int(timeout),
-            endpoint=values.get("--endpoint"),
-        ),
+        {
+            "profile": values["--profile"],
+            "headers": headers,
+            "timeout_ms": int(timeout),
+            "endpoint": values.get("--endpoint"),
+        },
     )
 
 

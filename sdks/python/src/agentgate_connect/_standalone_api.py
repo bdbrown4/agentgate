@@ -128,12 +128,12 @@ def _tool(document, source, name, policy):
             result = await tool.handler(args, context)
             return dict(result, structuredContent=obj(strict_json(result["content"][0]["text"])))
         except Exception:
-            return dict(
-                isError=True,
-                content=[
-                    dict(type="text", text="The upstream API could not complete the request.")
+            return {
+                "isError": True,
+                "content": [
+                    {"type": "text", "text": "The upstream API could not complete the request."}
                 ],
-            )
+            }
 
     return ImportedTool(info, handle)
 

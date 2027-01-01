@@ -165,7 +165,7 @@ class SandboxMppMethod:
         self._secret = secret or os.urandom(32).hex()
 
     def capabilities(self):
-        return dict(name="sandbox", versions=["1"], simulated=True)
+        return {"name": "sandbox", "versions": ["1"], "simulated": True}
 
     def issue(self, challenge_id):
         return {"proof": _b64(mac(challenge_id, self._secret))}
@@ -235,14 +235,14 @@ class Mpp:
         method = self.default_method if method is None else method
         self.method(method)
         text = jcs(request)
-        c = dict(
-            realm=self.realm,
-            method=method,
-            intent=self.intent,
-            request=_b64(text.encode()),
-            expires=stamp(self.now() + self.ttl_seconds * 1000),
-            digest="sha-256=" + sha(text),
-        )
+        c = {
+            "realm": self.realm,
+            "method": method,
+            "intent": self.intent,
+            "request": _b64(text.encode()),
+            "expires": stamp(self.now() + self.ttl_seconds * 1000),
+            "digest": "sha-256=" + sha(text),
+        }
         if opaque is None:
             opaque = _encode({"nonce": str(uuid4())})
         if opaque:
@@ -321,7 +321,7 @@ class Mpp:
         except Exception as exc:
             if isinstance(exc, MppError) and exc.code == "verification_failed" and not exc.receipt:
                 try:
-                    released = dict(status="released", owner=str(uuid4()))
+                    released = {"status": "released", "owner": str(uuid4())}
                     if await self.store.compare_and_set(
                         "mpp:payload:" + key, proof, released, self._retention
                     ):
@@ -339,9 +339,12 @@ class Mpp:
             raise MppError(
                 "in_progress", getattr(exc, "receipt", None) if isinstance(exc, MppError) else None
             ) from None
-        receipt = dict(
-            status="success", method=c["method"], timestamp=stamp(self.now()), reference=ref
-        )
+        receipt = {
+            "status": "success",
+            "method": c["method"],
+            "timestamp": stamp(self.now()),
+            "reference": ref,
+        }
         # The provider has accepted. Never unwind the evidence or issue another
         # challenge, even when the store has lost the reply to a committed write.
         for delay in (0, 0.01, 0.04, 0.1):
@@ -361,7 +364,7 @@ class Mpp:
         if prior is not None and prior != {"status": "released"}:
             return False
         used = "mpp:used:" + key
-        lease = dict(proof=proof, owner=str(uuid4()), status="preparing")
+        lease = {"proof": proof, "owner": str(uuid4()), "status": "preparing"}
         try:
             won = (
                 await self.store.add(used, lease, 10)
@@ -397,8 +400,8 @@ class Mpp:
 
     async def _begin(self, c, receipt):
         key = c["id"]
-        claim = dict(token=str(uuid4()), at=self.now())
-        row = dict(receipt=receipt, delivered={}, status="pending", claim=claim)
+        claim = {"token": str(uuid4()), "at": self.now()}
+        row = {"receipt": receipt, "delivered": {}, "status": "pending", "claim": claim}
         if not await self.store.add("mpp:outcome:" + key, row, self._retention):
             return None
         # The outcome carries a fallback lease if the worker stops here.
@@ -406,7 +409,7 @@ class Mpp:
             await self.store.add("mpp:claim:" + key, claim, self._retention)
         except Exception:
             pass
-        return dict(challenge=c, receipt=receipt, claim=claim["token"])
+        return {"challenge": c, "receipt": receipt, "claim": claim["token"]}
 
     async def _recover(self, c, proof):
         key = c["id"]
@@ -423,7 +426,7 @@ class Mpp:
         receipt = prior["receipt"]
         if status == "refund-review":
             raise MppError("verification_failed", receipt)
-        v = dict(challenge=c, receipt=receipt, recovered=True)
+        v = {"challenge": c, "receipt": receipt, "recovered": True}
         if status is None or status == "delivered":
             return v
         try:
@@ -445,10 +448,10 @@ class Mpp:
             prior["status"] == "pending" or held and held["token"] != original.get("token")
         ):
             return None
-        mine = dict(token=str(uuid4()), at=self.now())
+        mine = {"token": str(uuid4()), "at": self.now()}
         if not await self._mark(index, held, mine):
             return None
-        row = dict(receipt=prior["receipt"], delivered={}, status="pending", claim=mine)
+        row = {"receipt": prior["receipt"], "delivered": {}, "status": "pending", "claim": mine}
         try:
             if await self.store.compare_and_set("mpp:outcome:" + key, prior, row, self._retention):
                 return mine["token"]
@@ -456,7 +459,7 @@ class Mpp:
             if await self.outcome(key) == row:
                 return mine["token"]
         await self.store.compare_and_set(
-            index, mine, held or original or dict(token="", at=0), self._retention
+            index, mine, held or original or {"token": "", "at": 0}, self._retention
         )
         return None
 
@@ -486,7 +489,7 @@ class Mpp:
         held = await self.store.get(key)
         if held and held["token"] != verification["claim"]:
             return False
-        if not await self._mark(key, held, dict(token=verification["claim"], at=self.now())):
+        if not await self._mark(key, held, {"token": verification["claim"], "at": self.now()}):
             return False
         # Refresh only unchanged evidence. A late heartbeat must never put
         # a completed outcome back into the pending state.
@@ -507,7 +510,7 @@ class Mpp:
                 row = await self.outcome(ident)
                 if not self._owns(v, row):
                     return False
-                next_row = dict(receipt=row["receipt"], status=status, delivered=data)
+                next_row = {"receipt": row["receipt"], "status": status, "delivered": data}
                 if status != "delivered":
                     next_row.update(error="delivery_failed", claim=row["claim"])
                 if await self.store.compare_and_set(

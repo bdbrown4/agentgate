@@ -75,14 +75,14 @@ def create(path, guided):
             ask("Choose catalog, echo or none", "catalog")[0].lower(), "catalog"
         )
         skill = ask("Also expose an A2A skill?", "n").lower().startswith("y")
-    cfg = dict(
-        version=1,
-        site=dict(name=name, url=url, description=description),
-        starterTool=tool,
-        auth=auth,
-        a2aSkill=skill,
-        catalog=_ITEMS if tool == "catalog" else [],
-    )
+    cfg = {
+        "version": 1,
+        "site": {"name": name, "url": url, "description": description},
+        "starterTool": tool,
+        "auth": auth,
+        "a2aSkill": skill,
+        "catalog": _ITEMS if tool == "catalog" else [],
+    }
     settings(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as f:
@@ -103,30 +103,34 @@ def starter(cfg, host=None, port=None):
     tool = {"catalog": "search_products", "echo": "echo", "none": ""}[cfg["starterTool"]]
 
     async def answer(message, context):
-        return dict(
-            kind="message",
-            messageId=str(uuid.uuid4()),
-            role="agent",
-            parts=[dict(kind="text", text="Thanks for the message.")],
-        )
+        return {
+            "kind": "message",
+            "messageId": str(uuid.uuid4()),
+            "role": "agent",
+            "parts": [{"kind": "text", "text": "Thanks for the message."}],
+        }
 
     gw = AgentGateway(
         name=name,
         url=url,
         description=desc,
         required=bool(key),
-        keys=[dict(name="default", key=key, scopes=grants)] if key else [],
-        guides=dict(agents=True, agentsMarkdown=True, llmsTxt=True, tokens=True),
-        web_mcp=dict(credentials="omit"),
+        keys=[{"name": "default", "key": key, "scopes": grants}] if key else [],
+        guides={"agents": True, "agentsMarkdown": True, "llmsTxt": True, "tokens": True},
+        web_mcp={"credentials": "omit"},
         **local_listener(host, port),
-        a2a=dict(
-            on_message=answer,
-            skills=[
-                dict(id="main", name=name, description=desc or "Answer questions about the site.")
+        a2a={
+            "on_message": answer,
+            "skills": [
+                {
+                    "id": "main",
+                    "name": name,
+                    "description": desc or "Answer questions about the site.",
+                }
             ]
             if cfg["a2aSkill"]
             else [],
-        ),
+        },
     )
 
     if tool:
@@ -140,9 +144,11 @@ def starter(cfg, host=None, port=None):
             description="Search the product catalog (read-only)."
             if search
             else "Return the text it was given.",
-            input_schema=dict(
-                type="object", properties={field: {"type": "string"}}, required=[field]
-            ),
+            input_schema={
+                "type": "object",
+                "properties": {field: {"type": "string"}},
+                "required": [field],
+            },
         )
         async def handle(args, context):
             value = args[field]
@@ -210,7 +216,7 @@ async def simulate(cfg):
                     reply = await client.post(
                         path,
                         headers=headers,
-                        json=dict(jsonrpc="2.0", id=1, method=method, params=params),
+                        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
                     )
                     reply.raise_for_status()
                     result = reply.json()["result"]
@@ -219,11 +225,11 @@ async def simulate(cfg):
 
                 await rpc(
                     "initialize",
-                    dict(
-                        protocolVersion="2025-11-25",
-                        capabilities={},
-                        clientInfo={"name": "agentgate simulate", "version": "1"},
-                    ),
+                    {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "agentgate simulate", "version": "1"},
+                    },
                 )
                 print("ok   MCP initialize")
                 tools = (await rpc("tools/list", {}))["tools"]
@@ -231,7 +237,7 @@ async def simulate(cfg):
                 print("ok   MCP tools/list")
                 for tool in tools:
                     args = {k: "example" for k in tool["inputSchema"]["required"]}
-                    result = await rpc("tools/call", dict(name=tool["name"], arguments=args))
+                    result = await rpc("tools/call", {"name": tool["name"], "arguments": args})
                     print(
                         "ok   MCP tools/call",
                         tool["name"],
@@ -260,14 +266,14 @@ async def simulate(cfg):
                 print("ok   MCP 2026-07-28 server/discover")
                 await rpc(
                     "message/send",
-                    dict(
-                        message=dict(
-                            kind="message",
-                            role="user",
-                            messageId=str(uuid.uuid4()),
-                            parts=[dict(kind="text", text="Hello from agentgate simulate")],
-                        )
-                    ),
+                    {
+                        "message": {
+                            "kind": "message",
+                            "role": "user",
+                            "messageId": str(uuid.uuid4()),
+                            "parts": [{"kind": "text", "text": "Hello from agentgate simulate"}],
+                        }
+                    },
                     "/a2a",
                 )
                 print("ok   A2A message/send")

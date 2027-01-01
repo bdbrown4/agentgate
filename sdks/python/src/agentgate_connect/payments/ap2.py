@@ -21,12 +21,12 @@ from .._protocol import _count, same, strict_json
 from ._iso4217 import minor_digits
 from .money import Money, assert_money, money, money_format, now_ms, parse_money
 
-AP2_VERSIONS = dict(
-    checkoutClosed="mandate.checkout.1",
-    checkoutOpen="mandate.checkout.open.1",
-    paymentClosed="mandate.payment.1",
-    paymentOpen="mandate.payment.open.1",
-)
+AP2_VERSIONS = {
+    "checkoutClosed": "mandate.checkout.1",
+    "checkoutOpen": "mandate.checkout.open.1",
+    "paymentClosed": "mandate.payment.1",
+    "paymentOpen": "mandate.payment.open.1",
+}
 AP2_HASH_ALG = "sha-256"
 
 
@@ -266,23 +266,23 @@ def checkout_payload(merchant, items, *, order_id=None, currency=None, now=now_m
         _amount(price["format"] == fmt)
         total += price["minor"] * i["quantity"]
         lines.append(
-            dict(
-                id=i["id"],
-                quantity=i["quantity"],
-                product=dict(id=i["id"], title=i.get("title", i["id"])),
-            )
+            {
+                "id": i["id"],
+                "quantity": i["quantity"],
+                "product": {"id": i["id"], "title": i.get("title", i["id"])},
+            }
         )
     assert_money(money(total, fmt))
     ts = now() // 1000
-    out = dict(
-        jti=str(uuid4()),
-        merchant=merchant,
-        line_items=lines,
-        totals=dict(currency=code, total=total),
-        currency=code,
-        iat=ts,
-        exp=ts + 600,
-    )
+    out = {
+        "jti": str(uuid4()),
+        "merchant": merchant,
+        "line_items": lines,
+        "totals": {"currency": code, "total": total},
+        "currency": code,
+        "iat": ts,
+        "exp": ts + 600,
+    }
     if order_id is not None:
         out["order_id"] = order_id
     return out
@@ -594,18 +594,18 @@ class Ap2Verifier:
             if "lineItems" in expected:
                 _amount(_basket(doc.get("line_items")) == _basket(expected["lineItems"]))
             _check_constraints("checkout", limits, doc, (), self.now())
-            receipt = dict(status="Success", reference=digest)
+            receipt = {"status": "Success", "reference": digest}
             if isinstance(doc.get("order_id"), str):
                 receipt["order_id"] = doc["order_id"]
-            return dict(
-                checkoutJwt=checkout_jwt,
-                checkoutHash=identifier,
-                checkout=doc,
-                mode=mode,
-                openCheckoutHashes=hashes,
-                openClaimHashes=redemptions,
-                receipt=self.issue_receipt("checkout", receipt),
-            )
+            return {
+                "checkoutJwt": checkout_jwt,
+                "checkoutHash": identifier,
+                "checkout": doc,
+                "mode": mode,
+                "openCheckoutHashes": hashes,
+                "openClaimHashes": redemptions,
+                "receipt": self.issue_receipt("checkout", receipt),
+            }
         except Ap2Error:
             raise
         except Exception as exc:
@@ -666,25 +666,25 @@ class Ap2Verifier:
                 )
                 authority, reference = self.provider.name, result["reference"]
             receipt = self.issue_receipt(
-                "payment", dict(status="Success", reference=digest, payment_id=reference)
+                "payment", {"status": "Success", "reference": digest, "payment_id": reference}
             )
-            return dict(
-                checkoutHash=checkout_hash,
-                payee=payee,
-                amount=total,
-                mode=mode,
-                openClaimHashes=redemptions,
-                verifiedBy=authority,
-                reference=reference,
-                receipt=receipt,
-            )
+            return {
+                "checkoutHash": checkout_hash,
+                "payee": payee,
+                "amount": total,
+                "mode": mode,
+                "openClaimHashes": redemptions,
+                "verifiedBy": authority,
+                "reference": reference,
+                "receipt": receipt,
+            }
         except Ap2Error:
             raise
         except Exception as exc:
             raise Ap2Error("invalid_credential", "Invalid payment mandate") from exc
 
     async def verify_pair(self, mandates, total, items):
-        view = dict(merchantId=self.merchant["id"], total=total, lineItems=items)
+        view = {"merchantId": self.merchant["id"], "total": total, "lineItems": items}
         checkout = await self.verify_checkout_mandate(
             mandates.get("checkout"),
             checkout_jwt=mandates.get("checkoutJwt"),
@@ -699,12 +699,12 @@ class Ap2Verifier:
             amount=total,
             open_mandates=mandates.get("openPayment"),
         )
-        return dict(
-            checkoutReceipt=checkout["receipt"],
-            paymentReceipt=payment["receipt"],
-            checkoutHash=checkout["checkoutHash"],
-            openClaimHashes=checkout["openClaimHashes"] + payment["openClaimHashes"],
-        )
+        return {
+            "checkoutReceipt": checkout["receipt"],
+            "paymentReceipt": payment["receipt"],
+            "checkoutHash": checkout["checkoutHash"],
+            "openClaimHashes": checkout["openClaimHashes"] + payment["openClaimHashes"],
+        }
 
     def _check_fields(self, kind, claims, mandate_hash=None):
         _expect(

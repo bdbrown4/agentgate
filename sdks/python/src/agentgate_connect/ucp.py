@@ -145,9 +145,11 @@ def _negotiate(pin, handlers, transport, resource):
     cap = _NS + "." + resource
     if not supports("services", _NS) or not supports("capabilities", cap):
         raise UcpError(400, "capabilities_incompatible", "No matching UCP binding or capability")
-    envelope = dict(
-        version=UCP_VERSION, status="success", capabilities={cap: [dict(version=UCP_VERSION)]}
-    )
+    envelope = {
+        "version": UCP_VERSION,
+        "status": "success",
+        "capabilities": {cap: [{"version": UCP_VERSION}]},
+    }
     if resource == "checkout":
         matches = envelope["payment_handlers"] = {}
         for name, choices in handlers.items():
@@ -175,10 +177,12 @@ def _platform(header):
 
 def _failure(exc):
     e = exc if isinstance(exc, UcpError) else UcpError(500, "internal_error", "Internal error")
-    data = dict(
-        ucp=dict(version=UCP_VERSION, status="error"),
-        messages=[dict(type="error", code=e.code, severity="unrecoverable", content=e.message)],
-    )
+    data = {
+        "ucp": {"version": UCP_VERSION, "status": "error"},
+        "messages": [
+            {"type": "error", "code": e.code, "severity": "unrecoverable", "content": e.message}
+        ],
+    }
     return e, data
 
 
@@ -254,8 +258,13 @@ def _schema(op):
     if "body" in op:
         props[op["body"]] = op["schema"]
     if "{id}" in op["path"]:
-        props["id"] = dict(type="string", minLength=1, maxLength=256)
-    return dict(type="object", properties=props, required=list(props), additionalProperties=False)
+        props["id"] = {"type": "string", "minLength": 1, "maxLength": 256}
+    return {
+        "type": "object",
+        "properties": props,
+        "required": list(props),
+        "additionalProperties": False,
+    }
 
 
 class UcpGateway:
@@ -287,7 +296,7 @@ class UcpGateway:
             name="UCP shopping",
             url=self.site,
             base_path="/ucp",
-            surfaces=dict(aiCatalog=False, a2a=False, llmsTxt=False),
+            surfaces={"aiCatalog": False, "a2a": False, "llmsTxt": False},
             instructions=f"Use the pinned UCP version {UCP_VERSION}. See {self.site}/.well-known/ucp.",
             validator=lambda schema, v: (
                 "Invalid UCP arguments" if validate_json_schema(schema, v) else None
@@ -321,12 +330,12 @@ class UcpGateway:
             description="UCP shopping: "
             + name.replace("_", " ")
             + ". Supply the platform profile in meta.",
-            annotations=dict(
-                readOnlyHint=not mutation,
-                destructiveHint=mutation,
-                idempotentHint=not mutation,
-                openWorldHint=True,
-            ),
+            annotations={
+                "readOnlyHint": not mutation,
+                "destructiveHint": mutation,
+                "idempotentHint": not mutation,
+                "openWorldHint": True,
+            },
         )
         async def handler(args, ctx):
             try:
@@ -357,9 +366,11 @@ class UcpGateway:
                     return data
                 return {
                     "content": [],
-                    "error": dict(
-                        code=-32603 if e.status >= 500 else -32602, message=e.message, data=data
-                    ),
+                    "error": {
+                        "code": -32603 if e.status >= 500 else -32602,
+                        "message": e.message,
+                        "data": data,
+                    },
                 }
 
     async def _execute(self, op, env, req, transport, platform, key, ident, raw, body):
