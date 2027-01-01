@@ -29,7 +29,7 @@ import { SpendBudget, BudgetExceededError, InactiveReservationError, type Reserv
 import type { PaymentHost, PaymentMethod, PaymentReceipt, TermsFingerprintInput } from './contracts.ts';
 import { assertMoney, moneyToJSON, type Money } from './money.ts';
 import type { Ap2Verifier } from './ap2.ts';
-import { readDispatchResult, readPaymentStatus } from './evidence.ts';
+import { readDispatchResult, readPaymentStatus, type ConfirmedDispatch } from './evidence.ts';
 
 /**
  * Id prefix of an owner-scoped payment operation. 2.0.1 has no such ids and
@@ -127,6 +127,38 @@ interface StoredOutcome {
   /** The key the provider saw and the method that dispatched. */
   providerKey: string;
   method?: string | null;
+}
+
+async function verifyMandates(
+  verifier: Ap2Verifier,
+  mandates: NonNullable<PayInput['mandates']>,
+  items: PayInput['items'],
+  total: Money,
+): Promise<NonNullable<StoredTerms['ap2']>> {
+  const checkout = await verifier.verifyCheckoutMandate(mandates.checkout, {
+    checkoutJwt: mandates.checkoutJwt,
+    expected: { merchantId: verifier.options.merchant.id, total, lineItems: items },
+    openMandates: mandates.openCheckout,
+  });
+  const payment = await verifier.verifyPaymentMandate(mandates.payment, {
+    checkoutHash: checkout.checkoutHash,
+    payee: verifier.options.merchant,
+    amount: total,
+    openCheckoutHashes: checkout.openCheckoutHashes,
+    openMandates: mandates.openPayment,
+  });
+  return {
+    checkoutReceipt: checkout.receipt, paymentReceipt: payment.receipt, checkoutHash: checkout.checkoutHash,
+    openClaimHashes: [...checkout.openClaimHashes, ...payment.openClaimHashes],
+  };
+}
+
+interface PaymentAttempt {
+  claim: OperationRecord;
+  method: PaymentMethod;
+  // A new dispatch always has a provider key and route. A record recovered
+  // from an earlier release can legitimately be missing either one.
+  terms: StoredTerms & { method: string; providerKey: string };
 }
 
 export class PaymentsEngine {
@@ -445,8 +477,6 @@ export class PaymentsEngine {
     if (typeof input.idempotencyKey !== 'string' || !input.idempotencyKey.trim() || [...input.idempotencyKey].length > 255) throw new Error('A payment needs a stable idempotency key');
     const total = assertMoney(input.total);
     const fingerprint = this.fingerprint(input);
-    // One operation per (owner, idempotency key), bound to the exact
-    //    terms. The scope is trusted identity only; see resolveOperation.
     const { operationId, providerKey, ambiguous } = await this.resolveOperation(input);
     if (ambiguous) {
       return { result: 'needs-reconcile', operationId, note: 'Both a 2.0.1 and a scoped record exist for this key and owner; reconcile against the provider before paying again' };
@@ -464,7 +494,6 @@ export class PaymentsEngine {
       if (replay) return replay;
     }
 
-    // 1. Policy first: a paused or denied policy stops everything.
     let policyRule: PolicyRule | undefined;
     if (this.policy) {
       const decision = this.policy.decide(input.tool, input.principal);
@@ -478,33 +507,15 @@ export class PaymentsEngine {
       }
     }
 
-    // 1.5. AP2 authority, when this engine verifies mandates: fail closed
-    //      before any operation exists, so rejected authority dispatches
-    //      nothing and can be retried with corrected mandates under the
-    //      same idempotency key.
+    // Invalid authority must leave the key available for corrected mandates.
     let ap2Evidence: StoredTerms['ap2'];
     if (this.ap2) {
       const mandates = input.mandates;
       if (!mandates) return { result: 'declined', note: 'AP2: fresh Checkout and Payment Mandates are required for this payment' };
       try {
-        const checkout = await this.ap2.verifyCheckoutMandate(mandates.checkout, {
-          checkoutJwt: mandates.checkoutJwt,
-          expected: { merchantId: this.ap2.options.merchant.id, total, lineItems: input.items },
-          openMandates: mandates.openCheckout,
-        });
-        const payment = await this.ap2.verifyPaymentMandate(mandates.payment, {
-          checkoutHash: checkout.checkoutHash,
-          payee: this.ap2.options.merchant,
-          amount: total,
-          openCheckoutHashes: checkout.openCheckoutHashes,
-          openMandates: mandates.openPayment,
-        });
-        ap2Evidence = {
-          checkoutReceipt: checkout.receipt, paymentReceipt: payment.receipt, checkoutHash: checkout.checkoutHash,
-          openClaimHashes: [...checkout.openClaimHashes, ...payment.openClaimHashes],
-        };
+        ap2Evidence = await verifyMandates(this.ap2, mandates, input.items, total);
       } catch (error) {
-        return { result: 'declined', note: `AP2: ${(error as Error).message}` };
+        return { result: 'declined', note: `AP2: ${error instanceof Error ? error.message : "mandate verification failed"}` };
       }
     }
 
@@ -514,10 +525,7 @@ export class PaymentsEngine {
       return { result: 'declined', note: 'AP2: the state store needs atomic add and compareAndSet for single-use consent' };
     }
 
-    // 1.7. Downgrade fence: 2.0.1 keys this payment `pay:<key>` and cannot
-    //      see a scoped operation, so a rolled-back 2.0.1 would capture it a
-    //      second time. Reserve that id durably before anything can dispatch;
-    //      2.0.1 then refuses the key instead of paying again.
+    // A rolled-back 2.0.1 worker must see the legacy key as already used.
     if (operationId !== `pay:${input.idempotencyKey}`) await this.journal.fenceLegacyId(`pay:${input.idempotencyKey}`);
 
     let record: OperationRecord;
@@ -531,11 +539,9 @@ export class PaymentsEngine {
       throw error;
     }
 
-    // 3. Terminal states return the recorded outcome, never a second charge.
     const repeated = await this.replay(record, input, total);
     if (repeated) return repeated;
 
-    // 4. Human authority over exactly these terms.
     if (this.approvals) {
       // Payments always demand an identified, independent human grant.
       const approval = await this.approvals.check(input.principal, input.tool, args, { independent: true });
@@ -546,17 +552,9 @@ export class PaymentsEngine {
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, 'approval denied'));
         return { result: 'declined', note: 'The payment was denied' };
       }
-      if (approval.kind === 'approved') {
-        // The approval key includes the argument hash (which includes the
-        // fingerprint), and take() is atomic - this approval is for exactly
-        // these terms and was consumed once.
-      }
     }
 
-    // 5. Claim the dispatch before touching the shared hold. A delayed
-    // worker that read "pending" cannot overwrite terms or release a
-    // reservation belonging to the winner.
-
+    // Win the claim before touching any shared reservation.
     let claim: OperationRecord;
     try {
       claim = await this.journal.start(operationId);
@@ -564,15 +562,26 @@ export class PaymentsEngine {
       if (!(error instanceof OperationTransitionError)) throw error;
       return { result: 'needs-reconcile', operationId, note: 'Another worker is processing this payment' };
     }
-    // Persist the terms BEFORE anything leaves the process, so a lost
-    //    response can always be reconciled by idempotency key. No TTL: an
-    //    operation that is still unresolved (or succeeded) must stay
-    //    reconcilable for as long as its journal record exists.
-    const stored: StoredTerms = { merchant: input.merchant, total, fingerprint, method: methodName, providerKey, idempotencyKey: input.idempotencyKey, ap2: ap2Evidence };
+    const terms = {
+      merchant: input.merchant, total, fingerprint, method: methodName, providerKey,
+      idempotencyKey: input.idempotencyKey, ap2: ap2Evidence,
+    };
+    return this.prepareDispatch({ claim, method, terms }, input, policyRule);
+  }
+
+  private async prepareDispatch(
+    attempt: PaymentAttempt,
+    input: PayInput,
+    policyRule: PolicyRule | undefined,
+  ): Promise<PaymentOutcome> {
+    const { claim, terms } = attempt;
+    const { id: operationId } = claim;
+    const { total, ap2: ap2Evidence } = terms;
     let reservation: Reservation | undefined;
     try {
-      await this.store.set(this.termsKey(operationId), stored);
-      // 6. Reserve money atomically, then dispatch exactly once.
+      // Keep terms for the lifetime of an unresolved operation. Recovery
+      // may need the original provider key long after a client disconnect.
+      await this.store.set(this.termsKey(operationId), terms);
       if (this.budget) {
         reservation = await this.budget.reserve({ id: `${operationId}:${claim.attempt}`, principalId: input.principal.id, operationId, amount: total });
       }
@@ -603,11 +612,8 @@ export class PaymentsEngine {
       throw error;
     }
 
-    // Once the dispatch is committed, the call counts as a use: bounded and
-    // per-principal policy rules must tick down, or they never expire. The
-    // consume ticks only the effective rule and re-checks its limit, so a
-    // concurrent call that took the last use stops this one before anything
-    // is dispatched.
+    // Consume the winning rule after the last wait. Another request may
+    // have exhausted the grant while this worker was acquiring its hold.
     if (this.policy && !this.policy.consume(input.tool, input.principal, policyRule)) {
       await this.releaseConsents(claim, ap2Evidence);
       await this.releaseHold(reservation?.id);
@@ -615,13 +621,24 @@ export class PaymentsEngine {
       return { result: 'declined', note: 'Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched' };
     }
 
+    return this.dispatch(attempt, input, reservation);
+  }
+
+  private async dispatch(
+    attempt: PaymentAttempt,
+    input: PayInput,
+    reservation: Reservation | undefined,
+  ): Promise<PaymentOutcome> {
+    const { claim, method, terms } = attempt;
+    const { id: operationId } = claim;
+    const { providerKey, total, merchant } = terms;
     let dispatched;
     try {
       dispatched = readDispatchResult(await method.dispatch({
         operationId,
         idempotencyKey: providerKey,
         amount: total,
-        payee: input.merchant,
+        payee: merchant,
         handlerId: method.handlerId,
         description: input.description,
       }));
@@ -635,7 +652,7 @@ export class PaymentsEngine {
     if (!dispatched.ok) {
       if (dispatched.definitive) {
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, dispatched.reason));
-        await this.releaseConsents(claim, ap2Evidence);
+        await this.releaseConsents(claim, terms.ap2);
         await this.releaseHold(reservation?.id);
         return { result: 'failed', note: dispatched.reason, definitive: true };
       }
@@ -643,13 +660,23 @@ export class PaymentsEngine {
       return { result: 'needs-reconcile', operationId, note: `Unverified result: ${dispatched.reason}` };
     }
 
-    // 7. Record the success once, settle the budget once, receipt for the user.
-    stored.providerReference = dispatched.providerReference;
+    return this.recordPayment(attempt, dispatched, reservation);
+  }
+
+  private async recordPayment(
+    attempt: PaymentAttempt,
+    dispatched: ConfirmedDispatch,
+    reservation: Reservation | undefined,
+  ): Promise<PaymentOutcome> {
+    const { claim, terms } = attempt;
+    const { id: operationId, principalId } = claim;
+    const { total, providerKey, method: methodName } = terms;
+    const stored = { ...terms, providerReference: dispatched.providerReference };
     const receipt: PaymentReceipt = {
       operationId,
-      principalId: input.principal.id,
+      principalId,
       status: dispatched.status,
-      payee: input.merchant,
+      payee: terms.merchant,
       total,
       at: new Date(this.now()).toISOString(),
       nextAction: dispatched.status === 'captured' ? 'Nothing further is needed.' : 'The payment is authorized; capture completes it.',

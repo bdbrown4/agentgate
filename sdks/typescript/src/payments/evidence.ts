@@ -3,6 +3,7 @@ import type { PaymentMethod } from './contracts.ts';
 import { assertMoney } from './money.ts';
 
 type DispatchResult = Awaited<ReturnType<PaymentMethod['dispatch']>>;
+export type ConfirmedDispatch = Extract<DispatchResult, { ok: true }>;
 type PaymentStatus = Awaited<ReturnType<PaymentMethod['status']>>;
 
 // JavaScript adapters and external services can violate the declared union.
