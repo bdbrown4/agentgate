@@ -1,18 +1,17 @@
-import { objectValue } from '../json-object.ts';
 import type { AgentGateway } from '../gateway.ts';
-import { createToolCalls } from './mcp-tools.ts';
-import { createSessions, mountSessionRoutes } from './mcp-sessions.ts';
-import { json, isStandardSchema, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
+import { objectValue } from '../json-object.ts';
 import { recordMcp, type McpOutcome } from '../mcp-analytics.ts';
-import {
-  error, messageId, serveMcpPost, type McpMessage,
-} from './mcp-http.ts';
-import { VERSION } from '../version.ts';
-
-// ── MCP shapes (https://modelcontextprotocol.io, Streamable HTTP) ─────
-
+import { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion } from '../mcp-versions.ts';
+import { json, type InferToolArgs, type InputSchema, type StandardSchemaV1, type ToolContext } from '../types.ts';
 import type { JsonSchema } from '../validate.ts';
-import type { StandardSchemaV1 } from '../types.ts';
+import { VERSION } from '../version.ts';
+import { error, messageId, serveMcpPost, type McpMessage } from './mcp-http.ts';
+import { listPrompts, listResources, listTools } from './mcp-listings.ts';
+import { createSessions, mountSessionRoutes } from './mcp-sessions.ts';
+import { createToolCalls } from './mcp-tools.ts';
+
+export { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion };
+export { toolJsonSchema } from './mcp-listings.ts';
 
 /**
  * MCP tool annotation hints (https://modelcontextprotocol.io). They describe
@@ -138,20 +137,6 @@ export interface McpHandlers {
    */
   jsonSchema?: (schema: StandardSchemaV1) => JsonSchema;
 }
-
-/**
- * The JSON Schema to advertise in tools/list and WebMCP. A Standard Schema is converted
- * with the mcp.jsonSchema option when provided, else advertised permissively.
- */
-export function toolJsonSchema(schema: InputSchema, convert?: (schema: StandardSchemaV1) => JsonSchema): JsonSchema {
-  if (!isStandardSchema(schema)) return schema;
-  return convert?.(schema) ?? { type: 'object' };
-}
-
-// ── Version negotiation ──────────────────────────────────────────────
-
-import { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion } from '../mcp-versions.ts';
-export { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion };
 
 const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
 
@@ -287,19 +272,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         if (modern) return error(id, -32601, `Method not found: ping (removed in MCP ${MCP_MODERN_VERSION})`);
         return result(id, {});
       case 'tools/list':
-        return respond({
-          tools: gateway.visibleTools(principal).map(({ handler, ...tool }) => ({
-            ...tool,
-            inputSchema: toolJsonSchema(tool.inputSchema, handlers.jsonSchema),
-          })),
-        });
+        return respond({ tools: listTools(gateway, principal, handlers.jsonSchema) });
       case 'tools/call':
         return calls.run(message, params, id, respond);
       case 'resources/list':
-        return respond({
-          resources: gateway.registry.resources.list().filter(item => gateway.canRead(principal, item))
-            .map(({ read, scopes, ...resource }) => resource),
-        });
+        return respond({ resources: listResources(gateway, principal) });
       case 'resources/read': {
         const uri = params.uri;
         const resource = typeof uri === 'string' ? gateway.registry.resources.get(uri) : undefined;
@@ -312,10 +289,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         }
       }
       case 'prompts/list':
-        return respond({
-          prompts: gateway.registry.prompts.list().filter(item => gateway.canRead(principal, item))
-            .map(({ get, scopes, ...prompt }) => prompt),
-        });
+        return respond({ prompts: listPrompts(gateway, principal) });
       case 'prompts/get': {
         const name = params.name;
         const prompt = typeof name === 'string' ? gateway.registry.prompts.get(name) : undefined;

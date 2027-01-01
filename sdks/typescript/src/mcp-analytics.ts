@@ -1,3 +1,5 @@
+import type { JsonObject } from './json-object.ts';
+
 /** Opt-in MCP operation totals. No client, session or tool identifiers. */
 export type McpSource = 'unattributed' | 'monitor' | 'test' | 'referral';
 export type McpOutcome = 'success' | 'error' | 'pending' | 'cancelled';
@@ -66,8 +68,8 @@ export function createMcpAnalytics(options: McpAnalyticsOptions = {}): McpAnalyt
 }
 
 /** @internal Count once per eligible operation, before transport framing. */
-export function recordMcp(counter: McpAnalytics, request: Request, body: any, modern: boolean, outcome: McpOutcome) {
-  if (body?.jsonrpc !== '2.0' || (typeof body.id !== 'string' && !Number.isSafeInteger(body.id))) return;
+export function recordMcp(counter: McpAnalytics, request: Request, body: JsonObject, modern: boolean, outcome: McpOutcome) {
+  if (body.jsonrpc !== '2.0' || (typeof body.id !== 'string' && !Number.isSafeInteger(body.id))) return;
   const method = body.method;
   if (method === 'initialize' || method === 'server/discover' || method === 'tools/list' || method === 'tools/call') {
     recorders.get(counter)?.(request, method, modern, outcome);

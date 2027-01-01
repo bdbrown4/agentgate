@@ -3,7 +3,8 @@ import { anonymousPrincipal } from '../middleware.ts';
 import { documentPaths } from '../traffic.ts';
 import { json, type Principal } from '../types.ts';
 import { VERSION } from '../version.ts';
-import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, toolJsonSchema } from './mcp.ts';
+import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS } from '../mcp-versions.ts';
+import { listPrompts, listResources, listTools } from './mcp-listings.ts';
 import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, SERVER_CARD_SCHEMA_URL } from './media-types.ts';
 
 export { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE, SERVER_CARD_SCHEMA_URL };
@@ -42,9 +43,9 @@ export const ANONYMOUS: Principal = anonymousPrincipal();
  */
 export function buildMcpServerCard(gateway: AgentGateway, principal: Principal = ANONYMOUS): Record<string, unknown> {
   const mcp = gateway.options.mcp ?? {};
-  const tools = gateway.visibleTools(principal);
-  const resources = gateway.registry.resources.list().filter(item => gateway.canRead(principal, item));
-  const prompts = gateway.registry.prompts.list().filter(item => gateway.canRead(principal, item));
+  const tools = listTools(gateway, principal, mcp.jsonSchema);
+  const resources = listResources(gateway, principal);
+  const prompts = listPrompts(gateway, principal);
   return {
     name: mcp.serverInfo?.name ?? gateway.options.site.name,
     description: gateway.options.site.description ?? `MCP server for ${gateway.options.site.name}.`,
@@ -59,11 +60,9 @@ export function buildMcpServerCard(gateway: AgentGateway, principal: Principal =
       ...(resources.length ? { resources: { listChanged: false, subscribe: false } } : {}),
       ...(prompts.length ? { prompts: { listChanged: false } } : {}),
     },
-    tools: tools.map(({ handler, ...tool }) => ({
-      ...tool, inputSchema: toolJsonSchema(tool.inputSchema, mcp.jsonSchema),
-    })),
-    resources: resources.map(({ read, scopes, ...resource }) => resource),
-    prompts: prompts.map(({ get, scopes, ...prompt }) => prompt),
+    tools,
+    resources,
+    prompts,
   };
 }
 
