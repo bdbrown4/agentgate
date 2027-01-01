@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from inspect import isawaitable
-import re
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, TypeGuard, TypeVar
 
 from .state import StateStore
 
@@ -51,6 +51,7 @@ class TransactionError(Exception):
 
 Authorization = Callable[[], bool | Awaitable[bool]]
 Action = Callable[[TransactionContext], TransactionResolution | Awaitable[TransactionResolution]]
+_PREFIX = "transactions:v1:"
 _PENDING = ("running", "unknown")
 _TERMINAL = ("succeeded", "failed", "cancelled")
 
@@ -93,23 +94,40 @@ def transaction_claim(intent: TransactionIntent, route: str) -> TransactionRecor
 async def _permitted(check: Authorization) -> None:
     try:
         answer = check()
-        if (await answer if isawaitable(answer) else answer) is True:
-            return
+        allowed = await answer if isawaitable(answer) else answer
     except Exception:
-        pass
-    raise TransactionError("forbidden")
+        allowed = False
+    if allowed is not True:
+        raise TransactionError("forbidden")
 
 
-async def _stored(operation):
+_T = TypeVar("_T")
+
+
+async def _stored(operation: Callable[[], Awaitable[_T]]) -> _T:
+    """Keep synchronous adapter calls and awaited work inside the same error boundary."""
     try:
         return await operation()
     except Exception:
-        pass
-    raise TransactionError("store")
+        error = TransactionError("store")
+    # Never attach adapter diagnostics to the public exception chain.
+    raise error
 
 
-def _valid_reference(status, ref) -> bool:
+def _valid_reference(status: str, ref: object) -> bool:
     return _opaque(ref) if status == "succeeded" else type(ref) is str and ref == ""
+
+
+def _valid_record(row: object, claim: TransactionRecord) -> TypeGuard[TransactionRecord]:
+    return (
+        type(row) is dict
+        and row.keys() == claim.keys()
+        and row["key"] == claim["key"]
+        and _label(row["route"])
+        and _hash(row["binding"])
+        and row["status"] in _PENDING + _TERMINAL
+        and _valid_reference(row["status"], row["reference"])
+    )
 
 
 async def _resolve(action: Action, row: TransactionRecord) -> TransactionRecord:
@@ -137,22 +155,18 @@ class TransactionJournal:
         self._store = store
 
     async def _read(self, claim: TransactionRecord) -> TransactionRecord:
-        row = await _stored(lambda: self._store.get("transactions:v1:" + claim["key"]))
+        row = await _stored(lambda: self._store.get(_PREFIX + claim["key"]))
         if row is None:
             raise TransactionError("missing")
-        if (
-            type(row) is not dict
-            or row.keys() != claim.keys()
-            or row["key"] != claim["key"]
-            or not _label(row["route"])
-            or not _hash(row["binding"])
-            or row["status"] not in _PENDING + _TERMINAL
-            or not _valid_reference(row["status"], row["reference"])
-        ):
+        if not _valid_record(row, claim):
             raise TransactionError("store")
         if row["binding"] != claim["binding"]:
             raise TransactionError("conflict")
         return row.copy()
+
+    async def _replace(self, expected: TransactionRecord, new: TransactionRecord) -> bool:
+        key = _PREFIX + expected["key"]
+        return await _stored(lambda: self._store.compare_and_set(key, expected, new))
 
     async def _finish(self, row: TransactionRecord, new: TransactionRecord) -> TransactionRecord:
         for _ in range(2):
@@ -164,9 +178,7 @@ class TransactionJournal:
                 return row
             if new == row:
                 return row
-            won = await _stored(
-                lambda: self._store.compare_and_set("transactions:v1:" + row["key"], row, new)
-            )
+            won = await self._replace(row, new)
             if won is True:
                 return new.copy()
             if won is not False:
@@ -184,7 +196,7 @@ class TransactionJournal:
         if not callable(dispatch):
             raise TransactionError("invalid")
         await _permitted(authorize)
-        won = await _stored(lambda: self._store.add("transactions:v1:" + claim["key"], claim))
+        won = await _stored(lambda: self._store.add(_PREFIX + claim["key"], claim))
         if won is False:
             return await self._read(claim)
         if won is not True:
@@ -208,4 +220,6 @@ class TransactionJournal:
         if row["status"] not in _PENDING:
             return row
         new = await _resolve(lookup, row)
-        return await (self._read(row) if new["status"] in _PENDING else self._finish(row, new))
+        if new["status"] in _PENDING:
+            return await self._read(row)
+        return await self._finish(row, new)

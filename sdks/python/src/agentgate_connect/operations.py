@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from decimal import Decimal
 import hashlib
 import json
-from typing import Any, Callable
 import time
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Callable
 from uuid import uuid4
 
 from .baseline import _canonical
@@ -84,8 +84,9 @@ async def migrate_operations(
     if to not in ("op", "legacy"):
         raise ValueError("Expected op or legacy")
     source, target = (prefix, prefix + "op:") if to == "op" else (prefix + "op:", prefix)
-    result = dict(to=to, applied=False, copied=0, skipped=0, blocked=[])
-    rows = []
+    blocked: list[dict[str, str]] = []
+    rows: list[tuple[str, dict]] = []
+    skipped = 0
     read = getattr(store, "_migration_read", store.get)
     damaged = object()
 
@@ -101,11 +102,8 @@ async def migrate_operations(
         except (ValueError, RecursionError, OverflowError):
             return damaged
 
-    def skip(key):
-        result["skipped"] += 1
-        if on_skip:
-            on_skip(key)
-
+    # Preflight the whole source before writing. One payment record that
+    # cannot be downgraded blocks every copy, even if it appears last.
     for key in await store.list(source):
         if to == "op" and key.startswith((prefix + "op:", prefix + "lock:")):
             continue
@@ -116,28 +114,30 @@ async def migrate_operations(
             or not isinstance(row.get("status"), str)
         ):
             if to == "legacy" and ident.startswith("pay2:"):
-                result["blocked"].append(
-                    dict(key=key, id=ident, status="unknown", state="unresolved")
-                )
-            skip(key)
+                blocked.append(dict(key=key, id=ident, status="unknown", state="unresolved"))
+            skipped += 1
+            if on_skip:
+                on_skip(key)
             continue
         if to == "legacy" and ident.startswith("pay2:"):
-            result["blocked"].append(
-                dict(key=key, id=ident, status=row["status"], state=_block(row))
-            )
+            blocked.append(dict(key=key, id=ident, status=row["status"], state=_block(row)))
         rows.append((ident, row))
-    if result["blocked"]:
-        return {**result, "skipped": 0}
+    if blocked:
+        return {"to": to, "applied": False, "copied": 0, "skipped": 0, "blocked": blocked}
+
+    copied = 0
     for ident, row in rows:
         existing = await read_record(target + ident)
         if existing is damaged:
-            skip(target + ident)
+            skipped += 1
+            if on_skip:
+                on_skip(target + ident)
             continue
         if existing is not None and (
             existing.get("tool") == FENCE
             or row.get("updatedAt", "") <= existing.get("updatedAt", "")
         ):
-            result["skipped"] += 1
+            skipped += 1
             continue
         if (
             to == "legacy"
@@ -149,9 +149,8 @@ async def migrate_operations(
             row.setdefault("error", "reconciled as failed at the provider")
         if apply:
             await store.set(target + ident, row)
-        result["copied"] += 1
-    result["applied"] = apply
-    return result
+        copied += 1
+    return {"to": to, "applied": apply, "copied": copied, "skipped": skipped, "blocked": []}
 
 
 class OperationJournal:

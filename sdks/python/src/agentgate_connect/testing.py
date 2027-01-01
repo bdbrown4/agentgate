@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from inspect import isawaitable
 import json
 import math
+from collections.abc import Awaitable, Callable
+from inspect import isawaitable
 from typing import Any, TypedDict
 from uuid import uuid4
 
@@ -275,8 +275,9 @@ async def run_transaction_contract(
             _require(not any(isinstance(r, BaseException) for r in replies))
             stage = "response"
             settled = False
-            for reply in replies:
-                _require(_record(reply).keys() <= {"status", "reference"})
+            for result in replies:
+                reply = _record(result)
+                _require(reply.keys() <= {"status", "reference"})
                 status = reply["status"]
                 _require(reply.get("reference", "") == (reference if status == "succeeded" else ""))
                 if expect == "pending":
@@ -290,7 +291,7 @@ async def run_transaction_contract(
         await check(initial)
         for name in names:
             await call("denied", [name], initial, "forbidden")
-        if scenario == "recovery":
+        if scenario == "recovery" and restart is not None:
             await call("execute", [names[0]], lost, "pending")
             step = "restart"
             try:
