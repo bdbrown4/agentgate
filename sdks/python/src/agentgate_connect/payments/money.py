@@ -5,15 +5,15 @@ from __future__ import annotations
 import asyncio
 import math
 import random
-from contextlib import asynccontextmanager, AsyncExitStack, suppress
-from uuid import uuid4
 import re
 import time
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, NotRequired, TypedDict
+from uuid import uuid4
 
-from ..operations import hash_arguments
 from .._protocol import _count
+from ..operations import hash_arguments
 from ..state import StateStore
 
 
@@ -55,7 +55,9 @@ def money(minor: int, fmt: MoneyFormat) -> Money:
 def assert_money(value: Any, *, allow_zero=False, max_minor: int | None = None) -> Money:
     if not isinstance(value, dict):
         raise ValueError("Expected a Money object")
-    result = money(value.get("minor"), value.get("format"))
+    if "minor" not in value or "format" not in value:
+        raise ValueError("Expected nonnegative, interoperable integer minor units")
+    result = money(value["minor"], value["format"])
     if not allow_zero and not result["minor"]:
         raise ValueError("Amount must be greater than zero")
     if max_minor is not None and result["minor"] > max_minor:
@@ -172,7 +174,7 @@ class SpendBudget:
         allow_unconfigured_currencies=False,
     ):
         self.store, self.prefix, self.now = store, prefix, now
-        self.limits = {}
+        self.limits: dict[str, dict] = {}
         if type(allow_unconfigured_currencies) is not bool:
             raise ValueError("allow_unconfigured_currencies must be a boolean")
         self.allow_other = allow_unconfigured_currencies

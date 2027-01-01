@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from urllib.parse import quote_from_bytes
+import re
 from contextlib import suppress
 from dataclasses import dataclass
-import re
 from typing import Callable
-from starlette.responses import Response, JSONResponse
+from urllib.parse import quote_from_bytes
+
+from starlette.responses import JSONResponse, Response
+
 from ..gateway import AgentGateway, invoke
-from .money import assert_money, format_money
 from ..operations import stable_stringify
+from .money import assert_money, format_money
 from .mpp import HEADER, Mpp, MppError, encode_receipt, serialize_challenge, sha
 
 _PROBLEMS = {
@@ -143,7 +145,7 @@ async def _fulfill(mpp, v, deliver, failure):
 
 async def _read(response, request):
     """Run the ASGI response exactly once, including streams, files and background work."""
-    headers = {}
+    headers: dict[str, str] = {}
     result = {}
     data = bytearray()
 
@@ -200,12 +202,16 @@ def mount_mpp(
     a host idempotency key, even after a crash. A receipt means the configured
     method accepted a proof. It is not a bank settlement.
     """
-    price = assert_money(price, allow_zero=True)
-    f = price["format"]
-    amount = dict(minor=price["minor"], currency=f["code"], decimals=f["decimals"])
-    if "network" in f:
-        amount["network"] = f["network"]
-    label = format_money(price)
+    checked_price = assert_money(price, allow_zero=True)
+    currency = checked_price["format"]
+    amount = {
+        "minor": checked_price["minor"],
+        "currency": currency["code"],
+        "decimals": currency["decimals"],
+    }
+    if "network" in currency:
+        amount["network"] = currency["network"]
+    label = format_money(checked_price)
     sign_in = gateway.has_identity if auth is None else auth
     if method not in ("GET", "POST"):
         raise ValueError("MPP expects GET or POST")
@@ -252,7 +258,7 @@ def mount_mpp(
                 body["challenge"] = headers["www-authenticate"] = serialize_challenge(c)
                 if code not in ("in_progress", "expired"):
                     headers["vary"] = "Authorization, Payment-Authorization"
-                    body.update(amount=price, method=c["method"])
+                    body.update(amount=checked_price, method=c["method"])
             return JSONResponse(body, 402, headers=headers)
 
         if not token:
@@ -313,7 +319,9 @@ def mount_mpp(
             )
             if not token:
                 c = mpp.issue(terms, description=f"One-time {mcp_tool.name} for {label}")
-                data = dict(challenge=serialize_challenge(c), amount=price, method=c["method"])
+                data = dict(
+                    challenge=serialize_challenge(c), amount=checked_price, method=c["method"]
+                )
                 return dict(
                     content=[], error=dict(code=-32042, message="Payment Required", data=data)
                 )

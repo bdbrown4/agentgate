@@ -6,22 +6,23 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 from copy import deepcopy
 from datetime import datetime
-import os
 from secrets import token_urlsafe
 from typing import Protocol
 from urllib.parse import quote
 from uuid import uuid4
 
 from starlette.responses import JSONResponse
+
 from .._protocol import strict_json
 from ..gateway import AgentGateway, invoke
 from ..operations import hash_arguments
 from ..state import StateStore
-from .engine import PaymentsEngine
 from ._acp_lease import CheckoutLease, LeaseLost
 from ._iso4217 import minor_digits
+from .engine import PaymentsEngine
 from .money import assert_money, money, money_format, now_ms, stamp
 
 ACP_SNAPSHOT = "2026-04-17"
@@ -219,23 +220,29 @@ def _report(stage, error, ident=None, operation=None, secret=None):
     )
 
 
+def _selection(choice) -> tuple[str | None, dict, object]:
+    """Accept the short option ID and the structured fulfillment form."""
+    if isinstance(choice, str):
+        return None, {}, choice
+    kind = choice.get("type") if isinstance(choice, dict) else None
+    if not isinstance(kind, str) or not kind:
+        raise InvalidCheckout("Invalid fulfillment selection")
+    details = choice.get(kind)
+    if not isinstance(details, dict):
+        raise InvalidCheckout("Invalid fulfillment selection")
+    return kind, details, details.get("option_id")
+
+
 def _selections(choices, offered, known):
     if not isinstance(choices, list) or len(choices) > len(offered):
         raise InvalidCheckout("Invalid fulfillment options")
     selected, seen, allocated = [], set(), set()
     for choice in choices:
-        if isinstance(choice, str):
-            kind, details, key = None, {}, choice
-        else:
-            kind = choice.get("type") if isinstance(choice, dict) else None
-            details = choice.get(kind) if isinstance(kind, str) and kind else None
-            if not isinstance(details, dict):
-                raise InvalidCheckout("Invalid fulfillment selection")
-            key = details.get("option_id")
+        kind, details, key = _selection(choice)
         if not isinstance(key, str) or not key or key in seen:
             raise InvalidCheckout("Invalid fulfillment selection")
         options = [o for o in offered if o.get("id") == key]
-        if len(options) != 1 or kind is not None and options[0]["type"] != kind:
+        if len(options) != 1 or (kind is not None and options[0]["type"] != kind):
             raise InvalidCheckout("Unknown fulfillment option")
         seen.add(key)
         ids = details.get("item_ids", [])
@@ -253,7 +260,7 @@ def _quantity(item):
     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
         raise InvalidCheckout("Missing line ID")
     n = item.get("quantity")
-    if type(n) not in (int, float) or not 1 <= n <= 1000 or n != int(n):
+    if (type(n) is not int and type(n) is not float) or not 1 <= n <= 1000 or n != int(n):
         raise InvalidCheckout("Expected integer quantity from 1 to 1000")
     return item["id"], int(n)
 
@@ -532,9 +539,11 @@ class AcpSurface:
                 session=deepcopy(s),
             )
 
-        if not rec.get("redemption") and getattr(self.merchant, "validate_token", None):
+        if not rec.get("redemption") and (
+            validate_token := getattr(self.merchant, "validate_token", None)
+        ):
             try:
-                await invoke(self.merchant.validate_token, token_input())
+                await invoke(validate_token, token_input())
             except Exception:
                 return _err(
                     400, "invalid_payment_token", "The payment token is invalid for this checkout"
@@ -819,7 +828,7 @@ class AcpSurface:
                 if isinstance(result, JSONResponse):
                     if result.status_code != 409:
                         return result
-                    content = json.loads(result.body)
+                    content = json.loads(bytes(result.body))
                     if content.get("code") != "session_expired":
                         return result
                     status = 409

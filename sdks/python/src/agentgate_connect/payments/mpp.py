@@ -7,8 +7,6 @@ All tokens handed through these functions are sensitive.
 from __future__ import annotations
 
 import asyncio
-from base64 import urlsafe_b64decode, urlsafe_b64encode
-from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -16,6 +14,8 @@ import math
 import os
 import re
 import time
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import datetime
 from typing import Protocol
 from uuid import uuid4
 
@@ -97,13 +97,15 @@ def parse_challenge(value: str) -> dict:
         isinstance(value, str) and len(value) <= 65536 and not _CTRL.search(value.replace("\t", ""))
     )
     m = re.fullmatch(r"(?ai:payment)\s+(.+)", value.strip())
-    _check(m)
+    if m is None:
+        raise MppError("malformed")
     text = m[1]
     pos = 0
     fields = {}
     while pos < len(text):
         item = _PARAM.match(text, pos)
-        _check(item)
+        if item is None:
+            raise MppError("malformed")
         key = item[1].lower()
         _check(key not in fields and not _CTRL.search(item[2]))
         fields[key] = re.sub(r"\\(.)", r"\1", item[2])
@@ -207,7 +209,7 @@ class Mpp:
         self.default_method, self.intent = default_method, intent
         self.now, self.ttl_seconds, self.lease_ms = now, ttl_seconds, lease_seconds * 1000
         self._retention = max(ttl_seconds + 60, lease_seconds * 2 + 60)
-        self._methods = {}
+        self._methods: dict[str, MppMethod] = {}
         for method in methods:
             self._methods.setdefault(method.capabilities()["name"], method)
         self.method(default_method)

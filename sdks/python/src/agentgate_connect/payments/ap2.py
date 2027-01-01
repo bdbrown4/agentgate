@@ -5,17 +5,19 @@ decision come from the application, never from a mandate header or URL.
 """
 
 from __future__ import annotations
-from base64 import urlsafe_b64decode, urlsafe_b64encode
-from collections import Counter
-from copy import deepcopy
-from datetime import datetime, timezone, timedelta
-from uuid import uuid4
+
 import hashlib
 import re
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections import Counter, deque
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
+from uuid import uuid4
+
 import jwt
 
-from .._protocol import strict_json, _count, same
+from .._protocol import _count, same, strict_json
 from ._iso4217 import minor_digits
 from .money import Money, assert_money, money, money_format, now_ms, parse_money
 
@@ -75,11 +77,15 @@ def _alg(jwk, operation):
     if not isinstance(jwk, dict):
         return None
     kind = jwk.get("kty")
-    alg = (
-        {("EC", "P-256"): "ES256", ("OKP", "Ed25519"): "EdDSA"}.get((kind, jwk.get("crv")))
-        if kind != "RSA"
-        else "RS256"
-    )
+    curve = jwk.get("crv")
+    if kind == "RSA":
+        alg = "RS256"
+    elif kind == "EC" and curve == "P-256":
+        alg = "ES256"
+    elif kind == "OKP" and curve == "Ed25519":
+        alg = "EdDSA"
+    else:
+        return None
     ops = jwk.get("key_ops", [operation])
     if (
         jwk.get("use", "sig") == "sig"
@@ -233,7 +239,7 @@ def read_checkout_total(checkout):
 
 def _basket(lines):
     _amount(isinstance(lines, list) and lines, "Missing checkout line items")
-    counts = Counter()
+    counts: Counter[tuple[str, int]] = Counter()
     for i in lines:
         _amount(
             isinstance(i, dict)
@@ -314,7 +320,7 @@ def _covers(lines, requirements):
     reassigned through a residual edge instead of starving a specific one."""
     if not isinstance(lines, list) or not isinstance(requirements, list) or not requirements:
         return False
-    available = Counter()
+    available: Counter[str] = Counter()
     for line in lines:
         units = line.get("quantity", 1)
         if not _count(units) or not units or not isinstance(line.get("id"), str) or not line["id"]:
@@ -325,7 +331,7 @@ def _covers(lines, requirements):
         return False
     size = len(requirements)
     sink = size + len(available) + 1
-    graph = [{} for _ in range(sink + 1)]
+    graph: list[dict[int, int]] = [{} for _ in range(sink + 1)]
     slots = {}
 
     def edge(i, j, cap):
@@ -347,18 +353,20 @@ def _covers(lines, requirements):
                 return False
             if identifier in slots:
                 edge(i, slots[identifier], int(units))
-    if required != total:
-        return False
+    return required == total and _can_allocate(graph, sink, required)
+
+
+def _can_allocate(graph: list[dict[int, int]], sink: int, required: int) -> bool:
+    """Find augmenting paths from the demand node until all units are assigned."""
     while required:
         parent = {0: 0}
-        queue = [0]
-        for i in queue:
-            for j, cap in graph[i].items():
-                if cap > 0 and j not in parent:
-                    parent[j] = i
-                    queue.append(j)
-            if sink in parent:
-                break
+        queue = deque([0])
+        while queue and sink not in parent:
+            node = queue.popleft()
+            for neighbor, capacity in graph[node].items():
+                if capacity > 0 and neighbor not in parent:
+                    parent[neighbor] = node
+                    queue.append(neighbor)
         if sink not in parent:
             return False
         flow, node = required, sink
@@ -478,7 +486,10 @@ class Ap2Verifier:
         args = (self.now() // 1000, self.skew)
         keys, holder = self._keys[kind], None
         audience = "credential-provider" if kind == "payment" else self.merchant["id"]
-        hashes, redemptions, limits, fixed = [], [], [], []
+        hashes: list[str] = []
+        redemptions: list[str] = []
+        limits: list[dict] = []
+        fixed: list[dict] = []
 
         def verified(presentation):
             claims, missing, binding, digest = _presentation(presentation, keys, *args)
