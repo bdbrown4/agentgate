@@ -21,6 +21,47 @@ internal static partial class GatewayChecks
         }
     }
 
+    private sealed class BlockedFrame : MemoryStream
+    {
+        public readonly TaskCompletionSource Started = Signal();
+        public readonly TaskCompletionSource Release = Signal();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            await base.WriteAsync(buffer, cancellationToken);
+        }
+    }
+
+    private static async Task DrainProgressBeforeFinalFrame()
+    {
+        var gateway = new AgentGateway(new("Progress", Site));
+        var stream = new BlockedFrame();
+        var reported = Signal();
+        Task? write = null;
+        gateway.Tool(new("report", "Test", Obj, (_, call) =>
+        {
+            write = call.ProgressAsync(1);
+            reported.TrySetResult();
+            return ValueTask.FromResult(new JsonObject { ["done"] = true });
+        }, Public: true));
+        var request = Tool("report", true);
+        request.Response.Body = stream;
+        var handling = gateway.HandleAsync(request);
+        try
+        {
+            await Task.WhenAll(reported.Task, stream.Started.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Require(!handling.IsCompleted, "request finished with a pending progress frame");
+        }
+        finally { stream.Release.TrySetResult(); }
+
+        await Task.WhenAll(handling, write!).WaitAsync(TimeSpan.FromSeconds(5));
+        var frames = Raw(request).Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        Require(frames.Length == 2 && frames[0].Contains("notifications/progress") && frames[1].Contains("\"result\""),
+            "final response must follow the in-flight progress frame");
+    }
+
     private sealed class SharedNotice : IApprovalService
     {
         readonly JsonObject pending = new() { ["isError"] = true };
@@ -31,6 +72,7 @@ internal static partial class GatewayChecks
 
     internal static async Task Mcp()
     {
+        await DrainProgressBeforeFinalFrame();
         var events = new ConcurrentQueue<JsonObject>();
         var gateway = new AgentGateway(new("Checks", Site, OnEvent: events.Enqueue));
         CallContext? saved = null;

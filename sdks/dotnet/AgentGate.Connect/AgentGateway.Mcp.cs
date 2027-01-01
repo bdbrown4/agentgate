@@ -456,26 +456,7 @@ public sealed partial class AgentGateway
             if (!activeCalls.TryGetValue(callKey, out var group)) activeCalls[callKey] = group = [];
             group.Add(scopeToken);
         }
-        // The final frame and progress callbacks share ASP.NET's single-writer
-        // response. Close admission before draining the last in-flight write.
-        // A retained callback must never touch a recycled HttpContext.
-        var writer = progress ? new SemaphoreSlim(1, 1) : null;
-        var accepting = progress;
-        var progressToken = meta["progressToken"]?.DeepClone();
-        async Task Report(double value, double? total, string? message)
-        {
-            if (writer == null || !Volatile.Read(ref accepting) || cancellation.IsCancellationRequested) return;
-            await writer.WaitAsync();
-            try
-            {
-                if (!Volatile.Read(ref accepting) || cancellation.IsCancellationRequested) return;
-                JsonObject data = new() { ["progressToken"] = progressToken?.DeepClone(), ["progress"] = value };
-                if (total.HasValue) data["total"] = total;
-                if (message != null) data["message"] = message;
-                await FrameAsync(c, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/progress", ["params"] = data });
-            }
-            finally { writer.Release(); }
-        }
+        var writer = progress ? new McpProgressWriter(c, meta["progressToken"]?.DeepClone(), cancellation) : null;
         JsonObject final;
         var cancelled = false;
         try
@@ -484,7 +465,7 @@ public sealed partial class AgentGateway
             {
                 Http = RequestSnapshot(c, cancellation),
                 Cancellation = cancellation,
-                Progress = Report,
+                Progress = writer is null ? null : writer.ReportAsync,
                 TimeoutElapsed = () => timeout.IsCancellationRequested
             };
             string? issue = null;
@@ -550,12 +531,7 @@ public sealed partial class AgentGateway
         }
         finally
         {
-            Volatile.Write(ref accepting, false);
-            if (writer != null)
-            {
-                await writer.WaitAsync();
-                writer.Release();
-            }
+            if (writer is not null) await writer.CloseAsync();
             cancelled = cancellation.IsCancellationRequested && (!timeout.IsCancellationRequested || c.RequestAborted.IsCancellationRequested);
             if (cancelled)
                 Emit(new JsonObject
