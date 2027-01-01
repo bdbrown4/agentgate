@@ -125,13 +125,13 @@ interface Fetched {
   redirected: boolean;
 }
 
-// A 405 on a guessed path is useful only when that same endpoint explicitly
-// allows POST. It still needs a successful MCP handshake and tool listing.
+// Some POST-only servers omit Allow. Respect an explicit list of methods
+// and never infer a POST target from a redirected 405.
 function conventionalAnswer(key: DestinationKey, response: Fetched): boolean {
   if (response.status < 400) return true;
   if (key !== 'mcp.endpoint' || response.status !== 405 || response.redirected) return false;
-  const methods = response.headers.get('allow')?.split(',') ?? [];
-  return methods.some(method => method.trim().toUpperCase() === 'POST');
+  const allow = response.headers.get('allow');
+  return allow === null || allow.split(',').some(method => method.trim().toUpperCase() === 'POST');
 }
 
 type PublishedTransport = (url: URL, init: RequestInit & { headers: Headers; signal: AbortSignal }) => Promise<Response>;

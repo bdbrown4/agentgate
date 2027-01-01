@@ -101,7 +101,7 @@ def capture(language, options):
                 run(label, peer.base, "--json", *flags)
                 assert not other.events and ("POST", "tools/call") not in peer.events
                 if mode.startswith("conventional-"):
-                    reachable = mode in ("conventional-200", "conventional-405")
+                    reachable = mode in ("conventional-200", "conventional-405", "conventional-no-allow")
                     methods = [method for verb, method in peer.events if verb == "POST"]
                     assert methods == (["server/discover", "tools/list"] if reachable else []), (language, mode, methods)
                     assessments = results[label]["assessments"]

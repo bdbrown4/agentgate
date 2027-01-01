@@ -181,7 +181,8 @@ public sealed partial class Doctor
             }
             // HttpClient classifies Allow as a content header.
             var allowsPost = response.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed
-                && response.Content.Headers.Allow.Contains("POST", StringComparer.OrdinalIgnoreCase);
+                && (!response.Content.Headers.Contains("Allow")
+                    || response.Content.Headers.Allow.Contains("POST", StringComparer.OrdinalIgnoreCase));
             return new((int)response.StatusCode, media, body, response.Headers, uri, allowsPost);
         }
 

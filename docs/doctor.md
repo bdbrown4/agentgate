@@ -413,8 +413,9 @@ initial stdio discovery timeout can recover through `initialize`.
 3. **Destinations** - Doctor checks each discovered URL. An advertised MCP
    endpoint can answer GET with 400, 401, 403, 405 or 406. A 404 or 5xx fails
    the fetch check. When the local CLI tries an unadvertised conventional
-   `/mcp` path, a 405 at that same URL needs `POST` in the `Allow` header
-   to qualify for a handshake. That counts as a conventional fallback.
+   `/mcp` path, a 405 at that same URL qualifies for a handshake unless
+   the server sends an `Allow` header that excludes `POST`. Some servers
+   omit the header. This counts as a conventional fallback.
    Only the handshake and tool listing establish connection readiness.
    The hosted check continues to use advertised routes.
 4. **AI Catalog** - the document parses, and every entry's media type matches

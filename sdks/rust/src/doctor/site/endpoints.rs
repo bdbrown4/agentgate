@@ -240,14 +240,15 @@ async fn probe(
         probe = h.get("/mcp", false).await;
     }
     if unadvertised && probe.status == 405 {
-        let accepts_post = probe.url == *endpoint
-            && probe
+        let allows = !probe.headers.contains_key("allow")
+            || probe
                 .headers
                 .get_all("allow")
                 .iter()
                 .filter_map(|value| value.to_str().ok())
                 .flat_map(|value| value.split(','))
                 .any(|method| method.trim().eq_ignore_ascii_case("POST"));
+        let accepts_post = probe.url == *endpoint && allows;
         discovery(
             r,
             "mcp.endpoint",

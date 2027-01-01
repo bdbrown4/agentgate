@@ -682,7 +682,11 @@ func (s *site) discoverMCP(r *Report, home page, d *document, catalog catalogEvi
 }
 
 func allowsPost(header http.Header) bool {
-	for _, value := range header.Values("Allow") {
+	methods := header.Values("Allow")
+	if len(methods) == 0 {
+		return true // Some POST-only endpoints omit Allow on 405.
+	}
+	for _, value := range methods {
 		for method := range strings.SplitSeq(value, ",") {
 			if strings.EqualFold(strings.TrimSpace(method), "POST") {
 				return true
@@ -704,7 +708,7 @@ func (s *site) probeEndpoint(r *Report, evidence mcpDiscovery) bool {
 		probe = s.get(s.endpoint, false)
 	}
 	if evidence.conventional && probe.status == http.StatusMethodNotAllowed {
-		// Only the guessed path itself can opt in to an initial POST.
+		// Do not infer a POST target from a redirected 405.
 		if probe.address == s.endpoint && allowsPost(probe.headers) {
 			evidence.via = "conventional-fallback"
 		}
