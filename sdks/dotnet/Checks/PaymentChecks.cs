@@ -46,6 +46,7 @@ internal static partial class GatewayChecks
         await InterruptedBeforeDispatch();
         await ReservationErrors();
         await ValidateBeforeClaim();
+        await CancelDuringReservation();
         await LatePayment();
         await ConcurrentPayments();
         await PaymentAccess();
@@ -192,6 +193,26 @@ internal static partial class GatewayChecks
                 provider.Captures == 1 && await budget.WindowTotalAsync("USD") == 250,
                 "Recovery must settle a single capture");
         }
+    }
+
+    private static async Task CancelDuringReservation()
+    {
+        using var store = new ProbeStore();
+        var provider = new SandboxMethod(allowInProduction: true);
+        var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+        var engine = new PaymentsEngine(store, [provider]) { Budget = budget };
+        store.After = (_, _, value) =>
+        {
+            if (value is not JsonObject hold || (string?)hold["state"] != "held") return;
+            store.After = null;
+            engine.Journal.CancelAsync((string)hold["operationId"]!, Shopper).GetAwaiter().GetResult();
+        };
+        var result = await engine.PayAsync(Shopper, Purchase("cancel-hold"));
+        var id = (string)result["operationId"]!;
+        Require((string?)result["result"] == "needs-reconcile" && provider.Captures == 0,
+            "Cancelled journal entry reached provider");
+        Require(await engine.Journal.StatusAsync(id) == "cancelled" && await budget.WindowTotalAsync("USD") == 0,
+            "Cancellation before dispatch changed the journal or left a live hold");
     }
 
     private static async Task ValidateBeforeClaim()

@@ -216,6 +216,26 @@ test('reservations settle and release exactly once', async () => {
   );
 });
 
+test('a journal cancellation during a reservation stops dispatch and frees the hold', async () => {
+  const store = new MemoryStore();
+  const journal = new OperationJournal({ store });
+  class CancellingBudget extends SpendBudget {
+    override async reserve(input: Parameters<SpendBudget['reserve']>[0]) {
+      const hold = await super.reserve(input);
+      await journal.cancel(input.operationId, ben);
+      return hold;
+    }
+  }
+  const budget = new CancellingBudget({ store, limits: [{ currency: 'USD', decimals: 2, perWindow: 1300 }] });
+  const sandbox = new SandboxMethod();
+  const engine = new PaymentsEngine({ store, journal, host: { methods: [sandbox] }, budget });
+  const result = await pay(engine);
+  assert.equal(sandbox.dispatches.length, 0);
+  assert.equal(result.result, 'needs-reconcile');
+  assert.equal((await journal.get(result.operationId))?.status, 'cancelled');
+  assert.equal(await budget.windowTotal('USD'), 0);
+});
+
 test('unverified dispatch responses keep the hold and never produce a receipt or a second call', async () => {
   for (const reply of [
     null,

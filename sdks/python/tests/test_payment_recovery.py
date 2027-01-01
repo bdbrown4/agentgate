@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from agentgate_connect import Principal, ToolPolicy, payments
+from agentgate_connect import OperationJournal, Principal, ToolPolicy, payments
 from agentgate_connect.state import MemoryStore
 
 USER = Principal("alice", "Alice")
@@ -54,6 +54,29 @@ def test_policy_must_still_authorize_dispatch_after_reserving_budget(change):
 
         assert (await task)["result"] == "declined"
         assert provider.dispatches == []
+        assert await budget.window_total("USD") == 0
+
+    asyncio.run(run())
+
+
+def test_journal_cancellation_during_reservation_stops_dispatch_and_frees_hold():
+    async def run():
+        store = MemoryStore()
+        journal = OperationJournal(store)
+
+        class CancellingBudget(payments.SpendBudget):
+            async def reserve(self, *args, **kwargs):
+                hold = await super().reserve(*args, **kwargs)
+                await journal.cancel(hold["operationId"], USER)
+                return hold
+
+        budget = CancellingBudget(store, [{"currency": "USD", "decimals": 2, "perWindow": 300}])
+        provider = payments.SandboxMethod(allow_in_production=True)
+        engine = payments.PaymentsEngine(store, [provider], budget=budget, journal=journal)
+        result = await buy(engine)
+        assert provider.dispatches == []
+        assert result["result"] == "needs-reconcile"
+        assert await journal.status(result["operationId"]) == "cancelled"
         assert await budget.window_total("USD") == 0
 
     asyncio.run(run())

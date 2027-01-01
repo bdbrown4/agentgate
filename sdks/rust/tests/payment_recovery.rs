@@ -279,6 +279,35 @@ impl ConsentVerifier for Authority {
     }
 }
 #[tokio::test]
+async fn journal_cancellation_during_reservation_stops_dispatch_and_frees_hold() -> StoreResult<()>
+{
+    let db = Arc::new(Flaky::default());
+    let processor = provider(&[]);
+    let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+    let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+    engine.budget = Some(budget.clone());
+    let journal = engine.journal.clone();
+    db.once("pause_after_add", "payments:budget:live:");
+    let call = tokio::spawn(async move { engine.pay(&user(), &input("cancel")).await });
+    timeout(Duration::from_secs(3), db.paused.notified()).await?;
+    let ids = db.list("operations:op:pay2:").await?;
+    assert_eq!(ids.len(), 1);
+    let row = db.get(&ids[0]).await?.unwrap();
+    let id = row["id"].as_str().unwrap();
+    journal.cancel(id, Some(&user())).await?;
+    db.resume.notify_one();
+    let joined = timeout(Duration::from_secs(3), call).await?;
+    let payment = joined?;
+    let result = payment?;
+    db.checked();
+    assert!(processor.dispatches().is_empty());
+    assert_eq!(result["result"], "needs-reconcile");
+    assert_eq!(journal.get(id, None).await?.unwrap()["status"], "cancelled");
+    assert_eq!(budget.window_total("USD").await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_store_error_during_cleanup_is_not_an_inactive_hold() -> StoreResult<()> {
     let db = Arc::new(Flaky::default());
     let processor = provider(&["fail-before"]);

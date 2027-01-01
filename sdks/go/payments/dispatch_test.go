@@ -262,6 +262,37 @@ func (s *paymentTermsStore) Set(ctx context.Context, key string, value any, ttl 
 	return s.Store.Set(ctx, key, value, ttl)
 }
 
+func TestJournalCancellationBeforeDispatchFreesHold(t *testing.T) {
+	ctx := t.Context()
+	store := state.NewMemoryStore()
+	defer store.Dispose()
+	terms := &paymentTermsStore{Store: store}
+	method := testProcessor(t)
+	engine := NewPaymentsEngine(terms, method)
+	engine.Budget = windowBudget(store, 300)
+	input := testPayment("cancel-before-dispatch")
+	id, _, _, err := engine.resolve(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms.onTerms = func() {
+		if _, err := engine.Journal.Cancel(ctx, id, &input.Principal); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := engine.Pay(ctx, input)
+	if err != nil || result["result"] != "needs-reconcile" || len(method.Dispatches()) != 0 {
+		t.Fatalf("cancelled claim reached dispatch: %v, %v, calls=%d", result, err, len(method.Dispatches()))
+	}
+	if status, err := engine.Journal.Status(ctx, id, nil); err != nil || status != "cancelled" {
+		t.Fatalf("expected cancelled journal entry: %s, %v", status, err)
+	}
+	if total, err := engine.Budget.WindowTotal(ctx, "USD"); err != nil || total != 0 {
+		t.Fatalf("cancelled attempt retained a hold: %v, %v", total, err)
+	}
+}
+
 func TestPaymentPolicyMustStayValidThroughDispatch(t *testing.T) {
 	for _, change := range []string{"added", "removed", "replaced", "paused"} {
 		t.Run(change, func(t *testing.T) {

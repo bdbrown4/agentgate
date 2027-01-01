@@ -400,8 +400,11 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             // The ACP request and session leases may have changed during
             // approval, consent verification or slow external storage access.
             if (beforeDispatch != null) await beforeDispatch(token);
-            if (!JsonNode.DeepEquals(claim, await Journal.GetAsync(id, token: token)))
+            var current = await Journal.GetAsync(id, token: token);
+            if (!JsonNode.DeepEquals(claim, current))
             {
+                if (held && Txt(current, "status") == "cancelled" && JsonNode.DeepEquals(current?["attempt"], claim["attempt"]))
+                    await ReleaseHold(claim);
                 await ReleaseConsent(claim, proof);
                 return Uncertain(id, "The operation changed before dispatch. Check its status.");
             }

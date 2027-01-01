@@ -582,6 +582,16 @@ export class PaymentsEngine {
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, 'AP2 consent already used'));
         return { result: 'declined', note: 'AP2: this signed consent was already redeemed; present fresh mandates' };
       }
+      // A caller can cancel while consent and budget writes are in flight.
+      // Check the exact claim before consuming a use or reaching the provider.
+      const current = await this.journal.get(operationId);
+      if (current?.status !== 'running' || current.claimToken !== claim.claimToken) {
+        if (current?.status === 'cancelled' && current.attempt === claim.attempt) {
+          await this.releaseConsents(claim, ap2Evidence);
+          await this.releaseHold(reservation?.id);
+        }
+        return { result: 'needs-reconcile', operationId, note: 'The operation changed before dispatch. Check its status.' };
+      }
     } catch (error) {
       await this.releaseConsents(claim, ap2Evidence);
       await this.releaseHold(reservation?.id);

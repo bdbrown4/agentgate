@@ -625,6 +625,18 @@ class PaymentsEngine:
                 return _declined(
                     "AP2: this signed consent was already redeemed; present fresh mandates"
                 )
+            # Consent and budget writes may have overlapped cancellation.
+            # A replacement claim owns its own cleanup, even for the same key.
+            current = await self.journal.get(ident)
+            if current != claim:
+                if (
+                    current
+                    and current["status"] == "cancelled"
+                    and current["attempt"] == claim["attempt"]
+                ):
+                    await self._release_consents(claim, evidence)
+                    await self._close(claim, "released")
+                return _uncertain(ident, "The operation changed before dispatch. Check its status.")
         except BudgetExceededError as exc:
             reason = "budget: " + str(exc)
             await self._persist(ident, "failed", lambda: self.journal.fail(ident, reason))
