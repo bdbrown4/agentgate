@@ -1,19 +1,18 @@
 """The portable starter has no callbacks, imports or peer addresses in its input."""
 
-import argparse
 import asyncio
-from ipaddress import ip_address
 import json
 import os
-from pathlib import Path
 import re
 import socket
 import sys
 import uuid
+from ipaddress import ip_address
+from pathlib import Path
 
 import httpx
 
-from ._connect_cli import serve, server_for
+from ._connect_cli import PrivateArgumentParser, serve, server_for
 from ._http_pool import USER_AGENT, tls_context
 from ._standalone import (
     address,
@@ -278,7 +277,7 @@ async def simulate(cfg):
 
 
 async def run(command, args):
-    parser = argparse.ArgumentParser(prog="agentgate-doctor-py " + command, allow_abbrev=False)
+    parser = PrivateArgumentParser(prog="agentgate-doctor-py " + command, allow_abbrev=False)
     parser.add_argument("dir", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--portable", action="store_true")
     if command == "init":
@@ -290,7 +289,6 @@ async def run(command, args):
         parser.print_help()
         return 0
     try:
-        parser.error = lambda _: (_ for _ in ()).throw(ValueError())
         flags = parser.parse_args(args)
         path = flags.dir / _FILE
         if command == "init":

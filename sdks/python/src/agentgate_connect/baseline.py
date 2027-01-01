@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from decimal import Decimal
 import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
+from decimal import Decimal
 
 import httpx
 
@@ -298,13 +298,10 @@ async def _collect(site, *, profile, timeout_ms=5000, endpoint=None, headers=Non
             await inspect_site(report, h, opts)
     if h.blocked or pin and pin != h.url:
         raise BaselineError(h.blocked or "MCP endpoint changed", "blocked")
-    _require(
-        report.handshake
-        and h.tools is not None
-        and not report.incomplete
-        and any(c.id == "mcp.tools-list" and c.status in ("pass", "warn") for c in report.checks),
-        "incomplete MCP evidence",
-    )
+    tools = h.tools
+    listed = any(c.id == "mcp.tools-list" and c.status in ("pass", "warn") for c in report.checks)
+    if tools is None or not report.handshake or report.incomplete or not listed:
+        raise BaselineError("incomplete MCP evidence")
     if not report.ok:
         raise BaselineError("Doctor checks failed. Run Doctor to review the findings.", "blocked")
     server = h.info.get(
@@ -324,11 +321,11 @@ async def _collect(site, *, profile, timeout_ms=5000, endpoint=None, headers=Non
         "registryVersion": None,
         "protocolVersion": h.version,
         "instructions": _text_hash(h.info, "instructions"),
-        "tools": [_tool(t) for t in sorted(h.tools, key=lambda t: t["name"])],
+        "tools": [_tool(t) for t in sorted(tools, key=lambda t: t["name"])],
     }
     _validate(value)
     _check_ids(
-        [value["serverName"], value["serverVersion"], h.version, *(t["name"] for t in h.tools)],
+        [value["serverName"], value["serverVersion"], h.version, *(t["name"] for t in tools)],
         secret,
         h.session,
     )

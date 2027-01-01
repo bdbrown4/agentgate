@@ -1,13 +1,15 @@
 """Local, exclusive file handling for baseline capture and comparison."""
 
+import asyncio
 import json
 import os
-from pathlib import Path
 import re
 import stat
+from pathlib import Path
+from typing import Any
 
-from .baseline import BaselineError, capture_baseline, compare_baseline
 from ._protocol import strict_json
+from .baseline import BaselineError, capture_baseline, compare_baseline
 
 _LIMIT = 4 << 20
 
@@ -23,6 +25,12 @@ def _read(path):
         if len(data) != info.st_size:
             raise ValueError()
     return strict_json(data.decode("utf-8"))
+
+
+def _write_candidate(path: Path, raw: bytes) -> None:
+    # Exclusive creation keeps an already approved baseline intact.
+    with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as target:
+        target.write(raw)
 
 
 def _parse(args):
@@ -75,6 +83,7 @@ async def run(args):
             "Both accept --header-env NAME, --timeout MS and --json."
         )
         return 0
+    result: dict[str, Any]
     capture = args[:1] == ["capture"]
     kind = "agentgate-baseline-" + ("capture" if capture else "comparison")
     try:
@@ -85,8 +94,7 @@ async def run(args):
             if len(raw) > _LIMIT:
                 raise ValueError()
             try:
-                with open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as target:
-                    target.write(raw)
+                await asyncio.to_thread(_write_candidate, path, raw)
             except OSError:
                 raise BaselineError(
                     "cannot create candidate. Use a new file in a private directory."
@@ -99,7 +107,8 @@ async def run(args):
                 "toolCount": len(contract["tools"]),
             }
         else:
-            result = await compare_baseline(site, _read(path), **opts)
+            approved = await asyncio.to_thread(_read, path)
+            result = await compare_baseline(site, approved, **opts)
     except Exception as exc:
         result = {
             "kind": kind,

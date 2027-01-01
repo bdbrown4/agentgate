@@ -17,14 +17,15 @@ _USAGE = (
 
 
 def _parse(args):
-    options = {}
+    options: dict[str, str] = {}
+    apply = False
     it = iter(args)
     for flag in it:
         name, eq, value = flag.partition("=")
-        if name in options:
+        if name in options or (name == "--apply" and apply):
             raise ValueError()
         if name == "--apply" and not eq:
-            options[name] = True
+            apply = True
             continue
         if name not in {"--store", "--file", "--url", "--url-env", "--prefix", "--to"}:
             raise ValueError()
@@ -41,7 +42,7 @@ def _parse(args):
     if kind == "sqlite":
         if "--file" not in options or "--url" in options or "--url-env" in options:
             raise ValueError()
-        return options, options["--file"]
+        return options, options["--file"], apply
     if (
         kind not in {"postgres", "redis"}
         or "--file" in options
@@ -55,7 +56,7 @@ def _parse(args):
     schemes = ("postgres", "postgresql") if kind == "postgres" else ("redis", "rediss")
     if parsed.scheme not in schemes or not parsed.hostname or parsed.fragment:
         raise ValueError()
-    return options, url
+    return options, url, apply
 
 
 @asynccontextmanager
@@ -85,11 +86,10 @@ async def run(args):
         print(_USAGE)
         return 0
     try:
-        options, location = _parse(args)
+        options, location, apply = _parse(args)
     except ValueError:
         print(_USAGE, file=sys.stderr)
         return 1
-    apply = options.get("--apply", False)
     try:
         async with _open(options["--store"], location) as store:
 

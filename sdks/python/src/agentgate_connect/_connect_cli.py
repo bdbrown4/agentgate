@@ -1,11 +1,19 @@
 """Standalone gateway entry point."""
 
 import argparse
+import sys
 from ipaddress import ip_address
 from pathlib import Path
-import sys
+from typing import NoReturn
 
 from ._standalone import ConnectError, Standalone, positive
+
+
+class PrivateArgumentParser(argparse.ArgumentParser):
+    """Let the caller report a safe stage instead of echoing credentials or paths."""
+
+    def error(self, message: str) -> NoReturn:
+        raise ValueError()
 
 
 def server_for(app, host, port, *, announce=True):
@@ -47,7 +55,7 @@ async def serve(app, host, port):
 
 
 async def run(args):
-    parser = argparse.ArgumentParser(prog="agentgate-doctor-py connect", allow_abbrev=False)
+    parser = PrivateArgumentParser(prog="agentgate-doctor-py connect", allow_abbrev=False)
     parser.add_argument("config", type=Path)
     parser.add_argument("--port", type=int)
     parser.add_argument("--host", default="127.0.0.1")
@@ -65,8 +73,6 @@ async def run(args):
         return 0
     stage = "Check the configuration filename, options, listen address and port."
     try:
-        # Keep operator-provided text out of the console, even for parser errors.
-        parser.error = lambda _: (_ for _ in ()).throw(ValueError())
         flags = parser.parse_args(args)
         if "%" in flags.host:
             raise ValueError()
