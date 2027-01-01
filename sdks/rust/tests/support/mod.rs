@@ -38,7 +38,15 @@ impl StateStore for Flaky {
     }
     async fn get(&self, k: &str) -> StoreResult<Option<Value>> {
         self.check("get", k)?;
-        self.inner.get(k).await
+        let value = self.inner.get(k).await?;
+        if value.as_ref().is_some_and(|row| row["status"] == "running") {
+            self.check("read_running", k)?;
+            if self.check("pause_read_running", k).is_err() {
+                self.paused.notify_one();
+                self.resume.notified().await;
+            }
+        }
+        Ok(value)
     }
     async fn set(&self, k: &str, val: Value, ttl: Option<Duration>) -> StoreResult<()> {
         self.check("set", k)?;

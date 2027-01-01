@@ -212,15 +212,46 @@ pub(super) fn component(key: &str) -> String {
     utf8_percent_encode(key, SET).to_string()
 }
 
-// An Axum request can be dropped at any await. Only the exact running
-// snapshot is eligible for cleanup. Once dispatch starts, recovery can
-// only ask for provider evidence and must never requeue the operation.
+// Only an undispatched claim may return to pending. The claim owns the
+// resources that must be released before another worker reuses the hold ID.
+enum Recovery {
+    Requeue {
+        consents: Option<(SharedStore, Vec<String>)>,
+        held: Option<Arc<SpendBudget>>,
+    },
+    MarkUnknown,
+    Finished,
+}
+
+impl Recovery {
+    async fn run(&mut self, journal: &OperationJournal, snapshot: &Value) -> StoreResult<()> {
+        let dispatched = match self {
+            Self::Finished => return Ok(()),
+            Self::MarkUnknown => true,
+            Self::Requeue { consents, held } => {
+                if let Some((store, keys)) = consents {
+                    persist(|| release_markers(store, snapshot, keys)).await?;
+                    *consents = None;
+                }
+                if let Some(budget) = held {
+                    persist(|| close_reservation(budget, snapshot, "released")).await?;
+                    *held = None;
+                }
+                false
+            }
+        };
+        persist(|| journal.interrupt_payment(snapshot, dispatched)).await?;
+        *self = Self::Finished;
+        Ok(())
+    }
+}
+
 struct PaymentClaim {
     journal: OperationJournal,
     snapshot: Value,
-    dispatched: bool,
-    armed: bool,
+    recovery: Recovery,
 }
+
 impl PaymentClaim {
     async fn acquire(journal: &OperationJournal, id: &str) -> StoreResult<Self> {
         let journal = journal.clone();
@@ -230,8 +261,10 @@ impl PaymentClaim {
             Ok(Self {
                 journal,
                 snapshot,
-                dispatched: false,
-                armed: true,
+                recovery: Recovery::Requeue {
+                    consents: None,
+                    held: None,
+                },
             })
         };
         // Shield the claiming CAS itself. A cancelled waiter drops the
@@ -241,34 +274,60 @@ impl PaymentClaim {
             Err(_) => acquire.await,
         }
     }
+
     async fn finish(&mut self, status: &str, detail: Option<&str>) -> StoreResult<()> {
         persist(|| self.journal.finish_payment(&self.snapshot, status, detail)).await?;
-        self.armed = false;
+        self.recovery = Recovery::Finished;
         Ok(())
     }
+
     async fn recover(&mut self) -> StoreResult<()> {
-        persist(|| {
-            self.journal
-                .interrupt_payment(&self.snapshot, self.dispatched)
-        })
-        .await?;
-        self.armed = false;
-        Ok(())
+        self.recovery.run(&self.journal, &self.snapshot).await
     }
 }
+
 impl Drop for PaymentClaim {
     fn drop(&mut self) {
-        if self.armed
+        if !matches!(self.recovery, Recovery::Finished)
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             let journal = self.journal.clone();
             let snapshot = self.snapshot.take();
-            let dispatched = self.dispatched;
+            let mut recovery = std::mem::replace(&mut self.recovery, Recovery::Finished);
             handle.spawn(async move {
-                let _ = persist(|| journal.interrupt_payment(&snapshot, dispatched)).await;
+                let _ = recovery.run(&journal, &snapshot).await;
             });
         }
     }
+}
+
+async fn close_reservation(budget: &SpendBudget, row: &Value, status: &str) -> StoreResult<()> {
+    if let Err(e) = budget.reconcile(&hold(row), status).await
+        && !matches!(
+            e.to_string().as_str(),
+            "reservation missing" | "reservation already closed"
+        )
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn release_markers(store: &SharedStore, row: &Value, keys: &[String]) -> StoreResult<()> {
+    let id = field(row, "id");
+    let attempt = row["attempt"].as_u64().ok_or("missing payment attempt")?;
+    for key in keys {
+        if let Some(current) = store.get(key).await?
+            && current["operationId"] == id
+            && current["attempt"] == attempt
+        {
+            // Claims have no expiry. Preserve that property on reuse,
+            // and fence a stale release with the full original marker.
+            let released = json!({"status":"released","owner":uuid::Uuid::new_v4().to_string()});
+            persist(|| store.compare_and_set(key, &current, released.clone(), None)).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared engine for scoped host-priced operations. Never re-dispatch an uncertain result.
@@ -513,14 +572,8 @@ impl PaymentsEngine {
         Ok(())
     }
     async fn close(&self, row: &Value, status: &str) -> StoreResult<()> {
-        if let Some(budget) = &self.budget
-            && let Err(e) = budget.reconcile(&hold(row), status).await
-            && !matches!(
-                e.to_string().as_str(),
-                "reservation missing" | "reservation already closed"
-            )
-        {
-            return Err(e);
+        if let Some(budget) = &self.budget {
+            close_reservation(budget, row, status).await?;
         }
         Ok(())
     }
@@ -563,25 +616,7 @@ impl PaymentsEngine {
         Ok(true)
     }
     async fn release_consents(&self, row: &Value, proof: &Value) -> StoreResult<()> {
-        let id = field(row, "id");
-        let attempt = row["attempt"].as_u64().ok_or("missing payment attempt")?;
-        for key in Self::consent_keys(proof)? {
-            if let Some(current) = self.store.get(&key).await?
-                && current["operationId"] == id
-                && current["attempt"] == attempt
-            {
-                // Claims have no expiry. Preserve that property on reuse,
-                // and fence a stale release with the full original marker.
-                let released =
-                    json!({"status":"released","owner":uuid::Uuid::new_v4().to_string()});
-                persist(|| {
-                    self.store
-                        .compare_and_set(&key, &current, released.clone(), None)
-                })
-                .await?;
-            }
-        }
-        Ok(())
+        release_markers(&self.store, row, &Self::consent_keys(proof)?).await
     }
     /// Dispatch only after merchant pricing and scope checks. Unknown outcomes are never retried here.
     pub async fn pay(&self, p: &Principal, input: &Value) -> StoreResult<Value> {
@@ -721,6 +756,11 @@ impl PaymentsEngine {
             claim.recover().await?;
             return Err(e);
         }
+        if let Recovery::Requeue { consents, .. } = &mut claim.recovery
+            && !record["ap2"].is_null()
+        {
+            *consents = Some((self.store.clone(), Self::consent_keys(&record["ap2"])?));
+        }
         if !self.claim_consents(&claim.snapshot, &record["ap2"]).await? {
             claim
                 .finish(
@@ -732,8 +772,8 @@ impl PaymentsEngine {
                 "AP2: this signed consent was already redeemed by another payment operation. Present fresh mandates.",
             ));
         }
-        if let Some(b) = &self.budget
-            && let Err(e) = b
+        if let Some(budget) = &self.budget {
+            let reservation = budget
                 .reserve(&Hold {
                     id: hold(&claim.snapshot),
                     principal_id: p.id.clone(),
@@ -741,19 +781,44 @@ impl PaymentsEngine {
                     amount: total.clone(),
                     ttl_seconds: None,
                 })
-                .await
-        {
-            if !e.is::<BudgetExceededError>() {
+                .await;
+            match reservation {
+                Ok(row) => {
+                    if row["state"] == "held"
+                        && let Recovery::Requeue { held, .. } = &mut claim.recovery
+                    {
+                        *held = Some(budget.clone());
+                    }
+                }
+                Err(e) if e.is::<BudgetExceededError>() => {
+                    claim
+                        .finish("failed", Some(&format!("budget: {e}")))
+                        .await?;
+                    self.release_consents(&claim.snapshot, &record["ap2"])
+                        .await?;
+                    return Ok(declined(&format!("Spend limit reached: {e}")));
+                }
+                Err(e) => {
+                    claim.recover().await?;
+                    return Err(e);
+                }
+            }
+        }
+        match self.journal.get(id, None).await {
+            Ok(current) if current.as_ref() != Some(&claim.snapshot) => {
+                claim.recover().await?;
+                return Ok(uncertain(
+                    id,
+                    "The operation changed before dispatch. Check its status.",
+                ));
+            }
+            Err(e) => {
                 claim.recover().await?;
                 return Err(e);
             }
-            claim
-                .finish("failed", Some(&format!("budget: {e}")))
-                .await?;
-            self.release_consents(&claim.snapshot, &record["ap2"])
-                .await?;
-            return Ok(declined(&format!("Spend limit reached: {e}")));
+            _ => {}
         }
+        // Consume a bounded grant only after the last asynchronous check.
         if let Some(policy) = &self.policy
             && !policy.consume(tool, p, decision.as_ref().and_then(|d| d.rule.as_ref()))
         {
@@ -768,13 +833,6 @@ impl PaymentsEngine {
                 .await?;
             return Ok(declined(
                 "Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched",
-            ));
-        }
-        if self.journal.get(id, None).await?.as_ref() != Some(&claim.snapshot) {
-            self.close(&row, "released").await?;
-            return Ok(uncertain(
-                id,
-                "The operation changed before dispatch. Check its status.",
             ));
         }
         let engine = self.clone();
@@ -806,7 +864,7 @@ impl PaymentsEngine {
         let key = field(&record, "providerKey").to_owned();
         let name = field(&record, "method").to_owned();
         let request = json!({"operationId":id,"idempotencyKey":key,"amount":total,"payee":record["merchant"],"handlerId":method.handler_id(),"description":description});
-        claim.dispatched = true;
+        claim.recovery = Recovery::MarkUnknown;
         let result = timeout(
             Duration::from_secs(60),
             AssertUnwindSafe(async { method.dispatch(request).await }).catch_unwind(),

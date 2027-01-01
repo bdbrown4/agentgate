@@ -279,6 +279,62 @@ impl ConsentVerifier for Authority {
     }
 }
 #[tokio::test]
+async fn interrupted_ownership_read_releases_the_hold_before_retry() -> StoreResult<()> {
+    for drop_request in [false, true] {
+        let db = Arc::new(Flaky::default());
+        let processor = provider(&[]);
+        let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+        let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+        engine.ap2 = Some(Arc::new(Authority(AtomicBool::new(false))));
+        engine.budget = Some(budget.clone());
+        engine.policy = Some(Arc::new(ToolPolicy::new([PolicyRule::allow_once(Some(
+            "pay",
+        ))])));
+        let mut purchase = input("interrupted");
+        purchase["mandates"] = json!({});
+
+        let operations = "operations:op:pay2:";
+        if drop_request {
+            db.once("pause_read_running", operations);
+            let request = tokio::spawn({
+                let (engine, purchase) = (engine.clone(), purchase.clone());
+                async move { engine.pay(&user(), &purchase).await }
+            });
+            timeout(Duration::from_secs(3), db.paused.notified()).await?;
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        } else {
+            db.once("read_running", operations);
+            assert!(engine.pay(&user(), &purchase).await.is_err());
+        }
+        db.checked();
+
+        // Dropping an Axum request schedules asynchronous cleanup. Pending
+        // is the point at which another worker can claim this attempt again.
+        let ids = db.list(operations).await?;
+        assert_eq!(ids.len(), 1);
+        timeout(Duration::from_secs(3), async {
+            while db.get(&ids[0]).await?.unwrap()["status"] != "pending" {
+                tokio::task::yield_now().await;
+            }
+            StoreResult::Ok(())
+        })
+        .await??;
+        assert!(processor.dispatches().is_empty());
+        assert_eq!(budget.window_total("USD").await?, 0);
+        let marker = db.get("payments:ap2:consent:local-consent").await?.unwrap();
+        assert_eq!(marker["status"], "released");
+
+        for expected in ["paid", "already-paid"] {
+            assert_eq!(engine.pay(&user(), &purchase).await?["result"], expected);
+        }
+        assert_eq!(processor.dispatches().len(), 1);
+        assert_eq!(budget.window_total("USD").await?, 250);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn consumed_policy_and_expired_mandate_do_not_hide_paid_result() -> StoreResult<()> {
     for policy in [true, false] {
         let p = provider(&[]);
