@@ -279,6 +279,30 @@ impl ConsentVerifier for Authority {
     }
 }
 #[tokio::test]
+async fn a_store_error_during_cleanup_is_not_an_inactive_hold() -> StoreResult<()> {
+    let db = Arc::new(Flaky::default());
+    let processor = provider(&["fail-before"]);
+    let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+    let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+    engine.budget = Some(budget.clone());
+    let missing = budget.release("absent").await.unwrap_err();
+    assert_eq!(missing.to_string(), "reservation missing");
+
+    // Only arm the read failure after the payment owns a live hold.
+    db.once("pause_read_running", "operations:op:pay2:");
+    let call = tokio::spawn(async move { engine.pay(&user(), &input("release")).await });
+    timeout(Duration::from_secs(3), db.paused.notified()).await?;
+    db.fail_once("get", "payments:budget:reservation:", "reservation missing");
+    db.resume.notify_one();
+    let error = timeout(Duration::from_secs(3), call).await??.unwrap_err();
+    assert_eq!(error.to_string(), "reservation missing");
+    db.checked();
+    assert_eq!(processor.dispatches().len(), 1);
+    assert_eq!(budget.window_total("USD").await?, 250);
+    Ok(())
+}
+
+#[tokio::test]
 async fn interrupted_ownership_read_releases_the_hold_before_retry() -> StoreResult<()> {
     for drop_request in [false, true] {
         let db = Arc::new(Flaky::default());

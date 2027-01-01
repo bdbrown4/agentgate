@@ -1,6 +1,6 @@
 use super::{
     BudgetExceededError, Hold, Money, SpendBudget, assert_money,
-    budget::{now_ms, stamp},
+    budget::{InactiveReservation, now_ms, stamp},
     terms_fingerprint,
 };
 use crate::{
@@ -302,15 +302,11 @@ impl Drop for PaymentClaim {
 }
 
 async fn close_reservation(budget: &SpendBudget, row: &Value, status: &str) -> StoreResult<()> {
-    if let Err(e) = budget.reconcile(&hold(row), status).await
-        && !matches!(
-            e.to_string().as_str(),
-            "reservation missing" | "reservation already closed"
-        )
-    {
-        return Err(e);
+    match budget.reconcile(&hold(row), status).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.is::<InactiveReservation>() => Ok(()),
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
 async fn release_markers(store: &SharedStore, row: &Value, keys: &[String]) -> StoreResult<()> {

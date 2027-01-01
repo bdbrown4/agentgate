@@ -5,30 +5,45 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::{sync::Mutex, time::Duration};
 
+struct Failure {
+    operation: &'static str,
+    prefix: &'static str,
+    message: &'static str,
+}
+
 #[derive(Default)]
 pub struct Flaky {
     pub inner: MemoryStore,
     pub paused: tokio::sync::Notify,
     pub resume: tokio::sync::Notify,
-    failures: Mutex<Vec<(&'static str, &'static str)>>,
+    failures: Mutex<Vec<Failure>>,
 }
 impl Flaky {
     pub fn once(&self, op: &'static str, prefix: &'static str) {
-        self.failures.lock().unwrap().push((op, prefix));
+        self.fail_once(op, prefix, "injected store failure");
+    }
+    pub fn fail_once(&self, operation: &'static str, prefix: &'static str, message: &'static str) {
+        self.failures.lock().unwrap().push(Failure {
+            operation,
+            prefix,
+            message,
+        });
     }
     fn check(&self, op: &str, key: &str) -> StoreResult<()> {
         let mut pending = self.failures.lock().unwrap();
         if let Some(at) = pending
             .iter()
-            .position(|&(which, prefix)| which == op && key.starts_with(prefix))
+            .position(|f| f.operation == op && key.starts_with(f.prefix))
         {
-            pending.remove(at);
-            return Err("injected store failure".into());
+            return Err(pending.remove(at).message.into());
         }
         Ok(())
     }
     pub fn checked(&self) {
-        assert_eq!(self.failures.lock().unwrap().as_slice(), &[]);
+        assert!(
+            self.failures.lock().unwrap().is_empty(),
+            "unused store failure"
+        );
     }
 }
 #[async_trait]

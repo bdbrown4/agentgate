@@ -58,6 +58,25 @@ impl fmt::Display for BudgetExceededError {
     }
 }
 impl std::error::Error for BudgetExceededError {}
+
+/// Repeated cleanup can safely skip an inactive reservation. The same text
+/// in a storage error conveys no information about the state of the hold.
+#[derive(Debug)]
+pub(super) enum InactiveReservation {
+    Missing,
+    Closed,
+}
+
+impl fmt::Display for InactiveReservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "reservation missing",
+            Self::Closed => "reservation already closed",
+        })
+    }
+}
+impl std::error::Error for InactiveReservation {}
+
 fn limited<T>(message: String) -> StoreResult<T> {
     Err(BudgetExceededError(message).into())
 }
@@ -386,9 +405,13 @@ impl SpendBudget {
         }
         let key = self.key(id);
         for _ in 0..5 {
-            let old = self.store.get(&key).await?.ok_or("reservation missing")?;
+            let old = self
+                .store
+                .get(&key)
+                .await?
+                .ok_or(InactiveReservation::Missing)?;
             if old["state"] != "held" {
-                return Err("reservation already closed".into());
+                return Err(InactiveReservation::Closed.into());
             }
             let mut next = old.clone();
             next["state"] = outcome.into();
