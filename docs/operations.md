@@ -9,29 +9,51 @@ a `StateStore` backed by memory, SQLite, Redis or PostgreSQL. For Python, .NET,
 Go and Rust, [recover a lost receipt with SQLite](native-operations.md). The
 TypeScript package exports `OperationJournal` from its root.
 
-```ts
-import { OperationJournal } from '@bdbrown4/agentgate';
+This application function accepts an authenticated principal, a durable
+journal and a fulfillment callback. The host verifies access to the order
+and supplies the same operation ID on every retry. Only set
+`upstreamIdempotent` when the provider deduplicates on that ID.
 
-const journal = new OperationJournal({ store: gateway.options.state });
-const { record } = await journal.begin({
-  id: request.headers.get('idempotency-key') ?? undefined, // client reuses it on retry
-  tool: 'charge_card',
-  args: { amount: 10 },
-  principal,
-  upstreamIdempotent: true, // the card processor deduplicates by key
-});
-if (record.status === 'succeeded' || record.reconciledAs === 'succeeded') return replay(record);
-if (record.status !== 'pending') return reportStatus(record);
-await journal.start(record.id);
-try {
-  const receipt = await charge({ idempotencyKey: record.id });
-  await journal.succeed(record.id, receipt.id);
-} catch (error) {
-  if (isDefinitelyRejected(error)) await journal.fail(record.id, String(error));
-  else await journal.markUnknown(record.id, 'socket closed after the request was sent');
-  throw error;
+```ts
+import type { OperationJournal, Principal } from '@bdbrown4/agentgate';
+
+type Outcome = { status: 'shipped'; reference: string } | { status: 'rejected' };
+
+export async function shipOrder(
+  journal: OperationJournal,
+  principal: Principal,
+  orderId: string,
+  operationId: string,
+  ship: (orderId: string, key: string) => Promise<Outcome>,
+) {
+  const { record } = await journal.begin({
+    id: operationId,
+    tool: 'ship_order',
+    args: { orderId },
+    principal,
+    upstreamIdempotent: true,
+  });
+  if (record.status !== 'pending') return record;
+
+  // Only the worker that wins start() may contact the provider.
+  await journal.start(record.id);
+  let outcome: Outcome;
+  try {
+    outcome = await ship(orderId, record.id);
+  } catch {
+    return journal.markUnknown(record.id, 'No confirmed provider response');
+  }
+  if (outcome.status === 'rejected') return journal.fail(record.id, 'Shipment declined');
+  return journal.succeed(record.id, outcome.reference);
 }
 ```
+
+Construct `new OperationJournal({ store: gateway.options.state })` once in
+your application. A competing worker can win `start()` after this worker
+read the record. Handle `OperationTransitionError` by checking the existing
+operation. If saving a receipt fails, check the journal and the provider
+before taking another action. Keep storage failures outside the provider
+catch block so they cannot be mistaken for a rejected shipment.
 
 ## What it guarantees
 

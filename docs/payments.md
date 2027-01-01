@@ -73,26 +73,98 @@ Do not pass `payments` to `createAgentGateway` and do not call
 `mountPayments` / `mountAcp` / `mountMpp`. Nothing else is required: no
 credentials, no endpoints, no tools.
 
-## Minimal opt-in
+## Run a quote in memory
+
+This local example grants only `payments:quote`. It uses the sandbox and
+creates no external account. Give the caller a temporary test key. A
+quote for one widget should return 1,299 USD cents. Attempting to pay
+with that key should return HTTP 403.
 
 ```ts
-import { createAgentGateway } from '@bdbrown4/agentgate';
-import { mountPayments, catalogPrice, PaymentsEngine, SpendBudget, SandboxMethod } from '@bdbrown4/agentgate/payments';
+import { createAgentGateway, MemoryStore, OperationJournal } from '@bdbrown4/agentgate';
+import {
+  catalogPrice, money, moneyFormat, mountPayments, PaymentsEngine,
+  SandboxMethod, type PaymentReceipt,
+} from '@bdbrown4/agentgate/payments';
 
-const gateway = createAgentGateway({ site: { name: 'Shop', url: 'https://shop.example' }, state: store });
-const engine = new PaymentsEngine({
-  store, journal, policy, approvals: gateway.approvals,
-  budget: new SpendBudget({ store, limits: [{ currency: 'USD', decimals: 2, perWindow: 10_00, windowSeconds: 3600 }] }),
-  host: { methods: [new SandboxMethod()], receipts },
+export function quoteShop(testKey: string) {
+  const store = new MemoryStore();
+  const gateway = createAgentGateway({
+    site: { name: 'Shop', url: 'https://shop.example' },
+    state: store,
+    auth: { required: true, keys: [{ key: testKey, scopes: ['payments:quote'] }] },
+  });
+  const receipts = new Map<string, PaymentReceipt>();
+  const sandbox = new SandboxMethod();
+  const engine = new PaymentsEngine({
+    store,
+    journal: new OperationJournal({ store }),
+    host: {
+      methods: [sandbox],
+      receipts: {
+        async save(receipt) { receipts.set(receipt.operationId, receipt); },
+        async get(id) { return receipts.get(id); },
+      },
+    },
+  });
+  const widget = money(1299, moneyFormat('USD', 2));
+  mountPayments(gateway, { engine, merchant: 'Shop', price: catalogPrice({ widget }, 'widget') });
+  return { gateway, sandbox, receipts };
+}
+
+const testKey = crypto.randomUUID();
+const { gateway } = quoteShop(testKey);
+const request = new Request('https://shop.example/payments/quote?item=widget&quantity=1', {
+  headers: { authorization: 'Bearer ' + testKey },
 });
-mountPayments(gateway, { engine, merchant: 'Shop', price: catalogPrice({ widget: money(1299, USD) }, 'widget') });
+const response = await gateway.handle(request);
+if (!response.ok) throw new Error('Quote failed');
+const quote = await response.json();
+console.log(quote.total.minor); // 1299
 ```
 
-MCP paid tool (MPP):
+The request goes directly to `gateway.handle`. No server or network
+connection is needed. Store real receipts durably, configure an appropriate
+budget and approval policy, and replace simulated methods before accepting
+live payments. A spending limit below the item price will block a purchase.
+
+## Serve the same paid resource through HTTP and MCP
+
+The HTTP adapter returns a `Response`. The MCP handler returns a data
+object. Both use the same merchant function. This standalone example
+uses a fresh sandbox method and challenge secret for each process.
 
 ```ts
-mountMpp(gateway, { mpp, store, path: '/paid/forecast', price: money(1, USD), deliver, mcpTool: { name: 'forecast', inputSchema, deliver } });
+import { createAgentGateway, MemoryStore } from '@bdbrown4/agentgate';
+import {
+  money, moneyFormat, mountMpp, Mpp, SandboxMppMethod,
+} from '@bdbrown4/agentgate/payments';
+
+const store = new MemoryStore();
+export const gateway = createAgentGateway({
+  site: { name: 'Forecast', url: 'https://weather.example' },
+  state: store,
+});
+const mpp = new Mpp({
+  store, realm: 'weather.example', challengeKey: crypto.randomUUID(),
+  methods: [new SandboxMppMethod(crypto.randomUUID())], defaultMethod: 'sandbox',
+});
+
+const forecast = () => ({ forecast: 'sunny' });
+mountMpp(gateway, {
+  mpp, store, path: '/paid/forecast', price: money(1, moneyFormat('USD', 2)),
+  deliver: () => Response.json(forecast()),
+  mcpTool: {
+    name: 'forecast',
+    inputSchema: { type: 'object', additionalProperties: false },
+    deliver: forecast,
+  },
+});
 ```
+
+Use the [sandbox demo](../demo/payments.ts) to issue the credential and
+retry the challenge. For account-bound content, configure the gateway's
+identity source and set `auth: true` on the paid resource.
 
 ## Demo
 
