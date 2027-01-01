@@ -312,9 +312,10 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 			return p.replay(ctx, prior, in)
 		}
 	}
+	policy := p.Policy
 	var decision ag.PolicyDecision
-	if p.Policy != nil {
-		decision = p.Policy.Decide(in.Tool, in.Principal)
+	if policy != nil {
+		decision = policy.Decide(in.Tool, in.Principal)
 		if decision.Effect == ag.Deny {
 			return declined("Policy " + decision.Reason + ": no payment was attempted"), nil
 		}
@@ -424,11 +425,22 @@ func (p *PaymentsEngine) Pay(ctx context.Context, in PayInput) (map[string]any, 
 		recoverErr := p.interrupt(finish, claim, proof)
 		return nil, errors.Join(e, recoverErr)
 	}
-	if p.Policy != nil && !p.Policy.Consume(in.Tool, in.Principal, decision.Rule) {
+	// A host callback may replace the policy while preparing this claim.
+	// Never spend a decision against a different policy or silently skip it.
+	policyChanged := policy != p.Policy
+	if policyChanged || (policy != nil && !policy.Consume(in.Tool, in.Principal, decision.Rule)) {
+		reason := "the permitted use was exhausted by a concurrent call"
+		if policyChanged {
+			reason = "the payment policy changed before dispatch"
+		}
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer stop()
-		e = errors.Join(p.finish(finish, claim, "failed", "", "policy: the permitted use was exhausted by a concurrent call"), p.close(finish, claim, "released"), p.releaseConsents(finish, claim, proof))
-		return declined("Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched"), e
+		e = errors.Join(
+			p.finish(finish, claim, "failed", "", "policy: "+reason),
+			p.close(finish, claim, "released"),
+			p.releaseConsents(finish, claim, proof),
+		)
+		return declined("Policy: " + reason + "; nothing was dispatched"), e
 	}
 	result, dispatchErr := dispatch(ctx, method, DispatchInput{OperationID: id, IdempotencyKey: key, Amount: in.Total, Payee: in.Merchant, HandlerID: method.HandlerID(), Description: in.Description})
 	// A dropped client must not stop us recording a provider outcome.

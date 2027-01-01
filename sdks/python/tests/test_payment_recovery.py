@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from agentgate_connect import Principal, payments
+from agentgate_connect import Principal, ToolPolicy, payments
 from agentgate_connect.state import MemoryStore
 
 USER = Principal("alice", "Alice")
@@ -19,6 +19,44 @@ def budget_for(store, now=None):
 async def buy(engine, key="test", merchant="Bakery"):
     return await engine.pay(USER, tool="buy", merchant=merchant, action="checkout:pay",
                             items=[dict(id="loaf", quantity=1, unit=UNIT)], total=UNIT, idempotency_key=key)
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "replaced", "paused"])
+def test_policy_must_still_authorize_dispatch_after_reserving_budget(change):
+    async def run():
+        reserved = asyncio.Event()
+        resume = asyncio.Event()
+
+        class WaitingBudget(payments.SpendBudget):
+            async def reserve(self, *args, **kwargs):
+                hold = await super().reserve(*args, **kwargs)
+                reserved.set()
+                await resume.wait()
+                return hold
+
+        store = MemoryStore()
+        budget = WaitingBudget(store, [{"currency": "USD", "decimals": 2, "perWindow": 300}])
+        provider = payments.SandboxMethod(allow_in_production=True)
+        policy = ToolPolicy(default_effect="allow")
+        engine = payments.PaymentsEngine(
+            store, [provider], budget=budget, policy=None if change == "added" else policy
+        )
+
+        task = asyncio.create_task(buy(engine))
+        await asyncio.wait_for(reserved.wait(), timeout=5)
+        if change == "removed":
+            engine.policy = None
+        elif change == "paused":
+            policy.pause()
+        else:
+            engine.policy = ToolPolicy(default_effect="deny")
+        resume.set()
+
+        assert (await task)["result"] == "declined"
+        assert provider.dispatches == []
+        assert await budget.window_total("USD") == 0
+
+    asyncio.run(run())
 
 
 def test_interrupted_hold_rechecks_cap_and_released_hold_is_not_a_permit():

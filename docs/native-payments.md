@@ -187,6 +187,20 @@ All paths below are relative to the gateway base path. The authenticated princip
 
 For a sandbox payment, the JSON request is `{"item":"sliced","quantity":2,"idempotencyKey":"order-7"}`. Use a durable key per logical purchase. Keep the key when the connection fails. If a customer changes the basket, calculate new terms and request fresh approval. Never treat an unknown outcome as permission to issue a second payment.
 
+## Keep the payment decision valid until dispatch
+
+Configure the engine before accepting requests. A policy check can precede a
+wait for human approval or shared storage. The engine consumes a permitted
+use just before dispatch. A pause or an exhausted rule can still stop that
+attempt. A retry of an already confirmed payment reads the existing outcome.
+
+Use the policy's pause and resume controls while requests are active. To
+replace the policy, stop new requests and drain the old worker first. In
+Python and Go, if a host callback adds, removes or replaces the policy
+between the initial decision and dispatch, the engine declines the attempt
+and releases its hold. This check does not make concurrent writes to Go
+struct fields safe.
+
 ## Decide what to do after each response
 
 | Pay response | Next action |

@@ -187,6 +187,60 @@ func TestInterruptedJournalWritesAndStaleOwner(t *testing.T) {
 	})
 }
 
+type paymentTermsStore struct {
+	state.Store
+	onTerms func()
+}
+
+func (s *paymentTermsStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if strings.HasPrefix(key, termsKey("")) {
+		s.onTerms()
+	}
+	return s.Store.Set(ctx, key, value, ttl)
+}
+
+func TestPaymentPolicyMustStayValidThroughDispatch(t *testing.T) {
+	for _, change := range []string{"added", "removed", "replaced", "paused"} {
+		t.Run(change, func(t *testing.T) {
+			store := state.NewMemoryStore()
+			defer store.Dispose()
+			terms := &paymentTermsStore{Store: store}
+			method := testProcessor(t)
+			engine := NewPaymentsEngine(terms, method)
+			engine.Budget = windowBudget(store, 300)
+
+			newPolicy := func(effect ag.PolicyEffect) *ag.ToolPolicy {
+				policy, err := ag.NewToolPolicy(nil, ag.PolicyOptions{DefaultEffect: effect})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return policy
+			}
+			if change != "added" {
+				engine.Policy = newPolicy(ag.Allow)
+			}
+			// Reconfigure in a host callback, on the same goroutine as Pay.
+			terms.onTerms = func() {
+				switch change {
+				case "removed":
+					engine.Policy = nil
+				case "paused":
+					engine.Policy.Pause()
+				default:
+					engine.Policy = newPolicy(ag.Deny)
+				}
+			}
+			out, err := engine.Pay(t.Context(), testPayment(change))
+			if err != nil || out["result"] != "declined" || len(method.Dispatches()) != 0 {
+				t.Fatalf("expected a refusal before dispatch, got %v, err=%v", out, err)
+			}
+			if n, err := engine.Budget.WindowTotal(t.Context(), "USD"); err != nil || n != 0 {
+				t.Fatalf("expected released hold, total=%v err=%v", n, err)
+			}
+		})
+	}
+}
+
 func TestPaymentPolicyReplayAndIndependentApproval(t *testing.T) {
 	ctx := t.Context()
 	m := state.NewMemoryStore()

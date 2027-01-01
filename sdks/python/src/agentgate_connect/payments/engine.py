@@ -2,32 +2,32 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
-from copy import deepcopy
 import asyncio
 import os
+from contextlib import suppress
+from copy import deepcopy
 from typing import Callable, Iterable, Protocol
 from urllib.parse import quote
 
 from ..approval import ApprovalGate
 from ..gateway import Principal, invoke
 from ..operations import (
-    OperationJournal,
     OperationConflictError,
+    OperationJournal,
     OperationTransitionError,
     hash_arguments,
 )
 from ..policy import ToolPolicy
 from ..state import StateStore
 from .money import (
-    SpendBudget,
     BudgetExceededError,
     Money,
+    SpendBudget,
     assert_money,
     money_to_json,
-    terms_fingerprint,
     now_ms,
     stamp,
+    terms_fingerprint,
 )
 
 
@@ -472,7 +472,8 @@ class PaymentsEngine:
                 return _declined("This idempotency key was already used with different terms")
             if prior := await self._replay(previous, merchant, total, method):
                 return prior
-        decision = self.policy.decide(tool, principal) if self.policy else None
+        policy = self.policy
+        decision = policy.decide(tool, principal) if policy is not None else None
         if decision and decision.effect == "deny":
             return _declined(f"Policy {decision.reason}: no payment was attempted")
         if decision and decision.effect == "ask" and not self.approvals:
@@ -567,19 +568,24 @@ class PaymentsEngine:
                 await asyncio.shield(self._close(claim, "released"))
             await asyncio.shield(self.journal._interrupt_payment(claim, False))
             raise
-        if self.policy and not self.policy.consume(tool, principal, decision.rule):
+        # A different policy cannot consume the original decision. A host
+        # reconfiguration while we awaited the store requires fresh review.
+        policy_changed = self.policy is not policy
+        if policy_changed or (
+            policy is not None
+            and (decision is None or not policy.consume(tool, principal, decision.rule))
+        ):
             await self._release_consents(claim, evidence)
             await self._close(claim, "released")
+            reason = (
+                "the payment policy changed before dispatch"
+                if policy_changed
+                else "the permitted use was exhausted by a concurrent call"
+            )
             await self._persist(
-                ident,
-                "failed",
-                lambda: self.journal.fail(
-                    ident, "policy: the permitted use was exhausted by a concurrent call"
-                ),
+                ident, "failed", lambda: self.journal.fail(ident, "policy: " + reason)
             )
-            return _declined(
-                "Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched"
-            )
+            return _declined("Policy: " + reason + "; nothing was dispatched")
         try:
             response = await invoke(
                 provider.dispatch,
