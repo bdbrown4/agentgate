@@ -25,10 +25,11 @@ import { hashArguments, stableStringify } from '../approval.ts';
 import type { PolicyRule, ToolPolicy } from '../policy.ts';
 import type { StateStore } from '../state.ts';
 import type { Principal } from '../types.ts';
-import { SpendBudget, BudgetExceededError, type Reservation } from './budget.ts';
+import { SpendBudget, BudgetExceededError, InactiveReservationError, type Reservation } from './budget.ts';
 import type { PaymentHost, PaymentMethod, PaymentReceipt, TermsFingerprintInput } from './contracts.ts';
 import { assertMoney, moneyToJSON, type Money } from './money.ts';
 import type { Ap2Verifier } from './ap2.ts';
+import { readDispatchResult, readPaymentStatus } from './evidence.ts';
 
 /**
  * Id prefix of an owner-scoped payment operation. 2.0.1 has no such ids and
@@ -194,7 +195,7 @@ export class PaymentsEngine {
     const providerKey = prior?.providerKey ?? stored?.providerKey ?? this.derivedProviderKey(record.id);
     const methodName = prior?.method ?? stored?.method ?? basis.method ?? undefined;
     const providerReference = stored?.providerReference ?? prior?.receipt.providerReference ?? record.resultRef;
-    const state = await this.method(methodName ?? undefined).status({ idempotencyKey: providerKey, providerReference });
+    const state = readPaymentStatus(await this.method(methodName ?? undefined).status({ idempotencyKey: providerKey, providerReference }));
     if (state.state === 'unknown') return undefined;
     const receipt: PaymentReceipt = {
       operationId: record.id,
@@ -353,6 +354,24 @@ export class PaymentsEngine {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       try { await write(); return; }
       catch (error) { if (delay === 250) throw error; }
+    }
+  }
+
+  private async releaseHold(id: string | undefined, via: 'release' | 'reconcile' = 'release'): Promise<void> {
+    const budget = this.budget;
+    if (!budget || id === undefined) return;
+    try {
+      await this.recordEvidence(async () => {
+        try {
+          if (via === 'reconcile') await budget.reconcile(id, 'released');
+          else await budget.release(id);
+        } catch (error) {
+          if (!(error instanceof InactiveReservationError)) throw error;
+        }
+      });
+    } catch {
+      // A persistent store outage must leave the hold counted. Preserve the
+      // payment's original result or exception and never retry dispatch.
     }
   }
 
@@ -559,13 +578,13 @@ export class PaymentsEngine {
       }
       if (!await this.claimConsents(claim, ap2Evidence)) {
         await this.releaseConsents(claim, ap2Evidence);
-        if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+        await this.releaseHold(reservation?.id);
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, 'AP2 consent already used'));
         return { result: 'declined', note: 'AP2: this signed consent was already redeemed; present fresh mandates' };
       }
     } catch (error) {
       await this.releaseConsents(claim, ap2Evidence);
-      if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+      await this.releaseHold(reservation?.id);
       if (error instanceof BudgetExceededError) {
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, `budget: ${error.message}`));
         return { result: 'declined', note: `Spend limit reached: ${error.message}` };
@@ -581,21 +600,21 @@ export class PaymentsEngine {
     // is dispatched.
     if (this.policy && !this.policy.consume(input.tool, input.principal, policyRule)) {
       await this.releaseConsents(claim, ap2Evidence);
-      if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+      await this.releaseHold(reservation?.id);
       await this.persist(operationId, 'failed', () => this.journal.fail(operationId, 'policy: the permitted use was exhausted by a concurrent call'));
       return { result: 'declined', note: 'Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched' };
     }
 
     let dispatched;
     try {
-      dispatched = await method.dispatch({
+      dispatched = readDispatchResult(await method.dispatch({
         operationId,
         idempotencyKey: providerKey,
         amount: total,
         payee: input.merchant,
         handlerId: method.handlerId,
         description: input.description,
-      });
+      }));
     } catch {
       // The provider may have committed before the connection dropped.
       // The reservation stays held and the operation stays reconcilable.
@@ -607,7 +626,7 @@ export class PaymentsEngine {
       if (dispatched.definitive) {
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, dispatched.reason));
         await this.releaseConsents(claim, ap2Evidence);
-        if (reservation) await this.budget?.release(reservation.id).catch(() => {});
+        await this.releaseHold(reservation?.id);
         return { result: 'failed', note: dispatched.reason, definitive: true };
       }
       await this.persist(operationId, 'unknown', () => this.journal.markUnknown(operationId, dispatched.reason));
@@ -672,11 +691,11 @@ export class PaymentsEngine {
     // The original provider route, not today's default: a changed default
     // method must never make us ask the wrong provider about an old payment.
     const method = this.method(stored.method ?? undefined);
-    const state = await method.status({ idempotencyKey, providerReference: stored.providerReference });
+    const state = readPaymentStatus(await method.status({ idempotencyKey, providerReference: stored.providerReference }));
     if (state.state === 'unknown') return { result: 'still-unknown', note: 'The provider does not know yet; try again later' };
     if (state.state === 'failed') {
       await this.persist(operationId, 'reconciled', () => this.journal.reconcile(operationId, { status: 'failed', note: state.detail }), 'failed');
-      await this.budget?.reconcile(`${operationId}:${record.attempt}`, 'released').catch(() => {});
+      await this.releaseHold(`${operationId}:${record.attempt}`, 'reconcile');
       await this.releaseConsents(record, stored.ap2);
       return { result: 'failed', note: state.detail ?? 'The provider reports failure' };
     }

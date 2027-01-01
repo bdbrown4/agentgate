@@ -66,6 +66,10 @@ export class BudgetExceededError extends Error {
   }
 }
 
+// Internal signal for idempotent cleanup. Direct callers still receive
+// the original error message when they attempt to close a hold twice.
+export class InactiveReservationError extends Error {}
+
 export class SpendBudget {
   private readonly store: StateStore;
   private readonly limits: SpendLimit[];
@@ -331,8 +335,8 @@ export class SpendBudget {
     }
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const current = await this.store.get<Reservation>(key);
-      if (!current) throw new Error(`Unknown reservation ${id}`);
-      if (!from.includes(current.state)) throw new Error(`Reservation ${id} is ${current.state}, not ${from.join('/')}`);
+      if (!current) throw new InactiveReservationError(`Unknown reservation ${id}`);
+      if (!from.includes(current.state)) throw new InactiveReservationError(`Reservation ${id} is ${current.state}, not ${from.join('/')}`);
       const next: Reservation = { ...current, state: to, ...(to === 'settled' ? { settledAt: new Date(this.now()).toISOString() } : {}) };
       // Settled spend must count for the whole accounting window, not just
       // until the hold's TTL: the record outlives the reservation.
