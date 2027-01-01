@@ -1,4 +1,5 @@
 import type { AgentGateway } from '../gateway.ts';
+import { isRecord, objectValue, type JsonObject } from '../json-object.ts';
 import { prefersMediaType } from '../accept.ts';
 import { hasScopes } from '../middleware.ts';
 import { json, type Principal } from '../types.ts';
@@ -276,7 +277,7 @@ export const A2A_METHODS = {
 } as const;
 
 /** How a 0.3 result becomes the 1.0 payload for each method. */
-const V1_RESULT_CONVERTERS: Record<string, (value: any) => unknown> = {
+const V1_RESULT_CONVERTERS: Record<string, (value: unknown) => unknown> = {
   [A2A_METHODS.sendMessage]: sendResultToV1,
   [A2A_METHODS.streamMessage]: streamEventToV1,
   [A2A_METHODS.getTask]: taskToV1,
@@ -338,7 +339,7 @@ function terminal(task: A2ATask): boolean {
   return TERMINAL_STATES.has(task.status?.state);
 }
 
-function withHistory(task: A2ATask, limit?: number) {
+function withHistory(task: A2ATask, limit?: unknown) {
   return typeof limit === 'number' && Number.isInteger(limit) && Array.isArray(task.history)
     ? { ...task, history: limit > 0 ? task.history.slice(-limit) : undefined } : task;
 }
@@ -515,9 +516,9 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
   gateway.authRoute('POST', gateway.path('/a2a'), async (req, resolveAuth) => {
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
-    let body: any;
+    let body: JsonObject | undefined;
     try {
-      body = await req.json();
+      body = objectValue(await req.json());
     } catch {
       return rpcError(null, RPC.parseError, 'Parse error: body is not valid JSON');
     }
@@ -534,27 +535,29 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
     const major = majorVersion(req);
     if (major !== '0' && major !== '1') return rpcError(id, RPC.unsupportedVersion, 'Unsupported A2A version');
     const v1 = major === '1';
-    const request = v1 ? requestFromV1(body) : body;
+    const fields = { method: body.method, params: objectValue(body.params) ?? {} };
+    const request = v1 ? requestFromV1(fields) : fields;
     const convert = v1 ? V1_RESULT_CONVERTERS[request.method] : undefined;
     const reply = (result: unknown) => rpcResult(id, convert ? convert(result) : result);
     if (request.method === A2A_METHODS.getTask || request.method === A2A_METHODS.cancelTask) {
       if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.taskNotFound, 'Task not found');
     }
     const ctx: A2ARequestContext = { requestId: id, gateway, principal: auth.principal, signal: req.signal };
-    const params = request.params ?? {};
+    const { params } = request;
     try {
       switch (request.method) {
         case A2A_METHODS.sendMessage:
         case A2A_METHODS.streamMessage: {
-          const taskId = params.message?.taskId;
+          const message = params.message;
+          const taskId = objectValue(message)?.taskId;
           if (typeof taskId === 'string' && taskId.startsWith('agf-task-') && !delegated) missing();
           if (!handlers.onMessage) return rpcError(id, RPC.unsupportedOperation, `Method not supported: ${body.method}`);
           if (!hasScopes(auth.principal, handlers.scopes)) return rpcError(id, RPC.invalidRequest, `Insufficient scope for ${request.method}`);
-          if (!params.message || !Array.isArray(params.message.parts)) {
+          if (!Array.isArray(objectValue(message)?.parts)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: message.parts is required');
           }
           const { configuration } = params;
-          if (configuration !== undefined && (!configuration || typeof configuration !== 'object' || Array.isArray(configuration))) {
+          if (configuration !== undefined && !isRecord(configuration)) {
             return rpcError(id, RPC.invalidParams, 'Invalid params: configuration must be an object');
           }
           const modes = configuration?.acceptedOutputModes;
@@ -580,7 +583,11 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
               });
             }
             if (ctx.signal.aborted && !active.canceled) return rpcError(id, RPC.unsupportedOperation, 'Request disconnected');
-            const result = active.canceled ?? await active.wait(Promise.resolve(handlers.onMessage(params.message, ctx)));
+            // Legacy handlers accept custom roles and parts. Only the parts array is
+            // required by this adapter, so leave application fields untouched.
+            const result = active.canceled ?? await active.wait(
+              Promise.resolve(handlers.onMessage(message as A2AMessage, ctx)),
+            );
             const present = (value: unknown) => {
               const item = (value as A2ATask)?.kind === 'task'
                 ? withHistory(value as A2ATask, configuration?.historyLength) : value;
@@ -602,9 +609,10 @@ export function mountA2A(gateway: AgentGateway, handlers: A2AHandlers = {}): voi
         case A2A_METHODS.getTask:
         case A2A_METHODS.cancelTask: {
           if (typeof params.id !== 'string' || !params.id) return rpcError(id, RPC.invalidParams, 'Invalid params: id is required');
+          const taskId = params.id;
           const task = request.method === A2A_METHODS.cancelTask
-            ? await editing(params.id, () => lookup(params.id, ctx, true))
-            : withHistory(await lookup(params.id, ctx), params.historyLength);
+            ? await editing(taskId, () => lookup(taskId, ctx, true))
+            : withHistory(await lookup(taskId, ctx), params.historyLength);
           return reply(task);
         }
         default:

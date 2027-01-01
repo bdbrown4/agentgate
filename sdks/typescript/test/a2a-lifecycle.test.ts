@@ -247,11 +247,27 @@ test('1.0 files, media types and per-part metadata round trip through nullable f
   const legacy = messageFromV1({ role: 'ROLE_USER', parts: parts.map(p => ({
     text: null, data: null, url: null, raw: null, ...p,
   })) });
+  assert.ok(legacy && typeof legacy === 'object' && 'parts' in legacy && Array.isArray(legacy.parts));
   assert.deepEqual(legacy.parts[2], {
     kind: 'file', file: { bytes: 'c2FtcGxl', name: 'note.txt', mimeType: 'text/plain' }, metadata: { idx: 2 },
   });
   Object.assign(legacy.parts[2].file, { uri: null });
-  assert.deepEqual(messageToV1(legacy).parts, parts);
+  assert.deepEqual(messageToV1(legacy), { messageId: undefined, role: 'ROLE_USER', parts });
+});
+
+test('1.0 conversion keeps extension values and omits empty repeated fields without mutating the input', () => {
+  const custom = { kind: 'vendor', payload: { items: [1, 2] } };
+  const message = {
+    messageId: 'example',
+    role: 'ROLE_EXTENSION',
+    parts: [custom],
+    extensions: ['urn:example:extension'],
+  };
+  const input = { ...message, referenceTaskIds: [] };
+  const converted = messageFromV1(input);
+  assert.deepEqual(converted, message);
+  assert.deepEqual(messageToV1(converted), message);
+  assert.deepEqual(input.referenceTaskIds, []);
 });
 
 test('history projection covers sends, streams and reads without changing stored history', async () => {
