@@ -16,55 +16,54 @@ run the checks for the part you change.
 | A guide or the published site | [docs/](docs/README.md) holds the technical guides. [site/](site/README.md) builds Pages, the playground and the API reference. |
 | Checks, builds or publication | [scripts/](scripts/) contains workspace utilities. [GitHub Actions](.github/workflows/) runs the build and release workflows. |
 
-The repository root is a private npm workspace. It forwards `npm test` and
-`npm run build` to the TypeScript package. `npm run typecheck` also checks
-the shared examples and scripts. Run `npm run pack:typescript` at the root
-to build a local tarball. The npm package name, import paths and `agentgate`
-command remain unchanged. Use `npm run pack:examples` to refresh both
-consumer projects and `npm run pack:examples:check` to compare their
-installed files with a fresh pack.
+## Check a change locally
 
-## Setup
+Clone [the repository](https://github.com/bdbrown4/agentgate) and choose the
+row for your change. Each row starts in the directory shown. For Python,
+activate a fresh virtual environment first. You can run one SDK's tests
+without setting up all five toolchains.
 
-```bash
-git clone https://github.com/bdbrown4/agentgate
-cd agentgate
-npm ci                 # Node 22.6+ with TypeScript stripping enabled
-npm test               # unit tests
-npm run typecheck
-npm run build
-```
+| SDK or site | Directory | Setup | Local checks |
+| --- | --- | --- | --- |
+| TypeScript | repository root | Node.js 22.6+ and `npm ci` | `npm run typecheck`, `npm test`, `npm run build` |
+| Python | [sdks/python](sdks/python/) | Python 3.11+ and `python -m pip install -e ".[example,test,storage]"` | `python -m pytest -q` |
+| .NET | [sdks/dotnet](sdks/dotnet/) | .NET 10 SDK | `dotnet build Checks -c Release -warnaserror`, `dotnet run --project Checks -c Release --no-build` |
+| Go | [sdks/go](sdks/go/) | Go 1.26+ | `gofmt -l .`, `go vet ./...`, `go test ./...` |
+| Rust | [sdks/rust](sdks/rust/) | Stable Rust, rustfmt, Clippy and a C toolchain | `cargo fmt --check`, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --all-features` |
+| [Documentation site](site/README.md) | repository root with release tags | Node.js 22, `npm ci`, `npm ci --prefix site` | `npm run pages:build`, `npm run pages:test` |
 
-Some tests need services (they skip when the environment variables are unset):
+The root npm workspace runs the TypeScript and extension tests.
+`npm run typecheck` includes shared examples and scripts. To inspect what
+consumers receive, run `npm run pack:typescript` or `npm run pack:examples:check`
+from the root. The latter checks both consumer examples against a fresh pack.
 
-```bash
-# Redis and PostgreSQL, e.g. from docker
-export AGENTGATE_TEST_REDIS_URL=redis://127.0.0.1:6379
-export AGENTGATE_TEST_POSTGRES_URL=postgres://user:***@127.0.0.1:5432/postgres
-npm test
-```
+Use disposable databases with synthetic data for storage tests. TypeScript
+skips the relevant cases when `AGENTGATE_TEST_REDIS_URL` and
+`AGENTGATE_TEST_POSTGRES_URL` are unset. With both set in your shell,
+run `npm run test:services` and check the skipped count. Use a local C
+toolchain with `go test -race ./...` when changing Go concurrency.
 
-## Connect and native Doctor
+## Check behavior across SDKs
 
-The [Connect guide](docs/connect.md) walks through the same quote in all five
-languages. Each native package has its own setup and tests in
-[TypeScript](sdks/typescript/README.md), [Python](sdks/python/README.md), [.NET](sdks/dotnet/README.md),
-[Go](sdks/go/README.md) and [Rust](sdks/rust/README.md).
+Start with a test in the affected language. If the behavior is shared,
+add a case to the [cross-language runners](connect/README.md). For example,
+a change to MCP tool visibility belongs in the
+[gateway checks](connect/gateway-conformance.py). A change to the way Doctor
+recognizes a website belongs in the [report matrix](connect/doctor-matrix.py).
 
-For a change to the shared contract, add a case to
-[Doctor conformance](connect/doctor-conformance.py) or the
-[service matrix](connect/conformance.mjs). The [Connect workflow](.github/workflows/connect.yml)
-shows how to build the CLIs and run both suites from packaged artifacts.
-Keep tests local and use synthetic data. Do not point cases at a live business.
+The [Connect workflow](.github/workflows/connect.yml) builds and installs
+each package before exercising the matrix. Use its setup for a full local
+run or let CI run the rest. State which checks you ran and any limits in
+your pull request. Keep all test traffic local and use synthetic data.
 
 ## What to work on
 
-- Bugs: open an issue with the version, the surface (MCP, A2A, llms.txt, ...)
-  and a minimal reproduction.
-- Protocol support: read `docs/compatibility.md` first - it records what is
-  served, what is verified and with which client.
-- Extension points: the conformance kit (`examples/extension/conformance/`)
-  is the contract for `StateStore` adapters.
+- For a bug, include the SDK, version, affected surface and a minimal
+  reproduction. Report sensitive issues through the [security process](SECURITY.md).
+- For protocol changes, read the [compatibility matrix](docs/compatibility.md)
+  to see which revisions and clients are covered.
+- For a `StateStore` adapter, start with the
+  [conformance kit](examples/extension/conformance/).
 
 ## Ground rules
 
@@ -74,18 +73,19 @@ Keep tests local and use synthetic data. Do not point cases at a live business.
   write nothing.
 - **Never log secrets.** Key values, tokens and approval codes stay out of
   output, errors and events.
-- **Keep the tests real.** No mocks where a real client or service can run;
-  a passing test must mean the surface answered.
-- **Small commits**, each one green: `npm test && npm run typecheck`.
+- **Test the boundary.** Exercise the actual client or adapter against an
+  isolated service. Simulate payments and check both the reply and its effects.
+- **Keep commits focused.** Separate mechanical formatting from behavior
+  changes. Run the checks for the SDK you touched.
 
 ## Pull requests
 
 1. Fork, branch from `main`, make the change.
-2. Add or update tests - a behavior change without a test is not done.
+2. Add a regression test for each behavior change.
 3. Update docs when the public surface changes (`README.md`, `docs/`,
    `CHANGELOG.md` under "Unreleased").
-4. Open the PR using the template; say what you ran.
+4. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 
 Maintainers review for correctness, compatibility with the supported protocol
-versions, and the ground rules above. See `GOVERNANCE.md` for how decisions are
+versions, and the ground rules above. See [governance](GOVERNANCE.md) for how decisions are
 made.
