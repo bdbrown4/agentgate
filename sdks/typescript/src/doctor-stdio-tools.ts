@@ -1,5 +1,6 @@
 import type { DoctorCheck } from './doctor.ts';
-import { compactGuidance, isRecord } from './doctor-tools.ts';
+import { compactGuidance } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { schemaIssue } from './doctor-schema.ts';
 
 // Some hosts prefix tools with a namespace. Keep safe names useful for

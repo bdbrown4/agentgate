@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { stdioToolName } from './doctor-stdio-tools.ts';
 import { parseJsonObject } from './strict-json.ts';
 import { searchExpectation, type SearchExpectation } from './search-quality.ts';

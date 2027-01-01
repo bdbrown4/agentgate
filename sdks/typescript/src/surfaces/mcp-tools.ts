@@ -3,7 +3,8 @@ import { stableStringify, type ApprovalGate, type ApprovalOutcome } from '../app
 import type { McpOutcome } from '../mcp-analytics.ts';
 import { isStandardSchema, type ApprovalNotice, type InputSchema } from '../types.ts';
 import { validateJsonSchema, validateOutputSchema, type JsonSchema } from '../validate.ts';
-import { error, objectValue, type McpMessage } from './mcp-http.ts';
+import { objectValue } from '../json-object.ts';
+import { error, type McpMessage } from './mcp-http.ts';
 import type { McpToolResult } from './mcp.ts';
 
 type RegisteredTool = NonNullable<ReturnType<AgentGateway['registry']['tools']['get']>>;

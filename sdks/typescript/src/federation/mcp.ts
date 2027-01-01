@@ -1,3 +1,4 @@
+import { isRecord as record } from '../json-object.ts';
 import { compileCompactSchema } from '../compact-schema.ts';
 import { cleanMetadata } from '../metadata.ts';
 import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, type McpTool, type McpToolResult } from '../surfaces/mcp.ts';
@@ -9,10 +10,6 @@ import type { FederatedMcp } from './types.ts';
 
 type McpRequest = (method: string, params: Record<string, unknown>, fields?: Record<string, string>) => Promise<unknown>;
 type Descriptor = Pick<McpTool, 'title' | 'description' | 'inputSchema' | 'outputSchema'>;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function invalid(reason: string): never {
   throw new Error('MCP federation: ' + reason);

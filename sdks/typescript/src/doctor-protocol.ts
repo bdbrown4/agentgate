@@ -1,4 +1,4 @@
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion } from './mcp-versions.ts';
 
 export const MCP_LEGACY_VERSION = MCP_PROTOCOL_VERSIONS[1];

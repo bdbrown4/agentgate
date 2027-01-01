@@ -1,10 +1,8 @@
-import { isRecord, schemaIssue } from './doctor-schema.ts';
-export { isRecord };
+import { schemaIssue } from './doctor-schema.ts';
+import { isRecord, type JsonObject } from './json-object.ts';
 
 /** Compare the two caller-specific MCP descriptions without executing a tool. */
-type JsonObject = Record<string, unknown>;
 type ToolIndex = Map<string, JsonObject>;
-
 
 const hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 const schemaMaps = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);

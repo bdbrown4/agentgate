@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { probeSiteWithContract } from './doctor.ts';
-import { canonical, isRecord } from './doctor-tools.ts';
+import { canonical } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { VERSION } from './version.ts';
 
 /** A profile labels the operator's view. It cannot authenticate a caller. */

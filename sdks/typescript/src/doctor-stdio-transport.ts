@@ -3,7 +3,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 
 export class StdioFailure extends Error {
   incomplete: boolean;

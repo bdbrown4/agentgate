@@ -1,10 +1,11 @@
+import { objectValue } from '../json-object.ts';
 import type { AgentGateway } from '../gateway.ts';
 import { createToolCalls } from './mcp-tools.ts';
 import { createSessions, mountSessionRoutes } from './mcp-sessions.ts';
 import { json, isStandardSchema, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { recordMcp, type McpOutcome } from '../mcp-analytics.ts';
 import {
-  error, messageId, objectValue, serveMcpPost, type McpMessage,
+  error, messageId, serveMcpPost, type McpMessage,
 } from './mcp-http.ts';
 import { VERSION } from '../version.ts';
 

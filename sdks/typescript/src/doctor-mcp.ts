@@ -1,6 +1,7 @@
 import type { DoctorHandshake } from './doctor.ts';
 import { legacyOffered, MCP_LEGACY_VERSION, readHandshake, readToolPage, type NegotiatedServer } from './doctor-protocol.ts';
-import { isRecord, readListedTools } from './doctor-tools.ts';
+import { readListedTools } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { MCP_MODERN_VERSION } from './mcp-versions.ts';
 import { VERSION } from './version.ts';
 

@@ -1,13 +1,9 @@
+import { objectValue, type JsonObject } from '../json-object.ts';
 import { mediaPreferences } from '../accept.ts';
 import { isModernMcpVersion, MCP_PROTOCOL_VERSIONS } from '../mcp-versions.ts';
 import { json, type Principal, type ToolContext } from '../types.ts';
 
-type JsonObject = Record<string, unknown>;
 type MessageId = string | number | null;
-
-export function objectValue(value: unknown): JsonObject | undefined {
-  if (value && typeof value === 'object' && !Array.isArray(value)) return value as JsonObject;
-}
 
 export function messageId(body: JsonObject): MessageId {
   return typeof body.id === 'string' || typeof body.id === 'number' ? body.id : null;

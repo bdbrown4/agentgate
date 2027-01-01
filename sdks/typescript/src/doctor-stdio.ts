@@ -1,5 +1,5 @@
 import type { DoctorCheck, DoctorSummary } from './doctor.ts';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { type DoctorCase, matchDoctorCase, readDoctorCases } from './doctor-cases.ts';
 import { validateJsonSchema } from './validate.ts';
 import { checkStdioTools, stdioToolName } from './doctor-stdio-tools.ts';

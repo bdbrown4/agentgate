@@ -6,7 +6,8 @@ import { ucpProfileCheck, UCP_PROFILE_PATH } from './doctor-ucp.ts';
 import { domainChecks, domainDiscovery, registryCheck } from './doctor-discovery.ts';
 import { isRegistryName } from './registry-manifest.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
-import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
+import { compactGuidance, readListedTools, toolCardDifferences } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import {
   advertisesMcp, classify, DESTINATIONS, destinations, findSiteLinks, htmlLinks, mediaType, pageLinks, SURFACE_OF,
   type DestinationKey, type FoundLink,

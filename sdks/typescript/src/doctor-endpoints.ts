@@ -1,6 +1,6 @@
 import type { DiscoverySource } from './doctor.ts';
 import type { FoundLink } from './doctor-links.ts';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 
 export interface AdvertisedRemote {
   url: string;

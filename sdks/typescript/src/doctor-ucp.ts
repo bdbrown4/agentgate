@@ -1,5 +1,5 @@
 import type { DoctorCheck } from './doctor.ts';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { https, version } from './ucp/authority.ts';
 
 export const UCP_PROFILE_PATH = '/.well-known/ucp';
