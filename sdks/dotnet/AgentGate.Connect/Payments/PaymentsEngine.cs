@@ -359,6 +359,8 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         }
         var provider = Method(method);
         var name = provider.Capabilities.Name;
+        // Read host inputs before claiming a hold or consuming an approval.
+        var request = new DispatchInput(id, key, amount, merchant, provider.HandlerId, (string?)input["description"]);
         if (id != "pay:" + raw) await Journal.FenceLegacyIdAsync("pay:" + raw, token);
         JsonObject row;
         try { row = (await Journal.BeginAsync(tool, args, principal, id, provider.Idempotent, token)).Record; }
@@ -434,7 +436,6 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
 
         // The client no longer owns the lifetime of the dispatch. Bound it
         // independently and record an unknown result on any ambiguous exit.
-        var request = new DispatchInput(id, key, amount, merchant, provider.HandlerId, (string?)input["description"]);
         DispatchResult result;
         try
         {

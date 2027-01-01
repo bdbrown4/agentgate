@@ -45,6 +45,7 @@ internal static partial class GatewayChecks
         await InterruptedHold();
         await InterruptedBeforeDispatch();
         await ReservationErrors();
+        await ValidateBeforeClaim();
         await LatePayment();
         await ConcurrentPayments();
         await PaymentAccess();
@@ -191,6 +192,32 @@ internal static partial class GatewayChecks
                 provider.Captures == 1 && await budget.WindowTotalAsync("USD") == 250,
                 "Recovery must settle a single capture");
         }
+    }
+
+    private static async Task ValidateBeforeClaim()
+    {
+        using var store = new ProbeStore();
+        var provider = new SandboxMethod(allowInProduction: true);
+        var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+        var engine = new PaymentsEngine(store, [provider])
+        {
+            Budget = budget,
+            Policy = new ToolPolicy([PolicyRule.AllowOnce("buy")])
+        };
+        var purchase = Purchase("bad-description");
+        purchase["description"] = new JsonObject();
+        try
+        {
+            await engine.PayAsync(Shopper, purchase);
+            throw new Exception("Invalid payment description reached dispatch");
+        }
+        catch (InvalidOperationException) { }
+        Require(provider.Captures == 0 && await budget.WindowTotalAsync("USD") == 0,
+            "Invalid dispatch input left a live hold");
+        purchase["description"] = "One tea";
+        var result = await engine.PayAsync(Shopper, purchase);
+        Require((string?)result["result"] == "paid" && provider.Captures == 1,
+            "Valid retry did not retain its one-time grant");
     }
 
     private static async Task ReservationErrors()
