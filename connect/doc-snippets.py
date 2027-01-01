@@ -18,7 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
 SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
-GUIDES = ("transactions", "mcp-analytics", "native-configuration", "native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
+GUIDES = ("search-quality", "transactions", "mcp-analytics", "native-configuration", "native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
+
+
+def prepare_fixture(guide, folder):
+    if guide == "search-quality":
+        sample = ROOT / "examples/search-quality/menu.json"
+        (folder / "menu.json").write_bytes(sample.read_bytes())
 
 
 def receipt(folder):
@@ -112,7 +118,7 @@ def run(lang, code, folder, packed, request=None, *, sandbox=False):
             assert len(binaries) == 1, binaries
             launch(binaries[0])
             return
-        executable = re.search(r"^async fn main\(\) -> ", code, re.M)
+        executable = re.search(r"^(?:async )?fn main\(\) -> ", code, re.M)
         if executable:
             code += "\n#[test]\nfn documented_example() { main().unwrap(); }\n"
         write("src/lib.rs", "#![allow(dead_code)]\n" + code)
@@ -131,11 +137,15 @@ if __name__ == "__main__":
         sandbox = name in {"native-payments", "native-checkout", "native-mpp"}
         if sandbox:
             assert "AGENTGATE_ALLOW_SANDBOX=1" in source, (name, "missing sandbox instructions")
-        if name in {"transactions", "native-plugins", "mcp-analytics"} and not args.languages:
+        if name in {"search-quality", "transactions", "native-plugins", "mcp-analytics"} and not args.languages:
             [script] = re.findall(r"^```js\n(.*?)^```$", source, re.S | re.M)
             installed = Path(os.environ.get("AGENTGATE_TEST_INSTALL", ARTIFACTS / "installed"))
-            subprocess.run(["node", "--input-type=module"], input=script, cwd=installed if args.packed else ROOT,
-                           encoding="utf-8", check=True, timeout=30)
+            # Resolve imports from the chosen installation and keep the fixture
+            # out of the repository root and any existing consumer project.
+            with tempfile.TemporaryDirectory(dir=installed if args.packed else ARTIFACTS) as temp:
+                prepare_fixture(name, Path(temp))
+                subprocess.run(["node", "--input-type=module"], input=script, cwd=temp,
+                               encoding="utf-8", check=True, timeout=30)
             print("PASS", name, "typescript", flush=True)
         request = "oauth" if name == "native-oauth" else None
         if name in SERVERS:
@@ -153,6 +163,7 @@ if __name__ == "__main__":
             for example in snippets:
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
                     path = Path(folder)
+                    prepare_fixture(name, path)
                     run(lang, example, path, args.packed, request, sandbox=sandbox)
                     if name == "native-operations":
                         original = receipt(path)

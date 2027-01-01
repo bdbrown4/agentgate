@@ -8,7 +8,7 @@ Use `agentgate_connect.testing.run_read_only_contract` to [check one read-only o
 
 Use `agentgate_connect.transactions.TransactionJournal` to [share one approved purchase across routes](https://bdbrown4.github.io/agentgate/docs/transactions/). In a disposable fixture, `agentgate_connect.testing.run_transaction_contract` checks the receipt and independently observed effects after concurrent attempts, a lost reply or cancellation. A durable store and a provider lookup are required for recovery across workers.
 
-Use `assess_search_quality` or `agentgate-doctor-py --search-quality menu.json --json` to [check search quality](https://bdbrown4.github.io/agentgate/docs/search-quality/). Score recorded results offline, including missing IDs, unexpected matches, duplicate hits and first-match rank. Only reviewed local stdio cases can execute a search tool.
+Use `from agentgate_connect.doctor import assess_search_quality` in a test or `agentgate-doctor-py --search-quality menu.json --json` to [check search quality](https://bdbrown4.github.io/agentgate/docs/search-quality/). Score recorded results offline, including missing IDs, unexpected matches, duplicate hits and first-match rank. Only reviewed local stdio cases can execute a search tool.
 
 ## Use this version
 

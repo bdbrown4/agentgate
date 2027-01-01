@@ -143,19 +143,91 @@ The library functions return the search-quality object directly. None starts a p
 | Go | `github.com/bdbrown4/agentgate/sdks/go/doctor` | `quality, err := doctor.AssessSearchQuality(data)` |
 | Rust | `agentgate_connect::doctor` | `doctor::assess_search_quality(&data)?` |
 
-For example, use an application-owned fixture in a TypeScript test.
+Run one of the following in an application with your [SDK installed](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release). Save the [three-case menu](../examples/search-quality/menu.json) as `menu.json` in your working directory. It contains a ranked match, a query with extra results allowed and a negative control. Each example checks that all three passed. To see a failure, empty the first `resultIds` array and leave its `expectedIds` alone.
 
-```ts
+### TypeScript
+
+This example also runs as an ES module with Node.js. The testing helpers have their own package entry point.
+
+```js
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { assessSearchQuality } from '@bdbrown4/agentgate/testing';
 
-const report = assessSearchQuality({
-  cases: [
-    { query: 'rye bread', expectedIds: ['rye'], resultIds: ['rye'] },
-    { query: 'banana bread', expectedIds: [], resultIds: [] },
-  ],
-});
+const plan = JSON.parse(readFileSync('menu.json', 'utf8'));
+const report = assessSearchQuality(plan);
+assert.equal(report.passed, 3);
 assert.equal(report.failed, 0);
 ```
 
-Replace the literal `resultIds` with the ranked IDs from each implementation you ship. Keep the expected set independent. Use [cross-protocol contracts](contract-testing.md) to verify that read-only operations also leave stock and payment state unchanged. A passing relevance check alone cannot establish that.
+### Python
+
+```python
+import json
+from pathlib import Path
+
+from agentgate_connect.doctor import assess_search_quality
+
+plan = json.loads(Path("menu.json").read_text(encoding="utf-8"))
+report = assess_search_quality(plan)
+assert report["passed"] == 3
+assert report["failed"] == 0
+```
+
+### .NET
+
+```csharp
+using AgentGate.Connect;
+
+var data = File.ReadAllBytes("menu.json");
+var report = Doctor.AssessSearchQuality(data);
+if (report["passed"]?.GetValue<int>() != 3 || report["failed"]?.GetValue<int>() != 0)
+{
+    throw new InvalidOperationException("Check the menu search results.");
+}
+```
+
+### Go
+
+```go
+package main
+
+import (
+	"log"
+	"os"
+
+	"github.com/bdbrown4/agentgate/sdks/go/doctor"
+)
+
+func main() {
+	data, err := os.ReadFile("menu.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	report, err := doctor.AssessSearchQuality(data)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if report.Passed != 3 || report.Failed != 0 {
+		log.Fatal("check the menu search results")
+	}
+}
+```
+
+### Rust
+
+```rust
+use agentgate_connect::doctor;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = std::fs::read("menu.json")?;
+    let report = doctor::assess_search_quality(&data)?;
+    assert_eq!(report["passed"], 3);
+    assert_eq!(report["failed"], 0);
+    Ok(())
+}
+```
+
+### Take it into your test suite
+
+Keep the expected set independent. Replace each `resultIds` array with ranked IDs from the implementation you ship. Use [cross-protocol contracts](contract-testing.md) to check whether read-only operations also leave stock and payment state unchanged. A passing relevance check alone cannot establish that.
