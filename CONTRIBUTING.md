@@ -3,7 +3,8 @@
 The [five SDKs](sdks/README.md) each contain an application gateway and
 Doctor in their own language. Start with the
 [language guide](https://bdbrown4.github.io/agentgate/docs/languages/) and
-run the checks for the part you change.
+run the checks for the part you change. The [engineering conventions](docs/engineering/CONVENTIONS.md)
+trace one MCP call in each SDK and explain the invariants to preserve.
 
 ## Repository layout
 

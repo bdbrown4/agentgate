@@ -241,7 +241,9 @@ function target(from, href) {
 test('repository navigation, README artwork and links to Pages resolve', () => {
   const indexes = [
     'README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'GOVERNANCE.md',
-    'connect/README.md', 'demo/README.md', 'examples/README.md',
+    'connect/README.md', 'demo/README.md', 'examples/README.md', 'site/README.md',
+    ...readdirSync(new URL('../docs/engineering/', import.meta.url))
+      .filter(name => name.endsWith('.md')).map(name => 'docs/engineering/' + name),
     'docs/README.md', 'docs/archive/README.md', 'sdks/README.md', 'sdks/dotnet/DoctorCli/README.md',
     ...['typescript', 'python', 'dotnet', 'go', 'rust'].map(sdk => 'sdks/' + sdk + '/README.md'),
   ];
