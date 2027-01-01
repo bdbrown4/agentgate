@@ -1,11 +1,10 @@
 import type { AgentGateway } from '../gateway.ts';
 import { createToolCalls } from './mcp-tools.ts';
-import { mediaPreferences } from '../accept.ts';
-import { anonymousSessionId } from '../middleware.ts';
+import { createSessions, mountSessionRoutes } from './mcp-sessions.ts';
 import { json, isStandardSchema, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { recordMcp, type McpOutcome } from '../mcp-analytics.ts';
 import {
-  badRequest, error, frame, messageId, objectValue, serveMcpPost, sessionNotFound, type McpMessage,
+  error, messageId, objectValue, serveMcpPost, type McpMessage,
 } from './mcp-http.ts';
 import { VERSION } from '../version.ts';
 
@@ -103,24 +102,6 @@ export interface McpRuntime {
   closeAll(): void;
 }
 
-interface ActiveStream {
-  write: (message: string) => void;
-  close: () => void;
-}
-
-interface Session {
-  id: string;
-  streams: Set<ActiveStream>;
-  lastUsed: number;
-  touched: number;
-  inUse: number;
-  anonymous: boolean;
-  /** Principal that initialized the session. Requests must present the same one. */
-  principal: string;
-  /** Version agreed at initialize. Requests on this session are served under it. */
-  protocolVersion?: string;
-}
-
 export interface McpHandlers {
   serverInfo?: { name: string; version: string };
   /** Maximum legacy sessions per process. Defaults to 1000. */
@@ -200,84 +181,10 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       .map(tool => `For ${tool.name}, use responseMode: "compact" for a smaller result or omit it for full details.`);
     return [baseInstructions, ...hints].join('\n');
   }
-  // Tools, resources and prompts live in the gateway registry (the config is
-  // registered at startup) and every surface reads it per request, so
-  // registrations made after startup are served immediately.
-  const sessions = new Map<string, Session>();
+  const legacy = createSessions(handlers);
   const calls = createToolCalls(gateway, outcomes);
 
-  function ownsSession(sessionId: string, principal: string): boolean {
-    const session = sessions.get(sessionId);
-    return Boolean(session && session.principal === principal);
-  }
-
-  const MAX_SESSIONS = handlers.maxSessions ?? 1000;
-  const MAX_PER_PRINCIPAL = handlers.maxSessionsPerPrincipal ?? 100;
-  if (![MAX_SESSIONS, MAX_PER_PRINCIPAL].every(n => Number.isSafeInteger(n) && n > 0)) {
-    throw new RangeError('MCP session limits must be positive integers');
-  }
-  let sequence = 0;
-  let draining = false;
-  const SESSION_IDLE_MS = 3_600_000;
-  const MAX_STREAMS_PER_SESSION = 5;
-
-  function touch(session: Session): void {
-    session.lastUsed = Date.now();
-    session.touched = ++sequence;
-  }
-
-  // Only evict an idle session belonging to this group. Existing streams and
-  // outstanding tool calls must survive churn from a different principal.
-  function reserveSession(principal: import('../types.ts').Principal): boolean {
-    if (draining) return false;
-    const cutoff = Date.now() - SESSION_IDLE_MS;
-    let count = 0;
-    let idle: Session | undefined;
-    for (const [id, session] of sessions) {
-      const busy = !!(session.streams.size || session.inUse);
-      if (!busy && session.lastUsed < cutoff) {
-        sessions.delete(id);
-        continue;
-      }
-      if (session.anonymous !== principal.anonymous || (!principal.anonymous && session.principal !== principal.id)) continue;
-      count++;
-      if (!busy && (!idle || idle.touched > session.touched)) idle = session;
-    }
-    if (count < MAX_PER_PRINCIPAL && sessions.size < MAX_SESSIONS) return true;
-    return !!idle && sessions.delete(idle.id);
-  }
-
-  const runtime: McpRuntime = {
-    ids: () => [...sessions.keys()],
-    send(sessionId, message) {
-      const session = sessions.get(sessionId);
-      if (!session) return false;
-      for (const stream of session.streams) stream.write(frame(message));
-      return true;
-    },
-    broadcast(message) {
-      let written = 0;
-      for (const session of sessions.values()) {
-        for (const stream of session.streams) {
-          stream.write(frame(message));
-          written += 1;
-        }
-      }
-      return written;
-    },
-    close(sessionId) {
-      const session = sessions.get(sessionId);
-      if (!session) return false;
-      for (const stream of session.streams) stream.close();
-      sessions.delete(sessionId);
-      return true;
-    },
-    closeAll() {
-      draining = true;
-      for (const id of sessions.keys()) runtime.close(id);
-    },
-  };
-
+  // Re-read the registry for every request to include late plugin registrations.
   const capabilities = () => ({
     ...(gateway.registry.tools.size ? { tools: { listChanged: false } } : {}),
     ...(gateway.registry.resources.size ? { resources: { listChanged: false, subscribe: false } } : {}),
@@ -289,21 +196,20 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     if (typeof body.id === 'number' && !Number.isSafeInteger(body.id)) {
       return error(null, -32600, 'Numeric request ids must be safe integers');
     }
-    const current = !modern && sessionId ? sessions.get(sessionId) : undefined;
-    if (current) { current.inUse++; touch(current); }
+    const release = !modern && sessionId ? legacy.acquire(sessionId) : undefined;
     let response: Response | undefined;
     try {
       response = await handleMessage(message);
       return response;
     } finally {
-      if (current) { current.inUse--; touch(current); }
+      release?.();
       if (analytics) recordMcp(analytics, request, body, !!modern, response?.status === 202 ? 'cancelled'
         : (response && outcomes?.get(response)) ?? 'error');
     }
   }
 
   async function handleMessage(message: McpMessage): Promise<Response> {
-    const { body, principal, sessionId, modern } = message;
+    const { body, principal, modern } = message;
     const id = messageId(body);
     const method = typeof body.method === 'string' ? body.method : '';
     const params = objectValue(body.params) ?? {};
@@ -358,17 +264,9 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       case 'initialize': {
         // Removed in MCP 2026-07-28: modern requests are self-describing.
         if (modern) return error(id, -32601, `Method not found: initialize (removed in MCP ${MCP_MODERN_VERSION})`);
-        // Always mint a new id: a client-supplied one could address (or probe)
-        // another caller's session.
-        if (!reserveSession(principal)) return error(id, -32000, 'Maximum active sessions reached');
-        const sessionId = crypto.randomUUID();
         const negotiated = negotiateVersion(params.protocolVersion, gateway.options.mcp?.protocolVersions);
-        // The session is the anonymous caller's identity thereafter: bind it
-        // to the session-derived id, not to a shared 'anon' label, or every
-        // anonymous visitor would own every anonymous session.
-        const owner = principal.anonymous ? anonymousSessionId(sessionId) : principal.id;
-        sessions.set(sessionId, { id: sessionId, streams: new Set(), lastUsed: Date.now(), touched: ++sequence,
-          inUse: 0, anonymous: principal.anonymous, principal: owner, protocolVersion: negotiated });
+        const sessionId = legacy.create(principal, negotiated);
+        if (!sessionId) return error(id, -32000, 'Maximum active sessions reached');
         return result(id, {
           protocolVersion: negotiated,
           capabilities: capabilities(),
@@ -445,88 +343,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     return serveMcpPost({
-      request: req, principal: auth.principal, readJson, sessions, dispatch,
+      request: req, principal: auth.principal, readJson, sessions: legacy.sessions, dispatch,
       extraVersions: gateway.options.mcp?.protocolVersions,
     });
   });
 
-  // Server-initiated messages: one long-lived SSE stream per session.
-  gateway.authRoute('GET', gateway.path('/mcp'), async (req, resolveAuth) => {
-    // The GET stream was removed in MCP 2026-07-28; legacy sessions still use it.
-    const version = req.headers.get('mcp-protocol-version');
-    if (version && isModernMcpVersion(version)) return new Response(null, { status: 405 });
-    const auth = await resolveAuth();
-    if ('response' in auth) return auth.response;
-    const sessionId = req.headers.get('mcp-session-id');
-    if (!sessionId) return badRequest('Mcp-Session-Id header is required for the SSE stream');
-    const [sse] = mediaPreferences(req.headers.get('accept'), 'text/event-stream', 'application/json');
-    if (!sse.explicit || !sse.quality) {
-      return badRequest('Accept must include text/event-stream');
-    }
-    if (!ownsSession(sessionId, auth.principal.id)) return sessionNotFound();
-    const session = sessions.get(sessionId)!;
-    touch(session);
-    if (session.streams.size >= MAX_STREAMS_PER_SESSION) return badRequest('Too many open streams for this session');
-
-    const encoder = new TextEncoder();
-    let ping: ReturnType<typeof setInterval> | undefined;
-    let entry: ActiveStream | undefined;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        entry = {
-          write(message) {
-            try {
-              controller.enqueue(encoder.encode(message));
-            } catch {
-              /* stream already closed */
-            }
-          },
-          close() {
-            if (ping) clearInterval(ping);
-            if (entry) session.streams.delete(entry);
-            try {
-              controller.close();
-            } catch {
-              /* already closed */
-            }
-          },
-        };
-        session.streams.add(entry);
-        entry.write(': connected\n\n');
-        ping = setInterval(() => entry!.write(': ping\n\n'), 15_000);
-        (ping as unknown as { unref?: () => void }).unref?.();
-      },
-      cancel() {
-        if (ping) clearInterval(ping);
-        if (entry) session.streams.delete(entry);
-        touch(session);
-      },
-    });
-    return new Response(stream, {
-      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
-    });
-  });
-
-  // Clients may end their session explicitly.
-  gateway.authRoute('DELETE', gateway.path('/mcp'), async (req, resolveAuth) => {
-    // Sessions were removed in MCP 2026-07-28.
-    const version = req.headers.get('mcp-protocol-version');
-    if (version && isModernMcpVersion(version)) return new Response(null, { status: 405 });
-    const auth = await resolveAuth();
-    if ('response' in auth) return auth.response;
-    const sessionId = req.headers.get('mcp-session-id');
-    // Ownership policy for destructive lifecycle actions:
-    // - Authenticated sessions: only the principal that created the session.
-    // - Anonymous sessions: a session id is a shared bearer value, so two
-    //   anonymous callers presenting it are indistinguishable and ownership
-    //   cannot be established independently. Refuse (the MCP spec allows
-    //   405) and let idle expiry end the session. See README "Ending a
-    //   session".
-    if (auth.principal.anonymous) return new Response(null, { status: 405, headers: { allow: 'GET, POST' } });
-    if (!sessionId || !ownsSession(sessionId, auth.principal.id)) return sessionNotFound();
-    runtime.close(sessionId);
-    return new Response(null, { status: 204 });
-  });
-
-  return runtime;
+  mountSessionRoutes(gateway, legacy);
+  return legacy.runtime;
 }
