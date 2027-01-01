@@ -15,6 +15,20 @@ import (
 	"time"
 )
 
+func TestInvalidPromptArgumentsDoNotRunOptionalHandler(t *testing.T) {
+	g := testServer(t)
+	if err := g.Prompt(Prompt{Name: "menu", Get: func(*Call, Object) (Object, error) {
+		t.Error("invalid arguments reached the prompt")
+		return nil, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"jsonrpc":"2.0","method":"prompts/get","id":7,"params":{"name":"menu","arguments":[]}}`
+	if raw := request(g, "", body).Body.String(); !strings.Contains(raw, "-32602") {
+		t.Fatal(raw)
+	}
+}
+
 func TestModernResourcePromptSnapshots(t *testing.T) {
 	g := testServer(t)
 	cache := Object{"contents": []Object{{"text": "cached"}}, "_meta": Object{"host": true}}

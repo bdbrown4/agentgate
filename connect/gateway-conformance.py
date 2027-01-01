@@ -269,7 +269,7 @@ def scoped_entries(a, modern):
         # would reveal a hidden entry even if its message said "Unknown".
         for target in (name, name + "-missing"):
             expected = {"code": -32602, "message": f"Unknown {kind}: {target}"}
-            for supplied in (arguments, {"wrong": True}):
+            for supplied in (arguments, {"wrong": True}, []):
                 _, err = a.rpc(method, {field: target, "arguments": supplied}, modern=modern, code=-32602)
                 a.verify(err == expected, (method, "scope precedes validation", err))
 
@@ -367,6 +367,11 @@ def tools(a):
         a.verify(res["contents"][0]["text"] == "Pickup only.", "resource")
         _, res = a.rpc("prompts/get", {"name": "plan", "arguments": {"day": "Friday"}}, modern=modern)
         a.verify(res["messages"][0]["content"]["text"] == "Pickup on Friday", "prompt")
+        for invalid in ([], "Friday", 0, False):
+            _, err = a.rpc("prompts/get", {"name": "plan", "arguments": invalid},
+                           modern=modern, code=-32602)
+            # Verify the shape diagnostic, without prescribing SDK-specific wording.
+            a.verify("object" in err["message"] and "day" not in err["message"], ("prompt shape", err))
     h, raw = a.request("/mcp", method="POST",
                       headers={"content-type": "application/json", "accept": "application/json,text/event-stream"},
                       body=json.dumps({"jsonrpc": "2.0", "method": "tools/call", "id": 23,

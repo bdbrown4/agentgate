@@ -168,6 +168,9 @@ func (m *MCPServer) invokeEntry(r *http.Request, w http.ResponseWriter, p Princi
 		return m.callTool(w, msg, call, e, args)
 	}
 	if kind == "prompts" {
+		if args == nil {
+			return rpcError(msg.id, -32602, "Expected prompt arguments object"), false
+		}
 		for _, item := range list(e.info["arguments"]) {
 			arg := obj(item)
 			key := str(arg["name"])

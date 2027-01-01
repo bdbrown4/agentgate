@@ -74,6 +74,11 @@ internal static partial class GatewayChecks
         gateway.Prompt("plan", (_, _) => throw new Exception("missing day reached prompt"),
             arguments: new JsonArray(new JsonObject { ["name"] = "day", ["required"] = true }));
 
+        gateway.Prompt("optional", (_, _) => throw new Exception("invalid arguments reached the prompt"));
+        var malformed = Context(body: """{"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"optional","arguments":[]}}""");
+        await gateway.HandleAsync(malformed);
+        Require((int?)Json(malformed)["error"]?["code"] == -32602, "invalid optional prompt arguments");
+
         var menu = Tool("menu");
         await gateway.HandleAsync(menu);
         var text = (string)Json(menu)["result"]!["content"]![0]!["text"]!;

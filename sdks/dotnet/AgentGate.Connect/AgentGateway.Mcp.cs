@@ -414,6 +414,8 @@ public sealed partial class AgentGateway
             modern ? meta[CapabilitiesKey] as JsonObject : null);
         if (kind != "tools")
         {
+            if (kind == "prompts" && parameters["arguments"] is not (null or JsonObject))
+                return RpcError(id, -32602, "Expected prompt arguments object");
             if (kind == "prompts" && item.Info["arguments"] is JsonArray declared)
                 foreach (var arg in declared.OfType<JsonObject>())
                     if (Bool(arg["required"]) && Str(arg["name"]) is string field && args[field] == null)
