@@ -36,6 +36,10 @@ test = ["pytest>=8,<10", "httpx>=0.28,<1"]
 [tool.ruff]
 line-length = 100
 
+[tool.ruff.lint]
+# Check correctness, import order, modern syntax, blocking I/O and ambiguous conditions.
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "C4", "PIE", "ASYNC2", "RUF021"]
+
 [tool.ruff.format]
 # The cross-SDK generator owns this file and checks it byte for byte.
 exclude = ["src/agentgate_connect/_guidance.py"]

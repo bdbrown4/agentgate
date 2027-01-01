@@ -1,0 +1,4 @@
+# Contributor checks only. The published package does not require these tools.
+asyncpg-stubs==0.32.0
+mypy==2.5.0
+ruff==0.17.8

@@ -32,6 +32,21 @@ without setting up all five toolchains.
 | Rust | [sdks/rust](sdks/rust/) | Stable Rust, rustfmt, Clippy and a C toolchain | `cargo fmt --check`, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --all-features` |
 | [Documentation site](site/README.md) | repository root with release tags | Node.js 22, `npm ci`, `npm ci --prefix site` | `npm run pages:build`, `npm run pages:test` |
 
+For Python changes, install the [development checks](sdks/python/requirements-quality.txt)
+in the same environment from `sdks/python`. Check both platform targets because
+Doctor launches and cleans up local servers differently on Windows and Unix.
+
+```sh
+python -m pip install -r requirements-quality.txt
+python -m ruff format --check src
+python -m ruff check src
+python -m mypy --check-untyped-defs --platform linux src
+python -m mypy --check-untyped-defs --platform win32 src
+```
+
+These last two commands check types. Run the process lifecycle tests on the
+operating system you change.
+
 The root npm workspace runs the TypeScript and extension tests.
 `npm run typecheck` includes shared examples and scripts. To inspect what
 consumers receive, run `npm run pack:typescript` or `npm run pack:examples:check`

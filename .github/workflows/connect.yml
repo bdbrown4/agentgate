@@ -83,6 +83,15 @@ jobs:
           python -m pip check
           python -m pytest -q
           echo "AGENTGATE_DOCTOR_PYTHON=$(command -v agentgate-doctor-py)" >> "$GITHUB_ENV"
+      - name: Check Python formatting, lint and platform-specific types
+        working-directory: sdks/python
+        run: |
+          python -m pip install -r requirements-quality.txt
+          python -m pip check
+          python -m ruff format --check src
+          python -m ruff check src
+          python -m mypy --check-untyped-defs --platform linux src
+          python -m mypy --check-untyped-defs --platform win32 src
       - name: Test .NET, install the NuGet tool and build a package-only consumer
         working-directory: sdks/dotnet
         run: |
