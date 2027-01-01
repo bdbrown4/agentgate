@@ -14,14 +14,14 @@ namespace AgentGate.Connect;
 public sealed record ApprovalRequest(string Id, string Url, string Tool, Principal Principal, JsonNode? Arguments, long ExpiresAt);
 
 /// <summary>Try a host channel, returning null to continue to the next delivery mechanism.</summary>
-public sealed record ApprovalChannel(string Name, Func<ApprovalRequest,CancellationToken,ValueTask<JsonObject?>> Deliver);
+public sealed record ApprovalChannel(string Name, Func<ApprovalRequest, CancellationToken, ValueTask<JsonObject?>> Deliver);
 
 /// <summary>Human review policy. Set a shared CSRF secret and authenticated reviewer when serving multiple workers.</summary>
 public sealed record ApprovalOptions(string Path = "/approvals", int TtlMs = 300_000, int PendingLimit = 10,
-    Func<string,string>? Url = null, IReadOnlyList<string>? Require = null, Func<string,Principal,bool>? Required = null,
-    Func<ApprovalRequest,Task>? OnRequest = null, Action<JsonObject>? OnEvent = null,
-    Func<string,JsonNode?,string>? Describe = null,
-    Func<HttpContext,JsonObject,ValueTask<Principal?>>? AuthenticateApprover = null,
+    Func<string, string>? Url = null, IReadOnlyList<string>? Require = null, Func<string, Principal, bool>? Required = null,
+    Func<ApprovalRequest, Task>? OnRequest = null, Action<JsonObject>? OnEvent = null,
+    Func<string, JsonNode?, string>? Describe = null,
+    Func<HttpContext, JsonObject, ValueTask<Principal?>>? AuthenticateApprover = null,
     bool SeparateRequester = false, bool AllowAnonymousDecisions = false,
     string? CsrfSecret = null, IReadOnlyList<ApprovalChannel>? Channels = null);
 
@@ -64,16 +64,22 @@ public sealed class ApprovalGate : IApprovalService
 
     private void Event(JsonObject row, string agent, bool ok)
     {
-        var item = new JsonObject { ["type"] = "approval", ["agent"] = agent, ["ok"] = ok,
-            ["tool"] = Str(row["tool"]), ["approvalId"] = Str(row["id"]) };
+        var item = new JsonObject
+        {
+            ["type"] = "approval",
+            ["agent"] = agent,
+            ["ok"] = ok,
+            ["tool"] = Str(row["tool"]),
+            ["approvalId"] = Str(row["id"])
+        };
         gateway?.Emit(Copy(item));
         try { options.OnEvent?.Invoke(item); }
-        catch (Exception e) { System.Diagnostics.Trace.TraceError("Approval event callback failed: {0}",e.GetType().Name); }
+        catch (Exception e) { System.Diagnostics.Trace.TraceError("Approval event callback failed: {0}", e.GetType().Name); }
     }
 
     /// <summary>Return a detached live record.</summary>
     public async ValueTask<JsonObject?> GetAsync(string id, CancellationToken token = default) =>
-        await store.GetAsync("approval:" + id,token) is JsonObject row &&
+        await store.GetAsync("approval:" + id, token) is JsonObject row &&
         Str(row["id"]) == id && (long?)row["expiresAt"] > Now ? row : null;
 
     private async ValueTask<bool> Slots(JsonObject approval, bool reserve, CancellationToken token)
@@ -138,7 +144,7 @@ public sealed class ApprovalGate : IApprovalService
 
     private async ValueTask<JsonObject?> Finish(string id, string status, Principal? who, CancellationToken token)
     {
-        var row = await GetAsync(id,token);
+        var row = await GetAsync(id, token);
         if (row == null || Str(row["status"]) != "pending") return null;
         var next = Copy(row);
         next["status"] = status;
@@ -151,21 +157,25 @@ public sealed class ApprovalGate : IApprovalService
         }
         token.ThrowIfCancellationRequested();
         if (!await store.CompareAndSetAsync("approval:" + id, row, next)) return null;
-        Event(row,status == "revoked" ? "revoked" : who?.Id ?? (string)row["principalName"]!,status == "granted");
+        Event(row, status == "revoked" ? "revoked" : who?.Id ?? (string)row["principalName"]!, status == "granted");
         await ReleaseSlot(row);
         return next;
     }
 
     /// <summary>Withdraw a pending request only if nobody decided it first.</summary>
     public async ValueTask<bool> RevokeAsync(string id, CancellationToken token = default) =>
-        await Finish(id,"revoked",null,token) != null;
+        await Finish(id, "revoked", null, token) != null;
 
     /// <summary>Trusted host decision. For HTTP use AuthenticateApprover on the mounted page.</summary>
     public ValueTask<JsonObject?> DecideAsync(string id, string decision, Principal? approver = null, CancellationToken token = default) =>
-        Finish(id, decision switch { "approve" => "granted", "deny" => "denied",
-            _ => throw new ArgumentException("Invalid decision",nameof(decision)) },approver,token);
+        Finish(id, decision switch
+        {
+            "approve" => "granted",
+            "deny" => "denied",
+            _ => throw new ArgumentException("Invalid decision", nameof(decision))
+        }, approver, token);
 
-    private JsonObject Pending(string id) => new() { ["kind"]="pending", ["id"]=id, ["url"]=Url(id) };
+    private JsonObject Pending(string id) => new() { ["kind"] = "pending", ["id"] = id, ["url"] = Url(id) };
 
     /// <summary>Bind caller, tool, arguments and optional revision. Spend a grant once.
     /// Independent decisions require an identified approver other than the requesting principal.</summary>
@@ -175,10 +185,10 @@ public sealed class ApprovalGate : IApprovalService
         args = args?.DeepClone();
         var hash = Arguments.HashArguments(args);
         var match = $"approval-match:{principal.Id}:{tool}:{hash}";
-        for (var retry=0; retry<12; retry++)
+        for (var retry = 0; retry < 12; retry++)
         {
-            var previous = Str(await store.GetAsync(match,token));
-            var row = string.IsNullOrEmpty(previous) ? null : await GetAsync(previous,token);
+            var previous = Str(await store.GetAsync(match, token));
+            var row = string.IsNullOrEmpty(previous) ? null : await GetAsync(previous, token);
             if (row != null)
             {
                 if (Str(row["principalId"]) != principal.Id || Str(row["tool"]) != tool || Str(row["argsHash"]) != hash)
@@ -200,16 +210,16 @@ public sealed class ApprovalGate : IApprovalService
                 else if (status == "pending") return Pending(previous!);
                 else if (status == "granted")
                 {
-                    if (await store.TakeAsync(key,token) is not JsonObject grant || Str(grant["status"]) != "granted"
+                    if (await store.TakeAsync(key, token) is not JsonObject grant || Str(grant["status"]) != "granted"
                         || (long)grant["expiresAt"]! <= Now) continue;
-                    if (!independent || (Str(grant["approverId"]) is {Length: >0} reviewer && reviewer != principal.Id))
-                        return new JsonObject { ["kind"]="approved" };
-                    Event(row,principal.Name,false);
+                    if (!independent || (Str(grant["approverId"]) is { Length: > 0 } reviewer && reviewer != principal.Id))
+                        return new JsonObject { ["kind"] = "approved" };
+                    Event(row, principal.Name, false);
                 }
                 else if (status == "denied")
                 {
-                    if (await store.CompareAndSetAsync(match,previous,"",token:token))
-                        return new JsonObject { ["kind"]="denied", ["id"]=previous };
+                    if (await store.CompareAndSetAsync(match, previous, "", token: token))
+                        return new JsonObject { ["kind"] = "denied", ["id"] = previous };
                     continue;
                 }
             }
@@ -217,13 +227,19 @@ public sealed class ApprovalGate : IApprovalService
             var now = Now;
             var fresh = new JsonObject
             {
-                ["id"]=id, ["tool"]=tool, ["principalId"]=principal.Id, ["principalName"]=principal.Name,
-                ["argsHash"]=hash, ["args"]=args?.DeepClone(), ["status"]="pending",
-                ["createdAt"]=now, ["expiresAt"]=now+options.TtlMs
+                ["id"] = id,
+                ["tool"] = tool,
+                ["principalId"] = principal.Id,
+                ["principalName"] = principal.Name,
+                ["argsHash"] = hash,
+                ["args"] = args?.DeepClone(),
+                ["status"] = "pending",
+                ["createdAt"] = now,
+                ["expiresAt"] = now + options.TtlMs
             };
-            if (principal.Tenant != null) fresh["tenant"]=principal.Tenant;
-            if (revision != null) fresh["revision"]=revision;
-            if (options.Describe != null) fresh["terms"]=options.Describe(tool,args?.DeepClone());
+            if (principal.Tenant != null) fresh["tenant"] = principal.Tenant;
+            if (revision != null) fresh["revision"] = revision;
+            if (options.Describe != null) fresh["terms"] = options.Describe(tool, args?.DeepClone());
             // From reservation through publication (or cleanup), complete
             // this small transaction independently of the transport lifetime.
             token.ThrowIfCancellationRequested();
@@ -275,20 +291,20 @@ public sealed class ApprovalGate : IApprovalService
     {
         if (this.gateway != null) throw new InvalidOperationException("Create a separate approval gate per gateway.");
         this.gateway = gateway;
-        gateway.Route("GET",options.Path+"/*",Handle).Route("POST",options.Path+"/*",Handle);
+        gateway.Route("GET", options.Path + "/*", Handle).Route("POST", options.Path + "/*", Handle);
     }
 
     private string FormToken(JsonObject row, Principal reviewer) => WebEncoders.Base64UrlEncode(HMACSHA256.HashData(secret,
         Encoding.UTF8.GetBytes($"{row["id"]}:{row["status"]}:{row["argsHash"]}:{reviewer.Id}")));
 
-    private static Task Html(HttpContext c, string body, int status=200)
+    private static Task Html(HttpContext c, string body, int status = 200)
     {
         var res = c.Response;
-        res.StatusCode=status;
-        res.ContentType="text/html; charset=utf-8";
-        res.Headers.CacheControl="no-store";
-        res.Headers["Referrer-Policy"]="no-referrer";
-        res.Headers.ContentSecurityPolicy="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+        res.StatusCode = status;
+        res.ContentType = "text/html; charset=utf-8";
+        res.Headers.CacheControl = "no-store";
+        res.Headers["Referrer-Policy"] = "no-referrer";
+        res.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         return res.WriteAsync("""
             <!doctype html><html lang="en"><head><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1"><title>Approval</title>
@@ -298,13 +314,13 @@ public sealed class ApprovalGate : IApprovalService
             """ + body + "</body></html>", c.RequestAborted);
     }
 
-    private static string Page(JsonObject row, string? csrf=null)
+    private static string Page(JsonObject row, string? csrf = null)
     {
         string Escape(string key) => WebUtility.HtmlEncode(DisplayText.Visible(Str(row[key]) ?? ""));
         var body = $"<h1>Approval {Escape("status")}</h1><p><strong>{Escape("tool")}</strong> wants to run as <code>{Escape("principalName")}</code>.</p>";
         if (row["terms"] != null) body += $"<p><strong>What this does</strong> {Escape("terms")}</p>";
         var evidence = row["args"]?.ToJsonString(new JsonSerializerOptions
-            { MaxDepth=256,WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null";
+        { MaxDepth = 256, WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null";
         body += $"<h2>Arguments</h2><pre>{WebUtility.HtmlEncode(DisplayText.Visible(evidence, formatted: true))}</pre>";
         switch (Str(row["status"]))
         {
@@ -329,27 +345,27 @@ public sealed class ApprovalGate : IApprovalService
         var req = c.Request;
         var token = c.RequestAborted;
         var id = RequestPath(req)[gateway!.Path(options.Path + "/").Length..].TrimEnd('/');
-        var row = Regex.IsMatch(id,@"\A[a-zA-Z0-9_-]{1,128}\z") ? await GetAsync(id,token) : null;
-        if (row == null) { await JsonAsync(c,new JsonObject { ["error"]="not_found" },404); return; }
+        var row = Regex.IsMatch(id, @"\A[a-zA-Z0-9_-]{1,128}\z") ? await GetAsync(id, token) : null;
+        if (row == null) { await JsonAsync(c, new JsonObject { ["error"] = "not_found" }, 404); return; }
         string? csrf = null;
         Principal? who = null;
         if (options.AuthenticateApprover != null)
         {
-            who = await options.AuthenticateApprover(c,Copy(row));
+            who = await options.AuthenticateApprover(c, Copy(row));
             if (who == null || who.Anonymous || string.IsNullOrEmpty(who.Id))
-            { await Html(c,"Sign in to decide this request.",401); return; }
+            { await Html(c, "Sign in to decide this request.", 401); return; }
             if (!who.Scopes.Contains("approvals:admin"))
             {
-                if (Str(row["tenant"]) is {Length: >0} tenant && tenant != who.Tenant)
-                { await JsonAsync(c,new JsonObject { ["error"]="not_found" },404); return; }
+                if (Str(row["tenant"]) is { Length: > 0 } tenant && tenant != who.Tenant)
+                { await JsonAsync(c, new JsonObject { ["error"] = "not_found" }, 404); return; }
                 if (options.SeparateRequester && Str(row["principalId"]) == who.Id)
-                { await Html(c,"The requester cannot approve their own request.",403); return; }
+                { await Html(c, "The requester cannot approve their own request.", 403); return; }
             }
             csrf = FormToken(row, who);
         }
-        else if (req.Method=="POST" && !options.AllowAnonymousDecisions)
-        { await Html(c,"Approval decisions need an authenticated approver.",401); return; }
-        if (req.Method=="GET") { await Html(c,Page(row,csrf)); return; }
+        else if (req.Method == "POST" && !options.AllowAnonymousDecisions)
+        { await Html(c, "Approval decisions need an authenticated approver.", 401); return; }
+        if (req.Method == "GET") { await Html(c, Page(row, csrf)); return; }
         if (req.Headers.ContainsKey("Origin") && !gateway.SameOrigin(req.Headers.Origin.ToString()) ||
             req.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSite) &&
                 fetchSite.ToString() is not ("none" or "same-origin"))
@@ -357,24 +373,24 @@ public sealed class ApprovalGate : IApprovalService
             await Html(c, "This form did not come from the approval page.", 403);
             return;
         }
-        using var reader = new StreamReader(req.Body,Encoding.UTF8,leaveOpen:true);
+        using var reader = new StreamReader(req.Body, Encoding.UTF8, leaveOpen: true);
         var form = QueryHelpers.ParseQuery(await reader.ReadToEndAsync(token));
-        form.TryGetValue("csrf",out var submitted);
-        if (csrf != null && !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(csrf),Encoding.UTF8.GetBytes(submitted.ToString())))
-        { await Html(c,"This form is stale or did not come from the approval page.",403); return; }
-        form.TryGetValue("decision",out var decision);
+        form.TryGetValue("csrf", out var submitted);
+        if (csrf != null && !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(csrf), Encoding.UTF8.GetBytes(submitted.ToString())))
+        { await Html(c, "This form is stale or did not come from the approval page.", 403); return; }
+        form.TryGetValue("decision", out var decision);
         if (decision.ToString() is not ("approve" or "deny"))
-        { await JsonAsync(c,new JsonObject { ["error"]="invalid_decision" },400); return; }
-        var next = await DecideAsync(id,decision.ToString(),who,token);
-        if (next != null) await Html(c,Page(next));
-        else if (await GetAsync(id,token) is { } prior) await Html(c,Page(prior),409);
-        else await JsonAsync(c,new JsonObject { ["error"]="not_found" },404);
+        { await JsonAsync(c, new JsonObject { ["error"] = "invalid_decision" }, 400); return; }
+        var next = await DecideAsync(id, decision.ToString(), who, token);
+        if (next != null) await Html(c, Page(next));
+        else if (await GetAsync(id, token) is { } prior) await Html(c, Page(prior), 409);
+        else await JsonAsync(c, new JsonObject { ["error"] = "not_found" }, 404);
     }
 
     private static JsonObject Failure(string message) => new()
     {
         ["isError"] = true,
-        ["content"] = new JsonArray(new JsonObject { ["type"]="text", ["text"]=message })
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = message })
     };
 
     /// <inheritdoc/>
@@ -384,71 +400,78 @@ public sealed class ApprovalGate : IApprovalService
         var who = context.Principal;
         var name = (string)descriptor["name"]!;
         var token = context.Cancellation;
-        if (!Bool(descriptor["requiresApproval"]) && !IsRequired(name,who)) return null;
+        if (!Bool(descriptor["requiresApproval"]) && !IsRequired(name, who)) return null;
         static JsonObject Invalid(string s) => new()
-            { ["error"] = new JsonObject { ["code"]=-32602, ["message"]=s } };
+        { ["error"] = new JsonObject { ["code"] = -32602, ["message"] = s } };
         if (modern && parameters.ContainsKey("requestState"))
         {
             var raw = Str(parameters["requestState"]);
-            if (string.IsNullOrEmpty(raw) || await store.TakeAsync("mcp:mrtr:"+raw,token) is not JsonObject pinned)
+            if (string.IsNullOrEmpty(raw) || await store.TakeAsync("mcp:mrtr:" + raw, token) is not JsonObject pinned)
                 return Invalid("Unknown, expired or already-used requestState: retry the original call");
-            if (Str(pinned["principal"])!=who.Id || Str(pinned["tool"])!=name ||
-                Arguments.HashArguments(JsonNode.Parse((string)pinned["args"]!))!=Arguments.HashArguments(arguments))
+            if (Str(pinned["principal"]) != who.Id || Str(pinned["tool"]) != name ||
+                Arguments.HashArguments(JsonNode.Parse((string)pinned["args"]!)) != Arguments.HashArguments(arguments))
                 return Invalid("requestState does not match this principal, tool and arguments");
         }
         if (modern && parameters["inputResponses"] is JsonObject input && input["approval"] is JsonObject approval &&
             Str(approval["action"]) is "decline" or "cancel")
             return Failure("Approval declined: the call was not executed.");
         JsonObject outcome;
-        try { outcome = await CheckAsync(who,name,arguments,token:token); }
+        try { outcome = await CheckAsync(who, name, arguments, token: token); }
         catch (Exception) when (!token.IsCancellationRequested)
         { return Failure("Approval service unavailable; the call was not executed. Try again later."); }
-        if (Str(outcome["kind"])=="approved") return null;
+        if (Str(outcome["kind"]) == "approved") return null;
         var id = (string)outcome["id"]!;
         var url = Url(id);
         var notice = new JsonObject
-            { ["id"]=id, ["url"]=url, ["tool"]=name, ["status"]=Str(outcome["kind"]), ["channel"]="link" };
-        if (Str(outcome["kind"])=="denied")
+        { ["id"] = id, ["url"] = url, ["tool"] = name, ["status"] = Str(outcome["kind"]), ["channel"] = "link" };
+        if (Str(outcome["kind"]) == "denied")
         {
             var denied = Failure("Approval denied: a human rejected this call.");
-            denied["structuredContent"]=new JsonObject { ["approval"]=notice };
+            denied["structuredContent"] = new JsonObject { ["approval"] = notice };
             return denied;
         }
         if (modern && context.ClientCapabilities?["elicitation"] is JsonObject)
         {
             var state = Guid.NewGuid().ToString();
             var encoded = TextJson(arguments);
-            await store.SetAsync("mcp:mrtr:"+state,new JsonObject
+            await store.SetAsync("mcp:mrtr:" + state, new JsonObject
             {
-                ["principal"]=who.Id, ["tool"]=name, ["args"]=encoded, ["approvalId"]=id
-            },TimeSpan.FromMinutes(10),token);
+                ["principal"] = who.Id,
+                ["tool"] = name,
+                ["args"] = encoded,
+                ["approvalId"] = id
+            }, TimeSpan.FromMinutes(10), token);
             var message = $"Approve {name}? It will run with your permissions. The human must decide at {url} - answering here alone does not authorize it. Arguments: {DisplayText.Limit(DisplayText.Visible(encoded), 300)}";
             var schema = JsonNode.Parse("""
                 {"type":"object","properties":{"decision":{"type":"string","enum":["approve","deny"],"title":"Decision"}},"required":["decision"]}
                 """);
             var prompt = new JsonObject
             {
-                ["method"]="elicitation/create",
-                ["params"]=new JsonObject { ["mode"]="form", ["message"]=message, ["requestedSchema"]=schema }
+                ["method"] = "elicitation/create",
+                ["params"] = new JsonObject { ["mode"] = "form", ["message"] = message, ["requestedSchema"] = schema }
             };
-            return new JsonObject { ["resultType"]="input_required", ["requestState"]=state,
-                ["inputRequests"]=new JsonObject { ["approval"]=prompt } };
+            return new JsonObject
+            {
+                ["resultType"] = "input_required",
+                ["requestState"] = state,
+                ["inputRequests"] = new JsonObject { ["approval"] = prompt }
+            };
         }
         var result = Failure($"Approval required: open {url} and approve, then retry this call.");
         foreach (var channel in options.Channels ?? [])
         {
             try
             {
-                var delivered = await channel.Deliver(new(id,url,name,who,Copy(arguments),0),token);
+                var delivered = await channel.Deliver(new(id, url, name, who, Copy(arguments), 0), token);
                 if (delivered == null) continue;
                 result = Copy(delivered);
                 notice["channel"] = channel.Name;
                 break;
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
-            { System.Diagnostics.Trace.TraceError("Approval delivery failed: {0}",ex.GetType().Name); }
+            { System.Diagnostics.Trace.TraceError("Approval delivery failed: {0}", ex.GetType().Name); }
         }
-        if (descriptor["outputSchema"]!=null) result["isError"]=true;
+        if (descriptor["outputSchema"] != null) result["isError"] = true;
         result["structuredContent"] ??= new JsonObject();
         result["structuredContent"]!["approval"] = notice;
         return result;

@@ -146,9 +146,11 @@ public sealed partial class AgentGateway
         var href = Absolute("/a2a");
         var card = new JsonObject
         {
-            ["name"] = options.Name, ["version"] = "1.0.0",
+            ["name"] = options.Name,
+            ["version"] = "1.0.0",
             ["description"] = options.Description.Length == 0 ? options.Name + " agent endpoint." : options.Description,
-            ["skills"] = skills, ["capabilities"] = new JsonObject { ["streaming"] = true, ["pushNotifications"] = false },
+            ["skills"] = skills,
+            ["capabilities"] = new JsonObject { ["streaming"] = true, ["pushNotifications"] = false },
             ["defaultInputModes"] = Strings(["text/plain", "application/json"]),
             ["defaultOutputModes"] = Strings(["text/plain", "application/json"])
         };
@@ -157,7 +159,7 @@ public sealed partial class AgentGateway
         if (modern)
         {
             card["supportedInterfaces"] = new JsonArray(new[] { "1.0", "0.3" }.Select(v => new JsonObject
-                { ["url"] = href, ["protocolBinding"] = "JSONRPC", ["protocolVersion"] = v }).ToArray<JsonNode>());
+            { ["url"] = href, ["protocolBinding"] = "JSONRPC", ["protocolVersion"] = v }).ToArray<JsonNode>());
             foreach (var skill in skills.OfType<JsonObject>())
                 foreach (var key in new[] { "examples", "inputModes", "outputModes", "securityRequirements" })
                     skill[key] ??= new JsonArray();
@@ -168,8 +170,11 @@ public sealed partial class AgentGateway
         {
             card["securitySchemes"] = new JsonObject
             {
-                ["apiKey"] = new JsonObject { ["apiKeySecurityScheme"] = new JsonObject
-                    { ["name"] = "X-API-Key", ["location"] = "header" } },
+                ["apiKey"] = new JsonObject
+                {
+                    ["apiKeySecurityScheme"] = new JsonObject
+                    { ["name"] = "X-API-Key", ["location"] = "header" }
+                },
                 ["bearer"] = new JsonObject { ["httpAuthSecurityScheme"] = new JsonObject { ["scheme"] = "bearer" } }
             };
             static JsonObject Requirement(string key) => new()
@@ -487,8 +492,11 @@ public sealed partial class AgentGateway
         }
         if (modern) method = method switch
         {
-            "SendMessage" => "message/send", "SendStreamingMessage" => "message/stream",
-            "GetTask" => "tasks/get", "CancelTask" => "tasks/cancel", _ => method
+            "SendMessage" => "message/send",
+            "SendStreamingMessage" => "message/stream",
+            "GetTask" => "tasks/get",
+            "CancelTask" => "tasks/cancel",
+            _ => method
         };
         var parameters = body!["params"] as JsonObject ?? new();
         var config = parameters["configuration"] as JsonObject;
@@ -518,7 +526,10 @@ public sealed partial class AgentGateway
         {
             var key = Str(item["kind"]) switch
             {
-                "task" => "task", "status-update" => "statusUpdate", "artifact-update" => "artifactUpdate", _ => "message"
+                "task" => "task",
+                "status-update" => "statusUpdate",
+                "artifact-update" => "artifactUpdate",
+                _ => "message"
             };
             var result = modern ? ModernEvent(item) : Copy(item);
             if (key == "task") TrimHistory(result, config);

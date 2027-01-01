@@ -72,7 +72,9 @@ public sealed class ConnectServer
 
         var tool = McpServerTool.Create(handler, new McpServerToolCreateOptions
         {
-            Name = name, Description = description, UseStructuredContent = true,
+            Name = name,
+            Description = description,
+            UseStructuredContent = true,
             SerializerOptions = rejectUnknownArguments ? new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
             {
                 UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
@@ -108,8 +110,11 @@ public sealed class ConnectServer
         Seal();
         return JsonSerializer.Serialize(new
         {
-            @namespace = _namespace, url = $"http://127.0.0.1:{port}/mcp", allowLoopback = true,
-            tokenEnv = _tokenEnv, tools = _rules
+            @namespace = _namespace,
+            url = $"http://127.0.0.1:{port}/mcp",
+            allowLoopback = true,
+            tokenEnv = _tokenEnv,
+            tools = _rules
         }, new JsonSerializerOptions { WriteIndented = true });
     }
 

@@ -29,7 +29,10 @@ public sealed partial class Doctor
                 };
             var message = new JsonObject
             {
-                ["jsonrpc"] = "2.0", ["id"] = ++id, ["method"] = method, ["params"] = args
+                ["jsonrpc"] = "2.0",
+                ["id"] = ++id,
+                ["method"] = method,
+                ["params"] = args
             };
             return await Exchange(message, id, token) ?? throw new InvalidDataException();
         }
@@ -75,7 +78,8 @@ public sealed partial class Doctor
         {
             info = await channel.Request("initialize", new()
             {
-                ["protocolVersion"] = Revisions[0], ["capabilities"] = new JsonObject(),
+                ["protocolVersion"] = Revisions[0],
+                ["capabilities"] = new JsonObject(),
                 ["clientInfo"] = new JsonObject { ["name"] = "agentgate-doctor-dotnet", ["version"] = Version }
             }, token);
             channel.Protocol = Text(info["protocolVersion"]);
@@ -226,7 +230,8 @@ public sealed partial class Doctor
                 stage = "mcp.case." + ++report.ToolCalls;
                 var result = await channel.Request("tools/call", new JsonObject
                 {
-                    ["name"] = c.Name, ["arguments"] = c.Args.DeepClone()
+                    ["name"] = c.Name,
+                    ["arguments"] = c.Args.DeepClone()
                 }, token);
                 bool pass = Matches(result, c.Expect, modern);
                 if (pass && quality != null)

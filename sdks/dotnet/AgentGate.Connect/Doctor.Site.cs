@@ -134,8 +134,12 @@ public sealed partial class Doctor
             || !VariesByAccept(home) || !VariesByAccept(head)) return false;
         static string? Area(string rel) => rel switch
         {
-            "ai-catalog" => "aiCatalog", "llms-txt" => "llmsTxt", "service-doc" => "guides",
-            "mcp" => "mcp", "a2a" => "a2a", _ => null
+            "ai-catalog" => "aiCatalog",
+            "llms-txt" => "llmsTxt",
+            "service-doc" => "guides",
+            "mcp" => "mcp",
+            "a2a" => "a2a",
+            _ => null
         };
         HashSet<(string Rel, string Media, string Url)> Records(IEnumerable<Link> links, string source)
         {

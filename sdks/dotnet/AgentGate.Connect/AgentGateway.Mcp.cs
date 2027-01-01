@@ -101,7 +101,7 @@ public sealed partial class AgentGateway
                 sessions.Remove(idle.Key);
             }
             sessions[key] = new(p.Anonymous ? Principal.Guest(key).Id : p.Id, group, protocol)
-                { LastUsed = now, Sequence = ++sessionSequence };
+            { LastUsed = now, Sequence = ++sessionSequence };
         }
         return key;
     }
@@ -379,12 +379,21 @@ public sealed partial class AgentGateway
                 var key = StartSession(p, protocol);
                 if (key == null) return RpcError(id, -32000, "Maximum active sessions reached");
                 c.Response.Headers["Mcp-Session-Id"] = key;
-                return Reply(new() { ["protocolVersion"] = protocol, ["serverInfo"] = Copy(info),
-                    ["instructions"] = Instructions(), ["capabilities"] = Capabilities() });
+                return Reply(new()
+                {
+                    ["protocolVersion"] = protocol,
+                    ["serverInfo"] = Copy(info),
+                    ["instructions"] = Instructions(),
+                    ["capabilities"] = Capabilities()
+                });
             case "ping" when !modern: return Reply(new());
             case "server/discover" when modern:
-                return Reply(new() { ["supportedVersions"] = Strings(versions), ["capabilities"] = Capabilities(),
-                    ["instructions"] = Instructions() });
+                return Reply(new()
+                {
+                    ["supportedVersions"] = Strings(versions),
+                    ["capabilities"] = Capabilities(),
+                    ["instructions"] = Instructions()
+                });
             case "tools/list" or "resources/list" or "prompts/list":
                 var category = method.Split('/')[0];
                 return Reply(new() { [category] = Visible(category, p) });
@@ -419,8 +428,10 @@ public sealed partial class AgentGateway
         }
         if (parameters["arguments"] is { } nonObject && nonObject is not JsonObject)
         {
-            var actual = nonObject.GetValueKind() switch {
-                JsonValueKind.Array => "array", JsonValueKind.String => "string",
+            var actual = nonObject.GetValueKind() switch
+            {
+                JsonValueKind.Array => "array",
+                JsonValueKind.String => "string",
                 JsonValueKind.True or JsonValueKind.False => "boolean",
                 _ => nonObject.GetValue<double>() % 1 == 0 ? "integer" : "number"
             };
@@ -469,7 +480,9 @@ public sealed partial class AgentGateway
         {
             call = call with
             {
-                Http = RequestSnapshot(c, cancellation), Cancellation = cancellation, Progress = Report,
+                Http = RequestSnapshot(c, cancellation),
+                Cancellation = cancellation,
+                Progress = Report,
                 TimeoutElapsed = () => timeout.IsCancellationRequested
             };
             string? issue = null;
@@ -543,8 +556,14 @@ public sealed partial class AgentGateway
             }
             cancelled = cancellation.IsCancellationRequested && (!timeout.IsCancellationRequested || c.RequestAborted.IsCancellationRequested);
             if (cancelled)
-                Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
-                    ["ok"] = false, ["cancelled"] = true });
+                Emit(new JsonObject
+                {
+                    ["type"] = "tool_call",
+                    ["tool"] = name,
+                    ["agent"] = p.Name,
+                    ["ok"] = false,
+                    ["cancelled"] = true
+                });
             lock (callLock)
             {
                 var group = activeCalls[callKey];
@@ -553,8 +572,13 @@ public sealed partial class AgentGateway
             }
         }
         if (cancelled) return null;
-        Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
-            ["ok"] = !Bool(final["isError"]) && final["error"] == null });
+        Emit(new JsonObject
+        {
+            ["type"] = "tool_call",
+            ["tool"] = name,
+            ["agent"] = p.Name,
+            ["ok"] = !Bool(final["isError"]) && final["error"] == null
+        });
         if (final["error"] != null)
             return new() { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = final["error"]!.DeepClone() };
         if (item.Info["outputSchema"] != null && Bool(final["isError"]) && final.ContainsKey("structuredContent"))

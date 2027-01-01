@@ -58,7 +58,11 @@ public sealed partial class Doctor
             if (c is '"' or '\\') b.Append('\\').Append(c);
             else if (c < ' ') b.Append(c switch
             {
-                '\b' => "\\b", '\t' => "\\t", '\n' => "\\n", '\r' => "\\r", '\f' => "\\f",
+                '\b' => "\\b",
+                '\t' => "\\t",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\f' => "\\f",
                 _ => "\\u" + ((int)c).ToString("x4", CultureInfo.InvariantCulture)
             });
             else b.Append(c);
@@ -128,9 +132,11 @@ public sealed partial class Doctor
         }
         return new JsonObject
         {
-            ["name"] = Text(tool["name"]), ["inputSchema"] = Digest(tool["inputSchema"], "schema"),
+            ["name"] = Text(tool["name"]),
+            ["inputSchema"] = Digest(tool["inputSchema"], "schema"),
             ["outputSchema"] = tool.ContainsKey("outputSchema") ? Digest(tool["outputSchema"], "schema") : null,
-            ["title"] = TextDigest(tool, "title"), ["description"] = TextDigest(tool, "description"),
+            ["title"] = TextDigest(tool, "title"),
+            ["description"] = TextDigest(tool, "description"),
             ["annotations"] = annotations
         };
     }
@@ -223,11 +229,20 @@ public sealed partial class Doctor
         foreach (var tool in evidence.Tools!.OrderBy(t => Text(t["name"]), StringComparer.Ordinal)) tools.Add(Fingerprint(tool));
         var result = new JsonObject
         {
-            ["kind"] = "agentgate-baseline", ["schemaVersion"] = 1, ["normalizationVersion"] = 1,
-            ["agentgate"] = Version, ["siteUrl"] = site.AbsoluteUri, ["endpoint"] = h.Endpoint!.AbsoluteUri,
-            ["profile"] = opts.Profile, ["auth"] = kind, ["serverName"] = Text(server?["name"]),
-            ["serverVersion"] = Text(server?["version"]), ["registryVersion"] = null,
-            ["protocolVersion"] = h.Protocol, ["instructions"] = TextDigest(evidence.Info, "instructions"), ["tools"] = tools
+            ["kind"] = "agentgate-baseline",
+            ["schemaVersion"] = 1,
+            ["normalizationVersion"] = 1,
+            ["agentgate"] = Version,
+            ["siteUrl"] = site.AbsoluteUri,
+            ["endpoint"] = h.Endpoint!.AbsoluteUri,
+            ["profile"] = opts.Profile,
+            ["auth"] = kind,
+            ["serverName"] = Text(server?["name"]),
+            ["serverVersion"] = Text(server?["version"]),
+            ["registryVersion"] = null,
+            ["protocolVersion"] = h.Protocol,
+            ["instructions"] = TextDigest(evidence.Info, "instructions"),
+            ["tools"] = tools
         };
         ValidateBaseline(result);
         var labels = tools.Select(t => Text(t!["name"])).Append(Text(result["serverName"]))
@@ -270,8 +285,13 @@ public sealed partial class Doctor
                 var x = a["annotations"]?[key];
                 var y = b["annotations"]?[key];
                 if (!JsonNode.DeepEquals(x, y))
-                    changes.Add(new JsonObject { ["tool"] = name, ["field"] = "annotations." + key,
-                        ["before"] = x?.DeepClone(), ["after"] = y?.DeepClone() });
+                    changes.Add(new JsonObject
+                    {
+                        ["tool"] = name,
+                        ["field"] = "annotations." + key,
+                        ["before"] = x?.DeepClone(),
+                        ["after"] = y?.DeepClone()
+                    });
             }
         }
         return changes;
@@ -283,8 +303,12 @@ public sealed partial class Doctor
     {
         static JsonObject Result(string state, string reason, JsonArray? changes = null) => new()
         {
-            ["kind"] = "agentgate-baseline-comparison", ["schemaVersion"] = 1, ["status"] = state,
-            ["reason"] = reason, ["changes"] = changes ?? [], ["toolCalls"] = 0
+            ["kind"] = "agentgate-baseline-comparison",
+            ["schemaVersion"] = 1,
+            ["status"] = state,
+            ["reason"] = reason,
+            ["changes"] = changes ?? [],
+            ["toolCalls"] = 0
         };
         try
         {

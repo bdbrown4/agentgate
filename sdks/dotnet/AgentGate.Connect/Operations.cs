@@ -80,9 +80,15 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
         var now = Stamp();
         await store.AddAsync(prefix + id, new JsonObject
         {
-            ["id"] = DowngradeFence, ["tool"] = DowngradeFence, ["principalId"] = DowngradeFence,
-            ["argsHash"] = DowngradeFence, ["status"] = "failed", ["attempt"] = 0, ["upstreamIdempotent"] = false,
-            ["createdAt"] = now, ["updatedAt"] = now,
+            ["id"] = DowngradeFence,
+            ["tool"] = DowngradeFence,
+            ["principalId"] = DowngradeFence,
+            ["argsHash"] = DowngradeFence,
+            ["status"] = "failed",
+            ["attempt"] = 0,
+            ["upstreamIdempotent"] = false,
+            ["createdAt"] = now,
+            ["updatedAt"] = now,
             ["error"] = "Reserved by a newer AgentGate: this operation exists in a form 2.0.1 cannot read. Do not run it again on 2.0.1."
         }, token: token);
     }
@@ -116,9 +122,15 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
             var at = Stamp();
             row = new JsonObject
             {
-                ["id"] = id, ["tool"] = tool, ["principalId"] = principal.Id, ["argsHash"] = hash,
-                ["status"] = "pending", ["attempt"] = 1, ["upstreamIdempotent"] = upstreamIdempotent,
-                ["createdAt"] = at, ["updatedAt"] = at
+                ["id"] = id,
+                ["tool"] = tool,
+                ["principalId"] = principal.Id,
+                ["argsHash"] = hash,
+                ["status"] = "pending",
+                ["attempt"] = 1,
+                ["upstreamIdempotent"] = upstreamIdempotent,
+                ["createdAt"] = at,
+                ["updatedAt"] = at
             };
             if (await store.AddAsync(Key(id), row, token: token)) return (row, true);
         }
@@ -333,7 +345,11 @@ public sealed class OperationJournal(IStateStore store, string prefix = "operati
         }
         if (blocked.Count != 0) return new JsonObject
         {
-            ["to"] = to, ["applied"] = false, ["copied"] = 0, ["skipped"] = skipped, ["blocked"] = blocked,
+            ["to"] = to,
+            ["applied"] = false,
+            ["copied"] = 0,
+            ["skipped"] = skipped,
+            ["blocked"] = blocked,
             ["malformed"] = malformed
         };
         foreach (var row in rows)

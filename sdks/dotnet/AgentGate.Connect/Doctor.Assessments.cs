@@ -12,19 +12,27 @@ public sealed partial class Doctor
     {
         static string Pointer(string key) => key switch
         {
-            "url" => "absolute URL", "path" => "relative path", "link" => "link target only",
-            "none" => "no endpoint", "skip" => "not checked", _ => "unavailable"
+            "url" => "absolute URL",
+            "path" => "relative path",
+            "link" => "link target only",
+            "none" => "no endpoint",
+            "skip" => "not checked",
+            _ => "unavailable"
         };
         static string Signal(string key) => key switch
         {
-            "head-metadata" => "HTML head", "http-header" => "HTTP Link",
-            "ai-catalog" => "linked AI Catalog", _ => "linked server card"
+            "head-metadata" => "HTML head",
+            "http-header" => "HTTP Link",
+            "ai-catalog" => "linked AI Catalog",
+            _ => "linked server card"
         };
         signals ??= [];
         var skipped = outcome switch
         {
-            "disabled" => "MCP checks disabled.", "incomplete" => "The homepage could not be read.",
-            "no-endpoint" => "No MCP endpoint to verify.", _ => null
+            "disabled" => "MCP checks disabled.",
+            "incomplete" => "The homepage could not be read.",
+            "no-endpoint" => "No MCP endpoint to verify.",
+            _ => null
         };
         var machine = new JsonObject { ["signals"] = JsonSerializer.SerializeToNode(signals) };
         if (outcome is "disabled" or "incomplete")
@@ -47,7 +55,9 @@ public sealed partial class Doctor
         if (skipped != null) html = md = llms = "skip";
         var text = new JsonObject
         {
-            ["html"] = html, ["markdown"] = md, ["llmsTxt"] = llms,
+            ["html"] = html,
+            ["markdown"] = md,
+            ["llmsTxt"] = llms,
             ["status"] = skipped == null ? Status(visible, "warn") : "skip",
             ["summary"] = skipped ?? $"HTML: {Pointer(html)}, Markdown: {Pointer(md)}, llms.txt: {Pointer(llms)}."
         };
@@ -87,7 +97,9 @@ public sealed partial class Doctor
         }
         report.Assessments = new JsonObject
         {
-            ["machineReadable"] = machine, ["textOnly"] = text, ["connection"] = conn,
+            ["machineReadable"] = machine,
+            ["textOnly"] = text,
+            ["connection"] = conn,
             ["clientNote"] = "Clients decide which servers to offer or use. A user or administrator may need to configure or approve the connection."
         };
     }

@@ -192,7 +192,9 @@ public sealed partial class Doctor
         internal string? Source(string? target) => Links
             .Where(l => l.Href == target).MinBy(l => l.Source switch
             {
-                "body-link" => 0, "head-metadata" => 1, _ => 2
+                "body-link" => 0,
+                "head-metadata" => 1,
+                _ => 2
             })?.Source;
 
         private static string Term(JsonNode? v) => Regex.Replace(Text(v) ?? "", @"^https?://schema\.org/", "", RegexOptions.IgnoreCase);

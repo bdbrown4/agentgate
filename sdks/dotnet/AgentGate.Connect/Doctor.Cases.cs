@@ -81,23 +81,49 @@ public sealed partial class Doctor
                         !shape.ContainsKey("patternProperties") &&
                         names.Any(n => (shape["properties"] as JsonObject)?.ContainsKey(n!) != true)) return false;
                     break;
-                case "items": case "additionalProperties": case "if": case "then": case "else": case "not":
-                case "contains": case "propertyNames": case "unevaluatedProperties":
+                case "items":
+                case "additionalProperties":
+                case "if":
+                case "then":
+                case "else":
+                case "not":
+                case "contains":
+                case "propertyNames":
+                case "unevaluatedProperties":
                     if (!Schema(value, true)) return false;
                     break;
-                case "properties": case "$defs": case "definitions": case "patternProperties": case "dependentSchemas":
+                case "properties":
+                case "$defs":
+                case "definitions":
+                case "patternProperties":
+                case "dependentSchemas":
                     if (value is not JsonObject map || !map.All(p => Schema(p.Value, true))) return false;
                     break;
-                case "allOf": case "anyOf": case "oneOf": case "prefixItems":
+                case "allOf":
+                case "anyOf":
+                case "oneOf":
+                case "prefixItems":
                     if (value is not JsonArray { Count: > 0 } list || !list.All(v => Schema(v, true))) return false;
                     break;
-                case "$ref": case "format": case "pattern": case "title": case "description":
+                case "$ref":
+                case "format":
+                case "pattern":
+                case "title":
+                case "description":
                     if (Text(value) == null) return false;
                     break;
-                case "minimum": case "maximum": case "exclusiveMinimum": case "exclusiveMaximum":
+                case "minimum":
+                case "maximum":
+                case "exclusiveMinimum":
+                case "exclusiveMaximum":
                     if (Number(value) == null) return false;
                     break;
-                case "minItems": case "maxItems": case "minLength": case "maxLength": case "minProperties": case "maxProperties":
+                case "minItems":
+                case "maxItems":
+                case "minLength":
+                case "maxLength":
+                case "minProperties":
+                case "maxProperties":
                     if (Number(value) is not double n || n < 0 || n != Math.Truncate(n)) return false;
                     break;
                 case "enum":

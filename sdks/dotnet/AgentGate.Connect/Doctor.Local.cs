@@ -49,8 +49,11 @@ public sealed partial class Doctor
             }
             var start = new ProcessStartInfo(file)
             {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
             };
             if (script is not null) start.ArgumentList.Add(script);
             foreach (var arg in args.Skip(1)) start.ArgumentList.Add(arg);

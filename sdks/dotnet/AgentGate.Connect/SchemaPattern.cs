@@ -173,7 +173,12 @@ internal sealed class SchemaPattern
             '^' or '$' or '\\' or '.' or '*' or '+' or '?' or '(' or ')' or '[' or ']' or '{' or '}' or '|' or '/' => token,
             '-' when bracket => '-',
             'b' when bracket => 8,
-            'n' => 10, 'r' => 13, 't' => 9, 'f' => 12, 'v' => 11, '0' => 0,
+            'n' => 10,
+            'r' => 13,
+            't' => 9,
+            'f' => 12,
+            'v' => 11,
+            '0' => 0,
             'x' => (int)Number(16, 2),
             'u' => UnicodeEscape(),
             _ => throw Invalid()

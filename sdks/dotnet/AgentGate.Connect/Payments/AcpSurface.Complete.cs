@@ -72,13 +72,19 @@ public sealed partial class AcpSurface
         foreach (var line in session["line_items"]!.AsArray().OfType<JsonObject>())
             items.Add(new JsonObject
             {
-                ["id"] = Text(line["id"]), ["quantity"] = (int)line["quantity"]!,
+                ["id"] = Text(line["id"]),
+                ["quantity"] = (int)line["quantity"]!,
                 ["unit"] = new Money((long)line["unit_amount"]!, Format).ToJson()
             });
         var input = new JsonObject
         {
-            ["action"] = "checkout:complete", ["merchant"] = merchant.Name, ["items"] = items, ["total"] = total.ToJson(),
-            ["idempotencyKey"] = key, ["tool"] = "acp__checkout_complete", ["method"] = method,
+            ["action"] = "checkout:complete",
+            ["merchant"] = merchant.Name,
+            ["items"] = items,
+            ["total"] = total.ToJson(),
+            ["idempotencyKey"] = key,
+            ["tool"] = "acp__checkout_complete",
+            ["method"] = method,
             ["description"] = $"ACP checkout {session["id"]} revision {rec["revision"]}"
         };
         if (mandates != null) input["mandates"] = mandates;

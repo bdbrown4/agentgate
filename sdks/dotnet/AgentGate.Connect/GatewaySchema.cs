@@ -88,7 +88,7 @@ public static class GatewaySchema
                 var sep = text.IndexOf(':');
                 var scheme = sep > 0 ? text[..sep].ToLowerInvariant() : "";
                 if (scheme is "http" or "https" or "ftp" or "ws" or "wss")
-                    text = scheme + "://" + text[(sep+1)..].TrimStart('/');
+                    text = scheme + "://" + text[(sep + 1)..].TrimStart('/');
                 Uri? u;
                 bool valid = fmt == "uri-reference"
                     ? Uri.TryCreate(new Uri("https://example.invalid/"), text, out u)
@@ -150,9 +150,13 @@ public static class GatewaySchema
                 foreach (var kind in kinds)
                     matches |= kind switch
                     {
-                        "null" => value == null, "string" => Str(value) != null, "boolean" => value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
-                        "object" => value is JsonObject, "array" => value is JsonArray,
-                        "integer" => numeric && number.Integer, "number" => numeric,
+                        "null" => value == null,
+                        "string" => Str(value) != null,
+                        "boolean" => value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
+                        "object" => value is JsonObject,
+                        "array" => value is JsonArray,
+                        "integer" => numeric && number.Integer,
+                        "number" => numeric,
                         _ => throw new InvalidDataException("invalid schema type")
                     };
                 if (!matches) return path + ": expected " + string.Join(" or ", kinds);
@@ -287,7 +291,8 @@ public static class GatewaySchema
         try { return Visit(schema, data, 0, new()); }
         catch (InvalidDataException ex) { return ex.Message; }
         catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException or NotSupportedException
-            or InvalidOperationException or FormatException) { return "invalid schema"; }
+            or InvalidOperationException or FormatException)
+        { return "invalid schema"; }
     }
 
     private sealed record Change(JsonObject? Small, Func<JsonNode?, JsonNode?>? Apply, bool Remove = false);
@@ -373,7 +378,9 @@ public static class GatewaySchema
         if (input["properties"]!.AsObject().ContainsKey("responseMode")) throw Invalid();
         input["properties"]!["responseMode"] = new JsonObject
         {
-            ["type"] = "string", ["enum"] = Strings(["full", "compact"]), ["default"] = "full",
+            ["type"] = "string",
+            ["enum"] = Strings(["full", "compact"]),
+            ["default"] = "full",
             ["description"] = "Choose compact to omit optional detail. Full is the default."
         };
         tool["description"] = (Str(tool["description"])?.Trim() + " Use responseMode: \"compact\" for a smaller result. Omit it for the full result.").Trim();

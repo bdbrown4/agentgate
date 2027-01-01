@@ -131,7 +131,8 @@ public sealed class IntrospectionAuthenticator
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
             request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
-                ["token"] = token, ["token_type_hint"] = "access_token"
+                ["token"] = token,
+                ["token_type_hint"] = "access_token"
             });
             var doc = await IdentityDocument.ReadAsync(request, options.Client, options.TimeoutMs, options.MaxBytes, cancellation);
             if ((bool?)doc["active"] != true || !options.AllowAnyAudience &&
@@ -175,8 +176,12 @@ public sealed class JwtAuthenticator
             throw new ArgumentException("Supply an issuer, audience and valid timing options");
         if (config.Jwks != null) inline = Keys(config.Jwks.DeepClone().AsObject());
         else IdentityDocument.Validate(config.JwksUri, config.JwksTimeoutMs, config.JwksMaxBytes);
-        options = config with { Audience = config.Audience?.ToArray(), Jwks = null,
-            Algorithms = (config.Algorithms ?? Algorithms).Intersect(Algorithms).ToArray() };
+        options = config with
+        {
+            Audience = config.Audience?.ToArray(),
+            Jwks = null,
+            Algorithms = (config.Algorithms ?? Algorithms).Intersect(Algorithms).ToArray()
+        };
     }
 
     private static JsonObject[] Keys(JsonObject value) => value["keys"]!.AsArray().Select(k =>

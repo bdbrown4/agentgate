@@ -42,7 +42,7 @@ public static class RegistryManifest
         return s;
     }
 
-    private static (string Host, int Port, string Path) Coordinate(JsonNode? value, string field, int limit=4096)
+    private static (string Host, int Port, string Path) Coordinate(JsonNode? value, string field, int limit = 4096)
     {
         var error = new FormatException(field + " must be a fixed public HTTPS URL without credentials, query or fragment");
         var s = Text(value);
@@ -53,22 +53,22 @@ public static class RegistryManifest
         var port = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : 443;
         if (host.Length > 253 || !Domain(host) || Local.IsMatch(host) || port is <= 0 or > 65535 ||
             !Regex.IsMatch(host.Split('.')[^1], "^[a-z]{2}", Flags)) throw error;
-        for (var i=0; i<s.Length; i++)
+        for (var i = 0; i < s.Length; i++)
         {
             if (s[i] != '%') continue;
-            if (i+2 >= s.Length || !char.IsAsciiHexDigit(s[i+1]) || !char.IsAsciiHexDigit(s[i+2]) ||
-                s[i+1] == '7' && s[i+2] is 'b' or 'B' or 'd' or 'D') throw error;
-            i+=2;
+            if (i + 2 >= s.Length || !char.IsAsciiHexDigit(s[i + 1]) || !char.IsAsciiHexDigit(s[i + 2]) ||
+                s[i + 1] == '7' && s[i + 2] is 'b' or 'B' or 'd' or 'D') throw error;
+            i += 2;
         }
         var path = m.Groups[3].Value;
         var parts = (path.Length == 0 ? "" : path[1..]).Split('/');
         var segments = new List<string>();
-        for (int i=0; i<parts.Length; i++)
+        for (int i = 0; i < parts.Length; i++)
         {
             var dot = parts[i].Replace("%2e", ".", StringComparison.OrdinalIgnoreCase);
             if (dot is not ("." or "..")) { segments.Add(parts[i]); continue; }
-            if (dot == ".." && segments.Count != 0) segments.RemoveAt(segments.Count-1);
-            if (i == parts.Length-1) segments.Add("");
+            if (dot == ".." && segments.Count != 0) segments.RemoveAt(segments.Count - 1);
+            if (i == parts.Length - 1) segments.Add("");
         }
         return (host, port, string.Join('/', segments));
     }
@@ -93,46 +93,52 @@ public static class RegistryManifest
         if (Text(doc["$schema"]) != (card ? AgentGateway.ServerCardSchemaUrl : SchemaUrl)) throw new FormatException("unsupported $schema");
         if (!IsName(Text(doc["name"]))) throw new FormatException("name must identify a server in a reverse-DNS namespace");
         var version = Text(doc["version"]);
-        if (version.Length>255 || !Regex.IsMatch(version, @"\A[A-Za-z0-9][A-Za-z0-9._+-]*\z", Flags) ||
+        if (version.Length > 255 || !Regex.IsMatch(version, @"\A[A-Za-z0-9][A-Za-z0-9._+-]*\z", Flags) ||
             Regex.IsMatch(version, @"\Alatest\z|(?:^|\.)x(?:[.+-]|\z)", Flags | RegexOptions.IgnoreCase))
             throw new FormatException("version must be a specific release");
         if (doc["remotes"] is not JsonArray { Count: > 0 } remotes)
             throw new FormatException("remotes must contain at least one public endpoint");
         var endpoints = new JsonArray();
-        var output = new JsonObject { ["$schema"]=SchemaUrl, ["name"]=Text(doc["name"]),
-            ["description"]=Label(doc["description"],"description"), ["version"]=version, ["remotes"]=endpoints };
+        var output = new JsonObject
+        {
+            ["$schema"] = SchemaUrl,
+            ["name"] = Text(doc["name"]),
+            ["description"] = Label(doc["description"], "description"),
+            ["version"] = version,
+            ["remotes"] = endpoints
+        };
         var urls = new HashSet<(string, int, string)>();
         var hosts = new HashSet<string>();
-        for (int i=0; i<remotes.Count; i++)
+        for (int i = 0; i < remotes.Count; i++)
         {
             var path = $"remotes[{i}]";
             var item = Fields(remotes[i], card ? "type url supportedProtocolVersions" : "type url", path);
             if (Text(item["type"]) is not ("streamable-http" or "sse")) throw new FormatException(path + ".type must be streamable-http or sse");
-            var key = Coordinate(item["url"],path+".url");
+            var key = Coordinate(item["url"], path + ".url");
             if (!urls.Add(key)) throw new FormatException(path + " repeats an endpoint");
             hosts.Add(key.Host);
             endpoints.Add(Efficiency.PickFields(item, "type", "url"));
         }
-        if (hosts.Count>32) throw new FormatException("remotes exceed the 32-host registry limit");
-        if (doc.TryGetPropertyValue("transport",out var tr))
+        if (hosts.Count > 32) throw new FormatException("remotes exceed the 32-host registry limit");
+        if (doc.TryGetPropertyValue("transport", out var tr))
         {
-            Fields(tr,"type url","transport");
-            if (!endpoints.Any(r => JsonNode.DeepEquals(r,tr))) throw new FormatException("transport must match a listed remote");
+            Fields(tr, "type url", "transport");
+            if (!endpoints.Any(r => JsonNode.DeepEquals(r, tr))) throw new FormatException("transport must match a listed remote");
         }
-        if (doc.ContainsKey("title")) output["title"]=Label(doc["title"],"title");
+        if (doc.ContainsKey("title")) output["title"] = Label(doc["title"], "title");
         if (doc.ContainsKey("websiteUrl"))
         {
             Coordinate(doc["websiteUrl"], "websiteUrl");
-            output["websiteUrl"]=Text(doc["websiteUrl"]);
+            output["websiteUrl"] = Text(doc["websiteUrl"]);
         }
         if (doc.ContainsKey("icons"))
         {
             if (doc["icons"] is not JsonArray icons) throw new FormatException("icons must be an array");
-            for (int i=0; i<icons.Count; i++) Icon(icons[i],i);
-            output["icons"]=icons.DeepClone();
+            for (int i = 0; i < icons.Count; i++) Icon(icons[i], i);
+            output["icons"] = icons.DeepClone();
         }
         var compact = Arguments.StableStringify(output);
-        if (Encoding.UTF8.GetByteCount(compact)+5*compact.Count(c => c is '<' or '>' or '&')>128*1024)
+        if (Encoding.UTF8.GetByteCount(compact) + 5 * compact.Count(c => c is '<' or '>' or '&') > 128 * 1024)
             throw new FormatException("server.json exceeds the 128 KiB registry limit");
         return output;
     }
@@ -140,7 +146,7 @@ public static class RegistryManifest
     /// <summary>Convert a reviewed connection card to a fresh manifest or throw FormatException.</summary>
     public static JsonObject Build(JsonNode? card)
     {
-        try { return Parse(card,true); }
+        try { return Parse(card, true); }
         catch (Exception e) when (e is ArgumentException or JsonException or InvalidOperationException)
         { throw new FormatException("invalid card"); }
     }
@@ -148,7 +154,7 @@ public static class RegistryManifest
     /// <summary>Return the first issue, or null on success. Never performs a DNS lookup.</summary>
     public static string? Validate(JsonNode? manifest)
     {
-        try { Parse(manifest,false); return null; }
+        try { Parse(manifest, false); return null; }
         catch (FormatException e) { return e.Message; }
         catch (Exception e) when (e is ArgumentException or JsonException or InvalidOperationException) { return "invalid server.json"; }
     }

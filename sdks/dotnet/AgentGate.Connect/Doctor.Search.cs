@@ -38,11 +38,21 @@ public sealed partial class Doctor
 
     private static JsonObject NewQuality(int count) => new()
     {
-        ["planned"] = count, ["scored"] = 0, ["passed"] = 0, ["failed"] = 0,
-        ["positiveCases"] = 0, ["negativeCases"] = 0, ["cases"] = new JsonArray(),
+        ["planned"] = count,
+        ["scored"] = 0,
+        ["passed"] = 0,
+        ["failed"] = 0,
+        ["positiveCases"] = 0,
+        ["negativeCases"] = 0,
+        ["cases"] = new JsonArray(),
         ["counts"] = new JsonObject
         {
-            ["empty"] = 0, ["missing"] = 0, ["unexpected"] = 0, ["negativeHit"] = 0, ["duplicate"] = 0, ["rank"] = 0
+            ["empty"] = 0,
+            ["missing"] = 0,
+            ["unexpected"] = 0,
+            ["negativeHit"] = 0,
+            ["duplicate"] = 0,
+            ["rank"] = 0
         }
     };
 
@@ -78,9 +88,14 @@ public sealed partial class Doctor
         Add(report, issues.Count == 0 ? "passed" : "failed");
         report["cases"]!.AsArray().Add(new JsonObject
         {
-            ["index"] = Add(report, "scored"), ["expected"] = expected.Count, ["returned"] = results.Length,
-            ["matched"] = matched, ["unexpected"] = unexpected, ["duplicates"] = duplicates,
-            ["firstRank"] = first, ["issues"] = new JsonArray(issues.Select(s => (JsonNode?)s).ToArray())
+            ["index"] = Add(report, "scored"),
+            ["expected"] = expected.Count,
+            ["returned"] = results.Length,
+            ["matched"] = matched,
+            ["unexpected"] = unexpected,
+            ["duplicates"] = duplicates,
+            ["firstRank"] = first,
+            ["issues"] = new JsonArray(issues.Select(s => (JsonNode?)s).ToArray())
         });
         return issues;
     }

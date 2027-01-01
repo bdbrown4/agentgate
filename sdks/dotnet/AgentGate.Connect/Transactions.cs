@@ -17,8 +17,13 @@ public sealed record TransactionResolution(string Status, string Reference = "")
 public sealed record TransactionRecord(string Key, string Binding, string Route, string Status, string Reference)
 {
     internal bool Pending => Status is "running" or "unknown";
-    internal JsonObject Encode() => new() {
-        ["key"] = Key, ["binding"] = Binding, ["route"] = Route, ["status"] = Status, ["reference"] = Reference
+    internal JsonObject Encode() => new()
+    {
+        ["key"] = Key,
+        ["binding"] = Binding,
+        ["route"] = Route,
+        ["status"] = Status,
+        ["reference"] = Reference
     };
 }
 

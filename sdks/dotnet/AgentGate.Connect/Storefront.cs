@@ -50,8 +50,14 @@ public static class CatalogMarkup
             !Regex.IsMatch(product.Price, @"\A[0-9]+(?:\.[0-9]+)?\z", RegexOptions.NonBacktracking))
             throw new ArgumentException("Expected nonnegative whole inventory and a decimal price.");
         var url = PublicUrl(product.Url, b.Url);
-        var offer = new JsonObject { ["@type"] = "Offer", ["url"] = url, ["priceCurrency"] = b.Currency,
-            ["price"] = product.Price, ["seller"] = vendor };
+        var offer = new JsonObject
+        {
+            ["@type"] = "Offer",
+            ["url"] = url,
+            ["priceCurrency"] = b.Currency,
+            ["price"] = product.Price,
+            ["seller"] = vendor
+        };
         if (!product.HideInventoryLevel)
             offer["inventoryLevel"] = new JsonObject { ["@type"] = "QuantitativeValue", ["value"] = product.Inventory };
         var props = new JsonArray();
@@ -68,8 +74,14 @@ public static class CatalogMarkup
                 props.Add(Property(Label(window.Method) + " pickup (" + Label(window.TimeZone) + ")", when));
             }
         }
-        var node = new JsonObject { ["@id"] = PublicUrl("#product", url), ["name"] = Label(product.Name),
-            ["url"] = url, ["sku"] = Label(product.Sku), ["offers"] = offer };
+        var node = new JsonObject
+        {
+            ["@id"] = PublicUrl("#product", url),
+            ["name"] = Label(product.Name),
+            ["url"] = url,
+            ["sku"] = Label(product.Sku),
+            ["offers"] = offer
+        };
         if (product.Description != null) node["description"] = Label(product.Description);
         if (!string.IsNullOrEmpty(product.Image)) node["image"] = PublicUrl(product.Image, url);
         if (props.Count > 0) node["additionalProperty"] = props;
@@ -103,8 +115,13 @@ public static class CatalogMarkup
                 item["@type"] = new JsonArray("MenuItem", "Product");
                 rows.Add(item);
             }
-            node["hasMenu"] = new JsonObject { ["@type"] = "Menu", ["@id"] = PublicUrl("#menu", business.Url),
-                ["name"] = Label(menuName), ["hasMenuItem"] = rows };
+            node["hasMenu"] = new JsonObject
+            {
+                ["@type"] = "Menu",
+                ["@id"] = PublicUrl("#menu", business.Url),
+                ["name"] = Label(menuName),
+                ["hasMenuItem"] = rows
+            };
         }
         return node;
     }
@@ -117,19 +134,19 @@ public sealed class WebMcpForm
 {
     private readonly bool active;
     /// <summary>Spread on a form after encoding with the host template engine.</summary>
-    public IReadOnlyDictionary<string,string> Form { get; }
+    public IReadOnlyDictionary<string, string> Form { get; }
     /// <summary>Disable registration for hidden forms and duplicate tool names.</summary>
     public WebMcpForm(string name, string description, bool enabled = true, IEnumerable<string>? reservedNames = null)
     {
         active = enabled && Regex.IsMatch(name, @"\A[a-zA-Z0-9_.-]{1,128}\z", RegexOptions.NonBacktracking) &&
             !string.IsNullOrWhiteSpace(description) && reservedNames?.Contains(name, StringComparer.Ordinal) != true;
-        Form = active ? new Dictionary<string,string> { ["toolname"] = name, ["tooldescription"] = description }
-                      : new Dictionary<string,string>();
+        Form = active ? new Dictionary<string, string> { ["toolname"] = name, ["tooldescription"] = description }
+                      : new Dictionary<string, string>();
     }
     /// <summary>Preserve the ordinary field name whether or not a tool was registered.</summary>
-    public Dictionary<string,string> Field(string name, string description, string? title = null)
+    public Dictionary<string, string> Field(string name, string description, string? title = null)
     {
-        var attrs = new Dictionary<string,string> { ["name"] = name };
+        var attrs = new Dictionary<string, string> { ["name"] = name };
         if (active && !string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(description))
         {
             attrs["toolparamdescription"] = description;
@@ -143,7 +160,7 @@ public sealed class WebMcpForm
 public static class ContentSignals
 {
     /// <summary>Format only supplied directives in a stable order.</summary>
-    public static string ContentSignal(IReadOnlyDictionary<string,string> signals)
+    public static string ContentSignal(IReadOnlyDictionary<string, string> signals)
     {
         var values = new List<string>();
         foreach (var name in new[] { "search", "ai-input", "ai-train" })
@@ -155,11 +172,11 @@ public static class ContentSignals
         return string.Join(", ", values);
     }
     /// <summary>Return a copy, retaining an existing Content-Signal header, even when empty.</summary>
-    public static Dictionary<string,string> Headers(IReadOnlyDictionary<string,string> signals, IReadOnlyDictionary<string,string>? existing = null)
+    public static Dictionary<string, string> Headers(IReadOnlyDictionary<string, string> signals, IReadOnlyDictionary<string, string>? existing = null)
     {
-        var result = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key,value) in existing ?? new Dictionary<string,string>()) result[key] = value;
-        if (!result.ContainsKey("Content-Signal") && ContentSignal(signals) is { Length: >0 } field) result["Content-Signal"] = field;
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in existing ?? new Dictionary<string, string>()) result[key] = value;
+        if (!result.ContainsKey("Content-Signal") && ContentSignal(signals) is { Length: > 0 } field) result["Content-Signal"] = field;
         return result;
     }
 }

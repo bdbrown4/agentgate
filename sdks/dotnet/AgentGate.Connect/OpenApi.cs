@@ -190,15 +190,15 @@ public static class OpenApi
         if (value is not JsonObject schema) return;
         foreach (var key in new[] { "title", "description" })
         {
-            if (Text(schema[key]) is string s) schema[key] = AgentGateway.CleanMetadata(s, key=="title" ? 256 : 2048);
+            if (Text(schema[key]) is string s) schema[key] = AgentGateway.CleanMetadata(s, key == "title" ? 256 : 2048);
             else schema.Remove(key);
         }
         if (legacy)
         {
-            if (schema["nullable"]?.GetValueKind() == JsonValueKind.True && Text(schema["type"]) is string t && t!="null")
-                schema["type"] = new JsonArray(t,"null");
+            if (schema["nullable"]?.GetValueKind() == JsonValueKind.True && Text(schema["type"]) is string t && t != "null")
+                schema["type"] = new JsonArray(t, "null");
             schema.Remove("nullable");
-            foreach (var (edge, exclusive) in new[] { ("minimum","exclusiveMinimum"), ("maximum","exclusiveMaximum") })
+            foreach (var (edge, exclusive) in new[] { ("minimum", "exclusiveMinimum"), ("maximum", "exclusiveMaximum") })
             {
                 if (schema[exclusive]?.GetValueKind() == JsonValueKind.False) schema.Remove(exclusive);
                 else if (schema[exclusive]?.GetValueKind() == JsonValueKind.True)
@@ -228,14 +228,14 @@ public static class OpenApi
                  Branches(schema["items"]).Any(item => Kind(item, "object") || Kind(item, "array"))));
         if (p.ContainsKey("content") || p.ContainsKey("style") && Text(p["style"]) != (query ? "form" : "simple") ||
             p.ContainsKey("explode") && p["explode"]?.GetValueKind() is not (JsonValueKind.False or JsonValueKind.True) ||
-            p.ContainsKey("allowReserved") && p["allowReserved"]?.GetValueKind()!=JsonValueKind.False ||
+            p.ContainsKey("allowReserved") && p["allowReserved"]?.GetValueKind() != JsonValueKind.False ||
             incompatible)
             throw new ArgumentException("Use scalar parameters or exploded form query arrays.");
     }
 
     private static JsonObject[] Parameters(JsonObject doc, JsonObject item, JsonObject op, bool sensitive, bool legacy)
     {
-        Dictionary<(string?,string), JsonObject> parameters = [];
+        Dictionary<(string?, string), JsonObject> parameters = [];
         if (item.ContainsKey("parameters") && item["parameters"] is not JsonArray ||
             op.ContainsKey("parameters") && op["parameters"] is not JsonArray)
             throw new ArgumentException("Expected an array of parameters.");
@@ -255,7 +255,7 @@ public static class OpenApi
             }
             if (loc == "cookie" || loc == "header" && !sensitive && name is "authorization" or "cookie" or "proxy-authorization" or "set-cookie") continue;
             if (p.ContainsKey("schema")) p["schema"] = Inline(p["schema"], doc, legacy);
-            parameters[(loc,name)] = p;
+            parameters[(loc, name)] = p;
         }
         return parameters.Values.ToArray();
     }
@@ -269,10 +269,10 @@ public static class OpenApi
             Check(p);
             var name = (string)p["name"]!;
             if (props.ContainsKey(name)) throw new ArgumentException("Ambiguous OpenAPI parameter name.");
-            var part = p["schema"]?.DeepClone() ?? new JsonObject { ["type"]="string" };
+            var part = p["schema"]?.DeepClone() ?? new JsonObject { ["type"] = "string" };
             if (part is JsonObject && Text(p["description"]) is { Length: > 0 } desc) part["description"] = desc;
             props[name] = part;
-            if (Text(p["in"])=="path" || (bool?)p["required"]==true) required.Add(name);
+            if (Text(p["in"]) == "path" || (bool?)p["required"] == true) required.Add(name);
         }
         string? selected = null;
         JsonObject? guard = null;
@@ -292,14 +292,14 @@ public static class OpenApi
             }
             if (selected == null || media[selected] is not JsonObject part)
                 throw new ArgumentException("Only JSON and +json OpenAPI request bodies are supported.");
-            var schema = part.ContainsKey("schema") ? Inline(part["schema"], doc, legacy) : new JsonObject { ["type"]="object" };
+            var schema = part.ContainsKey("schema") ? Inline(part["schema"], doc, legacy) : new JsonObject { ["type"] = "object" };
             guard = RequestFields(schema);
             props["body"] = schema;
             if ((bool?)body["required"] == true) required.Add("body");
         }
-        var result = new JsonObject { ["type"]="object", ["properties"]=props };
-        if (required.Count!=0) result["required"]=required;
-        Normalize(result,legacy);
+        var result = new JsonObject { ["type"] = "object", ["properties"] = props };
+        if (required.Count != 0) result["required"] = required;
+        Normalize(result, legacy);
         return (result, selected, guard);
     }
 
@@ -313,7 +313,7 @@ public static class OpenApi
         var start = pat.IndexOf('{');
         if (start < 0) return pat == part;
         return part.StartsWith(pat[..start], StringComparison.Ordinal) &&
-               part.EndsWith(pat[(pat.LastIndexOf('}')+1)..], StringComparison.Ordinal);
+               part.EndsWith(pat[(pat.LastIndexOf('}') + 1)..], StringComparison.Ordinal);
     }
     private static string Scalar(JsonNode? v) => v?.GetValueKind() switch
     {
@@ -322,61 +322,61 @@ public static class OpenApi
         JsonValueKind.True or JsonValueKind.False => Arguments.StableStringify(v),
         _ => throw new ArgumentException("Unsupported parameter value.")
     };
-    private static string Form(string s) => Uri.EscapeDataString(s).Replace("%20","+").Replace("~","%7E").Replace("%2A","*");
-    private static string Segment(string s) => Uri.EscapeDataString(s).Replace("%21","!").Replace("%27","'").Replace("%28","(")
-        .Replace("%29",")").Replace("%2A","*");
+    private static string Form(string s) => Uri.EscapeDataString(s).Replace("%20", "+").Replace("~", "%7E").Replace("%2A", "*");
+    private static string Segment(string s) => Uri.EscapeDataString(s).Replace("%21", "!").Replace("%27", "'").Replace("%28", "(")
+        .Replace("%29", ")").Replace("%2A", "*");
 
     private static string Resolve(OpenApiOperation source, Route[] routes, JsonObject[] parameters, JsonObject args,
-        Dictionary<string,string> headers)
+        Dictionary<string, string> headers)
     {
         var path = source.Path;
         List<string> query = [];
         foreach (var p in parameters)
         {
-            var (loc,key) = (Text(p["in"]), (string)p["name"]!);
+            var (loc, key) = (Text(p["in"]), (string)p["name"]!);
             if (args[key] is not JsonNode v) continue;
             if (loc == "query" && v is JsonArray entries && (bool?)p["explode"] != false)
             {
-                foreach (var entry in entries) query.Add(Form(key)+"="+Form(Scalar(entry)));
+                foreach (var entry in entries) query.Add(Form(key) + "=" + Form(Scalar(entry)));
                 continue;
             }
             var s = Scalar(v);
-            if (loc=="query") query.Add(Form(key)+"="+Form(s));
-            if (loc=="header") headers[key]=s;
-            if (loc=="path")
+            if (loc == "query") query.Add(Form(key) + "=" + Form(s));
+            if (loc == "header") headers[key] = s;
+            if (loc == "path")
             {
-                if (s is "." or ".." or "" || Regex.IsMatch(s,@"[/\\\x00-\x1f\x7f]|%[A-Fa-f0-9]{2}"))
+                if (s is "." or ".." or "" || Regex.IsMatch(s, @"[/\\\x00-\x1f\x7f]|%[A-Fa-f0-9]{2}"))
                     throw new ArgumentException("Expected a single unencoded path segment.");
-                var marker = "{"+key+"}";
-                var i = path.IndexOf(marker,StringComparison.Ordinal);
-                if (i>=0) path = path[..i]+Segment(s)+path[(i+marker.Length)..];
+                var marker = "{" + key + "}";
+                var i = path.IndexOf(marker, StringComparison.Ordinal);
+                if (i >= 0) path = path[..i] + Segment(s) + path[(i + marker.Length)..];
             }
         }
         if (path.Contains('{')) throw new ArgumentException("Unresolved path variable.");
         var parts = Parts(path);
         foreach (var route in routes)
         {
-            if (route.Path == source.Path || parts.Length!=route.Segments.Length ||
+            if (route.Path == source.Path || parts.Length != route.Segments.Length ||
                 !route.Item.ContainsKey(source.Method) && !route.Item.ContainsKey("$ref") ||
                 route.Path.Contains('{') && !source.Path.Contains('{')) continue;
-            if (route.Segments.Zip(parts,Fits).All(x=>x)) throw new ArgumentException("Ambiguous OpenAPI operation.");
+            if (route.Segments.Zip(parts, Fits).All(x => x)) throw new ArgumentException("Ambiguous OpenAPI operation.");
         }
-        return query.Count==0 ? path : path+"?"+string.Join('&',query);
+        return query.Count == 0 ? path : path + "?" + string.Join('&', query);
     }
 
     private static GatewayHandler Dispatch(OpenApiOptions options, string root, OpenApiOperation source,
-        Route[] routes, JsonObject[] parameters, string? mediaType, JsonObject? guard) => async (args,call) =>
+        Route[] routes, JsonObject[] parameters, string? mediaType, JsonObject? guard) => async (args, call) =>
     {
         if (guard != null && args.TryGetPropertyValue("body", out var payload) && GatewaySchema.Validate(guard, payload) != null)
             throw new ArgumentException("OpenAPI request contains a read-only property.");
-        var headers = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        var path = Resolve(source,routes,parameters,args,headers);
-        if (!Uri.TryCreate(root,UriKind.Absolute,out var host) || host.Scheme is not ("http" or "https") ||
-            host.UserInfo.Length!=0 || host.Query.Length!=0 || host.Fragment.Length!=0) throw new ArgumentException("Configure a fixed HTTP upstream.");
-        using var request = new HttpRequestMessage(new HttpMethod(source.Method.ToUpperInvariant()),root+path);
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var path = Resolve(source, routes, parameters, args, headers);
+        if (!Uri.TryCreate(root, UriKind.Absolute, out var host) || host.Scheme is not ("http" or "https") ||
+            host.UserInfo.Length != 0 || host.Query.Length != 0 || host.Fragment.Length != 0) throw new ArgumentException("Configure a fixed HTTP upstream.");
+        using var request = new HttpRequestMessage(new HttpMethod(source.Method.ToUpperInvariant()), root + path);
         if (options.Headers != null)
             foreach (var pair in options.Headers(source)) headers[pair.Key] = pair.Value;
-        if (options.UpstreamAuth!=null) headers[options.AuthHeader] = await options.UpstreamAuth(call.Cancellation);
+        if (options.UpstreamAuth != null) headers[options.AuthHeader] = await options.UpstreamAuth(call.Cancellation);
         if (mediaType != null && args.TryGetPropertyValue("body", out var body))
         {
             headers.TryAdd("Content-Type", mediaType);
@@ -384,23 +384,23 @@ public static class OpenApi
         }
         foreach (var (key, value) in headers) OutboundHttp.AddHeader(request, key, value);
         OutboundHttp.Prepare(request);
-        using var response = await (options.Transport ?? Client).SendAsync(request,call.Cancellation);
-        if ((int)response.StatusCode is >=300 and <400) throw new HttpRequestException("Unexpected redirect.");
+        using var response = await (options.Transport ?? Client).SendAsync(request, call.Cancellation);
+        if ((int)response.StatusCode is >= 300 and < 400) throw new HttpRequestException("Unexpected redirect.");
         await response.Content.LoadIntoBufferAsync(4 << 20, call.Cancellation);
         var bytes = await response.Content.ReadAsByteArrayAsync(call.Cancellation);
         var text = OutboundHttp.Decode(OutboundHttp.TextEncoding(response), bytes);
         var result = new JsonObject();
         if (!response.IsSuccessStatusCode)
         {
-            result["isError"]=true;
-            text=$"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\n\n{text}";
+            result["isError"] = true;
+            text = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\n\n{text}";
         }
-        result["content"]=new JsonArray(new JsonObject{["type"]="text",["text"]=text});
+        result["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text });
         return result;
     };
 
     /// <summary>Import raw text with a host-supplied parser.</summary>
-    public static IReadOnlyList<GatewayTool> Import(string text, Func<string,JsonObject> parser, OpenApiOptions options)
+    public static IReadOnlyList<GatewayTool> Import(string text, Func<string, JsonObject> parser, OpenApiOptions options)
         => Import(parser(text), options);
 
     /// <summary>Import a parsed document. Apply each returned tool to AgentGateway.Tool before serving.</summary>
@@ -408,32 +408,32 @@ public static class OpenApi
     {
         if (document.ContainsKey("swagger")) throw new ArgumentException("Swagger 2.0 is not supported. Use OpenAPI 3.");
         var version = Text(document["openapi"]) ?? "";
-        bool legacy = version=="3.0" || version.StartsWith("3.0.", StringComparison.Ordinal);
+        bool legacy = version == "3.0" || version.StartsWith("3.0.", StringComparison.Ordinal);
         var root = (options.BaseUrl ?? Text(List(document["servers"]).FirstOrDefault()?["url"]) ?? "").TrimEnd('/');
         var routes = (document["paths"] as JsonObject ?? new JsonObject())
-            .Where(x=>x.Key.StartsWith('/') && x.Value is JsonObject)
-            .Select(x=>new Route(x.Key,x.Value!.AsObject(),Parts(x.Key))).ToArray();
+            .Where(x => x.Key.StartsWith('/') && x.Value is JsonObject)
+            .Select(x => new Route(x.Key, x.Value!.AsObject(), Parts(x.Key))).ToArray();
         var names = new HashSet<string>();
         var tools = new List<GatewayTool>();
         foreach (var route in routes)
-        foreach (var method in Methods)
-        {
-            if (route.Item[method] is not JsonObject op) continue;
-            var source = new OpenApiOperation(method,route.Path,Text(op["operationId"]));
-            if (options.Filter?.Invoke(source) == false) continue;
-            var raw = options.Name?.Invoke(source) ?? source.OperationId ?? method+"_"+route.Path;
-            var key = Regex.Replace(raw, @"[^A-Za-z0-9-]+","_").Trim('_');
-            if (key.Length>64) key=key[..64];
-            if (key=="") key="tool";
-            if (!names.Add(key)) throw new ArgumentException("Duplicate imported tool name.");
-            var parameters = Parameters(document, route.Item, op, options.IncludeSensitiveHeaders, legacy);
-            var (input,body,guard) = Schema(document,op,parameters,legacy);
-            var desc = Text(op["summary"]) ?? Text(op["description"]) ?? method.ToUpperInvariant()+" "+route.Path;
-            var scopes = options.Scopes?.Invoke(source) ?? [];
-            tools.Add(new(key,AgentGateway.CleanMetadata(desc),input,Dispatch(options,root,source,routes,parameters,body,guard),
-                Public:scopes.Length==0 && options.Public?.Invoke(source)==true,Scopes:scopes,
-                RequiresApproval:options.RequireApproval?.Invoke(source)==true));
-        }
+            foreach (var method in Methods)
+            {
+                if (route.Item[method] is not JsonObject op) continue;
+                var source = new OpenApiOperation(method, route.Path, Text(op["operationId"]));
+                if (options.Filter?.Invoke(source) == false) continue;
+                var raw = options.Name?.Invoke(source) ?? source.OperationId ?? method + "_" + route.Path;
+                var key = Regex.Replace(raw, @"[^A-Za-z0-9-]+", "_").Trim('_');
+                if (key.Length > 64) key = key[..64];
+                if (key == "") key = "tool";
+                if (!names.Add(key)) throw new ArgumentException("Duplicate imported tool name.");
+                var parameters = Parameters(document, route.Item, op, options.IncludeSensitiveHeaders, legacy);
+                var (input, body, guard) = Schema(document, op, parameters, legacy);
+                var desc = Text(op["summary"]) ?? Text(op["description"]) ?? method.ToUpperInvariant() + " " + route.Path;
+                var scopes = options.Scopes?.Invoke(source) ?? [];
+                tools.Add(new(key, AgentGateway.CleanMetadata(desc), input, Dispatch(options, root, source, routes, parameters, body, guard),
+                    Public: scopes.Length == 0 && options.Public?.Invoke(source) == true, Scopes: scopes,
+                    RequiresApproval: options.RequireApproval?.Invoke(source) == true));
+            }
         return tools;
     }
 }
