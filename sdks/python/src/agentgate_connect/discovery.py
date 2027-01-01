@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from importlib.resources import files
-import re
 from urllib.parse import urljoin, urlsplit
 
 from starlette.responses import JSONResponse, Response
 
-from .schema import dumps
-from .registry import SERVER_CARD_SCHEMA_URL
-from .links import (
-    agent_head_tags,
-    media,
-    merge_vary,
-    prefers_markdown,
-    markdown_page,
-    agent_robots_txt,
-    _href,
-)
 from .guides import guide_markdown, guide_page
+from .links import (
+    _href,
+    markdown_page,
+    media,
+    prefers_markdown,
+)
+from .links import agent_head_tags as agent_head_tags
+from .links import agent_robots_txt as agent_robots_txt
+from .links import merge_vary as merge_vary
+from .registry import SERVER_CARD_SCHEMA_URL
+from .schema import dumps
 
 CATALOG = "/.well-known/ai-catalog.json"
 AGENT = "/.well-known/agent-card.json"

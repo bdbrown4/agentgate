@@ -39,7 +39,9 @@ def _canonical_ip(value: str | None) -> str | None:
 
 
 def credential(request) -> str:
-    bearer = re.fullmatch(r"Bearer\s+(.+)", request.headers.get("authorization", "").strip(), re.I)
+    bearer = re.fullmatch(
+        r"Bearer\s+(.+)", request.headers.get("authorization", "").strip(), re.IGNORECASE
+    )
     return bearer[1] if bearer else request.headers.get("x-api-key", "").strip()
 
 

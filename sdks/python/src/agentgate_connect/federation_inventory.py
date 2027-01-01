@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 from threading import RLock
 
@@ -20,7 +20,7 @@ def _require(value):
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _hash(value):
@@ -36,7 +36,7 @@ def _identifier(value):
 
 
 def _scopes(items):
-    return sorted(set(_identifier(k) for k in items))
+    return sorted({_identifier(key) for key in items})
 
 
 def _label(value):

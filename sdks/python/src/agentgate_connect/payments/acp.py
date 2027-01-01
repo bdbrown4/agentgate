@@ -165,11 +165,11 @@ class SandboxAcpMerchant:
                 "totals": session["totals"],
                 "line_items": [
                     {
-                        "id": l["id"],
-                        "title": l.get("name", l["id"]),
-                        "quantity": {"ordered": l["quantity"], "current": l["quantity"]},
+                        "id": line["id"],
+                        "title": line.get("name", line["id"]),
+                        "quantity": {"ordered": line["quantity"], "current": line["quantity"]},
                     }
-                    for l in session["line_items"]
+                    for line in session["line_items"]
                 ],
             }
             return deepcopy(self._orders[ident])
@@ -344,11 +344,11 @@ class AcpSurface:
             inspect.signature(calculator).bind(lines, selected)
         except (ValueError, TypeError):
             if selected and len(offered) != 1:
-                raise InvalidCheckout("The merchant cannot price that fulfillment choice")
+                raise InvalidCheckout("The merchant cannot price that fulfillment choice") from None
             totals = await invoke(calculator, deepcopy(lines))
         else:
             totals = await invoke(calculator, deepcopy(lines), selected)
-        subtotal = sum(l["unit_amount"] * l["quantity"] for l in lines)
+        subtotal = sum(line["unit_amount"] * line["quantity"] for line in lines)
         tax, ship, discount = [
             money(totals.get(k, 0), self.fmt)["minor"] for k in ("tax", "shipping", "discount")
         ]
@@ -435,12 +435,12 @@ class AcpSurface:
                     "total": _total(totals),
                     "line_items": [
                         {
-                            "id": l["id"],
-                            "quantity": l["quantity"],
-                            "unit_amount": l["unit_amount"],
-                            "subtotal": l["quantity"] * l["unit_amount"],
+                            "id": line["id"],
+                            "quantity": line["quantity"],
+                            "unit_amount": line["unit_amount"],
+                            "subtotal": line["quantity"] * line["unit_amount"],
                         }
-                        for l in lines
+                        for line in lines
                     ],
                 }
                 rec["checkoutJwt"] = await invoke(signer, terms)
@@ -464,7 +464,7 @@ class AcpSurface:
             "id": "cs_" + str(uuid4()),
             "protocol": {"version": ACP_SNAPSHOT},
             "currency": self.merchant.currency,
-            "fulfillment_options": getattr(self.merchant, "fulfillment_options", lambda: [])(),
+            "fulfillment_options": getattr(self.merchant, "fulfillment_options", list)(),
             "messages": [],
             "links": [],
             "capabilities": {"payment": {"handlers": self.merchant.handlers()}},
@@ -604,11 +604,11 @@ class AcpSurface:
                 merchant=self.merchant.name,
                 items=[
                     {
-                        "id": l["id"],
-                        "quantity": l["quantity"],
-                        "unit": money(l["unit_amount"], self.fmt),
+                        "id": line["id"],
+                        "quantity": line["quantity"],
+                        "unit": money(line["unit_amount"], self.fmt),
                     }
-                    for l in s["line_items"]
+                    for line in s["line_items"]
                 ],
                 total=total,
                 idempotency_key=key,

@@ -95,7 +95,7 @@ async def run(args):
 
             def report_bad_row(key):
                 print(
-                    f"operations-migrate: skipped invalid journal record {ascii(key)}",
+                    f"operations-migrate: skipped invalid journal record {key!a}",
                     file=sys.stderr,
                 )
 

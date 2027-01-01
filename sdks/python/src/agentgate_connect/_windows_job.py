@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
 import ctypes as c
-from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG, LPCWSTR, LPVOID
 import subprocess
+from contextlib import ExitStack
+from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG, LPCWSTR, LPVOID
 
 # Start suspended so even a package runner that immediately starts another
 # process cannot outpace job assignment. The handle is not inheritable.

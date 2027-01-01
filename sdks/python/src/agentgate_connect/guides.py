@@ -1,6 +1,7 @@
 """Descriptions and static views for an anonymous caller. No tool invocation is needed."""
 
 import re
+
 from .links import escape_html
 
 

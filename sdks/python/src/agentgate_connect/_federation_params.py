@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from base64 import b64encode
 import re
+from base64 import b64encode
 
 from .federation_inventory import _require
 

@@ -11,7 +11,7 @@ import re
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import Counter, deque
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
@@ -307,9 +307,7 @@ def _time(v):
         raise Ap2Error("unresolved_constraint", "Invalid execution date")
     try:
         d = datetime.fromisoformat(v)
-        delta = (d if d.tzinfo else d.replace(tzinfo=timezone.utc)) - datetime(
-            1970, 1, 1, tzinfo=timezone.utc
-        )
+        delta = (d if d.tzinfo else d.replace(tzinfo=UTC)) - datetime(1970, 1, 1, tzinfo=UTC)
         return delta // timedelta(milliseconds=1)
     except ValueError as exc:
         raise Ap2Error("unresolved_constraint", "Invalid execution date") from exc

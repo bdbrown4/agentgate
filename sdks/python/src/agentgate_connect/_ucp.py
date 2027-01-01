@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
 import re
+from datetime import date
 from urllib.parse import urlsplit
 
 from ._protocol import DoctorReport, strict_json

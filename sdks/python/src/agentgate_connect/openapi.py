@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable
+from typing import Any
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 import httpx
@@ -463,7 +464,7 @@ def _request(operation, parameters, args, routes):
             and len(pattern) == len(parts)
             and (operation.method in methods or "$ref" in methods)
             and ("{" in operation.path or "{" not in route)
-            and all(_match(x, y) for x, y in zip(pattern, parts))
+            and all(_match(x, y) for x, y in zip(pattern, parts, strict=True))
         ):
             raise ValueError("Request must resolve to a unique OpenAPI operation")
     return path + ("?" + "&".join(query) if query else ""), headers

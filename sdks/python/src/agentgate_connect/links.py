@@ -114,7 +114,7 @@ async def negotiate_markdown(request, render, **options):
 
 def _href(g, value, absolute):
     path = value.startswith("/") and not value.startswith("//")
-    if (not path and not re.match(r"^https?://", value, re.I)) or re.search(
+    if (not path and not re.match(r"^https?://", value, re.IGNORECASE)) or re.search(
         r'[\x00-\x20\x7f<>"\\]', value
     ):
         raise ValueError("Invalid discovery URL")

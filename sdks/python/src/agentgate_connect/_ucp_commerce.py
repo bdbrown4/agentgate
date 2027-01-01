@@ -6,11 +6,12 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 from ._ucp import _secure

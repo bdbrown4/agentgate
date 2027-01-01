@@ -11,7 +11,7 @@ import logging
 import re
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html import escape as _escape_html
 from urllib.parse import parse_qs
 from uuid import uuid4
@@ -59,7 +59,7 @@ def _page(row, csrf):
     )
     if tag == "pending":
         hidden = f'<input type="hidden" name="csrf" value="{csrf}">' if csrf else ""
-        until = datetime.fromtimestamp(row["expiresAt"] / 1000, timezone.utc).isoformat()
+        until = datetime.fromtimestamp(row["expiresAt"] / 1000, UTC).isoformat()
         page += (
             f'<form method="post">{hidden}<button name="decision" value="approve">Approve</button>'
             f'<button name="decision" value="deny">Deny</button></form><p>Expires {until}</p>'

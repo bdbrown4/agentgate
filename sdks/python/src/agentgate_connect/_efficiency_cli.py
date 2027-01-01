@@ -1,9 +1,9 @@
 """Read a bounded fixture without contacting a service or echoing its contents."""
 
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 from .efficiency import LIMIT, analyze_tool_result
 
@@ -49,7 +49,7 @@ def run(args):
                 arg
                 and path is None
                 and (arg == "-" or not arg.startswith("-"))
-                and not re.match(r"^(?:[a-z][a-z0-9+.-]*://|[\\/]{2})", arg, re.I)
+                and not re.match(r"^(?:[a-z][a-z0-9+.-]*://|[\\/]{2})", arg, re.IGNORECASE)
             ):
                 path = arg
             else:

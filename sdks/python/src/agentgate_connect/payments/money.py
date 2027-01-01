@@ -7,9 +7,10 @@ import math
 import random
 import re
 import time
+from collections.abc import Callable, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, NotRequired, TypedDict
+from datetime import UTC, datetime
+from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from .._protocol import _count
@@ -153,7 +154,7 @@ def now_ms():
 
 def stamp(ms):
     return (
-        datetime.fromtimestamp(ms / 1000, timezone.utc)
+        datetime.fromtimestamp(ms / 1000, UTC)
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )

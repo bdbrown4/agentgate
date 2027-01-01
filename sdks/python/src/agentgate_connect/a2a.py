@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from weakref import WeakValueDictionary
 
 from starlette.responses import StreamingResponse
@@ -524,7 +524,7 @@ class A2AServer:
                 else {
                     **(previous.get("status") or {}),
                     "state": "canceled",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                 }
             )
             return {**previous, "status": status}

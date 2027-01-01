@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from threading import RLock
-import time
-from typing import Iterable, Callable, Literal
+from typing import Literal
 
 from .gateway import Principal
 

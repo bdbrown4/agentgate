@@ -236,7 +236,7 @@ async def simulate(cfg):
                 require(tools)
                 print("ok   MCP tools/list")
                 for tool in tools:
-                    args = {k: "example" for k in tool["inputSchema"]["required"]}
+                    args = dict.fromkeys(tool["inputSchema"]["required"], "example")
                     result = await rpc("tools/call", {"name": tool["name"], "arguments": args})
                     print(
                         "ok   MCP tools/call",

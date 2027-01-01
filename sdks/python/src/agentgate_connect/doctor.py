@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-from .registry import is_registry_name
-from .search_quality import assess_search_quality as assess_search_quality
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +13,8 @@ from ._http_pool import tls_context
 from ._protocol import TOOL, DoctorReport, case_plan, inspect_mcp
 from ._site import inspect_site
 from ._transport import Http, absolute, launch, origin
+from .registry import is_registry_name
+from .search_quality import assess_search_quality as assess_search_quality
 
 
 @dataclass(frozen=True)

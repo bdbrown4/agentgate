@@ -1,11 +1,11 @@
 """Only read local UTF-8 reports. Never echo file names, data or decoder diagnostics."""
 
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
-from .governance import summarize_governance_report, compare_governance_reports
+from .governance import compare_governance_reports, summarize_governance_report
 
 _LIMIT = 4 << 20
 

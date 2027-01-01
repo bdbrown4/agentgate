@@ -29,7 +29,7 @@ __all__ = [
 
 _NS = "dev.ucp.shopping"
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-_MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?', re.I)
+_MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?', re.IGNORECASE)
 _ID = re.compile(r"[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,255}")
 _LIMIT = 256 * 1024
 
@@ -505,13 +505,12 @@ class UcpGateway:
         matches = [(m, op) for pattern, op in self._routes if (m := pattern.fullmatch(path))]
         if not matches:
             return _reply({"error": "not_found"}, 404)
-        for match, op in matches:
-            if op["method"] == req.method:
-                break
-        else:
+        selected = next((route for route in matches if route[1]["method"] == req.method), None)
+        if selected is None:
             return _reply(
                 {"error": "method_not_allowed"}, 405, ", ".join(op["method"] for _, op in matches)
             )
+        match, op = selected
         platform = _platform(h.get("ucp-agent", ""))
         if not platform or not _UUID.fullmatch(h.get("request-id", "")):
             _bad()

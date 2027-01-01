@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 import ipaddress
 import socket
+from contextlib import asynccontextmanager
 
 import httpx
 
-from ._http_pool import tls_context, USER_AGENT
+from ._http_pool import USER_AGENT, tls_context
 
 # In addition to the interpreter's special-purpose ranges, reject transition
 # networks even if their embedded IPv4 address appears globally routable.

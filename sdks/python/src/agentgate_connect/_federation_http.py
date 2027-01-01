@@ -83,7 +83,10 @@ def origins(values):
     _require(isinstance(values, (list, tuple)))
     result = set()
     for value in values:
-        _require(isinstance(value, str) and re.fullmatch(r"https://[^/?#@\\*\s]+/?", value, re.I))
+        _require(
+            isinstance(value, str)
+            and re.fullmatch(r"https://[^/?#@\\*\s]+/?", value, re.IGNORECASE)
+        )
         _, origin = endpoint(value)
         host = urlsplit(origin).hostname
         try:

@@ -1,7 +1,7 @@
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 from .registry import build_registry_manifest, validate_registry_manifest
 

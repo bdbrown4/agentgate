@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Callable
+from typing import Any
 from uuid import uuid4
 
 from .baseline import _canonical
@@ -173,7 +174,7 @@ class OperationJournal:
 
     def _stamp(self):
         return (
-            datetime.fromtimestamp(self.now() / 1000, timezone.utc)
+            datetime.fromtimestamp(self.now() / 1000, UTC)
             .isoformat(timespec="milliseconds")
             .replace("+00:00", "Z")
         )

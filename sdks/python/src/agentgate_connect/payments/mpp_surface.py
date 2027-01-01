@@ -6,9 +6,9 @@ import asyncio
 import base64
 import logging
 import re
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Callable
 from urllib.parse import quote_from_bytes
 
 from starlette.responses import JSONResponse, Response

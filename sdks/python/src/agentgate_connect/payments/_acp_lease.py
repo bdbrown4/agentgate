@@ -8,7 +8,6 @@ from uuid import uuid4
 
 from ..state import StateStore
 
-
 _SECONDS = 30
 _log = logging.getLogger(__name__)
 
@@ -47,7 +46,7 @@ class CheckoutLease:
             try:
                 await asyncio.wait_for(self._stop.wait(), _SECONDS / 3)
                 return
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             try:
                 if await self.store.compare_and_set(self.key, self.marker, self.marker, _SECONDS):

@@ -134,13 +134,15 @@ async def create_federated_gateway(options: dict, federation: dict) -> AgentGate
         for result in results:
             if isinstance(result, BaseException):
                 raise result
-        for s, tools in zip(servers, results):
+        # gather preserves input order. An A2A result must never register as an MCP tool.
+        server_results = results[: len(servers)]
+        for server, tools in zip(servers, server_results, strict=True):
 
             def setup(api, items=tools):
                 for item in items:
                     item.register(api)
 
-            g.use(GatewayPlugin("federation:" + s.namespace, setup))
+            g.use(GatewayPlugin("federation:" + server.namespace, setup))
         if agents:
             a2a.install(g, agents, results[len(servers) :])
         status = "ready"

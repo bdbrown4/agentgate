@@ -4,9 +4,9 @@ import re
 
 _MENTION = re.compile(
     r"""\b(?:responseMode\b[\s"'\x60:=]*(?:to\s+)?["'\x60]?\bcompact\b|compact\b["'\x60]?\s+(?:mode|responses?|results?|output|format|repl(?:y|ies))\b|(?:prefer|use|choose)\s+["'\x60]?compact\b["'\x60]?(?:\s+(?:for|when|unless|to|if)\b|[.,;!]|$))""",
-    re.I | re.ASCII,
+    re.IGNORECASE | re.ASCII,
 )
-_CLAUSE = re.compile(r"[;\r\n]|[.!?](?:\s|$)|,\s*(?:then|and|but)\b", re.I | re.ASCII)
+_CLAUSE = re.compile(r"[;\r\n]|[.!?](?:\s|$)|,\s*(?:then|and|but)\b", re.IGNORECASE | re.ASCII)
 _NAME = re.compile(r"[A-Za-z_0-9.-]+")
 
 

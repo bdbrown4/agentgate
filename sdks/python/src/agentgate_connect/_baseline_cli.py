@@ -58,7 +58,9 @@ def _parse(args):
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
             raise ValueError()
         match = re.fullmatch(
-            r"(authorization|x-api-key): *([ -~]+)", os.environ.get(name, ""), re.I | re.ASCII
+            r"(authorization|x-api-key): *([ -~]+)",
+            os.environ.get(name, ""),
+            re.IGNORECASE | re.ASCII,
         )
         if not match:
             raise ValueError()

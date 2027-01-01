@@ -48,7 +48,9 @@ def _equal(a, b, depth=0, charge=None):
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_equal(a[k], b[k], depth + 1, charge) for k in a)
     if isinstance(a, list):
-        return len(a) == len(b) and all(_equal(x, y, depth + 1, charge) for x, y in zip(a, b))
+        return len(a) == len(b) and all(
+            _equal(x, y, depth + 1, charge) for x, y in zip(a, b, strict=True)
+        )
     return a == b
 
 
@@ -93,16 +95,18 @@ def _format(s: str, fmt: str, strict: bool):
         if fmt in ("ipv4", "ipv6"):
             return "%" not in s and ipaddress.ip_address(s).version == int(fmt[-1])
         if fmt == "uuid":
-            return bool(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", s, re.I))
+            return bool(
+                re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", s, re.IGNORECASE)
+            )
         if fmt == "byte":
             return base64.b64encode(base64.b64decode(s, validate=True)).decode() == s
         if fmt in ("uri", "uri-reference", "url"):
             if re.search(r"[\s\\\x00-\x1f\x7f\ufeff]|%(?![0-9a-fA-F]{2})", s):
                 return False
-            if fmt == "url" and not re.match(r"^https?://", s, re.ASCII | re.I):
+            if fmt == "url" and not re.match(r"^https?://", s, re.ASCII | re.IGNORECASE):
                 return False
             # Mirror the special-scheme parsing used by URL.canParse. No requests are made.
-            text = re.sub(r"^(https?|wss?|ftp):/*", r"\1://", s, flags=re.ASCII | re.I)
+            text = re.sub(r"^(https?|wss?|ftp):/*", r"\1://", s, flags=re.ASCII | re.IGNORECASE)
             parts = urlsplit(text)
             _ = parts.port
             if fmt == "uri" and not parts.scheme:

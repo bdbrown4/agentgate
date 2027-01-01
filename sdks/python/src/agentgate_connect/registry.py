@@ -89,7 +89,7 @@ def _parse(doc, card):
     _check(
         isinstance(version, str)
         and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._+-]{0,254}", version)
-        and not re.search(r"^latest$|(?:^|\.)x(?:[.+-]|$)", version, re.I),
+        and not re.search(r"^latest$|(?:^|\.)x(?:[.+-]|$)", version, re.IGNORECASE),
         "version must be a specific release",
     )
     remotes = doc.get("remotes")

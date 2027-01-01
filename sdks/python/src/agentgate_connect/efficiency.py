@@ -9,8 +9,10 @@ from .baseline import _canonical
 
 LIMIT = 4 * 1024 * 1024
 _MAX_SAFE = 2**53 - 1
-_IMAGE_FIELD = re.compile(r"^(?:img|image|photo|thumbnail)s?(?:[_-]?(?:url|src)s?)?$", re.I)
-_IMAGE_SUFFIX = re.compile(r"\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$", re.I)
+_IMAGE_FIELD = re.compile(
+    r"^(?:img|image|photo|thumbnail)s?(?:[_-]?(?:url|src)s?)?$", re.IGNORECASE
+)
+_IMAGE_SUFFIX = re.compile(r"\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$", re.IGNORECASE)
 
 
 def pick_fields(value, fields):
