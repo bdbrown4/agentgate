@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from copy import deepcopy
-from typing import Callable, Iterable, Protocol
+from typing import NotRequired, Protocol, TypedDict
 from urllib.parse import quote
 
 from ..approval import ApprovalGate
@@ -17,7 +18,7 @@ from ..operations import (
     OperationTransitionError,
     hash_arguments,
 )
-from ..policy import ToolPolicy
+from ..policy import PolicyDecision, ToolPolicy
 from ..state import StateStore
 from .money import (
     BudgetExceededError,
@@ -132,6 +133,19 @@ def _unknown(note):
 
 def _failed(note):
     return dict(result="failed", note=note, definitive=True)
+
+
+class _PaymentTerms(TypedDict):
+    """Persisted before dispatch so a different worker can reconcile an uncertain outcome."""
+
+    merchant: str
+    total: Money
+    fingerprint: str
+    method: str
+    providerKey: str
+    idempotencyKey: str
+    ap2: NotRequired[dict]
+    providerReference: NotRequired[str]
 
 
 class PaymentsEngine:
@@ -510,32 +524,14 @@ class PaymentsEngine:
             )
         if prior := await self._replay(row, merchant, total, method):
             return prior
-        if self.approvals:
-            approval = await self.approvals.check(principal, tool, args, independent=True)
-            if approval["kind"] == "pending":
-                return dict(
-                    result="needs-approval",
-                    approvalId=approval["id"],
-                    approvalUrl=approval["url"],
-                    fingerprint=fp,
-                )
-            if approval["kind"] != "approved":
-                await self._persist(
-                    ident, "failed", lambda: self.journal.fail(ident, "approval denied")
-                )
-                return _declined("The payment was denied")
-        claiming = asyncio.create_task(self.journal.start(ident))
-        try:
-            claim = await asyncio.shield(claiming)
-        except asyncio.CancelledError:
-            # A store may commit the CAS while cancellation is in flight.
-            with suppress(Exception):
-                claim = await asyncio.shield(claiming)
-                await asyncio.shield(self.journal._interrupt_payment(claim, False))
-            raise
-        except OperationTransitionError:
+        blocked = await self._check_approval(ident, principal, tool, args)
+        if blocked is not None:
+            return blocked
+        claim = await self._start_attempt(ident)
+        if claim is None:
             return _uncertain(ident, "Another worker is processing this payment")
-        terms = dict(
+
+        terms = _PaymentTerms(
             merchant=merchant,
             total=total,
             fingerprint=fp,
@@ -545,10 +541,62 @@ class PaymentsEngine:
         )
         if evidence:
             terms["ap2"] = evidence
+        refused = await self._reserve_attempt(claim, terms, principal, tool, policy, decision)
+        if refused is not None:
+            return refused
+        return await self._dispatch(claim, terms, provider, description)
+
+    async def _check_approval(
+        self, ident: str, principal: Principal, tool: str, args: dict
+    ) -> dict | None:
+        if not self.approvals:
+            return None
+        approval = await self.approvals.check(principal, tool, args, independent=True)
+        if approval["kind"] == "pending":
+            return dict(
+                result="needs-approval",
+                approvalId=approval["id"],
+                approvalUrl=approval["url"],
+                fingerprint=args["fingerprint"],
+            )
+        if approval["kind"] != "approved":
+            await self._persist(
+                ident, "failed", lambda: self.journal.fail(ident, "approval denied")
+            )
+            return _declined("The payment was denied")
+        return None
+
+    async def _start_attempt(self, ident: str) -> dict | None:
+        claiming = asyncio.create_task(self.journal.start(ident))
+        try:
+            return await asyncio.shield(claiming)
+        except asyncio.CancelledError:
+            # A store may commit the CAS while cancellation is in flight.
+            with suppress(Exception):
+                claim = await asyncio.shield(claiming)
+                await asyncio.shield(self.journal._interrupt_payment(claim, False))
+            raise
+        except OperationTransitionError:
+            return None
+
+    async def _reserve_attempt(
+        self,
+        claim: dict,
+        terms: _PaymentTerms,
+        principal: Principal,
+        tool: str,
+        policy: ToolPolicy | None,
+        decision: PolicyDecision | None,
+    ) -> dict | None:
+        """Before dispatch we can safely release holds and return the claim to pending."""
+        ident = claim["id"]
+        evidence = terms.get("ap2")
         try:
             await self.store.set(self._terms(ident), terms)
             if self.budget:
-                await self.budget.reserve(f"{ident}:{claim['attempt']}", principal.id, ident, total)
+                await self.budget.reserve(
+                    f"{ident}:{claim['attempt']}", principal.id, ident, terms["total"]
+                )
             if not await self._claim_consents(claim, evidence):
                 await self._release_consents(claim, evidence)
                 await self._close(claim, "released")
@@ -568,6 +616,7 @@ class PaymentsEngine:
                 await asyncio.shield(self._close(claim, "released"))
             await asyncio.shield(self.journal._interrupt_payment(claim, False))
             raise
+
         # A different policy cannot consume the original decision. A host
         # reconfiguration while we awaited the store requires fresh review.
         policy_changed = self.policy is not policy
@@ -586,14 +635,21 @@ class PaymentsEngine:
                 ident, "failed", lambda: self.journal.fail(ident, "policy: " + reason)
             )
             return _declined("Policy: " + reason + "; nothing was dispatched")
+        return None
+
+    async def _dispatch(
+        self, claim: dict, terms: _PaymentTerms, provider: PaymentMethod, description: str | None
+    ) -> dict:
+        """From this point on, ambiguous failures require provider lookup. Keep the hold."""
+        ident = claim["id"]
         try:
             response = await invoke(
                 provider.dispatch,
                 dict(
                     operationId=ident,
-                    idempotencyKey=key,
-                    amount=deepcopy(total),
-                    payee=merchant,
+                    idempotencyKey=terms["providerKey"],
+                    amount=deepcopy(terms["total"]),
+                    payee=terms["merchant"],
                     handlerId=provider.handler_id,
                     description=description,
                 ),
@@ -623,19 +679,24 @@ class PaymentsEngine:
             reason = response.get("reason") or "Unverified dispatch"
             if response.get("ok") is False and response.get("definitive") is True:
                 await self._persist(ident, "failed", lambda: self.journal.fail(ident, reason))
-                await self._release_consents(claim, evidence)
+                await self._release_consents(claim, terms.get("ap2"))
                 await self._close(claim, "released")
                 return _failed(reason)
             await self._persist(ident, "unknown", lambda: self.journal.mark_unknown(ident, reason))
             return _uncertain(ident, "Unverified result: " + reason)
+        return await self._complete_attempt(claim, terms, response)
+
+    async def _complete_attempt(self, claim: dict, terms: _PaymentTerms, response: dict) -> dict:
+        """Save evidence before reporting a successful authorization or capture."""
+        ident = claim["id"]
         ref = response["providerReference"]
         terms["providerReference"] = ref
         receipt = dict(
             operationId=ident,
-            principalId=principal.id,
+            principalId=claim["principalId"],
             status=response["status"],
-            payee=merchant,
-            total=total,
+            payee=terms["merchant"],
+            total=terms["total"],
             at=stamp(self.now()),
             supportReference=ident,
             providerReference=ref,
@@ -645,8 +706,10 @@ class PaymentsEngine:
         )
         try:
             await self._record_evidence(lambda: self.store.set(self._terms(ident), terms, 86400))
-            await self._record_evidence(lambda: self._save(receipt, key, provider_name))
-            await self._settle(claim, total)
+            await self._record_evidence(
+                lambda: self._save(receipt, terms["providerKey"], terms["method"])
+            )
+            await self._settle(claim, terms["total"])
             await self._persist(ident, "succeeded", lambda: self.journal.succeed(ident, ref))
         except asyncio.CancelledError:
             try:
