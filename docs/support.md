@@ -34,9 +34,10 @@ remain experimental in every language.
 | [Transaction contracts](transactions.md) | Supported | Atomic admission and lookup-only recovery use shared, durable conditional writes. Individual payment integrations retain their own maturity and approval requirements. |
 | [MCP connection analytics](mcp-analytics.md) | Supported | Optional local snapshots and application-owned callbacks with the same six fields across all five gateways. |
 | [Native Doctor](native-doctor.md) | Supported | Independent website and stdio checks, report schema 1, authorized functional cases, cross-origin and UCP checks, and release baselines. See the [comparison](native-doctor.md#how-this-compares-with-the-typescript-doctor) for the tested behavior. |
+| [Search quality](search-quality.md) | Supported | All five Doctors score recorded IDs offline. Reviewed local stdio cases require an explicit tool allowlist. |
 | [Release review](release-review.md) | Preview | Opt-in Doctor baselines, private policy reports and federation inventory. Pin the CLI and report format used for a release decision. |
 | A2A | Supported | Current and legacy clients use [specific negotiated revisions](compatibility.md). [Reply helpers](a2a-reply.md) honor requested text and JSON modes. |
-| [Federation](federation.md) | Supported | Named MCP tools and A2A services, live controls and optional public HTTPS transport on Node. Verify each upstream contract when it changes. |
+| [Federation](federation.md) | Supported | Named MCP tools and A2A services with operator controls. See the [Connect examples](native-federation.md) for transport choices in Python, .NET, Go and Rust. Verify each upstream contract when it changes. |
 | WebMCP | Preview | Browser support and the proposal can change. Keep an ordinary browser path and test discovery in your target browsers. |
 | [MCP Registry](mcp-registry.md) | Preview | Remote-only manifest generation, local validation and opt-in Doctor lookup for the official registry. The upstream service is in preview. |
 | [Universal Commerce Protocol](ucp.md) | Experimental | Optional shopping routes on REST and MCP. Pin platform profiles and test the merchant callbacks independently. |
@@ -48,6 +49,12 @@ Supported means there is interoperability coverage for the named revisions.
 Preview and experimental integrations need additional host testing.
 
 ## Release policy
+
+Each registry distributes its own package. See [install a release](https://bdbrown4.github.io/agentgate/docs/languages/#install-a-release)
+for npm, PyPI, NuGet, Go and crates.io. The [release guide](../connect/RELEASING.md)
+describes how the Connect artifacts are built and verified.
+
+### TypeScript and the GitHub Packages mirror
 
 Install [`@bdbrown4/agentgate` from npm](https://www.npmjs.com/package/@bdbrown4/agentgate)
 with `npm install @bdbrown4/agentgate`. Starting with 3.0.0, the
@@ -77,19 +84,23 @@ from a checkout with release tags for a read-only check of the source archives.
   changelog before removing the API in a later major. Keep previous protocol
   versions selectable when adding a new revision where practical. Record
   any withdrawals, external incompatibilities and required upgrades.
-- Payments use `@bdbrown4/agentgate/payments` and share the SDK version.
+- Payment adapters ship with each SDK. The [TypeScript subpath](payments.md)
+  is `@bdbrown4/agentgate/payments`. See [Connect payments](native-payments.md)
+  for the other four SDKs.
   Adding a new payment revision does not require existing applications to
   adopt it. Treat a change to an external provider or settlement policy as
   a separate rollout decision.
 
 ## Upgrade checks
 
-Run `agentgate check` on the trusted local configuration, test public and
-scoped tools using your own fixtures, and run [Doctor](doctor.md) on the
-deployed site. This URL check inspects discovery and contracts without executing
-business tools.
+For a TypeScript gateway, run `agentgate check` against the trusted local
+configuration. For a [standalone Connect gateway](connect.md), validate the
+configuration with `connect <file> --validate`. In any language, test public
+and scoped tools with your own fixtures, then run [Doctor](doctor.md) on the
+deployed site. A website check inspects discovery and contracts without
+executing business tools.
 
-For local MCP servers, CLI 3.10.0 introduced [stdio metadata checks](doctor.md#check-a-local-stdio-server).
+For local MCP servers, TypeScript CLI 3.10.0 introduced [stdio metadata checks](doctor.md#check-a-local-stdio-server).
 Starting in 3.11.0, omitted optional hints count as defaults and
 [functional cases](doctor.md#run-functional-cases-over-stdio) require both
 `--cases` and `--allow-tools`. Existing metadata commands still make zero tool calls.

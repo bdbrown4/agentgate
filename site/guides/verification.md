@@ -2,10 +2,11 @@
 
 A public document can be reachable while the underlying handler returns incorrect data. Test the actual request and business result with a fixture, then check deployment and discovery separately.
 
-The [Rustbelt Bakehouse example](/docs/rustbelt-bakehouse/) uses two different fixtures. Each catches a mistake the other would miss.
+Use the [Rustbelt Bakehouse example](/docs/rustbelt-bakehouse/) to choose a check for the part of the shopping flow you changed.
 
 | Question | How to test it |
 | --- | --- |
+| Does “sourdough bread” find the loaves? | [Score the recorded results](/docs/search-quality/) against known product IDs. Include a query that should return nothing. |
 | Did quoting two loaves reserve either one? | [Run one read-only contract over MCP, WebMCP and A2A](/docs/contract-testing/). Compare the price and pickup details, then check stock, holds and attempted payments independently. Repeat with only one loaf available. |
 | Can a second tab start a duplicate checkout? | [Race the two routes](/docs/transactions/) with enough stock for both. Lose a provider reply, restart the worker and verify the original receipt, payment object and inventory adjustment. |
 

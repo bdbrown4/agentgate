@@ -11,6 +11,8 @@ If you want to connect an application, start with the [integration guide](../doc
 | Can each Doctor inspect every gateway? | [Doctor × gateway matrix](gateway-matrix.py) and [Doctor report comparisons](doctor-matrix.py) |
 | Can a public gateway use a private service in another language? | [Two-process contract](contract.json), [bakery example](examples/) and [service matrix](conformance.mjs) |
 | Do external clients and browser tools work? | [Client interoperability](client-interop.py) and [browser checks](browser-conformance.py) |
+| Will a hidden tool stay hidden with malformed input? | [Caller visibility and wire errors](gateway-conformance.py) and [handler lifecycle](tool-conformance.py) |
+| Does a search find the right records? | [Ranked results and local searches](doctor-search.py) and [example plans](../examples/search-quality/) |
 | Can I count tool calls separately from HTTP requests? | [MCP outcomes](mcp-analytics-conformance.py) and [cancellation cases](cancel-conformance.py) |
 | Does a quote leave inventory and payment state untouched? | [Read-only contracts](contract-conformance.py) and [browser fixture](contract-host.mjs) |
 | Can two routes or workers start the same purchase twice? | [Shared claims and recovery](transaction-conformance.py), [protocol adapters](transaction-protocols.py) and [browser handoff](transaction-browser.mjs) |

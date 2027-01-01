@@ -31,12 +31,13 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | Expose selected operations from an API specification | [Import OpenAPI operations](/docs/openapi/) |
 | Take a shopper from a quote to a reviewed payment | [Explore experimental payment integrations](/docs/payments/) |
 | Share rate counters, tasks or approvals across workers | [Choose a state store](/docs/multi-instance/) |
+| Check which records a search returns | [Score search quality with expected IDs](/docs/search-quality/) |
 | Verify a $20 quote holds no stock and makes no charge | [Test one contract across three protocols](/docs/contract-testing/) |
 | Race two checkout paths and recover a lost reply | [Share a transaction across protocols](/docs/transactions/) |
 | Count successful MCP connections, tool lists and calls | [Use your application's monitoring system](/docs/mcp-analytics/) |
 | Reduce repeated data in a response | [Measure and shorten results](/docs/efficiency/) |
 | Upgrade an existing gateway or adopt the latest SDK features | [Follow the migration guide](/docs/migration/) |
-| Find a public type, function or import path | [Browse the API reference](/reference/) |
+| Find a type, function or import path | [Compare SDKs](/docs/language-reference/) or [browse TypeScript signatures](/reference/) |
 
 ## Fit the gateway into your application
 

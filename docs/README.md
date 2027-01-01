@@ -9,6 +9,7 @@ or [follow a request](native-protocols.md) from discovery to a $20 quote.
 | Compare APIs or use a separate process | [SDK reference](language-reference.md) · [Connect](connect.md) |
 | Decide what each caller can see | [Permissions](permissions.md) · [Identity](native-identity.md) · [Approvals](approver-integration.md) |
 | Inspect a deployment | [Doctor](doctor.md) · [Native Doctor](native-doctor.md) · [Release review](release-review.md) |
+| Check whether a search finds the right products | [Search quality](search-quality.md) · [Example data](../examples/search-quality/) |
 | Check one quote over MCP, WebMCP and A2A | [Read-only contract tests](contract-testing.md) |
 | Prevent two routes from starting the same purchase | [Transaction and recovery contracts](transactions.md) · [Deployment](deployment.md) |
 | Distinguish discovery, listings and tool calls | [MCP operation counts](mcp-analytics.md) · [Data boundaries](data-boundaries.md) |

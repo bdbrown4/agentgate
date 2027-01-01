@@ -124,6 +124,16 @@ test('every current technical guide has HTML, Markdown, search and llms.txt entr
   }
 });
 
+test('the search quality guide and its offline fixture are reachable from each test path', () => {
+  const path = 'docs/search-quality/';
+  const guide = read(path + 'index.md');
+  assert.ok(guide.includes('examples/search-quality/menu.json'), 'missing offline fixture');
+  for (const file of ['docs/index.md', 'docs/languages/index.md', 'examples/verification/index.md',
+    'examples/index.md', 'doctor/index.md', 'docs/native-doctor/index.md', 'docs/support/index.md']) {
+    assert.ok(read(file).includes(path), file);
+  }
+});
+
 test('transaction guide covers runtime limits, recovery tests and all five bindings', () => {
   const path = 'docs/transactions/';
   const guide = read(path + 'index.md');

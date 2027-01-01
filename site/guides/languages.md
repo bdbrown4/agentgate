@@ -12,11 +12,12 @@ Start with the application that knows your prices and access rules. It can host 
 
 The four AgentGate Connect packages are [versioned independently](/docs/support/). They run without Node.js, npm, a container or a call back to TypeScript. A browser still executes JavaScript for WebMCP. For an existing private process, see [Read the declaration](#read-the-declaration).
 
-Every SDK also includes [cross-protocol contract tests](/docs/contract-testing/). Define the expected quote once and observe inventory and payment attempts independently of the reply.
+The [Rustbelt walkthrough](/docs/rustbelt-bakehouse/) shows how these checks fit together. Every SDK can help you answer the same four questions.
 
-For writes, use a [shared transaction journal](/docs/transactions/) to admit one dispatch and test retries across workers.
-
-To see what clients do after deployment, [count MCP operations](/docs/mcp-analytics/) in your application. The [Rustbelt walkthrough](/docs/rustbelt-bakehouse/) shows how these checks fit together.
+- Did the right products come back? [Score search results](/docs/search-quality/) against the IDs you expect.
+- Did a quote reserve anything? [Test the same quote over three protocols](/docs/contract-testing/) and observe stock and payment attempts.
+- Can two checkout paths start the same purchase? [Share a transaction journal](/docs/transactions/) and test retries across workers.
+- What do clients do after deployment? [Count MCP operations](/docs/mcp-analytics/) in your application.
 
 Porting an application? Start with [Gateway settings](/docs/native-configuration/) or [SDKs side by side](/docs/language-reference/). Use **Compare** to see any two SDKs throughout the page, such as Python and Rust. Choose **All five SDKs** to restore every column.
 
