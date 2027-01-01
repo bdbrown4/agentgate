@@ -11,8 +11,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ._guidance import GUIDANCE
 from ._compact import compact_guidance
+from ._guidance import GUIDANCE
 from ._version import __version__
 from .schema import validate_json_schema
 from .search_quality import format_quality, new_quality, score_local, valid_rule
@@ -36,7 +36,7 @@ def legacy_offered(versions: Any) -> bool:
     )
 
 
-def strict_json(data: bytes | str, *, repair_text: bool = False) -> Any:
+def strict_json(data: bytes | bytearray | str, *, repair_text: bool = False) -> Any:
     def obj(pairs):
         for name, _ in pairs:
             name.encode("utf-8")
@@ -511,6 +511,103 @@ def inspect_tools(
     return named
 
 
+async def _negotiate(report: DoctorReport, channel, legacy: bool) -> tuple[dict[str, Any], bool]:
+    info: dict[str, Any] | None = None
+    if not legacy:
+        try:
+            info = await channel.request("server/discover", {"_meta": META})
+        except (TimeoutError, NotImplementedError):
+            info = None
+    # Some stateful peers answer discover successfully with only older
+    # revisions. Negotiate the actual session before listing any tools.
+    if info is not None and not legacy_offered(info.get("supportedVersions")):
+        modern = True
+        if (
+            not isinstance(info.get("supportedVersions"), list)
+            or MODERN not in info["supportedVersions"]
+            or not all(isinstance(v, str) and v.strip() for v in info["supportedVersions"])
+            or info.get("protocolVersion", MODERN) != MODERN
+            or info.get("resultType", "complete") != "complete"
+        ):
+            raise ValueError()
+        channel.version = MODERN
+    else:
+        modern = False
+        info = await channel.request(
+            "initialize",
+            {
+                "protocolVersion": LEGACY[0],
+                "capabilities": {},
+                "clientInfo": {"name": "agentgate-doctor-py", "version": __version__},
+            },
+        )
+        if info.get("protocolVersion") not in LEGACY:
+            raise ValueError()
+        channel.version = info["protocolVersion"]
+    if not isinstance(info, dict):
+        raise ValueError()
+    capabilities = info.get("capabilities")
+    if (
+        not isinstance(capabilities, dict)
+        or not isinstance(capabilities.get("tools", {}), dict)
+        or not isinstance(info.get("instructions", ""), str)
+    ):
+        raise ValueError()
+    meta = info.get("_meta", {})
+    if not isinstance(meta, dict):
+        raise ValueError()
+    server = info.get("serverInfo", meta.get("io.modelcontextprotocol/serverInfo"))
+    supplied = "serverInfo" in info or "io.modelcontextprotocol/serverInfo" in meta
+    if (not modern or supplied) and (
+        not isinstance(server, dict)
+        or not isinstance(server.get("name"), str)
+        or not server["name"].strip()
+        or not isinstance(server.get("version"), str)
+    ):
+        raise ValueError()
+    if not modern:
+        await channel.initialized()
+    report.handshake = {
+        "method": "server/discover" if modern else "initialize",
+        "protocolVersion": channel.version,
+    }
+    if report.transport != "stdio":
+        report.handshake["session"] = bool(channel.session)
+        if server and len(server["name"]) <= 128 and server["name"].isprintable():
+            report.handshake["serverName"] = server["name"]
+    return info, modern
+
+
+async def _list_tools(channel, modern: bool) -> list[dict]:
+    """Require a complete, bounded inventory before checking any requested case."""
+    raw: list = []
+    cursors: set[str] = set()
+    params: dict[str, Any] = {"_meta": META} if modern else {}
+    for _ in range(20):
+        result = await channel.request("tools/list", params)
+        if (
+            not isinstance(result.get("tools"), list)
+            or result.get("resultType", "complete") != "complete"
+            or len(raw) + len(result["tools"]) > 4096
+        ):
+            raise ValueError()
+        if modern and (
+            not _count(result.get("ttlMs")) or result.get("cacheScope") not in ("private", "public")
+        ):
+            raise ValueError()
+        raw.extend(result["tools"])
+        if "nextCursor" not in result:
+            break
+        cursor = result["nextCursor"]
+        if not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096 or cursor in cursors:
+            raise ValueError()
+        cursors.add(cursor)
+        params["cursor"] = cursor
+    else:
+        raise ValueError()
+    return raw
+
+
 async def inspect_mcp(
     report: DoctorReport,
     channel,
@@ -527,99 +624,15 @@ async def inspect_mcp(
     sent = 0
     stage = "mcp.handshake"
     try:
-        info = None
-        if not legacy:
-            try:
-                info = await channel.request("server/discover", {"_meta": META})
-            except (TimeoutError, NotImplementedError):
-                pass
-        # Some stateful peers answer discover successfully with only older
-        # revisions. Negotiate the actual session before listing any tools.
-        modern = info is not None and not legacy_offered(info.get("supportedVersions"))
-        if modern:
-            if (
-                not isinstance(info.get("supportedVersions"), list)
-                or MODERN not in info["supportedVersions"]
-                or not all(isinstance(v, str) and v.strip() for v in info["supportedVersions"])
-                or info.get("protocolVersion", MODERN) != MODERN
-                or info.get("resultType", "complete") != "complete"
-            ):
-                raise ValueError()
-            channel.version = MODERN
-        else:
-            info = await channel.request(
-                "initialize",
-                {
-                    "protocolVersion": LEGACY[0],
-                    "capabilities": {},
-                    "clientInfo": {"name": "agentgate-doctor-py", "version": __version__},
-                },
-            )
-            if info.get("protocolVersion") not in LEGACY:
-                raise ValueError()
-            channel.version = info["protocolVersion"]
-        capabilities = info.get("capabilities")
-        if (
-            not isinstance(capabilities, dict)
-            or not isinstance(capabilities.get("tools", {}), dict)
-            or not isinstance(info.get("instructions", ""), str)
-        ):
-            raise ValueError()
-        meta = info.get("_meta", {})
-        if not isinstance(meta, dict):
-            raise ValueError()
-        server = info.get("serverInfo", meta.get("io.modelcontextprotocol/serverInfo"))
-        supplied = "serverInfo" in info or "io.modelcontextprotocol/serverInfo" in meta
-        if (not modern or supplied) and (
-            not isinstance(server, dict)
-            or not isinstance(server.get("name"), str)
-            or not server["name"].strip()
-            or not isinstance(server.get("version"), str)
-        ):
-            raise ValueError()
-        if not modern:
-            await channel.initialized()
-        report.handshake = {
-            "method": "server/discover" if modern else "initialize",
-            "protocolVersion": channel.version,
-        }
-        if report.transport != "stdio":
-            report.handshake["session"] = bool(channel.session)
-            if server and len(server["name"]) <= 128 and server["name"].isprintable():
-                report.handshake["serverName"] = server["name"]
+        info, modern = await _negotiate(report, channel, legacy)
         report.add(stage, True, channel.version)
         stage = "mcp.tools-list"
-        if "tools" not in capabilities:
+        if "tools" not in info["capabilities"]:
             report.add(stage, "skip", "No tools capability")
             if expected or cases:
                 report.add("mcp.expected-tools", False)
             return {}
-        raw: list = []
-        cursors: set[str] = set()
-        params = {"_meta": META} if modern else {}
-        for _ in range(20):
-            result = await channel.request("tools/list", params)
-            if (
-                not isinstance(result.get("tools"), list)
-                or result.get("resultType", "complete") != "complete"
-                or len(raw) + len(result["tools"]) > 4096
-            ):
-                raise ValueError()
-            if modern and (
-                not _count(result.get("ttlMs"))
-                or result.get("cacheScope") not in ("private", "public")
-            ):
-                raise ValueError()
-            raw.extend(result["tools"])
-            if "nextCursor" not in result:
-                break
-            cursor = result["nextCursor"]
-            if not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096 or cursor in cursors:
-                raise ValueError()
-            cursors.add(cursor)
-            params["cursor"] = cursor
-        else:
-            raise ValueError()
+        raw = await _list_tools(channel, modern)
         names = inspect_tools(report, raw, expected, info, modern)
         if cases and report.ok:
             stage = "mcp.preflight"

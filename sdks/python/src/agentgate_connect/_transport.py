@@ -10,6 +10,7 @@ import zlib
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -35,7 +36,8 @@ def unpack(message, expected: int):
         code = error.get("code")
         if (
             not isinstance(error.get("message"), str)
-            or type(code) not in (int, float)
+            or not isinstance(code, (int, float))
+            or isinstance(code, bool)
             or abs(code) > 2**53 - 1
             or code != int(code)
         ):
@@ -293,7 +295,7 @@ class Page:
         return self.headers.get("content-type", "").split(";")[0].strip().lower()
 
     def json(self):
-        if not self.status == 200 or not (
+        if self.status != 200 or not (
             self.media == "application/json" or self.media.endswith("+json")
         ):
             return {}
@@ -504,7 +506,7 @@ class Http:
             headers["mcp-protocol-version"] = self.version
         if self.session:
             headers["mcp-session-id"] = self.session
-        body = {"jsonrpc": "2.0", "method": method, "params": params}
+        body: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
         if request_id is not None:
             body["id"] = request_id
         return await self.fetch(

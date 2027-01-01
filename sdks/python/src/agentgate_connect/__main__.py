@@ -4,11 +4,11 @@ import argparse
 import asyncio
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from .doctor import Doctor
 from ._version import __version__
+from .doctor import Doctor
 
 
 def _run_server(coro):
@@ -19,39 +19,46 @@ def _run_server(coro):
         return 0
 
 
-def main():
-    if sys.argv[1:2] in (["--version"], ["version"], ["-v"]):
+def main() -> int:
+    # Load each command only when selected. Some have optional dependencies.
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[2:]
+    if command in ("--version", "version", "-v"):
         print("agentgate-doctor-py", __version__)
         return 0
-    if len(sys.argv) > 1 and sys.argv[1] in ("init", "check", "serve", "simulate"):
-        from ._starter_cli import run
+    if command in ("init", "check", "serve", "simulate"):
+        from . import _starter_cli
 
-        runner = _run_server if sys.argv[1] == "serve" else asyncio.run
-        return runner(run(sys.argv[1], sys.argv[2:]))
-    if sys.argv[1:2] == ["efficiency"]:
-        from ._efficiency_cli import run
+        runner = _run_server if command == "serve" else asyncio.run
+        return runner(_starter_cli.run(command, args))
+    if command == "efficiency":
+        from . import _efficiency_cli
 
-        return run(sys.argv[2:])
-    if sys.argv[1:2] == ["registry"]:
-        from ._registry_cli import run
+        return _efficiency_cli.run(args)
+    if command == "registry":
+        from . import _registry_cli
 
-        return run(sys.argv[2:])
-    if sys.argv[1:2] == ["governance"]:
-        from ._governance_cli import run
+        return _registry_cli.run(args)
+    if command == "governance":
+        from . import _governance_cli
 
-        return run(sys.argv[2:])
-    if sys.argv[1:2] == ["operations-migrate"]:
-        from ._migration_cli import run
+        return _governance_cli.run(args)
+    if command == "operations-migrate":
+        from . import _migration_cli
 
-        return asyncio.run(run(sys.argv[2:]))
-    if sys.argv[1:2] == ["connect"]:
-        from ._connect_cli import run
+        return asyncio.run(_migration_cli.run(args))
+    if command == "connect":
+        from . import _connect_cli
 
-        return _run_server(run(sys.argv[2:]))
-    if sys.argv[1:2] == ["baseline"]:
-        from ._baseline_cli import run
+        return _run_server(_connect_cli.run(args))
+    if command == "baseline":
+        from . import _baseline_cli
 
-        return asyncio.run(run(sys.argv[2:]))
+        return asyncio.run(_baseline_cli.run(args))
+    return _doctor(args if command == "doctor" else sys.argv[1:])
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentgate-doctor-py",
         allow_abbrev=False,
@@ -93,7 +100,27 @@ def main():
     parser.add_argument("--header", action="append", default=[])
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--allow-tools", default="")
-    argv = sys.argv[2:] if sys.argv[1:2] == ["doctor"] else sys.argv[1:]
+    return parser
+
+
+def _request_headers(args: argparse.Namespace) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if args.bearer_env is not None:
+        token = os.environ[args.bearer_env]
+        if not token.strip():
+            raise ValueError()
+        headers["Authorization"] = "Bearer " + token
+    for raw in args.header:
+        key, separator, value = raw.partition(":")
+        key = key.strip().lower()
+        if not separator or not value.strip() or any(k.lower() == key for k in headers):
+            raise ValueError()
+        headers[key] = value.strip()
+    return headers
+
+
+def _doctor(argv: list[str]) -> int:
+    parser = _parser()
     if argv[:1] == ["--search-quality"]:
         from .search_quality import run
 
@@ -143,19 +170,7 @@ def main():
         elif args.url and not (
             args.stdio or command or args.cases or args.allow_tools or args.env or args.legacy
         ):
-            headers = {}
-            if args.bearer_env is not None:
-                token = os.environ[args.bearer_env]
-                if not token.strip():
-                    raise ValueError()
-                headers["Authorization"] = "Bearer " + token
-            for raw in args.header:
-                key, separator, value = raw.partition(":")
-                key = key.strip().lower()
-                if not separator or not value.strip() or any(k.lower() == key for k in headers):
-                    raise ValueError()
-                headers[key] = value.strip()
-            report = asyncio.run(doctor.check(args.url, headers=headers))
+            report = asyncio.run(doctor.check(args.url, headers=_request_headers(args)))
         else:
             raise ValueError()
     except (ValueError, KeyError, TypeError):
