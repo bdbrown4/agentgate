@@ -634,7 +634,9 @@ class McpServer:
                     approval = data.get("approval") if isinstance(data, dict) else None
                     if isinstance(approval, dict) and approval.get("status") == "pending":
                         return _PendingApproval(notice)
-                return notice
+                # The provider may reuse its notice on retry. Keep error projection
+                # and protocol metadata local to this response.
+                return notice.copy() if isinstance(notice, dict) else notice
         start_timer()
         hook = {"tool": info["name"], "args": args, "principal": ctx.principal}
         try:
