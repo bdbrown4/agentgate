@@ -380,8 +380,39 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         JsonObject claim;
         try { claim = await Journal.StartAsync(id); }
         catch (OperationTransitionException) { return Uncertain(id, "Another worker is processing this payment"); }
-        var terms = new JsonObject { ["merchant"] = merchant, ["total"] = amount.ToJson(), ["fingerprint"] = fp, ["method"] = name, ["providerKey"] = key, ["idempotencyKey"] = raw };
+        var terms = new JsonObject
+        {
+            ["merchant"] = merchant,
+            ["total"] = amount.ToJson(),
+            ["fingerprint"] = fp,
+            ["method"] = name,
+            ["providerKey"] = key,
+            ["idempotencyKey"] = raw
+        };
         if (proof != null) terms["ap2"] = proof.DeepClone();
+        var attempt = new PaymentAttempt(claim, request, terms, principal, tool, name);
+        var refusal = await PrepareDispatchAsync(attempt, decision?.Rule, beforeDispatch, token);
+        if (refusal != null) return refusal;
+
+        // Once the grant is committed the host must record the result even
+        // if the caller disconnects. The provider has its own deadline.
+        return await DispatchPaymentAsync(attempt, provider);
+    }
+
+    private sealed record PaymentAttempt(
+        JsonObject Claim, DispatchInput Request, JsonObject Terms,
+        Principal Principal, string Tool, string Method)
+    {
+        public JsonObject? Consent => Terms["ap2"] as JsonObject;
+    }
+
+    private async ValueTask<JsonObject?> PrepareDispatchAsync(
+        PaymentAttempt attempt, PolicyRule? rule,
+        Func<CancellationToken, ValueTask>? beforeDispatch, CancellationToken token)
+    {
+        var claim = attempt.Claim;
+        var proof = attempt.Consent;
+        var id = attempt.Request.OperationId;
         var held = false;
         try
         {
@@ -390,10 +421,10 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
                 await Journal.FinishPaymentAsync(claim, "failed", "consent already redeemed by another operation");
                 return Declined("AP2: this signed consent was already redeemed by another payment operation. Present fresh mandates.");
             }
-            await store.SetAsync(Terms(id), terms, token: token);
+            await store.SetAsync(Terms(id), attempt.Terms, token: token);
             if (Budget != null)
             {
-                var reservation = await Budget.ReserveAsync(Hold(claim), principal.Id, id, amount, token: token);
+                var reservation = await Budget.ReserveAsync(Hold(claim), attempt.Principal.Id, id, attempt.Request.Amount, token: token);
                 held = (string?)reservation["state"] == "held";
             }
             token.ThrowIfCancellationRequested();
@@ -410,13 +441,14 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             }
             token.ThrowIfCancellationRequested();
             // Consume a bounded grant only after the final asynchronous check.
-            if (Policy != null && !Policy.Consume(tool, principal, decision?.Rule))
+            if (Policy != null && !Policy.Consume(attempt.Tool, attempt.Principal, rule))
             {
                 await ReleaseHold(claim);
                 await ReleaseConsent(claim, proof);
                 await Journal.FinishPaymentAsync(claim, "failed", "policy: the permitted use was exhausted by a concurrent call");
                 return Declined("Policy: the permitted use was exhausted by a concurrent call. Nothing was dispatched.");
             }
+            return null;
         }
         catch (BudgetExceededException ex)
         {
@@ -426,19 +458,28 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         }
         catch
         {
-            // A retry can reuse the hold ID once the claim returns to pending.
-            // Cleanup belongs to this worker and outlives caller cancellation.
-            try
-            {
-                try { await ReleaseConsent(claim, proof); }
-                finally { if (held) await ReleaseHold(claim); }
-            }
-            finally { await Journal.InterruptPaymentAsync(claim, dispatched: false); }
+            await InterruptBeforeDispatchAsync(attempt, held);
             throw;
         }
+    }
 
-        // The client no longer owns the lifetime of the dispatch. Bound it
-        // independently and record an unknown result on any ambiguous exit.
+    private async ValueTask InterruptBeforeDispatchAsync(PaymentAttempt attempt, bool held)
+    {
+        // A pending retry can reuse this hold ID. Keep the journal transition
+        // last and try each cleanup even if the previous write failed.
+        try
+        {
+            try { await ReleaseConsent(attempt.Claim, attempt.Consent); }
+            finally { if (held) await ReleaseHold(attempt.Claim); }
+        }
+        finally { await Journal.InterruptPaymentAsync(attempt.Claim, dispatched: false); }
+    }
+
+    private async ValueTask<JsonObject> DispatchPaymentAsync(PaymentAttempt attempt, IPaymentMethod provider)
+    {
+        var claim = attempt.Claim;
+        var request = attempt.Request;
+        var id = request.OperationId;
         DispatchResult result;
         try
         {
@@ -455,7 +496,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         if (!result.Ok && result.Definitive)
         {
             await ReleaseHold(claim);
-            await ReleaseConsent(claim, proof);
+            await ReleaseConsent(claim, attempt.Consent);
             await Journal.FinishPaymentAsync(claim, "failed", result.Reason ?? "declined");
             return Failed(result.Reason ?? "declined");
         }
@@ -465,25 +506,35 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             await Journal.FinishPaymentAsync(claim, "unknown", reason);
             return Uncertain(id, "Unverified result: " + reason);
         }
-        terms["providerReference"] = result.ProviderReference;
+        return await RecordProviderEvidenceAsync(attempt, result.Status, result.ProviderReference);
+    }
+
+    private async ValueTask<JsonObject> RecordProviderEvidenceAsync(
+        PaymentAttempt attempt, string status, string reference)
+    {
+        var claim = attempt.Claim;
+        var request = attempt.Request;
+        var id = request.OperationId;
+        var terms = attempt.Terms.DeepClone().AsObject();
+        terms["providerReference"] = reference;
         var receipt = new JsonObject
         {
             ["operationId"] = id,
-            ["principalId"] = principal.Id,
+            ["principalId"] = attempt.Principal.Id,
             ["supportReference"] = id,
-            ["payee"] = merchant,
-            ["status"] = result.Status,
-            ["total"] = amount.ToJson(),
+            ["payee"] = request.Payee,
+            ["status"] = status,
+            ["total"] = request.Amount.ToJson(),
             ["at"] = Now(),
-            ["providerReference"] = result.ProviderReference,
-            ["nextAction"] = result.Status == "captured" ? "Nothing further is needed." : "The payment is authorized; capture completes it."
+            ["providerReference"] = reference,
+            ["nextAction"] = status == "captured" ? "Nothing further is needed." : "The payment is authorized; capture completes it."
         };
         try
         {
             await Persist(() => store.SetAsync(Terms(id), terms, TimeSpan.FromDays(1)));
-            await Persist(() => Save(receipt, key, name, CancellationToken.None));
-            await Confirm(claim, amount);
-            if (!await Journal.FinishPaymentAsync(claim, "succeeded", result.ProviderReference))
+            await Persist(() => Save(receipt, request.IdempotencyKey, attempt.Method, CancellationToken.None));
+            await Confirm(claim, request.Amount);
+            if (!await Journal.FinishPaymentAsync(claim, "succeeded", reference))
                 return Uncertain(id, "The payment operation changed after dispatch. Check its status.");
         }
         catch
