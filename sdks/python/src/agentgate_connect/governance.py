@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 from importlib.resources import files
-import json
-import re
 from threading import Lock
 
-from .approval import ApprovalGate
 from ._version import __version__
+from .approval import ApprovalGate
 from .oauth import OAuthServer
 from .rate_limit import RateLimiter
 from .schema import dumps, validate_json_schema
@@ -142,7 +142,8 @@ def build_governance_report(
         ],
     )
     for kind, reg in g._entries.items():
-        policy[kind] = []
+        entries: list[dict] = []
+        policy[kind] = entries
         for key, (owner, entry) in reg._registrations():
             info = entry.info
             row = dict(owner=_id(owner), consistent=True, scopes=_scopes(entry.scopes))
@@ -155,22 +156,18 @@ def build_governance_report(
                 label = info.get("title", meta.get("title"))
                 flag = info.get("requiresApproval", False)
                 review = flag or mode == "all" or mode == "listed" and key in rules
+                access = "public" if info.get("public") else "legacy"
+                if entry.scopes:
+                    access = "scoped"
+                approval = "conditional" if mode == "dynamic" else "none"
                 row.update(
-                    access="scoped"
-                    if entry.scopes
-                    else "public"
-                    if info.get("public")
-                    else "legacy",
+                    access=access,
                     titleDigest=_hash(label) if label is not None else None,
                     readOnlyHint=meta.get("readOnlyHint"),
                     requiresApproval=flag,
-                    approval="required"
-                    if review
-                    else "conditional"
-                    if mode == "dynamic"
-                    else "none",
+                    approval="required" if review else approval,
                 )
-            policy[kind].append(row)
+            entries.append(row)
     return read_governance_report(
         dict(
             schemaVersion=1,
@@ -283,7 +280,7 @@ def compare_governance_reports(approved, candidate):
     a, b = map(read_governance_report, (approved, candidate))
     if a["deployment"] != b["deployment"]:
         raise ValueError("Governance deployment labels differ.")
-    changes = Counter()
+    changes: Counter[tuple[str, str]] = Counter()
 
     def fields(area, x, y):
         if x is None or y is None:

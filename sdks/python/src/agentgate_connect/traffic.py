@@ -311,8 +311,10 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
         for k in ("access-control-allow-private-network", "access-control-allow-origin"):
             if k in h:
                 del h[k]
-        if any_origin or origin:
-            h["access-control-allow-origin"] = "*" if any_origin else origin
+        if any_origin:
+            h["access-control-allow-origin"] = "*"
+        elif origin:
+            h["access-control-allow-origin"] = origin
         if not any_origin:
             h["vary"] = merge_vary(*h.getlist("vary"), "Origin")
         h["access-control-expose-headers"] = merge_vary(

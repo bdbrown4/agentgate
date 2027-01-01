@@ -101,7 +101,9 @@ def analyze_tool_result(value, *, max_bytes=None):
         mirror = _mirror(value.get("content"), value["structuredContent"])
         value = value["structuredContent"]
 
-    ids, images, repeated = {}, set(), 0
+    ids: dict[tuple | str, int] = {}
+    images: set[str] = set()
+    repeated = 0
 
     def visit(v, image=False):
         nonlocal repeated

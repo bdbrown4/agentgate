@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import base64
-from copy import deepcopy
 import datetime as dt
 import ipaddress
 import json
 import math
 import re
+from copy import deepcopy
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -455,7 +455,7 @@ def compact_descriptor(tool: dict) -> tuple[dict, Any]:
         return full, small, project
 
     full, small, project = walk(root)
-    if project is None:
+    if project is None or not isinstance(root, dict):
         return tool, None
     input_schema = tool["inputSchema"]
     if (

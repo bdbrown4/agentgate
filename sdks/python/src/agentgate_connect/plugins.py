@@ -6,7 +6,14 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from threading import RLock
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+if TYPE_CHECKING:
+    from .gateway import AgentGateway as _PluginGateway
+else:
+    # The gateway imports the registry during initialization. Keep runtime
+    # dataclass introspection independent of that import order.
+    _PluginGateway = object
 
 T = TypeVar("T")
 
@@ -135,7 +142,7 @@ class GatewayPlugin:
 
 @dataclass(frozen=True)
 class PluginApi:
-    gateway: object
+    gateway: _PluginGateway
     name: str
     namespace: str = ""
 

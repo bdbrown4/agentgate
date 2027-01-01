@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
+from typing import TypeGuard
 
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
 _ISSUES = ("empty", "missing", "unexpected", "negativeHit", "duplicate", "rank")
@@ -29,7 +30,7 @@ def _field(value):
     )
 
 
-def _ids(values):
+def _ids(values: object) -> TypeGuard[list[str]]:
     return isinstance(values, list) and len(values) <= 1000 and all(map(_label, values))
 
 
@@ -47,8 +48,7 @@ def valid_rule(value, *, local=True):
         not _ids(expected)
         or len(expected) != len(set(expected))
         or type(extra) is not bool
-        or not expected
-        and (extra or "maxFirstRank" in value)
+        or (not expected and (extra or "maxFirstRank" in value))
     ):
         return False
     rank = value.get("maxFirstRank", 1)

@@ -1,10 +1,10 @@
 """Generate equivalent HTTP and HTML links for host pages and preserve unrelated metadata."""
 
-from html import escape
 import re
+from html import escape
 from urllib.parse import quote, urljoin, urlsplit
-import idna
 
+import idna
 from starlette.responses import Response
 
 CATALOG = "/.well-known/ai-catalog.json"
@@ -59,13 +59,14 @@ def prefers_markdown(accept):
 
 
 def merge_vary(*values):
-    seen = {}
+    seen: dict[str, str] = {}
     for group in values:
         for name in (group or "").split(","):
-            if name.strip() == "*":
+            name = name.strip()
+            if name == "*":
                 return "*"
-            if name.strip():
-                seen.setdefault(name.lower().strip(), name.strip())
+            if name:
+                seen.setdefault(name.lower(), name)
     return ", ".join(seen.values())
 
 

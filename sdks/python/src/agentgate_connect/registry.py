@@ -1,9 +1,9 @@
 """Offline conversion of reviewed MCP connection cards to remote-only listings."""
 
-from copy import deepcopy
 import json
 import re
 import unicodedata
+from copy import deepcopy
 
 REGISTRY_SCHEMA_URL = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
 SERVER_CARD_SCHEMA_URL = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
@@ -42,7 +42,8 @@ def _url(value, path, limit=4096):
     parts = re.fullmatch(
         r"https://([a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?(/[a-zA-Z0-9._~!$&'()*+,;=:@%/-]*)?", value
     )
-    _check(parts and not re.search("%(?![a-fA-F0-9]{2})|%7[bdBD]", value), problem)
+    if parts is None or re.search("%(?![a-fA-F0-9]{2})|%7[bdBD]", value):
+        raise ValueError(problem)
     host = parts[1].lower()
     port = int(parts[2] or "443")
     _check(
