@@ -9,7 +9,9 @@ See the [TypeScript declarations](../sdks/typescript/src/types.ts) for options. 
 ```ts
 import { createAgentGateway, defineConfig } from '@bdbrown4/agentgate';
 
-export const gateway = createAgentGateway(defineConfig({ /* ... */ }));
+export const gateway = createAgentGateway(defineConfig({
+  site: { name: 'Kitchen', url: 'https://kitchen.example' },
+}));
 ```
 
 `defineConfig` is identity: it only gives you IntelliSense and type errors in
@@ -167,7 +169,9 @@ visible to the caller. Keep its response private. See
 ### Example tool definition
 
 ```ts
-{
+import type { McpTool } from '@bdbrown4/agentgate';
+
+const searchProducts: McpTool = {
   name: 'search_products',            // unique, [a-zA-Z0-9_-], max 128
   title: 'Catalog search',           // optional: human label for UIs
   description: 'Search the catalog.',
@@ -185,7 +189,7 @@ visible to the caller. Keep its response private. See
     structuredContent: { /* optional machine-readable result */ },
     isError: false,
   }),
-}
+};
 ```
 
 `title` and `annotations` are advertised in `tools/list` and the tool card.

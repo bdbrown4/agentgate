@@ -96,14 +96,23 @@ explain batch costs and the separate verification limit.
 ## Enabling shared state
 
 ```ts
-const store = createRedisStore(redisClient); // or Postgres, or SQLite
+import {
+  createAgentGateway, createStateTaskStore, type A2AHandlers, type SiteInfo,
+} from '@bdbrown4/agentgate';
+import { createRedisStore, type RedisLike } from '@bdbrown4/agentgate/state/redis';
 
-const gateway = createAgentGateway({
-  site,
-  state: store,                                  // approvals and other gateway state
-  rateLimit: { max: 100, windowMs: 60_000, store }, // one quota across instances
-  a2a: { onMessage, store: createStateTaskStore(store, { ttlSeconds: 86400 }) },
-});
+export function sharedGateway(
+  site: SiteInfo,
+  redisClient: RedisLike,
+  onMessage: NonNullable<A2AHandlers['onMessage']>,
+) {
+  const store = createRedisStore(redisClient);
+  return createAgentGateway({
+    site, state: store,
+    rateLimit: { max: 100, windowMs: 60_000, store },
+    a2a: { onMessage, store: createStateTaskStore(store, { ttlSeconds: 86400 }) },
+  });
+}
 ```
 
 ## Migration and rollback

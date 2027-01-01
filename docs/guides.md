@@ -13,8 +13,11 @@ tools an anonymous caller can see (with `title`, description, whether the tool
 registers in browsers, whether it needs approval) and any explicit host facts.
 
 ```ts
-import { buildPublicDescription } from '@bdbrown4/agentgate';
-const description = buildPublicDescription(gateway, { facts: [{ title: 'Hours', body: '9-5 ET' }] });
+import { buildPublicDescription, type AgentGateway } from '@bdbrown4/agentgate';
+
+export function describeShop(gateway: AgentGateway) {
+  return buildPublicDescription(gateway, { facts: [{ title: 'Hours', body: '9-5 ET' }] });
+}
 ```
 
 Three renderers turn it into documents you can serve anywhere:
@@ -28,7 +31,9 @@ Three renderers turn it into documents you can serve anywhere:
 ## Enabling the guide routes
 
 ```ts
-createAgentGateway({
+import { createAgentGateway } from '@bdbrown4/agentgate';
+
+export const gateway = createAgentGateway({
   site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' },
   guides: {
     agents: true,          // GET/HEAD /agents          (HTML)
@@ -65,13 +70,21 @@ served). **It cannot and does not touch your homepage** - that response is yours
 The helpers in `sdks/typescript/src/discovery.ts` let a host opt in:
 
 ```ts
-import { agentDiscoveryHeaders, agentHeadTags, agentNotice } from '@bdbrown4/agentgate';
+import {
+  agentDiscoveryHeaders, agentHeadTags, agentNotice, type AgentGateway,
+} from '@bdbrown4/agentgate';
 
-const headers = agentDiscoveryHeaders(gateway, { link: res.getHeader('link'), vary: res.getHeader('vary') });
-// { link: '<.../agents>; rel="alternate"; type="text/html", ..., <.../ai-catalog.json>; rel="ai-catalog", ...',
-//   vary: 'Accept' }
-const tags = agentHeadTags(gateway);   // <link rel="ai-catalog" ...> etc. for <head>
-const notice = agentNotice(gateway);   // a small <aside> linking the guides
+export function discovery(gateway: AgentGateway, previous: Headers) {
+  const headers = agentDiscoveryHeaders(gateway, {
+    link: previous.get('Link'),
+    vary: previous.get('Vary'),
+  });
+  return {
+    headers,
+    tags: agentHeadTags(gateway),
+    notice: agentNotice(gateway),
+  };
+}
 ```
 
 - `agentDiscoveryHeaders` merges with what you already send: one entry per

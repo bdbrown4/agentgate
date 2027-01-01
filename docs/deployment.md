@@ -45,9 +45,11 @@ stay in process memory. The per-request protocol can operate without a session.
 For example, workers on a single host can share a SQLite database.
 
 ```ts
+import { createAgentGateway } from '@bdbrown4/agentgate';
 import { createSqliteStore } from '@bdbrown4/agentgate/state/sqlite';
 import { DatabaseSync } from 'node:sqlite';
 
+const site = { name: 'Kitchen', url: 'https://kitchen.example' };
 const state = createSqliteStore(new DatabaseSync('agentgate.db'));
 createAgentGateway({
   site,
