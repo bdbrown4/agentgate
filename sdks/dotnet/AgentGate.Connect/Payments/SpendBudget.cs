@@ -260,14 +260,20 @@ public sealed class SpendBudget
     }
 
     /// <summary>Close a held reservation using a provider-confirmed outcome.</summary>
-    public async ValueTask<JsonObject> ReconcileAsync(string id, string outcome, CancellationToken token = default)
+    public async ValueTask<JsonObject> ReconcileAsync(string id, string outcome, CancellationToken token = default) =>
+        await TryReconcileAsync(id, outcome, token) ??
+        throw new InvalidOperationException("Reservation is missing or already closed");
+
+    // No active hold is a normal outcome during recovery. Store failures and
+    // competing updates still propagate to the owner of the payment.
+    internal async ValueTask<JsonObject?> TryReconcileAsync(string id, string outcome, CancellationToken token)
     {
         if (outcome is not ("settled" or "released")) throw new ArgumentException("Unknown outcome");
         for (int i = 0; i < 5; i++)
         {
             var key = Key(id);
             if (await store.GetAsync(key, token) is not JsonObject current || (string?)current["state"] != "held")
-                throw new InvalidOperationException("Reservation is missing or already closed");
+                return null;
             var next = current.DeepClone().AsObject();
             next["state"] = outcome;
             TimeSpan? ttl = null;

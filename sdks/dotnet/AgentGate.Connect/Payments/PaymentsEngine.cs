@@ -217,9 +217,8 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
 
     private async ValueTask ReleaseHold(JsonObject row)
     {
-        if (Budget == null) return;
-        try { await Budget.ReleaseAsync(Hold(row)); }
-        catch (InvalidOperationException ex) when (ex.Message == "Reservation is missing or already closed") { }
+        if (Budget != null)
+            await Budget.TryReconcileAsync(Hold(row), "released", CancellationToken.None);
     }
 
     private ValueTask Confirm(JsonObject row, Money amount) => Budget == null ? ValueTask.CompletedTask

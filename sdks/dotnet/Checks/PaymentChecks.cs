@@ -44,6 +44,7 @@ internal static partial class GatewayChecks
         SpendLimitSettings();
         await InterruptedHold();
         await InterruptedBeforeDispatch();
+        await ReservationErrors();
         await LatePayment();
         await ConcurrentPayments();
         await PaymentAccess();
@@ -190,6 +191,45 @@ internal static partial class GatewayChecks
                 provider.Captures == 1 && await budget.WindowTotalAsync("USD") == 250,
                 "Recovery must settle a single capture");
         }
+    }
+
+    private static async Task ReservationErrors()
+    {
+        using var store = new ProbeStore();
+        var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+        const string message = "Reservation is missing or already closed";
+        try
+        {
+            await budget.ReleaseAsync("missing");
+            throw new Exception("Releasing an absent reservation should fail");
+        }
+        catch (InvalidOperationException ex) when (ex.Message == message) { }
+
+        // A store can report the same text. Idempotent cleanup must propagate
+        // that error because the hold may still be open.
+        var failure = new InvalidOperationException(message);
+        var provider = new TestPayment
+        {
+            Dispatch = (_, _) =>
+            {
+                store.Before = (verb, key, _) =>
+                {
+                    if (verb != "get" || !key.StartsWith("payments:budget:reservation:", StringComparison.Ordinal)) return;
+                    store.Before = null;
+                    throw failure;
+                };
+                return ValueTask.FromResult(new DispatchResult(false, Definitive: true));
+            }
+        };
+        var engine = new PaymentsEngine(store, [provider]) { Budget = budget };
+        try
+        {
+            await engine.PayAsync(Shopper, Purchase("failed-release"));
+            throw new Exception("A failed reservation read was mistaken for a closed hold");
+        }
+        catch (InvalidOperationException ex) when (ex == failure) { }
+        Require(provider.Count == 1 && await budget.WindowTotalAsync("USD") == 250,
+            "A failed cleanup must leave unconfirmed spend accounted for");
     }
 
     private static async Task InterruptedHold()
