@@ -1,9 +1,8 @@
 import type { AgentGateway } from '../gateway.ts';
-import { stableStringify } from '../approval.ts';
+import { createToolCalls } from './mcp-tools.ts';
 import { mediaPreferences } from '../accept.ts';
 import { anonymousSessionId } from '../middleware.ts';
-import { json, isStandardSchema, type ApprovalNotice, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
-import { validateJsonSchema, validateOutputSchema } from '../validate.ts';
+import { json, isStandardSchema, type InferToolArgs, type InputSchema, type ToolContext } from '../types.ts';
 import { recordMcp, type McpOutcome } from '../mcp-analytics.ts';
 import {
   badRequest, error, frame, messageId, objectValue, serveMcpPost, sessionNotFound, type McpMessage,
@@ -158,32 +157,6 @@ export interface McpHandlers {
   jsonSchema?: (schema: StandardSchemaV1) => JsonSchema;
 }
 
-function formatIssuePath(path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string {
-  return path
-    .map((segment) => String(typeof segment === 'object' && segment !== null && 'key' in segment ? segment.key : segment))
-    .join('.');
-}
-
-/** Validate tool arguments against either kind of schema; returns the parsed value on success. */
-async function validateToolArguments(
-  schema: InputSchema,
-  args: unknown,
-  jsonValidator: (schema: JsonSchema, value: unknown) => string | null = validateJsonSchema,
-): Promise<{ ok: true; value: unknown } | { ok: false; message: string }> {
-  if (isStandardSchema(schema)) {
-    const outcome = await schema['~standard'].validate(args);
-    if (outcome.issues) {
-      const message = outcome.issues
-        .map((issue) => (issue.path?.length ? `${formatIssuePath(issue.path)}: ${issue.message}` : issue.message))
-        .join('; ');
-      return { ok: false, message };
-    }
-    return { ok: true, value: outcome.value };
-  }
-  const problem = jsonValidator(schema, args);
-  return problem ? { ok: false, message: problem } : { ok: true, value: args };
-}
-
 /**
  * The JSON Schema to advertise in tools/list and WebMCP. A Standard Schema is converted
  * with the mcp.jsonSchema option when provided, else advertised permissively.
@@ -231,49 +204,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   // registered at startup) and every surface reads it per request, so
   // registrations made after startup are served immediately.
   const sessions = new Map<string, Session>();
-  // HTTP clients can reuse ids across independent connections. Cancel only
-  // an unambiguous call, preserving the id's JSON type and the caller/session.
-  const inflight = new Map<string, Set<AbortController>>();
-  const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
-  const inflightKey = (principalId: string, sessionId: string | undefined, id: string | number | null) =>
-    JSON.stringify([principalId, sessionId, id]);
-
-  async function withinCall(
-    key: string, request: Request, scope: AbortSignal | undefined, timeoutMs: number,
-    onInterrupt: (timedOut: boolean) => Response, run: (signal: AbortSignal, startTimer: () => void) => Promise<Response>,
-  ): Promise<Response> {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const group = inflight.get(key) ?? new Set<AbortController>();
-    group.add(controller);
-    inflight.set(key, group);
-    const disconnect = () => controller.abort('disconnect');
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const startTimer = () => { timer = setTimeout(() => controller.abort('timeout'), timeoutMs); };
-    let interrupt!: () => void;
-    const interrupted = new Promise<Response>(resolve => {
-      interrupt = () => resolve(onInterrupt(signal.reason === 'timeout'));
-      signal.addEventListener('abort', interrupt, { once: true });
-    });
-    request.signal?.addEventListener('abort', disconnect, { once: true });
-    scope?.addEventListener('abort', disconnect, { once: true });
-    try {
-      if (request.signal?.aborted || scope?.aborted) {
-        disconnect();
-        return await interrupted;
-      }
-      // A handler may ignore cancellation. Release the transport promptly,
-      // and check signal.aborted before every subsequent stage of the call.
-      return await Promise.race([interrupted, run(signal, startTimer)]);
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', interrupt);
-      request.signal?.removeEventListener('abort', disconnect);
-      scope?.removeEventListener('abort', disconnect);
-      group.delete(controller);
-      if (group.size === 0) inflight.delete(key);
-    }
-  }
+  const calls = createToolCalls(gateway, outcomes);
 
   function ownsSession(sessionId: string, principal: string): boolean {
     const session = sessions.get(sessionId);
@@ -289,36 +220,6 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   let draining = false;
   const SESSION_IDLE_MS = 3_600_000;
   const MAX_STREAMS_PER_SESSION = 5;
-
-  // ── MRTR approval continuations (MCP 2026-07-28) ────────────────────
-  // The requestState is an opaque single-use token; the record behind it
-  // binds the retry to one principal, tool and argument set. It is NOT an
-  // authorization: on retry the approval store is re-read, and only a human
-  // decision recorded there can let the call proceed.
-  const MRTR_TTL_SECONDS = 600;
-  const mrtrKey = (token: string) => `mcp:mrtr:${token}`;
-  const argsFingerprint = (args: unknown) => stableStringify(args ?? {});
-
-  interface MrtrRecord {
-    principal: string;
-    tool: string;
-    args: string;
-    approvalId: string;
-  }
-
-  async function mintRequestState(principal: string, tool: string, args: unknown, approvalId: string): Promise<string | undefined> {
-    const store = gateway.options.state;
-    if (!store) return undefined;
-    const token = crypto.randomUUID();
-    await store.set<MrtrRecord>(mrtrKey(token), { principal, tool, args: argsFingerprint(args), approvalId }, MRTR_TTL_SECONDS);
-    return token;
-  }
-
-  async function redeemRequestState(token: unknown): Promise<MrtrRecord | undefined> {
-    const store = gateway.options.state;
-    if (!store || typeof token !== 'string' || !token) return undefined;
-    return store.take<MrtrRecord>(mrtrKey(token));
-  }
 
   function touch(session: Session): void {
     session.lastUsed = Date.now();
@@ -402,7 +303,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   }
 
   async function handleMessage(message: McpMessage): Promise<Response> {
-    const { body, principal, request, sessionId, scope, modern, clientCapabilities, progress } = message;
+    const { body, principal, sessionId, modern } = message;
     const id = messageId(body);
     const method = typeof body.method === 'string' ? body.method : '';
     const params = objectValue(body.params) ?? {};
@@ -434,8 +335,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       // outside the principal and session that issued it, so one caller can
       // never abort another's work.
       if (typeof requestId === 'number' || typeof requestId === 'string') {
-        const group = inflight.get(inflightKey(principal.id, modern ? undefined : sessionId, requestId));
-        if (group?.size === 1) group.values().next().value?.abort('cancelled');
+        calls.cancel(message, requestId);
       }
       return new Response(null, { status: 202 });
     }
@@ -494,238 +394,8 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
             inputSchema: toolJsonSchema(tool.inputSchema, handlers.jsonSchema),
           })),
         });
-      case 'tools/call': {
-        const name = params.name;
-        const tool = typeof name === 'string' ? gateway.registry.tools.get(name) : undefined;
-        if (typeof name !== 'string' || !tool || !gateway.decideToolCall(principal, tool).allowed) {
-          if (tool) gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok: false });
-          return error(id, -32602, `Unknown tool: ${String(name)}`);
-        }
-        // Some MCP clients validate any structuredContent against outputSchema,
-        // even on failures. Keep machine-readable error details outside success data.
-        const toolReply = (value: McpToolResult): Response => {
-          if (!tool.outputSchema || !value.isError || value.structuredContent === undefined) return respond(value);
-          const { structuredContent, _meta, ...rest } = value;
-          return respond({
-            ...rest, _meta: { ...objectValue(_meta), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
-          });
-        };
-        let args: unknown = params.arguments ?? {};
-        const format = gateway.compactFormat(tool);
-        let compact = false;
-        const input = objectValue(args);
-        if (format && input && Object.hasOwn(input, 'responseMode')) {
-          const { responseMode, ...businessArgs } = input;
-          if (responseMode !== 'full' && responseMode !== 'compact') {
-            return error(id, -32602, 'responseMode must be "full" or "compact".');
-          }
-          compact = responseMode === 'compact';
-          args = businessArgs;
-        }
-
-        const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
-        let finished = false;
-        const audit = (ok: boolean, cancelled = false) => {
-          if (finished) return;
-          finished = true;
-          gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok, ...(cancelled ? { cancelled } : {}) });
-        };
-        const onInterrupt = (timeout: boolean) => {
-          audit(false, !timeout);
-          if (!timeout) return new Response(null, { status: 202 });
-          return respond({ content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
-        };
-        return withinCall(inflightKey(principal.id, modern ? undefined : sessionId, id), request, scope, timeoutMs, onInterrupt, async (signal, startTimer) => {
-          const stopped = () => new Response(null, { status: 202 });
-          const checkCurrent = (): Response | undefined => {
-            if (signal.aborted) return stopped();
-            if (gateway.registry.tools.get(name) !== tool) return error(id, -32602, `Unknown tool: ${name}`);
-            try {
-              gateway.assertToolPolicyUnchanged(tool);
-            } catch (err) {
-              audit(false);
-              const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool policy changed after registration; refusing to run it';
-              return respond({ content: [{ type: 'text', text }], isError: true });
-            }
-            if (!gateway.decideToolCall(principal, tool).allowed) return error(id, -32602, `Unknown tool: ${name}`);
-          };
-          let checked: Awaited<ReturnType<typeof validateToolArguments>>;
-          try {
-            checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
-          } catch (err) {
-            if (signal.aborted) return stopped();
-            audit(false);
-            return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
-          }
-          // A plugin can retire or replace a tool during an asynchronous stage.
-          let refused = checkCurrent();
-          if (refused) return refused;
-          if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
-          const policy = gateway.registeredPolicy(tool);
-          if (gateway.approvals && (policy.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
-            let approval: Awaited<ReturnType<typeof gateway.approvals.check>>;
-            // Modern continuation: requestState is single-use and bound to this
-            // principal, tool and argument set. It is only a hint that a prompt
-            // happened - the human's decision is re-read from the approval store.
-            const requestState = modern ? await redeemRequestState(params.requestState) : undefined;
-            if (signal.aborted) return stopped();
-            if (modern && params.requestState !== undefined && !requestState) {
-              return error(id, -32602, 'Unknown, expired or already-used requestState: retry the original call');
-            }
-            if (requestState && (requestState.principal !== principal.id || requestState.tool !== tool.name || argsFingerprint(JSON.parse(requestState.args)) !== argsFingerprint(checked.value))) {
-              return error(id, -32602, 'requestState does not match this principal, tool and arguments');
-            }
-            const elicitation = modern ? objectValue(objectValue(params.inputResponses)?.approval) : undefined;
-            if (elicitation?.action === 'decline' || elicitation?.action === 'cancel') {
-              audit(false);
-              return respond({ content: [{ type: 'text', text: 'Approval declined: the call was not executed.' }], isError: true });
-            }
-            try {
-              approval = await gateway.approvals.check(principal, tool.name, checked.value);
-            } catch {
-              // Authorization state is unavailable: fail closed, write nothing.
-              audit(false);
-              return respond({
-                content: [{ type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' }],
-                isError: true,
-              });
-            }
-            refused = checkCurrent();
-            if (refused) return refused;
-            if (approval.kind === 'pending') {
-              audit(false);
-              if (modern && clientCapabilities?.elicitation) {
-                const nextState = await mintRequestState(principal.id, tool.name, checked.value, approval.id);
-                if (signal.aborted) return stopped();
-                if (nextState) {
-                  return respond({
-                    resultType: 'input_required',
-                    inputRequests: {
-                      approval: {
-                        method: 'elicitation/create',
-                        params: {
-                          mode: 'form',
-                          message: `Approve ${tool.name}? It will run with your permissions. The human must decide at ${approval.url} - answering here alone does not authorize it. Arguments: ${argsFingerprint(checked.value).slice(0, 300)}`,
-                          requestedSchema: {
-                            type: 'object',
-                            properties: { decision: { type: 'string', enum: ['approve', 'deny'], title: 'Decision' } },
-                            required: ['decision'],
-                          },
-                        },
-                      },
-                    },
-                    requestState: nextState,
-                  });
-                }
-              }
-              const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };
-              let delivered: McpToolResult | void = undefined;
-              for (const channel of gateway.options.approvals?.channels ?? []) {
-                try {
-                  delivered = await channel.deliver({ id: approval.id, url: approval.url, tool: tool.name, principal, arguments: JSON.parse(argsFingerprint(checked.value)) });
-                } catch (err) {
-                  console.error(`[agentgate] approval channel ${channel.name} threw:`, err);
-                  delivered = undefined;
-                }
-                if (signal.aborted) return stopped();
-                if (delivered) {
-                  notice.channel = channel.name;
-                  break;
-                }
-              }
-              const base = delivered ?? {
-                content: [{ type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` }],
-                isError: true,
-              };
-              const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
-              const pending = toolReply({ ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
-              outcomes?.set(pending, 'pending');
-              return pending;
-            }
-            if (approval.kind === 'denied') {
-              audit(false);
-              const notice: ApprovalNotice = {
-                id: approval.id,
-                url: gateway.approvals.url(approval.id),
-                tool: tool.name,
-                status: 'denied',
-                channel: 'link',
-              };
-              return toolReply({
-                content: [{ type: 'text', text: 'Approval denied: a human rejected this call.' }],
-                isError: true,
-                structuredContent: { approval: notice },
-              });
-            }
-          }
-          startTimer();
-          const hookCtx = { tool: tool.name, args: checked.value, principal };
-          const hookError = (err: unknown): Response => {
-            audit(false);
-            console.error(`[agentgate] hook for ${tool.name} threw:`, err);
-            const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Hook failed';
-            return respond({ content: [{ type: 'text', text }], isError: true });
-          };
-          try {
-            let early: McpToolResult | void;
-            try {
-              early = await gateway.options.hooks?.beforeToolCall?.(hookCtx);
-            } catch (err) {
-              return signal.aborted ? stopped() : hookError(err);
-            }
-            refused = checkCurrent();
-            if (refused) return refused;
-            const out = early ?? await tool.handler(checked.value, {
-              principal, request, signal, meta: objectValue(params._meta),
-              progress: (...args) => { if (!signal.aborted) progress?.(...args); },
-            });
-            if (signal.aborted) return stopped();
-            let final = out;
-            try {
-              final = (await gateway.options.hooks?.afterToolCall?.(hookCtx, final)) ?? final;
-            } catch (err) {
-              return signal.aborted ? stopped() : hookError(err);
-            }
-            if (signal.aborted) return stopped();
-            if (tool.outputSchema && !final.isError && !final.error) {
-              // Check the actual JSON representation (e.g. omitted undefined fields
-              // and serialized dates), including results supplied by either hook.
-              const wire: McpToolResult = JSON.parse(JSON.stringify(final));
-              const data = wire.structuredContent;
-              const invalidOutput = (reason: 'invalid' | 'limit') => {
-                if (reason === 'limit') console.warn(`[agentgate] tool ${tool.name}: output validation exceeded its work limit`);
-                const text = reason === 'limit'
-                  ? 'Tool result withheld because output validation exceeded its work limit.'
-                  : 'Tool result did not match its output schema.';
-                audit(false);
-                return respond({ isError: true, content: [{ type: 'text', text }] });
-              };
-              // Validate the full result even when the caller will see fewer fields.
-              if (!data || typeof data !== 'object' || Array.isArray(data)) return invalidOutput('invalid');
-              const failure = validateOutputSchema(format?.full ?? tool.outputSchema, data, gateway.options.validator);
-              if (failure) return invalidOutput(failure);
-              if (format && compact) {
-                const projected = format.project(data as Record<string, unknown>);
-                const compactFailure = validateOutputSchema(format.schema, projected, gateway.options.validator);
-                if (compactFailure) return invalidOutput(compactFailure);
-                wire.structuredContent = projected;
-                // A stale text copy or image attachment defeats the requested compact result.
-                wire.content = [{ type: 'text', text: JSON.stringify(projected) }];
-              }
-              final = wire;
-            }
-            audit(!final.isError && !final.error);
-            if (final.error) return error(id, final.error.code, final.error.message, final.error.data);
-            return toolReply(final);
-          } catch (err) {
-            if (signal.aborted) return stopped();
-            audit(false);
-            console.error(`[agentgate] tool ${tool.name} threw:`, err);
-            const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool failed';
-            return respond({ content: [{ type: 'text', text }], isError: true });
-          }
-        });
-      }
+      case 'tools/call':
+        return calls.run(message, params, id, respond);
       case 'resources/list':
         return respond({
           resources: gateway.registry.resources.list().filter(item => gateway.canRead(principal, item))
