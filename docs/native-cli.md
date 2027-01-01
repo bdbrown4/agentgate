@@ -59,6 +59,8 @@ agentgate-doctor-py simulate --portable kitchen
 
 `simulate` starts a temporary loopback gateway. It negotiates MCP, lists tools and **calls the sample tool**. It also reads the A2A card, checks the modern MCP handshake and sends a test A2A message. The default search argument is `example`, so a response of `No products match.` is expected with this catalog. A successful request and response test the integration even when the result is empty. A key-protected starter refuses anonymous simulation.
 
+With the TypeScript CLI, omitting `--portable` runs the handlers in `agentgate.config.ts`. A simulation calls the tools returned by the anonymous MCP listing, including any public write tools, and sends an A2A message. Use isolated test data and service credentials. For discovery and negotiation without business tool calls, use [Doctor](doctor.md) without a search fixture.
+
 ## Serve it and inspect it
 
 ```sh

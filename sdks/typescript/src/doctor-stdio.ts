@@ -4,8 +4,8 @@ import { type DoctorCase, matchDoctorCase, readDoctorCases } from './doctor-case
 import { validateJsonSchema } from './validate.ts';
 import { checkStdioTools, stdioToolName } from './doctor-stdio-tools.ts';
 import { StdioFailure, StdioTransport } from './doctor-stdio-transport.ts';
-import { MCP_MODERN_VERSION } from './mcp-versions.ts';
-import { legacyOffered, MCP_LEGACY_VERSION, readHandshake, readToolPage } from './doctor-protocol.ts';
+import { MCP_LEGACY_VERSION, MCP_MODERN_VERSION } from './mcp-versions.ts';
+import { legacyOffered, readHandshake, readToolPage } from './doctor-protocol.ts';
 import { VERSION } from './version.ts';
 import { newQuality, scoreSearchResult, formatQuality } from './search-quality.ts';
 

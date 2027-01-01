@@ -1,8 +1,8 @@
 import type { DoctorHandshake } from './doctor.ts';
-import { legacyOffered, MCP_LEGACY_VERSION, readHandshake, readToolPage, type NegotiatedServer } from './doctor-protocol.ts';
+import { legacyOffered, readHandshake, readToolPage, type NegotiatedServer } from './doctor-protocol.ts';
 import { readListedTools } from './doctor-tools.ts';
 import { isRecord } from './json-object.ts';
-import { MCP_MODERN_VERSION } from './mcp-versions.ts';
+import { MCP_LEGACY_VERSION, MCP_MODERN_VERSION } from './mcp-versions.ts';
 import { VERSION } from './version.ts';
 
 // The website probe can inspect an endpoint. Only the separate, opt-in case

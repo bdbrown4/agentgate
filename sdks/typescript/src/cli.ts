@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { nodeHandler } from './adapters/node.ts';
+import { runSimulation } from './cli-simulate.ts';
 import { VERSION } from './version.ts';
 import { DoctorUsageError, formatDoctorReport, probeSite } from './doctor.ts';
 import type { DoctorOptions, DoctorSurface } from './doctor.ts';
@@ -18,8 +19,8 @@ Usage:
                          Ask a few questions and write a tailored config
   agentgate check [dir]  Check the config in dir: settings, interfaces, tools
   agentgate simulate [dir]
-                         Start the config on a scratch port and run a scripted
-                         agent conversation against it (MCP + A2A)
+                         Run local MCP tools and an A2A message with sample data.
+                         Uses real handlers. Supply an isolated fixture config.
   agentgate serve [dir]  Serve the config in dir over HTTP (--port, --host)
   Add --portable to init, check, simulate or serve for an agentgate.config.json
   starter shared with Python, .NET, Go and Rust. No application modules are loaded.
@@ -346,97 +347,41 @@ export async function startServer(gateway: AgentGateway, options: { port?: numbe
   return { server, url: `http://${options.host ?? '127.0.0.1'}:${port}` };
 }
 
-/**
- * Guided setup's last step: bring the config up on an ephemeral port and run a
- * scripted agent conversation against it (MCP initialize, tools/list, one call
- * per tool, A2A card + message), so a developer sees the real surfaces answer
- * before writing a line of client code.
- */
-export async function simulate(target: string, output: NodeJS.WritableStream = process.stdout): Promise<number> {
+// A configuration module runs with the developer's privileges. Portable
+// projects are parsed separately and never take this import path.
+async function loadGateway(target: string, command: 'check' | 'serve' | 'simulate', initDir = target) {
   const configPath = join(target, 'agentgate.config.ts');
   if (!(await exists(configPath))) {
-    process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${target}" first.\n`);
-    return 1;
+    process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${initDir}" first.\n`);
+    return;
   }
-  let gateway: AgentGateway;
+  let gateway: AgentGateway | undefined;
   try {
-    const mod = await import(pathToFileURL(configPath).href);
-    gateway = mod.gateway ?? mod.default;
+    const config = await import(pathToFileURL(configPath).href);
+    gateway = config.gateway ?? config.default;
   } catch (error) {
     process.stderr.write(`agentgate: could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
+    return;
   }
-  if (!gateway || typeof gateway.handle !== 'function') {
-    process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway.\n');
-    return 1;
+  if (!gateway || typeof gateway.handle !== 'function' || !gateway.options) {
+    const hint = command === 'simulate' ? '' : ' (export const gateway = ...)';
+    process.stderr.write(`agentgate: the config must export a gateway made by createAgentGateway${hint}.\n`);
+    return;
   }
+  return gateway;
+}
+
+/** Run the real local handlers with generated arguments. Use a fixture configuration. */
+export async function simulate(target: string, output: NodeJS.WritableStream = process.stdout): Promise<number> {
+  const gateway = await loadGateway(target, 'simulate');
+  if (!gateway) return 1;
   return simulateGateway(gateway, output);
 }
 
 export async function simulateGateway(gateway: AgentGateway, output: NodeJS.WritableStream = process.stdout): Promise<number> {
   const { server, url } = await startServer(gateway, { port: 0 });
-  const base = `${url}${gateway.options.basePath}`;
-  const write = (line: string) => output.write(`${line}\n`);
-  const rpc = async (path: string, body: unknown, extraHeaders: Record<string, string> = {}): Promise<any> => {
-    const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders }, body: JSON.stringify(body) });
-    const text = await res.text();
-    const data = text.startsWith('event:') || text.startsWith('data:')
-      ? JSON.parse(text.split('\n').find((line) => line.startsWith('data: '))?.slice(6) ?? '{}')
-      : JSON.parse(text);
-    return { status: res.status, data };
-  };
-  let failures = 0;
-  const step = (ok: boolean, label: string, detail = '') => {
-    write(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? ` - ${detail}` : ''}`);
-    if (!ok) failures += 1;
-  };
   try {
-    write(`simulating ${base}`);
-    const init = await rpc('/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'agentgate simulate', version: VERSION } } });
-    step(init.status === 200 && !init.data.error, 'MCP initialize', init.data.result?.serverInfo?.name ?? init.data.error?.message);
-    const list = await rpc('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    const tools: any[] = list.data.result?.tools ?? [];
-    step(tools.length > 0, 'MCP tools/list', `${tools.length} tool(s): ${tools.map((t) => t.name).join(', ') || 'none'}`);
-    for (const tool of tools) {
-      const args: Record<string, unknown> = {};
-      for (const key of tool.inputSchema?.required ?? []) {
-        const type = tool.inputSchema?.properties?.[key]?.type;
-        args[key] = type === 'number' || type === 'integer' ? 1 : type === 'boolean' ? true : 'example';
-      }
-      const call = await rpc('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: tool.name, arguments: args } });
-      const label = `MCP tools/call ${tool.name}${Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}`;
-      const result = call.data.result;
-      const first = result?.content?.[0]?.text ?? call.data.error?.message;
-      const text = typeof first === 'string' ? first.slice(0, 90).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ') : '';
-      // A tool with an output schema carries its approval in errorData.
-      // Do not print the private approval link or attempt to approve the call.
-      const approval = result?.structuredContent?.approval ?? result?._meta?.['io.github.bdbrown4.agentgate/errorData']?.approval;
-      if (call.status !== 200 || call.data.error || !Array.isArray(result?.content)) {
-        step(false, label, text || 'Invalid MCP response');
-      } else if (approval?.status === 'pending') {
-        step(true, label, 'approval pending (expected, tool not executed)');
-      } else if (!result.isError) {
-        step(true, label, text);
-      } else if (/^(?:Tool failed|Hook failed|Tool timed out after |Tool policy changed |Tool result (?:withheld|did not match)|Approval service unavailable)/.test(text)) {
-        step(false, label, text);
-      } else if (/scope|Forbidden|unauthorized/i.test(text)) {
-        step(true, label, 'refused anonymously (expected): ' + text);
-      } else {
-        // Sample IDs need not exist in the application's database.
-        write(`warn ${label} - tool rejected sample input${text ? ': ' + text : ''}`);
-      }
-    }
-    const card = await fetch(`${base}/.well-known/agent-card.json`).then((res) => res.json()) as any;
-    step(Boolean(card.name && (card.protocolVersion || card.supportedInterfaces)), 'A2A agent card', `${card.name} (${card.protocolVersion ?? card.supportedInterfaces?.[0]?.protocolVersion})`);
-    const modern = await rpc('/mcp', {
-      jsonrpc: '2.0', id: 5, method: 'server/discover',
-      params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
-    }, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' });
-    step(modern.status === 200 && !modern.data.error, 'MCP 2026-07-28 server/discover', (modern.data.result?.supportedVersions ?? []).join(', ') || modern.data.error?.message);
-    const a2a = await rpc('/a2a', { jsonrpc: '2.0', id: 4, method: 'message/send', params: { message: { kind: 'message', messageId: crypto.randomUUID(), role: 'user', parts: [{ kind: 'text', text: 'Hello from agentgate simulate' }] } } });
-    step(!a2a.data.error, 'A2A message/send', (a2a.data.error?.message ?? a2a.data.result?.kind ?? 'answered').toString().slice(0, 90));
-    write(failures ? `\n${failures} step(s) failed. Fix the config, then run "agentgate simulate" again.` : '\nEverything answered. Next: mount the gateway in your app (agentgate --help).');
-    return failures ? 1 : 0;
+    return await runSimulation(url + gateway.options.basePath, output);
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
   }
@@ -594,24 +539,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return runEfficiency(rest);
   }
   if (command === 'check') {
-    const target = resolve(rest[0] ?? '.');
-    const configPath = join(target, 'agentgate.config.ts');
-    if (!(await exists(configPath))) {
-      process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${rest[0] ?? '.'}" first.\n`);
-      return 1;
-    }
-    let gateway: any;
-    try {
-      const mod = await import(pathToFileURL(configPath).href);
-      gateway = mod.gateway ?? mod.default;
-    } catch (error) {
-      process.stderr.write(`agentgate: could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}\n`);
-      return 1;
-    }
-    if (!gateway || typeof gateway.handle !== 'function' || !gateway.options) {
-      process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway (export const gateway = ...).\n');
-      return 1;
-    }
+    const dir = rest[0] ?? '.';
+    const gateway = await loadGateway(resolve(dir), 'check', dir);
+    if (!gateway) return 1;
     const { report, problems, warnings } = checkGateway(gateway);
     process.stdout.write(`${report}\n`);
     if (problems.length) {
@@ -628,24 +558,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const i = rest.indexOf(`--${name}`);
       return i >= 0 ? rest[i + 1] : undefined;
     };
-    const target = resolve(args[0] ?? '.');
-    const configPath = join(target, 'agentgate.config.ts');
-    if (!(await exists(configPath))) {
-      process.stderr.write(`agentgate: no agentgate.config.ts in ${target}. Run "agentgate init ${args[0] ?? '.'}" first.\n`);
-      return 1;
-    }
-    let gateway: AgentGateway;
-    try {
-      const mod = await import(pathToFileURL(configPath).href);
-      gateway = mod.gateway ?? mod.default;
-    } catch (error) {
-      process.stderr.write(`agentgate: could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}\n`);
-      return 1;
-    }
-    if (!gateway || typeof gateway.handle !== 'function') {
-      process.stderr.write('agentgate: the config must export a gateway made by createAgentGateway (export const gateway = ...).\n');
-      return 1;
-    }
+    const dir = args[0] ?? '.';
+    const gateway = await loadGateway(resolve(dir), 'serve', dir);
+    if (!gateway) return 1;
     const port = Number(flag('port') ?? 3000);
     const host = flag('host') ?? '127.0.0.1';
     const { server, url } = await startServer(gateway, { port, host });

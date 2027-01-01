@@ -1,8 +1,6 @@
 import { isRecord } from './json-object.ts';
 import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion } from './mcp-versions.ts';
 
-export const MCP_LEGACY_VERSION = MCP_PROTOCOL_VERSIONS[1];
-
 export function versionList(value: unknown): value is string[] {
   return Array.isArray(value) && value.length > 0 && value.every(v => typeof v === 'string' && !!v.trim());
 }

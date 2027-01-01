@@ -26,6 +26,26 @@ async function simulate(tool: Partial<McpTool>, hook?: () => never) {
   return { code, text: output.join('') };
 }
 
+test('simulate invokes the configured handler once with required sample arguments', async () => {
+  const calls: unknown[] = [];
+  const { code, text } = await simulate({
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'quantity', 'slice'],
+      properties: {
+        id: { type: 'string' }, quantity: { type: 'integer' }, slice: { type: 'boolean' },
+        note: { type: 'string' },
+      },
+    },
+    handler(args) {
+      calls.push(args);
+      return { content: [{ type: 'text', text: 'Received sample' }] };
+    },
+  });
+  assert.equal(code, 0, text);
+  assert.deepEqual(calls, [{ id: 'example', quantity: 1, slice: true }]);
+});
+
 test('simulate accepts pending approval with and without an output schema and prints no approval URL', async () => {
   let invoked = 0;
   for (const typed of [false, true]) {
