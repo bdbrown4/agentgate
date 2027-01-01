@@ -15,6 +15,23 @@ from agentgate_connect.state import MemoryStore, PostgresStore, SQLiteStore
 SITE = {"name": "Desk", "url": "https://fixture.example"}
 
 
+def test_gateway_closes_a_shared_identity_provider_only_once():
+    closed = []
+
+    class IdentityProvider:
+        async def __call__(self, request):
+            return None
+
+        async def aclose(self):
+            closed.append(self)
+
+    shared, other = IdentityProvider(), IdentityProvider()
+    gateway = AgentGateway(**SITE, authenticators=[shared, other, shared])
+    asyncio.run(gateway.aclose())
+
+    assert closed == [shared, other]
+
+
 def test_access_controls_reject_unknown_configuration_before_registration():
     for cfg in (
         {"keys": [{"key": "test", "scope": ["talk"]}]},

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 import inspect
 import re
-from typing import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 import httpx
@@ -65,7 +65,7 @@ class ImportedTool:
                 cfg[target] = cfg.pop(field)
         gateway.tool(**cfg)(self.handler)
         if self._pool:
-            gateway._managed[id(self._pool)] = self._pool
+            gateway._closers[id(self._pool)] = self._pool.aclose
         return gateway
 
 
@@ -97,7 +97,7 @@ def _pointer(ref, document):
 
 def _declaration(value, document):
     """Parameter and requestBody references must always resolve to objects."""
-    seen = set()
+    seen: set[int] = set()
     while isinstance(value, dict):
         if "$ref" not in value:
             return value
@@ -156,7 +156,7 @@ def _inline(value, root, legacy):
                 visiting.remove(id(target))
             if legacy or len(v) == 1:
                 return reference
-        fields = {}
+        fields: dict[str, Any] = {}
         for key, item in v.items():
             if key == "$ref":
                 continue
@@ -434,7 +434,9 @@ def _form(v):
 
 
 def _request(operation, parameters, args, routes):
-    path, query, headers = operation.path, [], {}
+    path = operation.path
+    query: list[str] = []
+    headers: dict[str, str] = {}
     for p in parameters:
         key, loc = p["name"], p["in"]
         value = args.get(key)

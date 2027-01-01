@@ -2,36 +2,33 @@
 
 from __future__ import annotations
 
-from .rate_limit import RateLimiter, credential
-
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
-from threading import BoundedSemaphore
-from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from copy import copy, deepcopy
-import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import hashlib
 import hmac
 import inspect
 import logging
+import math
 import re
 import time
+import uuid
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from copy import copy, deepcopy
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timezone
+from threading import BoundedSemaphore
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import idna
-import uuid
-
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import discovery
 from ._version import __version__
-from .plugins import Registry, ToolProvider, GatewayPlugin, PluginApi
+from .plugins import GatewayPlugin, PluginApi, Registry, ToolProvider
+from .rate_limit import RateLimiter, credential
 from .schema import compact_descriptor, validate_json_schema
 
 log = logging.getLogger("agentgate")
@@ -41,6 +38,10 @@ _JSON = dict[str, Any]
 
 class InputIssue(ValueError):
     """Raise from parse_input to return a public validation message to the caller."""
+
+
+class _DeniedOrigin(Response):
+    """A rejected MCP authority must never receive the gateway's wildcard CORS header."""
 
 
 class IdentityUnavailable(RuntimeError):
@@ -242,8 +243,8 @@ class AgentGateway:
         max_sessions: int = 1000,
         max_sessions_per_principal: int = 100,
     ):
-        from .mcp import McpServer
         from .a2a import A2AServer
+        from .mcp import McpServer
 
         if any(
             type(value) is not bool
@@ -349,9 +350,12 @@ class AgentGateway:
         )
         self.oauth, self.verify, self.authenticators = oauth, verify, tuple(authenticators)
         self.has_identity = bool(self.keys or oauth or verify or self.authenticators)
-        self._managed = {
-            id(a): a for a in self.authenticators if callable(getattr(a, "aclose", None))
-        }
+        # A client can back several registrations. Close it once per shutdown.
+        self._closers: dict[int, Callable[[], Awaitable[None]]] = {}
+        for authenticator in self.authenticators:
+            close = getattr(authenticator, "aclose", None)
+            if callable(close):
+                self._closers[id(authenticator)] = close
         if (required or (a2a or {}).get("scopes")) and not self.has_identity:
             raise ConfigurationError("An identity source is required")
         self.origins = frozenset(o for o in origins if o and _origin(o) == o)
@@ -385,12 +389,12 @@ class AgentGateway:
             max_sessions,
             max_sessions_per_principal,
         )
-        self._entries = {
+        self._entries: dict[str, Registry[Entry]] = {
             "tools": Registry(lambda e: e.info["name"]),
             "resources": Registry(lambda e: e.info["uri"]),
             "prompts": Registry(lambda e: e.info["name"]),
         }
-        self._skills = Registry(lambda skill: skill["id"])
+        self._skills: Registry[_JSON] = Registry(lambda skill: skill["id"])
         for skill in (a2a or {}).get("skills", ()):
             self.skill(skill, _owner="config")
         self._routes: dict[tuple[str, str], tuple[Callable, bool, bool]] = {}
@@ -697,16 +701,14 @@ class AgentGateway:
         """Drain accepted writes and close pooled HTTP clients at application shutdown."""
         self.mcp.close_all()
         await self.drain()
-        for owner in self._managed.values():
-            await owner.aclose()
+        for close in self._closers.values():
+            await close()
 
     async def emit(self, kind, **data):
         if self.on_event:
             try:
                 timestamp = (
-                    datetime.now(timezone.utc)
-                    .isoformat(timespec="milliseconds")
-                    .replace("+00:00", "Z")
+                    datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
                 )
                 await invoke(
                     self.on_event, {"type": kind, "ts": timestamp, **data}, _pool=self._audit
@@ -866,9 +868,7 @@ class AgentGateway:
                 f'<{self.absolute(discovery.CATALOG)}>; rel="ai-catalog"; type="{discovery.CATALOG_TYPE}"',
             )
         headers["vary"] = discovery.merge_vary(*headers.getlist("vary"), "Origin")
-        if not getattr(response, "_denied_origin", False) and (
-            self.wildcard or origin in self.origins
-        ):
+        if not isinstance(response, _DeniedOrigin) and (self.wildcard or origin in self.origins):
             headers.setdefault("access-control-allow-origin", "*" if self.wildcard else origin)
         if request.method == "HEAD":
             head = Response(status_code=response.status_code, background=response.background)
@@ -924,11 +924,9 @@ class AgentGateway:
                 or urlsplit(actual).netloc not in self.authorities
                 or re.search(r"[/#?]", req.headers.get("host", ""))
             ):
-                denied = Response(
+                return _DeniedOrigin(
                     status_code=403, headers={"cache-control": "no-store", "vary": "Origin"}
                 )
-                denied._denied_origin = True
-                return denied
         if verb == "OPTIONS":
             methods = "GET, POST, DELETE, OPTIONS"
             fields = "content-type, authorization, payment-authorization, x-api-key, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id"
