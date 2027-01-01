@@ -11,6 +11,7 @@ import {
   advertisesMcp, classify, DESTINATIONS, destinations, findSiteLinks, htmlLinks, mediaType, pageLinks, SURFACE_OF,
   type DestinationKey, type FoundLink,
 } from './doctor-links.ts';
+import { appendRemotes, selectEndpoint, type AdvertisedRemote } from './doctor-endpoints.ts';
 import { versionList } from './doctor-protocol.ts';
 import { listTools, negotiate, type Connection, type ProbeRequest, type SendProbe } from './doctor-mcp.ts';
 import { readWebMcpResponse } from './webmcp-response.ts';
@@ -841,8 +842,367 @@ async function fetchDestinations(state: DoctorState, home: Fetched, found: Map<D
   return fetched;
 }
 
-async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: ContractObserver,
-  publishedTransport?: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+interface CardEntry {
+  url?: string;
+  data?: unknown;
+}
+
+interface VisitedPage {
+  home: Fetched;
+  html: boolean;
+  parsed: ReturnType<typeof htmlLinks>;
+  headerEntries: LinkEntry[];
+  pageUrl: URL;
+  links: ReturnType<typeof findSiteLinks>;
+  disabled: Set<DoctorSurface>;
+  documents: DocumentProbe[];
+  fetched: Map<DestinationKey, Fetched>;
+}
+
+async function checkCatalog(state: DoctorState, page: VisitedPage) {
+  const { fetched, disabled, documents, links } = page;
+  const mcpCardEntries: CardEntry[] = [];
+  let { ucpAdvertised } = links;
+  const catalog = fetched.get('ai-catalog');
+  if (catalog?.status !== 200) return { mcpCardEntries, ucpAdvertised };
+
+  let document: unknown;
+  try {
+    document = JSON.parse(catalog.body);
+  } catch {
+    // The missing entries check below also reports a malformed catalog.
+  }
+  const entries: unknown[] = isRecord(document) && Array.isArray(document.entries) ? document.entries : [];
+  add(state, {
+    id: 'catalog.entries',
+    title: 'AI Catalog lists entries',
+    status: document && entries.length ? 'pass' : 'fail',
+    expected: 'a JSON document with entries',
+    observed: document ? `${entries.length} entries` : 'not JSON',
+    ...(document && entries.length ? {} : { remediation: 'Serve a valid catalog at /.well-known/ai-catalog.json.' }),
+  });
+  for (const entry of entries) {
+    if (!isRecord(entry) || !entry.type) continue;
+    // Hosted Doctor reads connection cards once in the resolution step
+    // below. A catalog is not permission to crawl unrelated entries.
+    if (state.publishedTransport) {
+      if (mcpCardEntries.length >= 8) break;
+      if (typeof entry.type !== 'string' || mediaType(entry.type) !== MCP_SERVER_CARD_TYPE) continue;
+      if (entry.data !== undefined) mcpCardEntries.push({ data: entry.data });
+      else if (typeof entry.url === 'string' && entry.url && URL.canParse(entry.url, catalog.url)) {
+        mcpCardEntries.push({ url: new URL(entry.url, catalog.url).href });
+      }
+      continue;
+    }
+    const declared = mediaType(String(entry.type));
+    const href = entry.url ? String(entry.url) : '';
+    const resolved = href && URL.canParse(href, catalog.url) ? new URL(href, catalog.url) : undefined;
+    const route = resolved ? classify(resolved, new URL(catalog.url)) : undefined;
+    if (route && disabled.has(SURFACE_OF[route])) continue;
+    if (declared === A2A_AGENT_CARD_TYPE && disabled.has('a2a')) continue;
+    const connectionCard = declared === MCP_SERVER_CARD_TYPE;
+    const target = resolved?.href ?? href;
+    if (resolved?.pathname === UCP_PROFILE_PATH) {
+      // A profile is always read anonymously at this site's root, even
+      // when the catalog points elsewhere or the user supplied headers.
+      if (target === links.ucpTarget) ucpAdvertised = true;
+      continue;
+    }
+    if (connectionCard) {
+      if (disabled.has('mcp')) continue;
+      mcpCardEntries.push({ ...(target ? { url: target } : {}), ...(entry.data !== undefined ? { data: entry.data } : {}) });
+    }
+    if (!target) continue;
+    const id = `catalog.entry.${String(entry.type).replace(/[^a-z0-9+.-]+/gi, '-')}`;
+    try {
+      const res = await boundedFetch(state, target, { headers: { accept: '*/*' } });
+      if (connectionCard) documents.push({ key: 'mcp.connection-card', target, response: res });
+      else if (declared === A2A_AGENT_CARD_TYPE && !documents.some((doc) => doc.target === target)) {
+        documents.push({ key: 'a2a.agent-card', target, response: res });
+      }
+      const actual = mediaType(res.contentType);
+      const status = res.status !== 200 || actual !== declared ? 'fail' : 'pass';
+      add(state, {
+        id,
+        title: `Catalog entry ${entry.type} matches its URL`,
+        status,
+        expected: `HTTP 200 with ${declared}`,
+        observed: `HTTP ${res.status} with ${actual || '(none)'} at ${res.url}`,
+        ...(status === 'pass' ? {} : { remediation: 'Make the response media type match the catalog entry (or correct the entry).' }),
+      });
+    } catch (error) {
+      add(state, { id, title: `Catalog entry ${entry.type} matches its URL`, status: 'fail', observed: describeError(error) });
+    }
+  }
+  return { mcpCardEntries, ucpAdvertised };
+}
+
+async function resolveCards(state: DoctorState, page: VisitedPage, mcpCardEntries: CardEntry[]) {
+  const remotes: AdvertisedRemote[] = [];
+  const cardProblems: string[] = [];
+  if (page.disabled.has('mcp')) return { remotes, cardProblems };
+
+  const hosted = Boolean(state.publishedTransport);
+  const { home, fetched, links: { found }, documents } = page;
+  const seenCards = new Set<string>();
+  const linkedCard = fetched.get('mcp.tool-card');
+  for (const entry of mcpCardEntries) {
+    if (entry.data && typeof entry.data === 'object') {
+      try {
+        appendRemotes(remotes, entry.data, home.url, 'ai-catalog', hosted);
+      } catch {
+        cardProblems.push('inline card contains an invalid remote URL');
+      }
+      continue;
+    }
+    if (!entry.url) continue;
+    if (hosted) {
+      if (seenCards.has(entry.url)) continue;
+      seenCards.add(entry.url);
+    }
+    try {
+      const res = hosted && linkedCard?.url === entry.url ? linkedCard :
+        await boundedFetch(state, entry.url, { headers: { accept: 'application/mcp-server-card+json, application/json' } });
+      if (hosted) documents.push({ key: 'mcp.connection-card', target: entry.url, response: res });
+      if (res.status !== 200) {
+        cardProblems.push(`${entry.url} answers HTTP ${res.status}`);
+        continue;
+      }
+      try {
+        appendRemotes(remotes, JSON.parse(res.body), res.url, 'ai-catalog', hosted);
+      } catch {
+        cardProblems.push(`${entry.url} is not JSON`);
+      }
+    } catch (error) {
+      cardProblems.push(`${entry.url}: ${describeError(error)}`);
+    }
+  }
+  // A homepage-linked tool card is the fallback when the catalog has none.
+  if (!remotes.length && linkedCard && linkedCard.status === 200) {
+    try {
+      const source = found.get('mcp.tool-card')?.source ?? 'body-link';
+      appendRemotes(remotes, JSON.parse(linkedCard.body), linkedCard.url, source, hosted);
+    } catch {
+      // An unparsable card is reported by the tool-card checks.
+    }
+  }
+  return { remotes, cardProblems };
+}
+
+async function resolveMcp(state: DoctorState, page: VisitedPage, cards: CardEntry[]) {
+  const { disabled, pageUrl, links } = page;
+  const { remotes, cardProblems } = await resolveCards(state, page, cards);
+  const link = links.found.get('mcp.endpoint');
+  const mcpDisabled = disabled.has('mcp');
+  const root = state.options.domainRoot && !mcpDisabled
+    ? await domainDiscovery(state.origin, !disabled.has('aiCatalog'), (target, accept) =>
+      boundedFetch(state, target, { headers: { accept } }, true))
+    : undefined;
+  // A domain-only route is a last resort. It must never replace an endpoint
+  // selected by normal discovery, which is the independent comparison target.
+  const rootOnly = Boolean(root && !link && !remotes.length);
+  if (rootOnly && root) {
+    for (const url of root.catalog.remotes) remotes.push({ url, source: 'ai-catalog' });
+    for (const url of root.alias.remotes) remotes.push({ url, source: 'conventional-fallback' });
+  }
+  const selection = selectEndpoint({
+    pageUrl, link, externalEndpoint: links.externalEndpoint, remotes,
+    origin: state.origin, allowCrossOrigin: state.options.allowCrossOrigin,
+  });
+  const { target } = selection;
+  if (target) state.observer?.select(target);
+  if (root) for (const check of domainChecks(root, target)) add(state, check);
+  const assessmentEndpoint = !mcpDisabled && target ? new URL(target) : undefined;
+  return { ...selection, cardProblems, rootOnly, assessmentEndpoint };
+}
+
+type McpPlan = Awaited<ReturnType<typeof resolveMcp>>;
+
+// Score each representation independently. A body link may win selection
+// even when a second machine-readable route would reach the same endpoint.
+function recordMcpEvidence(state: DoctorState, page: VisitedPage, plan: McpPlan) {
+  const { home, html, parsed, pageUrl, headerEntries, links: { found }, fetched, disabled } = page;
+  const { advertised, rootOnly, assessmentEndpoint, blocked } = plan;
+  if (!assessmentEndpoint) return;
+  const evidence = state.evidence;
+  evidence.hasEndpoint = true;
+  evidence.blocked = blocked;
+  if (home.status === 200) {
+    if (advertisesMcp(parsed.head, pageUrl, assessmentEndpoint)) evidence.signals.push('head-metadata');
+    if (advertisesMcp(headerEntries, pageUrl, assessmentEndpoint)) evidence.signals.push('http-header');
+    if (advertised && !rootOnly) {
+      const viaCatalog = advertised.source === 'ai-catalog';
+      const cardLink = found.get(viaCatalog ? 'ai-catalog' : 'mcp.tool-card');
+      if (cardLink && !cardLink.requiresJs && cardLink.source !== 'conventional-fallback') {
+        evidence.signals.push(viaCatalog ? 'ai-catalog' : 'server-card');
+      }
+    }
+  }
+  evidence.html = html && home.status === 200
+    ? textPointer(home.body, 'html', assessmentEndpoint, pageUrl) : 'unavailable';
+  if (!disabled.has('llmsTxt')) {
+    const llms = fetched.get('llms-txt');
+    evidence.llmsTxt = llms?.status === 200 && ['text/plain', 'text/markdown'].includes(mediaType(llms.contentType))
+      ? textPointer(llms.body, 'markdown', assessmentEndpoint, new URL(llms.url)) : 'unavailable';
+  }
+}
+
+async function checkCardEndpoint(state: DoctorState, mcpEndpoint: string) {
+  try {
+    const res = await boundedFetch(state, mcpEndpoint, { headers: { accept: '*/*' } });
+    const endpointAnswer = res.status >= 400 && res.status < 500 && res.status !== 404;
+    add(state, {
+      id: 'fetch.mcp.endpoint',
+      title: `${DESTINATIONS['mcp.endpoint'].title} answers`,
+      status: res.status === 200 || endpointAnswer ? 'pass' : 'fail',
+      expected: 'HTTP 200, or a 4xx proving a POST-only endpoint',
+      observed: `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
+      ...(res.status === 200 || endpointAnswer ? {} : { remediation: 'Fix the advertised URL or serve the endpoint it points at.' }),
+    });
+  } catch (error) {
+    add(state, {
+      id: 'fetch.mcp.endpoint',
+      title: `${DESTINATIONS['mcp.endpoint'].title} answers`,
+      status: 'fail',
+      expected: 'HTTP 200',
+      observed: describeError(error),
+      remediation: 'Fix the advertised URL or serve the endpoint it points at.',
+    });
+  }
+}
+
+function checkCardAgreement(state: DoctorState, mcpEndpoint: string, plan: McpPlan, server?: Connection) {
+  const { selected: selectedRemote, cardProblems } = plan;
+  // Compare the selected card even when the handshake fails.
+  const protocolVersion = server?.protocolVersion;
+  if (selectedRemote) {
+    const versions = selectedRemote.supportedProtocolVersions;
+    const supported = versionList(versions) ? versions : undefined;
+    const endpointAgrees = selectedRemote.url === mcpEndpoint;
+    const versionAgrees = versions === undefined || (supported && (!protocolVersion || supported.includes(protocolVersion)));
+    const reachable = Boolean(server);
+    const consistent = reachable && endpointAgrees && versionAgrees;
+    add(state, {
+      id: 'mcp.connection-card',
+      title: 'MCP connection card is consistent',
+      status: consistent ? 'pass' : 'fail',
+      expected: `remote ${mcpEndpoint} answers; negotiated protocol among supportedProtocolVersions`,
+      observed: `remote ${selectedRemote.url}${selectedRemote.transport ? ` (${selectedRemote.transport})` : ''}; supported ${supported?.join(', ') ?? (versions === undefined ? '(not declared)' : '(invalid version list)')}; negotiated ${protocolVersion ?? '(none - handshake failed)'}`,
+      ...(consistent
+        ? {}
+        : {
+            remediation: !reachable
+              ? 'The advertised remote did not answer: serve it or fix the card.'
+              : versionAgrees
+                ? 'Point the connection card remote at the MCP endpoint this site actually serves.'
+                : 'Advertise the protocol versions the server actually negotiates.',
+          }),
+    });
+  } else if (cardProblems.length) {
+    add(state, {
+      id: 'mcp.connection-card',
+      title: 'MCP connection card is consistent',
+      status: 'fail',
+      observed: cardProblems.join('; '),
+      remediation: 'Serve the connection card the catalog entry points at.',
+    });
+  }
+}
+
+async function checkMcp(state: DoctorState, page: VisitedPage, plan: McpPlan) {
+  const { fetched, links: { found } } = page;
+  const { selected: selectedRemote, endpoint: mcpEndpoint, source: mcpSource, blocked: remoteBlocked,
+    cardBlocked, offOrigin: offOriginRemotes } = plan;
+  const mcpDisabled = page.disabled.has('mcp');
+  if (!mcpDisabled && selectedRemote && !found.has('mcp.endpoint')) {
+    const check = state.checks.find((candidate) => candidate.id === 'discovery.mcp.endpoint');
+    if (check && check.status === 'skip') {
+      check.status = 'warn';
+      check.discoverySource = selectedRemote.source;
+      const label = selectedRemote.source === 'ai-catalog' ? 'AI Catalog server card' : 'MCP card';
+      check.observed = `not linked from the homepage; the ${label} advertises ${selectedRemote.url}`;
+      check.remediation = 'Add a plain <a href> to the MCP endpoint on the homepage so people and text-only clients can find it.';
+    }
+  }
+  if (!mcpDisabled && mcpEndpoint && !fetched.has('mcp.endpoint')) {
+    await checkCardEndpoint(state, mcpEndpoint);
+  }
+
+  // A blocked remote is a finding of its own: the card was read, but what it
+  // advertises cannot be validated while origin restrictions exclude it.
+  if (!mcpDisabled && cardBlocked) {
+    add(state, {
+      id: 'mcp.connection-card',
+      title: 'MCP connection card is consistent',
+      status: 'warn',
+      observed: `card advertises ${offOriginRemotes.map((remote) => remote.url).join(', ')} outside ${state.origin}; not validated without --allow-cross-origin`,
+      remediation: 'Advertise a same-origin MCP URL, or pass --allow-cross-origin to probe the advertised server.',
+    });
+  }
+
+  if (mcpDisabled) {
+    add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'surface disabled (mcp)' });
+  } else if (remoteBlocked) {
+    add(state, {
+      id: 'mcp.handshake',
+      title: 'MCP handshake',
+      status: 'skip',
+      observed: state.publishedTransport ? 'advertised MCP server is off-origin' :
+        `advertised MCP server is off-origin (${offOriginRemotes.map((remote) => remote.url).join(', ')}); pass --allow-cross-origin to probe it`,
+    });
+  } else if (!mcpEndpoint) {
+    add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'no MCP endpoint advertised or found' });
+  } else {
+    const send: SendProbe = (request, headers) => rpc(state, mcpEndpoint, request, headers);
+    const server = await checkHandshake(state, send, mcpEndpoint, mcpSource, Boolean(selectedRemote));
+    if (server) await checkToolListing(state, send, server, fetched);
+    checkCardAgreement(state, mcpEndpoint, plan, server);
+  }
+}
+
+async function visitPage(state: DoctorState, url: URL, disabled: Set<DoctorSurface>,
+  home: Fetched, html: boolean, origin?: string) {
+  const { options, publishedTransport } = state;
+  const documents: DocumentProbe[] = [];
+  const parsed = htmlLinks(home.body, html);
+  const headerEntries = parseLinkHeader(home.headers.get('link'));
+  const pageUrl = new URL(home.url);
+  const links = findSiteLinks(parsed, headerEntries, pageUrl, url, {
+    hosted: Boolean(publishedTransport),
+    inspectDocuments: Boolean(options.frontDoor || origin),
+  });
+  const { found, ucpTarget } = links;
+  // Preserve a homepage-only check when every document surface is disabled.
+  const checkUcp = options.frontDoor && !publishedTransport && !disabled.has('ucp') &&
+    Object.values(SURFACE_OF).some(surface => !disabled.has(surface));
+
+  await discoverDestinations(state, url, home, disabled, found);
+  const fetched = await fetchDestinations(state, home, found, documents);
+
+  const page: VisitedPage = { home, html, parsed, headerEntries, pageUrl, links, disabled, documents, fetched };
+  const { mcpCardEntries, ucpAdvertised } = await checkCatalog(state, page);
+  const plan = await resolveMcp(state, page, mcpCardEntries);
+  recordMcpEvidence(state, page, plan);
+  await checkMcp(state, page, plan);
+
+  const negotiated = options.frontDoor ? await checkFrontDoor(state, home, parsed.head, found, disabled, plan.assessmentEndpoint) : undefined;
+  if (options.storefront && html && home.status === 200) {
+    const markdown = await storefrontMarkdown(state, home, [...parsed.head, ...headerEntries], negotiated);
+    for (const check of storefrontChecks(home.body, parsed.scripts, markdown)) add(state, check);
+  } else if (options.storefront) {
+    add(state, { id: 'storefront.catalog', title: 'Initial product JSON-LD', status: 'skip', observed: 'requires an HTTP 200 HTML page' });
+  }
+  if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
+  if (checkUcp) {
+    const response = await boundedFetch(state, ucpTarget, {
+      headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'manual',
+    }, true).catch(() => undefined);
+    add(state, ucpProfileCheck(response, ucpAdvertised));
+  }
+  if (options.registry && !disabled.has('mcp')) add(state, await checkRegistry(state, options.registry, plan.target));
+}
+
+function parseSite(siteUrl: string, options: DoctorOptions): URL {
   let url: URL;
   try {
     url = new URL(siteUrl);
@@ -860,6 +1220,12 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
   if (options.registry !== undefined && !isRegistryName(options.registry)) {
     throw new DoctorUsageError('--registry needs an exact MCP server name such as com.example/storefront');
   }
+  return url;
+}
+
+async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: ContractObserver,
+  publishedTransport?: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+  const url = parseSite(siteUrl, options);
   const origin = options.origin === undefined ? undefined : browserOrigin(options.origin);
   const started = Date.now();
   const state: DoctorState = {
@@ -880,356 +1246,8 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     incomplete: false,
   };
   const disabled = new Set(options.disabledSurfaces ?? []);
-  const documents: DocumentProbe[] = [];
-
   const { home, html } = await checkHomepage(state, url);
-  if (home && !state.incomplete) {
-    const parsed = htmlLinks(home.body, html);
-    const headerEntries = parseLinkHeader(home.headers.get('link'));
-    const pageUrl = new URL(home.url);
-    const links = findSiteLinks(parsed, headerEntries, pageUrl, url, {
-      hosted: Boolean(publishedTransport),
-      inspectDocuments: Boolean(options.frontDoor || origin),
-    });
-    const { found, externalEndpoint, ucpTarget } = links;
-    let ucpAdvertised = links.ucpAdvertised;
-    // Preserve a homepage-only check when every document surface is disabled.
-    const checkUcp = options.frontDoor && !publishedTransport && !disabled.has('ucp') &&
-      Object.values(SURFACE_OF).some(surface => !disabled.has(surface));
-
-    await discoverDestinations(state, url, home, disabled, found);
-    const fetched = await fetchDestinations(state, home, found, documents);
-
-    // 4. The AI Catalog: every entry's media type must match what the URL serves.
-    const mcpCardEntries: { url?: string; data?: unknown }[] = [];
-    const catalog = fetched.get('ai-catalog');
-    if (catalog && catalog.status === 200) {
-      let document: any;
-      try {
-        document = JSON.parse(catalog.body);
-      } catch {
-        document = undefined;
-      }
-      const entries: any[] = Array.isArray(document?.entries) ? document.entries : [];
-      add(state, {
-        id: 'catalog.entries',
-        title: 'AI Catalog lists entries',
-        status: document && entries.length ? 'pass' : 'fail',
-        expected: 'a JSON document with entries',
-        observed: document ? `${entries.length} entries` : 'not JSON',
-        ...(document && entries.length ? {} : { remediation: 'Serve a valid catalog at /.well-known/ai-catalog.json.' }),
-      });
-      for (const entry of entries) {
-        if (!entry?.type) continue;
-        // Hosted Doctor reads connection cards once in the resolution step
-        // below. A catalog is not permission to crawl unrelated entries.
-        if (publishedTransport) {
-          if (mcpCardEntries.length >= 8) break;
-          if (typeof entry.type !== 'string' || mediaType(entry.type) !== MCP_SERVER_CARD_TYPE) continue;
-          if (entry.data !== undefined) mcpCardEntries.push({ data: entry.data });
-          else if (typeof entry.url === 'string' && entry.url && URL.canParse(entry.url, catalog.url)) {
-            mcpCardEntries.push({ url: new URL(entry.url, catalog.url).href });
-          }
-          continue;
-        }
-        const declared = mediaType(String(entry.type));
-        const href = entry.url ? String(entry.url) : '';
-        const resolved = href && URL.canParse(href, catalog.url) ? new URL(href, catalog.url) : undefined;
-        const route = resolved ? classify(resolved, new URL(catalog.url)) : undefined;
-        if (route && disabled.has(SURFACE_OF[route])) continue;
-        if (declared === A2A_AGENT_CARD_TYPE && disabled.has('a2a')) continue;
-        const connectionCard = declared === MCP_SERVER_CARD_TYPE;
-        const target = resolved?.href ?? href;
-        if (resolved?.pathname === UCP_PROFILE_PATH) {
-          // A profile is always read anonymously at this site's root, even
-          // when the catalog points elsewhere or the user supplied headers.
-          if (target === ucpTarget) ucpAdvertised = true;
-          continue;
-        }
-        if (connectionCard) {
-          if (disabled.has('mcp')) continue;
-          mcpCardEntries.push({ ...(target ? { url: target } : {}), ...(entry.data !== undefined ? { data: entry.data } : {}) });
-        }
-        if (!target) continue;
-        const id = `catalog.entry.${String(entry.type).replace(/[^a-z0-9+.-]+/gi, '-')}`;
-        try {
-          const res = await boundedFetch(state, target, { headers: { accept: '*/*' } });
-          if (connectionCard) documents.push({ key: 'mcp.connection-card', target, response: res });
-          else if (declared === A2A_AGENT_CARD_TYPE && !documents.some((doc) => doc.target === target)) {
-            documents.push({ key: 'a2a.agent-card', target, response: res });
-          }
-          const actual = mediaType(res.contentType);
-          const status = res.status !== 200 || actual !== declared ? 'fail' : 'pass';
-          add(state, {
-            id,
-            title: `Catalog entry ${entry.type} matches its URL`,
-            status,
-            expected: `HTTP 200 with ${declared}`,
-            observed: `HTTP ${res.status} with ${actual || '(none)'} at ${res.url}`,
-            ...(status === 'pass' ? {} : { remediation: 'Make the response media type match the catalog entry (or correct the entry).' }),
-          });
-        } catch (error) {
-          add(state, { id, title: `Catalog entry ${entry.type} matches its URL`, status: 'fail', observed: describeError(error) });
-        }
-      }
-    }
-
-    // 5. MCP: resolve advertised connection cards first (the SEP-2127
-    // discovery flow is catalog -> server card -> remote), then select the
-    // endpoint and handshake. A missing homepage link stays a separate
-    // usability finding; it never decides whether the server can be probed.
-    interface AdvertisedRemote {
-      url: string;
-      source: DiscoverySource;
-      supportedProtocolVersions?: unknown;
-      transport?: string;
-    }
-    const advertisedRemotes: AdvertisedRemote[] = [];
-    const cardProblems: string[] = [];
-    const originOf = (target: string): string => {
-      try {
-        return new URL(target).origin;
-      } catch {
-        return '';
-      }
-    };
-    const readCard = (document: any, cardUrl: string | undefined, source: DiscoverySource): void => {
-      if (Array.isArray(document?.remotes)) {
-        const remotes = publishedTransport ? document.remotes.slice(0, 8) : document.remotes;
-        for (const remote of remotes) {
-          if (!remote || typeof remote.url !== 'string') continue;
-          const transport = typeof remote.transport === 'string' ? remote.transport : remote.transport?.type ?? remote.type;
-          advertisedRemotes.push({
-            url: new URL(remote.url, cardUrl ?? home!.url).toString(),
-            source,
-            supportedProtocolVersions: remote.supportedProtocolVersions,
-            ...(transport ? { transport: String(transport) } : {}),
-          });
-        }
-        if (publishedTransport && document.remotes.length >= 8) return;
-      }
-      if (typeof document?.transport?.url === 'string') {
-        advertisedRemotes.push({
-          url: new URL(document.transport.url, cardUrl ?? home!.url).toString(),
-          source,
-          supportedProtocolVersions: document.supportedProtocolVersions,
-          ...(document?.transport?.type ? { transport: String(document.transport.type) } : {}),
-        });
-      }
-    };
-    const mcpDisabled = disabled.has('mcp');
-    if (!mcpDisabled) {
-      const seenCards = new Set<string>();
-      const linkedCard = fetched.get('mcp.tool-card');
-      for (const entry of mcpCardEntries) {
-        if (entry.data && typeof entry.data === 'object') {
-          try {
-            readCard(entry.data, undefined, 'ai-catalog');
-          } catch {
-            cardProblems.push('inline card contains an invalid remote URL');
-          }
-          continue;
-        }
-        if (!entry.url) continue;
-        if (publishedTransport) {
-          if (seenCards.has(entry.url)) continue;
-          seenCards.add(entry.url);
-        }
-        try {
-          const res = publishedTransport && linkedCard?.url === entry.url ? linkedCard :
-            await boundedFetch(state, entry.url, { headers: { accept: 'application/mcp-server-card+json, application/json' } });
-          if (publishedTransport) documents.push({ key: 'mcp.connection-card', target: entry.url, response: res });
-          if (res.status !== 200) {
-            cardProblems.push(`${entry.url} answers HTTP ${res.status}`);
-            continue;
-          }
-          try {
-            readCard(JSON.parse(res.body), res.url, 'ai-catalog');
-          } catch {
-            cardProblems.push(`${entry.url} is not JSON`);
-          }
-        } catch (error) {
-          cardProblems.push(`${entry.url}: ${describeError(error)}`);
-        }
-      }
-      // A homepage-linked tool card is the fallback when the catalog has none.
-      if (!advertisedRemotes.length && linkedCard && linkedCard.status === 200) {
-        try {
-          readCard(JSON.parse(linkedCard.body), linkedCard.url, found.get('mcp.tool-card')?.source ?? 'body-link');
-        } catch {
-          // An unparsable card is reported by the tool-card checks.
-        }
-      }
-    }
-    const wantedEndpoint = found.has('mcp.endpoint') ? new URL(found.get('mcp.endpoint')!.href, home.url).toString() : undefined;
-    const root = options.domainRoot && !mcpDisabled
-      ? await domainDiscovery(state.origin, !disabled.has('aiCatalog'), (target, accept) =>
-        boundedFetch(state, target, { headers: { accept } }, true))
-      : undefined;
-    // A domain-only route is a last resort. It must never replace an endpoint
-    // selected by normal discovery, which is the independent comparison target.
-    const rootOnly = root && !wantedEndpoint && !advertisedRemotes.length;
-    if (rootOnly) {
-      for (const url of root.catalog.remotes) advertisedRemotes.push({ url, source: 'ai-catalog' });
-      for (const url of root.alias.remotes) advertisedRemotes.push({ url, source: 'conventional-fallback' });
-    }
-    const sameOriginRemotes = advertisedRemotes.filter((remote) => originOf(remote.url) === state.origin);
-    const offOriginRemotes = advertisedRemotes.filter((remote) => originOf(remote.url) !== state.origin);
-    // Origin restrictions: only what the site itself serves is probed, unless
-    // the caller allowed cross-origin discovery.
-    const eligibleRemotes = sameOriginRemotes.length ? sameOriginRemotes : state.options.allowCrossOrigin ? offOriginRemotes : [];
-    const cardBlocked = advertisedRemotes.length > 0 && eligibleRemotes.length === 0;
-    const remoteBlocked = cardBlocked || (!wantedEndpoint && !advertisedRemotes.length && !!externalEndpoint);
-    const selectedRemote = eligibleRemotes.find((remote) => remote.url === wantedEndpoint) ?? eligibleRemotes[0];
-    const mcpEndpoint = selectedRemote?.url ?? wantedEndpoint;
-    const mcpSource: DiscoverySource | undefined = selectedRemote ? selectedRemote.source : found.get('mcp.endpoint')?.source;
-
-    // Examine each representation independently of discovery source ranking.
-    // An anchor can win that ranking while a second, machine-readable route exists.
-    const advertised = cardBlocked ? offOriginRemotes[0] : selectedRemote;
-    const target = advertised?.url ?? mcpEndpoint ?? externalEndpoint;
-    if (target) observer?.select(target);
-    if (root) for (const check of domainChecks(root, target)) add(state, check);
-    const assessmentEndpoint = !mcpDisabled && target ? new URL(target) : undefined;
-    if (assessmentEndpoint) {
-      const evidence = state.evidence;
-      evidence.hasEndpoint = true;
-      evidence.blocked = remoteBlocked;
-      if (home.status === 200) {
-        if (advertisesMcp(parsed.head, pageUrl, assessmentEndpoint)) evidence.signals.push('head-metadata');
-        if (advertisesMcp(headerEntries, pageUrl, assessmentEndpoint)) evidence.signals.push('http-header');
-        if (advertised && !rootOnly) {
-          const viaCatalog = advertised.source === 'ai-catalog';
-          const cardLink = found.get(viaCatalog ? 'ai-catalog' : 'mcp.tool-card');
-          if (cardLink && !cardLink.requiresJs && cardLink.source !== 'conventional-fallback') {
-            evidence.signals.push(viaCatalog ? 'ai-catalog' : 'server-card');
-          }
-        }
-      }
-      evidence.html = html && home.status === 200
-        ? textPointer(home.body, 'html', assessmentEndpoint, pageUrl) : 'unavailable';
-      if (!disabled.has('llmsTxt')) {
-        const llms = fetched.get('llms-txt');
-        evidence.llmsTxt = llms?.status === 200 && ['text/plain', 'text/markdown'].includes(mediaType(llms.contentType))
-          ? textPointer(llms.body, 'markdown', assessmentEndpoint, new URL(llms.url)) : 'unavailable';
-      }
-    }
-    if (!mcpDisabled && selectedRemote && !found.has('mcp.endpoint')) {
-      const check = state.checks.find((candidate) => candidate.id === 'discovery.mcp.endpoint');
-      if (check && check.status === 'skip') {
-        check.status = 'warn';
-        check.discoverySource = selectedRemote.source;
-        const label = selectedRemote.source === 'ai-catalog' ? 'AI Catalog server card' : 'MCP card';
-        check.observed = `not linked from the homepage; the ${label} advertises ${selectedRemote.url}`;
-        check.remediation = 'Add a plain <a href> to the MCP endpoint on the homepage so people and text-only clients can find it.';
-      }
-    }
-    // An endpoint known only from a card is probed exactly like a linked one.
-    if (!mcpDisabled && mcpEndpoint && !fetched.has('mcp.endpoint')) {
-      try {
-        const res = await boundedFetch(state, mcpEndpoint, { headers: { accept: '*/*' } });
-        const endpointAnswer = res.status >= 400 && res.status < 500 && res.status !== 404;
-        add(state, {
-          id: 'fetch.mcp.endpoint',
-          title: `${DESTINATIONS['mcp.endpoint'].title} answers`,
-          status: res.status === 200 || endpointAnswer ? 'pass' : 'fail',
-          expected: 'HTTP 200, or a 4xx proving a POST-only endpoint',
-          observed: `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
-          ...(res.status === 200 || endpointAnswer ? {} : { remediation: 'Fix the advertised URL or serve the endpoint it points at.' }),
-        });
-      } catch (error) {
-        add(state, {
-          id: 'fetch.mcp.endpoint',
-          title: `${DESTINATIONS['mcp.endpoint'].title} answers`,
-          status: 'fail',
-          expected: 'HTTP 200',
-          observed: describeError(error),
-          remediation: 'Fix the advertised URL or serve the endpoint it points at.',
-        });
-      }
-    }
-
-    // A blocked remote is a finding of its own: the card was read, but what it
-    // advertises cannot be validated while origin restrictions exclude it.
-    if (!mcpDisabled && cardBlocked) {
-      add(state, {
-        id: 'mcp.connection-card',
-        title: 'MCP connection card is consistent',
-        status: 'warn',
-        observed: `card advertises ${offOriginRemotes.map((remote) => remote.url).join(', ')} outside ${state.origin}; not validated without --allow-cross-origin`,
-        remediation: 'Advertise a same-origin MCP URL, or pass --allow-cross-origin to probe the advertised server.',
-      });
-    }
-
-    // 6. MCP handshake, tools/list, then cross-check the published documents.
-    if (mcpDisabled) {
-      add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'surface disabled (mcp)' });
-    } else if (remoteBlocked) {
-      add(state, {
-        id: 'mcp.handshake',
-        title: 'MCP handshake',
-        status: 'skip',
-        observed: publishedTransport ? 'advertised MCP server is off-origin' :
-          `advertised MCP server is off-origin (${offOriginRemotes.map((remote) => remote.url).join(', ')}); pass --allow-cross-origin to probe it`,
-      });
-    } else if (!mcpEndpoint) {
-      add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'no MCP endpoint advertised or found' });
-    } else {
-      const send: SendProbe = (request, headers) => rpc(state, mcpEndpoint, request, headers);
-      const server = await checkHandshake(state, send, mcpEndpoint, mcpSource, advertisedRemotes.length > 0);
-      if (server) await checkToolListing(state, send, server, fetched);
-
-      // Compare the selected card even when the handshake fails.
-      const protocolVersion = server?.protocolVersion;
-      if (advertisedRemotes.length) {
-        const versions = selectedRemote?.supportedProtocolVersions;
-        const supported = versionList(versions) ? versions : undefined;
-        const endpointAgrees = !selectedRemote || selectedRemote.url === mcpEndpoint;
-        const versionAgrees = versions === undefined || (supported && (!protocolVersion || supported.includes(protocolVersion)));
-        const reachable = Boolean(server);
-        const consistent = reachable && endpointAgrees && versionAgrees;
-        add(state, {
-          id: 'mcp.connection-card',
-          title: 'MCP connection card is consistent',
-          status: consistent ? 'pass' : 'fail',
-          expected: `remote ${mcpEndpoint} answers; negotiated protocol among supportedProtocolVersions`,
-          observed: `remote ${selectedRemote?.url ?? '(none)'}${selectedRemote?.transport ? ` (${selectedRemote.transport})` : ''}; supported ${supported?.join(', ') ?? (versions === undefined ? '(not declared)' : '(invalid version list)')}; negotiated ${protocolVersion ?? '(none - handshake failed)'}`,
-          ...(consistent
-            ? {}
-            : {
-                remediation: !reachable
-                  ? 'The advertised remote did not answer: serve it or fix the card.'
-                  : versionAgrees
-                    ? 'Point the connection card remote at the MCP endpoint this site actually serves.'
-                    : 'Advertise the protocol versions the server actually negotiates.',
-              }),
-        });
-      } else if (cardProblems.length) {
-        add(state, {
-          id: 'mcp.connection-card',
-          title: 'MCP connection card is consistent',
-          status: 'fail',
-          observed: cardProblems.join('; '),
-          remediation: 'Serve the connection card the catalog entry points at.',
-        });
-      }
-    }
-    const negotiated = options.frontDoor ? await checkFrontDoor(state, home, parsed.head, found, disabled, assessmentEndpoint) : undefined;
-    if (options.storefront && html && home.status === 200) {
-      const markdown = await storefrontMarkdown(state, home, [...parsed.head, ...headerEntries], negotiated);
-      for (const check of storefrontChecks(home.body, parsed.scripts, markdown)) add(state, check);
-    } else if (options.storefront) {
-      add(state, { id: 'storefront.catalog', title: 'Initial product JSON-LD', status: 'skip', observed: 'requires an HTTP 200 HTML page' });
-    }
-    if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
-    if (checkUcp) {
-      const response = await boundedFetch(state, ucpTarget, {
-        headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'manual',
-      }, true).catch(() => undefined);
-      add(state, ucpProfileCheck(response, ucpAdvertised));
-    }
-    if (options.registry && !mcpDisabled) add(state, await checkRegistry(state, options.registry, target));
-  }
+  if (home && !state.incomplete) await visitPage(state, url, disabled, home, html, origin);
 
   if (!home || disabled.has('mcp')) {
     const observed = home ? 'surface disabled (mcp)' : 'homepage unreachable';
