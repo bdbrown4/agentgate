@@ -59,7 +59,6 @@ export function createPostgresStore(client: PostgresLike, options: PostgresStore
   };
 
   const now = () => Date.now();
-  const live = `(${table}.expires_at IS NULL OR ${table}.expires_at > $2)`;
 
   return {
     async get<T = unknown>(key: string): Promise<T | undefined> {

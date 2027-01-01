@@ -36,8 +36,8 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { StateStore } from './state.ts';
 import { createSqliteStore } from './state/sqlite.ts';
-import { createRedisStore } from './state/redis.ts';
-import { createPostgresStore } from './state/postgres.ts';
+import { createRedisStore, type RedisLike } from './state/redis.ts';
+import { createPostgresStore, type PostgresLike } from './state/postgres.ts';
 import { isDowngradeFence, type OperationRecord } from './operations.ts';
 import { SCOPED_PAYMENT_ID_PREFIX } from './payments/engine.ts';
 
@@ -163,9 +163,21 @@ export async function migrateOperations(store: StateStore, options: MigrateOptio
   return { to: options.to, applied: apply, copied, skipped, blocked: [] };
 }
 
+// The CLI owns the connections it opens. Store adapters only borrow them.
+interface Drivers {
+  redis: {
+    createClient(options: { url: string }): {
+      connect(): Promise<RedisLike & { quit(): Promise<unknown> }>;
+    };
+  };
+  pg: {
+    Pool: new (options: { connectionString: string }) => PostgresLike & { end(): Promise<void> };
+  };
+}
+
 // Optional drivers come from the operator's project first, then from
 // wherever this package is installed.
-const loadDriver = (name: string): any => {
+function loadDriver<K extends keyof Drivers>(name: K): Drivers[K] | undefined {
   for (const from of [join(process.cwd(), 'noop.js'), import.meta.url]) {
     try {
       return createRequire(from)(name);
@@ -174,7 +186,7 @@ const loadDriver = (name: string): any => {
     }
   }
   return undefined;
-};
+}
 
 class UsageError extends Error {}
 

@@ -861,7 +861,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
     };
   };
 
-  const unauthorizedChallenge = (req: Request, challenge: MppChallenge, error: string): Response => {
+  const unauthorizedChallenge = (challenge: MppChallenge, error: string): Response => {
     const headers: Record<string, string> = {
       'WWW-Authenticate': serializeChallenge(challenge.description && /[^\x20-\x7e]/.test(challenge.description)
         ? { ...challenge, description: undefined } : challenge),
@@ -890,7 +890,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
     const credential = req.headers.get(paymentHeader);
     const request = bind(await requestOf(req), account);
     const challenge = challengeFor(req, request, bearer ? 'Payment-Authorization' : undefined);
-    if (!credential) return unauthorizedChallenge(req, challenge, 'payment_required');
+    if (!credential) return unauthorizedChallenge(challenge, 'payment_required');
     try {
       const verification = await verifyAt(credential, request, bearer);
       const prior = verification.recovered ? await mpp.outcome(verification.challenge.id) : undefined;
@@ -1030,7 +1030,7 @@ export function mountMpp(gateway: AgentGateway, options: MppResourceOptions): vo
       if (receipt) {
         return json({ error: code, ...describe(code), receipt }, 402, { 'Cache-Control': 'private, no-store', ...receiptHeaders });
       }
-      return unauthorizedChallenge(req, fresh, code);
+      return unauthorizedChallenge(fresh, code);
     }
   }, options.auth !== false);
 

@@ -310,12 +310,10 @@ function acpError(status: number, type: AcpErrorBody['type'], code: string, mess
 export class AcpSurface {
   readonly options: AcpSurfaceOptions;
   private readonly store: StateStore;
-  private readonly prefix: string;
 
   constructor(options: AcpSurfaceOptions) {
     this.options = options;
     this.store = options.store;
-    this.prefix = options.prefix ?? '/checkout_sessions';
     if (!this.store.add || !this.store.compareAndSet) throw new Error('ACP requires atomic add and compareAndSet');
     this.format();
     if (options.requireAp2 && !options.engine.requiresAp2) {
