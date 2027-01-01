@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -777,6 +778,13 @@ func (m *MCPServer) prepare(c *Call, e *entry, args, params Object, modern bool)
 		result.notice, err = m.g.opts.Approvals.Authorize(c, clone(e.info), result.args, params, modern)
 		if err != nil {
 			result.notice = failure("Approval service unavailable; the call was not executed. Try again later.")
+		} else if result.notice != nil {
+			// A provider may cache its notice across callers. The wire adapter
+			// writes resultType and _meta, so it must own both of those maps.
+			result.notice = maps.Clone(result.notice)
+			if meta := obj(result.notice["_meta"]); meta != nil {
+				result.notice["_meta"] = maps.Clone(meta)
+			}
 		}
 		if current, _ := m.g.entries["tools"].Get(e.key); current != e {
 			result.problem = rpcError(c.ID, -32602, "Unknown tool: "+e.key)
