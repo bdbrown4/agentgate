@@ -177,9 +177,9 @@ node --experimental-strip-types demo/payments.ts checkout   # one flow
 
 | Symptom | Meaning | Action |
 |---|---|---|
-| `needs-approval` (202) | a human decision is pending | open the approval URL; the engine re-reads the decision |
-| `needs-reconcile` (409) | outcome unknown after dispatch | `POST /payments/reconcile` with the operation id; never retry blindly |
-| `already-paid` | same key and terms replayed | use the existing receipt |
+| `needs-approval` (202) | a human decision is pending | after approval, resubmit the same operation with its original terms and key |
+| `needs-reconcile` (409) | a worker may still be active, the claim changed, or provider evidence is incomplete | check the operation, then use `POST /payments/reconcile` with its original ID to resolve uncertainty |
+| `paid` or `already-paid` (200) | first or replayed receipt | [check the receipt status](native-payments.md#decide-what-to-do-after-each-response) before fulfillment. An authorization can still require capture. |
 | `failed` (502, `definitive: true`) | this attempt is terminal | correct the method and obtain fresh authorization for a new operation and key |
 | Lost reply or unclassified gateway error | the provider may have processed the request | keep the original key, check the journal and reconcile before retrying |
 | conflict on the same key | terms changed | new operation, fresh approval |
