@@ -6,20 +6,20 @@ import asyncio
 import base64
 import hashlib
 import hmac
-from html import escape
 import json
 import re
 import secrets
 import time
+from html import escape
 from urllib.parse import urlsplit
 
 import httpx
-from starlette.datastructures import QueryParams, URL
+from starlette.datastructures import URL, QueryParams
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from ._public import public_client, public_address
 from ._http_pool import chunks
-from .gateway import ConfigurationError, Principal, invoke
+from ._public import public_address, public_client
+from .gateway import AgentGateway, ConfigurationError, Principal, invoke
 from .operations import stable_stringify
 from .rate_limit import credential
 from .state import MemoryStore
@@ -181,12 +181,18 @@ class OAuthServer:
             else frozenset(h.lower() for h in client_metadata_hosts)
         )
         self._fetch = fetch_metadata or _remote_metadata
-        self._g = None
+        self._mounted_gateway: AgentGateway | None = None
+
+    @property
+    def _gateway(self) -> AgentGateway:
+        if self._mounted_gateway is None:
+            raise ConfigurationError("Mount the OAuth server before using gateway settings")
+        return self._mounted_gateway
 
     def mount(self, gateway):
-        if self._g:
+        if self._mounted_gateway is not None:
             raise ConfigurationError("Use a separate OAuthServer per gateway")
-        self._g = gateway
+        self._mounted_gateway = gateway
         self.issuer = self.issuer or gateway._configured_origin + gateway.base_path
         self.audience = tuple(v.rstrip("/") for v in gateway.audience) or (self.issuer,)
         self._prefix = "oauth:" + _hash(self.issuer) + ":"
@@ -217,7 +223,7 @@ class OAuthServer:
         return Principal(identity, identity, tuple(grant["scopes"]))
 
     def supported_scopes(self):
-        return list(dict.fromkeys(s for _, key in self._g.keys for s in key.scopes)) or ["*"]
+        return list(dict.fromkeys(s for _, key in self._gateway.keys for s in key.scopes)) or ["*"]
 
     def _can_refresh(self, approver=None):
         return (
@@ -236,9 +242,9 @@ class OAuthServer:
     def authorization_server_metadata(self):
         return dict(
             issuer=self.issuer,
-            authorization_endpoint=self._g.absolute("/oauth/authorize"),
-            token_endpoint=self._g.absolute("/oauth/token"),
-            registration_endpoint=self._g.absolute("/oauth/register"),
+            authorization_endpoint=self._gateway.absolute("/oauth/authorize"),
+            token_endpoint=self._gateway.absolute("/oauth/token"),
+            registration_endpoint=self._gateway.absolute("/oauth/register"),
             response_types_supported=["code"],
             grant_types_supported=self._grants(),
             code_challenge_methods_supported=["S256"],
@@ -426,11 +432,11 @@ class OAuthServer:
             else:
                 return await denied("access_denied")
         else:
-            if not self._g.keys:
+            if not self._gateway.keys:
                 return await denied("access_denied")
             key_hash = hashlib.sha256(credential(req).encode()).digest()
             caller = next(
-                (p for raw, p in self._g.keys if hmac.compare_digest(raw, key_hash)), None
+                (p for raw, p in self._gateway.keys if hmac.compare_digest(raw, key_hash)), None
             )
             if not caller:
                 return JSONResponse(
@@ -438,7 +444,7 @@ class OAuthServer:
                     401,
                     {
                         **_NOCACHE,
-                        "www-authenticate": f'Bearer realm="agentgate", resource_metadata="{self._g.absolute(PROTECTED)}"',
+                        "www-authenticate": f'Bearer realm="agentgate", resource_metadata="{self._gateway.absolute(PROTECTED)}"',
                     },
                 )
             who = dict(kind="key", id=_b64(key_hash))
@@ -477,7 +483,7 @@ class OAuthServer:
         if who["kind"] == "key":
             return not self._authorize and any(
                 hmac.compare_digest(_b64(raw), who["id"]) and p.permits(scopes)
-                for raw, p in self._g.keys
+                for raw, p in self._gateway.keys
             )
         if not self._authorize:
             return False

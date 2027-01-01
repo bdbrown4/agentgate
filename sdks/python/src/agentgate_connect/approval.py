@@ -3,24 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import base64
 import copy
-from datetime import datetime, timezone
-from html import escape as _escape_html
 import hmac
 import json
+import logging
 import re
 import secrets
 import time
+from datetime import datetime, timezone
+from html import escape as _escape_html
 from urllib.parse import parse_qs
 from uuid import uuid4
 
 from starlette.responses import HTMLResponse, JSONResponse
 
-from .gateway import Principal, invoke, ConfigurationError
+from .gateway import AgentGateway, ConfigurationError, Principal, invoke
 from .operations import hash_arguments
-from .state import StateStore, MemoryStore
+from .state import MemoryStore, StateStore
 
 
 def _now():
@@ -142,7 +142,7 @@ class ApprovalGate:
             require if callable(require) else frozenset(require),
             url,
         )
-        self._pending_work = set()
+        self._pending_work: set[asyncio.Task] = set()
         self.ttl_ms, self.limit = ttl_ms, pending_limit
         self.authenticate, self.separate = authenticate_approver, separate_requester
         self.allow_anonymous = allow_anonymous_decisions
@@ -155,7 +155,7 @@ class ApprovalGate:
             raise ConfigurationError("Empty CSRF secret")
         self.channels = tuple(channels)
         self.on_request, self.on_event, self.describe = on_request, on_event, describe
-        self._gateway = None
+        self._gateway: AgentGateway | None = None
 
     def is_required(self, tool, principal):
         return (
@@ -414,11 +414,14 @@ class ApprovalGate:
             gateway.route(method, self.path + "/*")(self._handle)
 
     async def _handle(self, request):
+        gateway = self._gateway
+        if gateway is None:
+            raise ConfigurationError("Mount the approval gate before handling requests")
         raw = request.scope["path"]
         root = request.scope.get("root_path", "")
         if root and raw.startswith(root + "/"):
             raw = raw[len(root) :]
-        ident = raw.rstrip("/").removeprefix(self._gateway.path(self.path + "/"))
+        ident = raw.rstrip("/").removeprefix(gateway.path(self.path + "/"))
         row = await self.get(ident) if re.fullmatch(r"[\w-]{1,128}", ident, re.ASCII) else None
         if not row:
             return JSONResponse({"error": "not_found"}, 404)
@@ -437,7 +440,7 @@ class ApprovalGate:
             return _html("Approval decisions need an authenticated approver.", 401)
         if request.method == "GET":
             return _html(_page(row, csrf))
-        if request.headers.get("origin") not in (None, self._gateway.url) or request.headers.get(
+        if request.headers.get("origin") not in (None, gateway.url) or request.headers.get(
             "sec-fetch-site"
         ) not in (None, "same-origin", "none"):
             return _html("Decisions must originate on this site.", 403)

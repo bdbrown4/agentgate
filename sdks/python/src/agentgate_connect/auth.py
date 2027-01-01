@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import copy
+import hashlib
 import json
 import math
 import re
@@ -77,7 +77,7 @@ def _principal(body, ident, name_claim, scopes_claim):
         ),
         ident,
     )
-    scopes = ()
+    scopes: tuple[str, ...] = ()
     for key in (scopes_claim,) if scopes_claim else ("scope", "scp", "roles", "permissions"):
         value = body.get(key)
         if isinstance(value, str):
@@ -109,7 +109,7 @@ async def _document(url, *, pool, timeout, max_bytes, form=None, authorization=N
     return document
 
 
-def _keys(jwks):
+def _keys(jwks: dict) -> tuple[dict, ...]:
     keys = jwks.get("keys")
     if not isinstance(keys, list) or not all(
         isinstance(k, dict) and isinstance(k.get("kty"), str) for k in keys
@@ -178,16 +178,16 @@ class JwtAuthenticator:
         self._pool = HttpPool(transport)
         self._inline = _keys(jwks) if jwks is not None else None
         self._url = _endpoint(jwks_uri) if self._inline is None else None
-        self._cache = ()
+        self._cache: tuple[dict, ...] = ()
         self._until = self._retry = self._refresh = 0.0
-        self._pending = None
+        self._pending: asyncio.Task[tuple[dict, ...]] | None = None
 
     async def aclose(self):
         if self._pending is not None:
             await asyncio.gather(asyncio.shield(self._pending), return_exceptions=True)
         await self._pool.aclose()
 
-    async def _read(self):
+    async def _read(self) -> tuple[dict, ...]:
         try:
             result = await _document(
                 self._url, pool=self._pool, timeout=self._timeout, max_bytes=self._max_bytes
@@ -204,7 +204,7 @@ class JwtAuthenticator:
         finally:
             self._pending = None
 
-    async def _get_keys(self, kid):
+    async def _get_keys(self, kid: str | None) -> tuple[dict, ...]:
         if self._inline is not None:
             return self._inline
         now = time.monotonic()
@@ -213,7 +213,8 @@ class JwtAuthenticator:
             return self._cache
         if self._pending is not None:
             return await asyncio.shield(self._pending)
-        if now < self._retry or fresh and now < self._refresh:
+        # A failed early refresh must not discard a still-valid key set.
+        if now < self._retry or (fresh and now < self._refresh):
             if fresh:
                 return self._cache
             raise IdentityUnavailable("JWKS unavailable")
