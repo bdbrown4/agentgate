@@ -238,6 +238,13 @@ returns JSON-RPC error `-32602` with `Unknown tool: <name>`, just as it would
 for an unregistered name. The response echoes the requested name without
 disclosing the required scopes or the input schema.
 
+The same ordering applies to scoped resources and prompts. A hidden entry
+and a missing one produce the same error, even if the caller sends malformed
+arguments. For a visible prompt, pass an object such as
+`{"day":"Friday"}` in `params.arguments`. Sending a string or array fails
+with `-32602` before the prompt handler runs. The
+[wire tests](../connect/gateway-conformance.py) check both request formats.
+
 ## Startup validation
 
 The gateway checks configured tools at startup and checks new tools during

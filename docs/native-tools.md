@@ -337,5 +337,11 @@ any structured error payload into
 the success field available for the schema clients expect. JSON-RPC
 errors live in the top-level `error` object.
 
+Use an object for handler `_meta`. When moving structured error data,
+the gateway keeps the other fields of a valid metadata object. A string,
+array or null value contributes no fields. The error still carries the
+original request ID and the structured details. The
+[tool checks](../connect/tool-conformance.py) exercise all four cases.
+
 See [response efficiency](efficiency.md) for projection constraints and
 [validation limits](validation.md) for pattern, reference and result budgets.
