@@ -215,9 +215,12 @@ requests on each worker.
 
 ```ts
 import {
-  buildAiCatalog, buildMcpConnectionCard, nextHandlers, type AgentGateway,
+  buildAiCatalog, buildMcpConnectionCard, nextHandlers, type AgentGateway, type GatewayOptions,
 } from '@bdbrown4/agentgate';
 import { createFederatedGateway } from '@bdbrown4/agentgate/federation';
+
+// Supplied by the bakery's server module.
+declare function gatewayOptions(getGateway: () => Promise<AgentGateway>): GatewayOptions;
 
 const pending: Promise<AgentGateway> = createFederatedGateway(
   gatewayOptions(() => pending),

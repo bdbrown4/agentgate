@@ -12,7 +12,6 @@ to the newest tagged guides. The TypeScript API reference and its JSON
 export track TypeScript separately, so a Python change alone keeps the
 published TypeScript source links. The builder reads archived Markdown
 without executing code from old tags. Search and the full-text export cover the current release.
-- Keep sample data local. `site/assets/playground.js` shares a browser-compiled SDK with the demo. The configuration builder serializes validated inputs to TypeScript. The page never runs code pasted by a visitor.
 
 ## Preview a change
 
@@ -27,6 +26,26 @@ npm run pages:serve
 ```
 
 Open http://127.0.0.1:4173/agentgate/. The prefix matters because this is a project site. The local server accepts only GET and HEAD. It serves the existing output. Rebuild after editing sources. For a copy or link check on a single page, use `node site/build.mjs` after a full build has produced the SDK and browser modules.
+
+## Verify the examples
+
+`npm run pages:test` runs three complementary checks.
+
+- [Type-check the examples](guide-types-test.mjs) against the declarations
+  built by `pages:build`. All TypeScript and TSX snippets in the getting
+  started and technical guides and the two TypeScript-facing READMEs must
+  parse. Examples that depend on app code, optional libraries or framework
+  types get a syntax check. The test prints both counts.
+- [Exercise the quickstart and framework guides](guides-test.mjs) with
+  in-process requests, using the same configuration a reader copies.
+- [Exercise server workflows](tutorials-test.mjs) with synthetic data.
+  A changed quote needs fresh approval. A lost shipment response must
+  never cause a second dispatch. The price-only key cannot pay.
+
+The [Connect workflow](../.github/workflows/connect.yml) builds the
+other SDKs and runs [their documented examples](../connect/doc-snippets.py)
+against local packages. CLI transcripts and application-specific fragments
+also need a manual review. Document where a reader gets any missing inputs.
 
 ## Verify the interactive site
 

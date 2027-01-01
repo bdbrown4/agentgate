@@ -76,20 +76,22 @@ Build a report in trusted application code **after** plugin registration and fed
 
 ```ts
 import { writeFile } from 'node:fs/promises';
+import type { AgentGateway } from '@bdbrown4/agentgate';
 import { buildGovernanceReport } from '@bdbrown4/agentgate/governance';
 
-// gateway is the initialized instance that serves this deployment.
-const report = buildGovernanceReport(gateway, {
-  deployment: 'shop-prod',
-  release: 'r42',
-  declarations: [{
-    tool: 'prepare_checkout', effect: 'write',
-    consent: 'external', testRef: 'checkout-preview',
-  }],
-});
-await writeFile('policy-r42.json', JSON.stringify(report), {
-  flag: 'wx', mode: 0o600,
-});
+export async function recordPolicy(gateway: AgentGateway) {
+  const report = buildGovernanceReport(gateway, {
+    deployment: 'shop-prod',
+    release: 'r42',
+    declarations: [{
+      tool: 'prepare_checkout', effect: 'write',
+      consent: 'external', testRef: 'checkout-preview',
+    }],
+  });
+  await writeFile('policy-r42.json', JSON.stringify(report), {
+    flag: 'wx', mode: 0o600,
+  });
+}
 ```
 
 In this shop, preparing a checkout creates a private preview. The shopper later approves payment with the payment provider. The declaration points a reviewer to a separate test. It cannot prove payment, consent or an absence of side effects.
@@ -121,12 +123,13 @@ The counter records a window of request, tool call, A2A message and approval eve
 Use the same trusted gateway options and [federation configuration](federation.md) you intend to deploy. The plan validates the import selections locally, without contacting peers, reading credentials or polling a live switch.
 
 ```ts
+import type { GatewayOptions } from '@bdbrown4/agentgate';
 import {
-  compareFederationInventories, createFederatedGateway,
-  createFederationInventory, planFederation,
+  compareFederationInventories, planFederation,
+  type FederationInventoryReport, type FederationOptions,
 } from '@bdbrown4/agentgate/federation';
 
-const review = {
+export const review = {
   deployment: 'shop-prod',
   metadata: {
     'mcp:stock': {
@@ -135,10 +138,17 @@ const review = {
     },
   },
 };
-const plan = planFederation(options, federation, review);
-const diff = compareFederationInventories(approvedPlan, plan);
-if (diff.incomplete || diff.reviewRequired) {
-  throw new Error('Review selected upstream operations before startup');
+export function checkPlan(
+  options: GatewayOptions,
+  federation: FederationOptions,
+  approvedPlan: FederationInventoryReport,
+) {
+  const plan = planFederation(options, federation, review);
+  const diff = compareFederationInventories(approvedPlan, plan);
+  if (diff.incomplete || diff.reviewRequired) {
+    throw new Error('Review selected upstream operations before startup');
+  }
+  return plan;
 }
 ```
 
@@ -148,17 +158,31 @@ Ownership, review dates, expiry and credential status are host declarations. Bot
 
 ### Record what actually loaded
 
-Create a new recorder for **each** startup attempt. Once local validation has succeeded, retain the outcome even if the host falls back to a local gateway. Only `createFederatedGateway` initiates the configured connections.
+After `checkPlan` succeeds, pass the same options, federation configuration and `review` metadata to the startup function. Create a new recorder for **each** startup attempt. Once local validation has succeeded, retain the outcome even if the host falls back to a local gateway. Only `createFederatedGateway` initiates the configured connections.
 
 ```ts
-const inventory = createFederationInventory(review);
-const gateway = await createFederatedGateway(options, { ...federation, inventory });
-const recordedPlan = inventory.plan(); // Exact validated plan for this attempt
-const imported = inventory.snapshot(); // Private report
-const totals = inventory.summary();    // Counts and startup status
-const changes = compareFederationInventories(approvedImports, imported);
-if (changes.coverage !== 'imports' || changes.incomplete || changes.reviewRequired) {
-  throw new Error('Review startup imports before routing traffic');
+import type { GatewayOptions } from '@bdbrown4/agentgate';
+import {
+  compareFederationInventories, createFederatedGateway, createFederationInventory,
+  type FederationInventoryOptions, type FederationInventoryReport, type FederationOptions,
+} from '@bdbrown4/agentgate/federation';
+
+export async function startReviewedGateway(
+  options: GatewayOptions,
+  federation: FederationOptions,
+  review: FederationInventoryOptions,
+  approvedImports: FederationInventoryReport,
+) {
+  const inventory = createFederationInventory(review);
+  const gateway = await createFederatedGateway(options, { ...federation, inventory });
+  const recordedPlan = inventory.plan(); // Exact validated plan for this attempt
+  const imported = inventory.snapshot(); // Private report
+  const totals = inventory.summary();    // Counts and startup status
+  const changes = compareFederationInventories(approvedImports, imported);
+  if (changes.coverage !== 'imports' || changes.incomplete || changes.reviewRequired) {
+    throw new Error('Review startup imports before routing traffic');
+  }
+  return { gateway, recordedPlan, imported, totals };
 }
 ```
 

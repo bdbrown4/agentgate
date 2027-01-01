@@ -21,7 +21,7 @@ or [follow a request](native-protocols.md) from discovery to a $20 quote.
 The [site](../site/README.md) builds these technical guides and the
 [introductory and framework guides](../site/guides/) into HTML and Markdown.
 Run `npm run pages:build` and `npm run pages:test` from the repository root
-after installing the workspace and site dependencies.
+after installing the workspace and site dependencies. See [how the examples are checked](../site/README.md#verify-the-examples) for the difference between a code excerpt and a tested workflow.
 
 The [archive](archive/README.md) contains early designs and project records.
 For a previous release’s documentation, use the version selector on the
