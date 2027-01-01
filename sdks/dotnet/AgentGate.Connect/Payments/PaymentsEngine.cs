@@ -381,6 +381,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         catch (OperationTransitionException) { return Uncertain(id, "Another worker is processing this payment"); }
         var terms = new JsonObject { ["merchant"] = merchant, ["total"] = amount.ToJson(), ["fingerprint"] = fp, ["method"] = name, ["providerKey"] = key, ["idempotencyKey"] = raw };
         if (proof != null) terms["ap2"] = proof.DeepClone();
+        var held = false;
         try
         {
             if (!await ClaimConsent(claim, proof, token))
@@ -389,11 +390,22 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
                 return Declined("AP2: this signed consent was already redeemed by another payment operation. Present fresh mandates.");
             }
             await store.SetAsync(Terms(id), terms, token: token);
-            if (Budget != null) await Budget.ReserveAsync(Hold(claim), principal.Id, id, amount, token: token);
+            if (Budget != null)
+            {
+                var reservation = await Budget.ReserveAsync(Hold(claim), principal.Id, id, amount, token: token);
+                held = (string?)reservation["state"] == "held";
+            }
             token.ThrowIfCancellationRequested();
             // The ACP request and session leases may have changed during
             // approval, consent verification or slow external storage access.
             if (beforeDispatch != null) await beforeDispatch(token);
+            if (!JsonNode.DeepEquals(claim, await Journal.GetAsync(id, token: token)))
+            {
+                await ReleaseConsent(claim, proof);
+                return Uncertain(id, "The operation changed before dispatch. Check its status.");
+            }
+            token.ThrowIfCancellationRequested();
+            // Consume a bounded grant only after the final asynchronous check.
             if (Policy != null && !Policy.Consume(tool, principal, decision?.Rule))
             {
                 await ReleaseHold(claim);
@@ -401,12 +413,6 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
                 await Journal.FinishPaymentAsync(claim, "failed", "policy: the permitted use was exhausted by a concurrent call");
                 return Declined("Policy: the permitted use was exhausted by a concurrent call. Nothing was dispatched.");
             }
-            if (!JsonNode.DeepEquals(claim, await Journal.GetAsync(id, token: token)))
-            {
-                await ReleaseConsent(claim, proof);
-                return Uncertain(id, "The operation changed before dispatch. Check its status.");
-            }
-            token.ThrowIfCancellationRequested();
         }
         catch (BudgetExceededException ex)
         {
@@ -416,7 +422,13 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         }
         catch
         {
-            try { await ReleaseConsent(claim, proof); }
+            // A retry can reuse the hold ID once the claim returns to pending.
+            // Cleanup belongs to this worker and outlives caller cancellation.
+            try
+            {
+                try { await ReleaseConsent(claim, proof); }
+                finally { if (held) await ReleaseHold(claim); }
+            }
             finally { await Journal.InterruptPaymentAsync(claim, dispatched: false); }
             throw;
         }

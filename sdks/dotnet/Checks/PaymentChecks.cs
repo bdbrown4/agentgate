@@ -43,6 +43,7 @@ internal static partial class GatewayChecks
     {
         SpendLimitSettings();
         await InterruptedHold();
+        await InterruptedBeforeDispatch();
         await LatePayment();
         await ConcurrentPayments();
         await PaymentAccess();
@@ -142,6 +143,52 @@ internal static partial class GatewayChecks
         {
             try { _ = new SpendBudget(store, [bad]); throw new Exception("Invalid typed budget accepted"); }
             catch (ArgumentException) { }
+        }
+    }
+
+    private static async Task InterruptedBeforeDispatch()
+    {
+        foreach (var cancel in new[] { false, true })
+        {
+            using var store = new ProbeStore();
+            using var lifetime = new CancellationTokenSource();
+            var provider = new SandboxMethod(allowInProduction: true);
+            var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+            var engine = new PaymentsEngine(store, [provider])
+            {
+                Budget = budget,
+                Policy = new ToolPolicy([PolicyRule.AllowOnce("buy")])
+            };
+            var purchase = Purchase("last-ownership-read");
+
+            // Interrupt the journal read that follows a successful budget hold.
+            store.After = (operation, key, value) =>
+            {
+                if (operation != "cas" || value is not JsonObject row || (string?)row["status"] != "running") return;
+                store.After = null;
+                store.Before = (verb, requested, _) =>
+                {
+                    if (verb != "get" || requested != key) return;
+                    store.Before = null;
+                    if (cancel) lifetime.Cancel();
+                    else throw new IOException("interrupted ownership read");
+                };
+            };
+            try
+            {
+                await engine.PayAsync(Shopper, purchase, lifetime.Token);
+                throw new Exception("Missing interruption before payment dispatch");
+            }
+            catch (OperationCanceledException) when (cancel && lifetime.IsCancellationRequested) { }
+            catch (IOException) when (!cancel) { }
+
+            Require(provider.Captures == 0, "Interrupted request reached the provider");
+            Require(await budget.WindowTotalAsync("USD") == 0, "An undispatched payment retained a hold");
+            var retry = await engine.PayAsync(Shopper, purchase);
+            var replay = await engine.PayAsync(Shopper, purchase);
+            Require((string?)retry["result"] == "paid" && (string?)replay["result"] == "already-paid" &&
+                provider.Captures == 1 && await budget.WindowTotalAsync("USD") == 250,
+                "Recovery must settle a single capture");
         }
     }
 
