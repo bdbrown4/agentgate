@@ -686,6 +686,9 @@ impl AgentGateway {
                             .as_object_mut()
                             .and_then(|v| v.remove("structuredContent"))
                     {
+                        if !value["_meta"].is_object() {
+                            value["_meta"] = json!({});
+                        }
                         value["_meta"]["io.github.bdbrown4.agentgate/errorData"] = data;
                     }
                     value

@@ -35,6 +35,11 @@ def result(rid, value, headers=None):
     return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": value}, headers=headers)
 
 
+def _metadata(value):
+    meta = value.get("_meta")
+    return meta if isinstance(meta, dict) else {}
+
+
 def failed(text):
     return {"isError": True, "content": [{"type": "text", "text": text}]}
 
@@ -338,7 +343,7 @@ class McpServer:
         def reply(value):
             if not modern:
                 return success(value)
-            output = {"resultType": "complete", **value, "_meta": {**value.get("_meta", {}), INFO_KEY: g.info}}
+            output = {"resultType": "complete", **value, "_meta": {**_metadata(value), INFO_KEY: g.info}}
             headers = {}
             if method == "server/discover":
                 output.update(ttlMs=3600000, cacheScope="public")
@@ -480,7 +485,7 @@ class McpServer:
             return error(rid, err["code"], err["message"], data=err.get("data"))
         if info.get("outputSchema") and value.get("isError") and "structuredContent" in value:
             data = value.pop("structuredContent")
-            value.setdefault("_meta", {})["io.github.bdbrown4.agentgate/errorData"] = data
+            value["_meta"] = {**_metadata(value), "io.github.bdbrown4.agentgate/errorData": data}
         response = reply(value)
         if isinstance(value, _PendingApproval):
             response._mcp_outcome = "pending"

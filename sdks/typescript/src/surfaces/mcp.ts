@@ -240,6 +240,10 @@ function error(id: string | number | null, code: number, message: string, data?:
   return json({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
 }
 
+function responseMetadata(value: unknown): object {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
 export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): McpRuntime {
   const analytics = gateway.options.mcpAnalytics;
   // Keep the final outcome beside the response, including in cancellation races.
@@ -463,7 +467,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
         resultType: 'complete',
         ...value,
         ...(CACHEABLE.has(method) ? { ttlMs: publicResult ? 3_600_000 : 60_000, cacheScope: publicResult ? 'public' : 'private' } : {}),
-        _meta: { ...((value._meta as Record<string, unknown>) ?? {}), [SERVER_INFO_META]: serverInfo },
+        _meta: { ...responseMetadata(value._meta), [SERVER_INFO_META]: serverInfo },
       }, CACHEABLE.has(method) && !publicResult ? { vary: 'authorization, x-api-key', 'cache-control': 'private, no-store' } : {});
     };
 
@@ -548,7 +552,7 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
           if (!tool.outputSchema || !value.isError || value.structuredContent === undefined) return respond(value);
           const { structuredContent, _meta, ...rest } = value;
           return respond({
-            ...rest, _meta: { ...(_meta as Record<string, unknown>), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
+            ...rest, _meta: { ...responseMetadata(_meta), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
           });
         };
         let args = body.params?.arguments ?? {};

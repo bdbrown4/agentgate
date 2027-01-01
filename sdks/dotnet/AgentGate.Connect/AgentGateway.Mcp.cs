@@ -319,6 +319,14 @@ public sealed partial class AgentGateway
         else await JsonAsync(c, response);
     }
 
+    private static JsonObject ResponseMetadata(JsonObject result)
+    {
+        if (result["_meta"] is JsonObject metadata) return metadata;
+        var empty = new JsonObject();
+        result["_meta"] = empty;
+        return empty;
+    }
+
     private async Task<JsonObject?> HandleRpcAsync(HttpContext c, Principal p, string sid,
         JsonObject? body, bool modern, bool progress, Action? markPending)
     {
@@ -331,8 +339,7 @@ public sealed partial class AgentGateway
             if (modern)
             {
                 output["resultType"] ??= "complete";
-                output["_meta"] ??= new JsonObject();
-                output["_meta"]![ServerInfoKey] = Copy(info);
+                ResponseMetadata(output)[ServerInfoKey] = Copy(info);
                 if (method == "server/discover")
                 {
                     output["ttlMs"] = 3_600_000;
@@ -552,8 +559,7 @@ public sealed partial class AgentGateway
             return new() { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = final["error"]!.DeepClone() };
         if (item.Info["outputSchema"] != null && Bool(final["isError"]) && final.ContainsKey("structuredContent"))
         {
-            final["_meta"] ??= new JsonObject();
-            final["_meta"]!["io.github.bdbrown4.agentgate/errorData"] = final["structuredContent"]?.DeepClone();
+            ResponseMetadata(final)["io.github.bdbrown4.agentgate/errorData"] = final["structuredContent"]?.DeepClone();
             final.Remove("structuredContent");
         }
         return Reply(final);
