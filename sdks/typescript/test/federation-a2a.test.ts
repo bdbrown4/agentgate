@@ -56,6 +56,29 @@ test('remote display metadata is normalized before publishing the selected A2A s
 });
 
 for (const version of ['0.3', '1.0'] as const) {
+  test('A2A ' + version + ' rejects malformed task artifacts before binding a task or context', async () => {
+    const state = new MemoryStore();
+    const { source } = service({}, {
+      version,
+      async fetch(url, init) {
+        const incoming = new Request(url, init);
+        if (incoming.method === 'GET') return Response.json({ skills: [skill] });
+        const { id } = await incoming.json();
+        const task = {
+          id: 'remote', contextId: 'private-context', kind: 'task',
+          status: { state: version === '1.0' ? 'TASK_STATE_WORKING' : 'working' },
+          artifacts: [{ artifactId: 'a1', parts: 'private upstream text' }],
+        };
+        return Response.json({ jsonrpc: '2.0', id, result: version === '1.0' ? { task } : task });
+      },
+    });
+    const gateway = await createFederatedGateway({ site, state }, { a2a: [source] });
+    const reply = await request(gateway, 'message/send', { message: { ...message, metadata: selector } });
+    assert.equal(reply.error.code, -32603);
+    assert.doesNotMatch(JSON.stringify(reply), /private/);
+    assert.deepEqual(await state.list('federation:a2a:'), []);
+  });
+
   test('federated A2A ' + version + ' imports selected skills and routes only explicit requests', async () => {
     const { calls, source } = service({
       onMessage(incoming, ctx) {

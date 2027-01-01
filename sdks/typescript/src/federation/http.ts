@@ -1,3 +1,4 @@
+import { isRecord } from '../json-object.ts';
 import type { FederationEvent, FederationSource } from './types.ts';
 import { authorizeExchange, observe } from './controls.ts';
 import { FederationDestinationError, publicFederationRequest } from './https.ts';
@@ -68,15 +69,15 @@ async function timed<T>(source: FederationSource, operation: string, parent: Abo
   }
 }
 
-function envelope(value: any, id: string) {
-  if (value?.jsonrpc !== '2.0' || value.id !== id || 'error' in value || !Object.hasOwn(value, 'result')) {
+function envelope(value: unknown, id: string): unknown {
+  if (!isRecord(value) || value.jsonrpc !== '2.0' || value.id !== id || 'error' in value || !Object.hasOwn(value, 'result')) {
     throw new Error('Invalid JSON-RPC reply');
   }
   return value.result;
 }
 
 /** One RPC response, including SSE with notifications preceding the reply. */
-async function read(response: Response, signal: AbortSignal, id?: string) {
+async function read(response: Response, signal: AbortSignal, id?: string): Promise<unknown> {
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
   const sse = type === 'text/event-stream' && id !== undefined;
   if (!response.ok || !response.body || (!sse && type !== 'application/json' && !type.endsWith('+json')) ||
@@ -110,15 +111,15 @@ async function read(response: Response, signal: AbortSignal, id?: string) {
             const payload = data.join('\n');
             data = [];
             if (!payload) continue;
-            const message = JSON.parse(payload);
-            if (message?.id === id) return envelope(message, id);
+            const message: unknown = JSON.parse(payload);
+            if (isRecord(message) && message.id === id) return envelope(message, id);
           }
         }
       }
       if (done) break;
     }
     if (sse) throw new Error('Stream closed before the result');
-    const body = JSON.parse(text);
+    const body: unknown = JSON.parse(text);
     return id === undefined ? body : envelope(body, id);
   } finally {
     signal.removeEventListener('abort', cancel);
