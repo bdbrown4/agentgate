@@ -224,6 +224,11 @@ func TestInterruptedBeforePaymentDispatch(t *testing.T) {
 			method := testProcessor(t)
 			engine := NewPaymentsEngine(fault, method)
 			engine.Budget = windowBudget(store, 300)
+			policy, err := ag.NewToolPolicy([]ag.PolicyRule{ag.AllowOnce("buy")}, ag.PolicyOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine.Policy = policy
 			input := testPayment("interrupted-read")
 			out, err := engine.Pay(ctx, input)
 			if !errors.Is(err, want) || len(method.Dispatches()) != 0 {
