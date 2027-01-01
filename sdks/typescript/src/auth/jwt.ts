@@ -1,4 +1,5 @@
 import { webcrypto } from 'node:crypto';
+import { objectValue, type JsonObject } from '../json-object.ts';
 import type { Authenticator, Principal } from '../types.ts';
 import { audienceMatches, bearerToken, principalFromClaims } from './shared.ts';
 
@@ -57,10 +58,9 @@ const ALGORITHMS: Record<string, AlgorithmSpec> = {
   EdDSA: { importParams: { name: 'Ed25519' }, verifyParams: { name: 'Ed25519' } },
 };
 
-function decodeJson(part: string): Record<string, any> | undefined {
+function decodeJson(part: string): JsonObject | undefined {
   try {
-    const value = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
-    return value && typeof value === 'object' ? value : undefined;
+    return objectValue(JSON.parse(Buffer.from(part, 'base64url').toString('utf8')));
   } catch {
     return undefined;
   }
