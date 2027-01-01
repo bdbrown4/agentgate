@@ -410,9 +410,13 @@ initial stdio discovery timeout can recover through `initialize`.
    or the conventional endpoint outranks an ordinary link to a guide
    such as `/docs/mcp`. The latter can still be a custom endpoint if
    the page marks it with `rel="mcp"`.
-3. **Destinations** - each discovered URL answers (protocol endpoints may
-   answer 400/401/403/405/406 to GET: a POST-only endpoint is valid; 404 and
-   5xx are not).
+3. **Destinations** - Doctor checks each discovered URL. An advertised MCP
+   endpoint can answer GET with 400, 401, 403, 405 or 406. A 404 or 5xx fails
+   the fetch check. When the local CLI tries an unadvertised conventional
+   `/mcp` path, a 405 at that same URL needs `POST` in the `Allow` header
+   to qualify for a handshake. That counts as a conventional fallback.
+   Only the handshake and tool listing establish connection readiness.
+   The hosted check continues to use advertised routes.
 4. **AI Catalog** - the document parses, and every entry's media type matches
    what its URL actually serves (this is how a `text/plain` llms.txt entry
    pointing at `text/markdown` gets caught).

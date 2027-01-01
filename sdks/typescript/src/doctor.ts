@@ -125,6 +125,15 @@ interface Fetched {
   redirected: boolean;
 }
 
+// A 405 on a guessed path is useful only when that same endpoint explicitly
+// allows POST. It still needs a successful MCP handshake and tool listing.
+function conventionalAnswer(key: DestinationKey, response: Fetched): boolean {
+  if (response.status < 400) return true;
+  if (key !== 'mcp.endpoint' || response.status !== 405 || response.redirected) return false;
+  const methods = response.headers.get('allow')?.split(',') ?? [];
+  return methods.some(method => method.trim().toUpperCase() === 'POST');
+}
+
 type PublishedTransport = (url: URL, init: RequestInit & { headers: Headers; signal: AbortSignal }) => Promise<Response>;
 
 interface DoctorState {
@@ -946,12 +955,12 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
       for (const candidate of candidates) {
         try {
           conventional = await boundedFetch(state, candidate, { headers: { accept: '*/*' } });
-          if (conventional.status < 400) break;
+          if (conventionalAnswer(key, conventional)) break;
         } catch {
           conventional = undefined;
         }
       }
-      if (conventional && conventional.status < 400) {
+      if (conventional && conventionalAnswer(key, conventional)) {
         add(state, {
           id: `discovery.${key}`,
           title: `Discover ${destination.title}`,

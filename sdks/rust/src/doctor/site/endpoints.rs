@@ -239,6 +239,24 @@ async fn probe(
         *endpoint = h.resolve("/mcp");
         probe = h.get("/mcp", false).await;
     }
+    if unadvertised && probe.status == 405 {
+        let accepts_post = probe.url == *endpoint
+            && probe
+                .headers
+                .get_all("allow")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .any(|method| method.trim().eq_ignore_ascii_case("POST"));
+        discovery(
+            r,
+            "mcp.endpoint",
+            None,
+            &probe,
+            accepts_post.then_some("conventional-fallback"),
+        );
+        return !accepts_post;
+    }
     discovery(r, "mcp.endpoint", direct, &probe, via);
     unadvertised && absent(&probe)
 }

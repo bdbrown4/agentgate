@@ -380,6 +380,8 @@ public sealed partial class Doctor
                 site.Endpoint = new Uri(site.Base, "/mcp");
                 probe = await site.Get(site.Endpoint.AbsoluteUri, token);
             }
+            if (selected == null && probe.AllowsPost && probe.Final == site.Endpoint)
+                via = "conventional-fallback";
             Discovery("mcp.endpoint", direct, probe, via);
             missing = direct == null && via == null && probe.Status is 0 or >= 400;
         }

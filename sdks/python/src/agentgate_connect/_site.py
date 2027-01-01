@@ -658,8 +658,12 @@ async def inspect_site(report: DoctorReport, http: Http, options):
         if conventional and probe.status == 404 and endpoint != absolute(url, "/mcp"):
             endpoint = absolute(url, "/mcp")
             probe = await get(endpoint)
+        if conventional and probe.status == 405 and probe.address == endpoint:
+            allowed = probe.headers.get("allow", "").split(",")
+            if any(method.strip().upper() == "POST" for method in allowed):
+                via = "conventional-fallback"
         discovery("mcp.endpoint", source, probe, via=via)
-        missing = not source and not via and (probe.status in (0, 404) or probe.status >= 500)
+        missing = not source and not via and (probe.status in (0, 404, 405) or probe.status >= 500)
     else:
         report.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
     if options.domain_root:

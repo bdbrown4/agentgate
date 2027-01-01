@@ -40,6 +40,9 @@ def http_scenarios():
                  "partial-head", "wrong-type", "link-service", "wrong-vary-html", "wrong-vary-md",
                  "wild-vary", "bad-estimate", "no-estimate", "html-as-md"):
         yield name, name, [*FRONT, *STORE]
+    for name in ("conventional-200", "conventional-405", "conventional-404",
+                 "conventional-other", "conventional-no-allow"):
+        yield name, name, []
     yield "redirect-root", "redirect", ROOT
     yield "redirect-loop", "redirect-loop", []
     yield "html-404", "html-404", []
@@ -97,6 +100,13 @@ def capture(language, options):
                 peer.mode, peer.events, peer.requests = mode, [], []
                 run(label, peer.base, "--json", *flags)
                 assert not other.events and ("POST", "tools/call") not in peer.events
+                if mode.startswith("conventional-"):
+                    reachable = mode in ("conventional-200", "conventional-405")
+                    methods = [method for verb, method in peer.events if verb == "POST"]
+                    assert methods == (["server/discover", "tools/list"] if reachable else []), (language, mode, methods)
+                    assessments = results[label]["assessments"]
+                    assert assessments["machineReadable"]["signals"] == []
+                    assert assessments["connection"]["outcome"] == ("ready" if reachable else "no-endpoint")
             if not options.only:
                 peer.mode = "modern"
                 invocation = ["doctor"] if language == "typescript" else []

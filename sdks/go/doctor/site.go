@@ -681,6 +681,17 @@ func (s *site) discoverMCP(r *Report, home page, d *document, catalog catalogEvi
 	}
 }
 
+func allowsPost(header http.Header) bool {
+	for _, value := range header.Values("Allow") {
+		for method := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(method), "POST") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Only an unadvertised conventional endpoint may fall back to the domain root.
 func (s *site) probeEndpoint(r *Report, evidence mcpDiscovery) bool {
 	if s.endpoint == "" || origin(s.endpoint) != origin(s.base) && !s.options.AllowCrossOrigin {
@@ -692,9 +703,15 @@ func (s *site) probeEndpoint(r *Report, evidence mcpDiscovery) bool {
 		s.endpoint = resolve(s.base, "/mcp")
 		probe = s.get(s.endpoint, false)
 	}
+	if evidence.conventional && probe.status == http.StatusMethodNotAllowed {
+		// Only the guessed path itself can opt in to an initial POST.
+		if probe.address == s.endpoint && allowsPost(probe.headers) {
+			evidence.via = "conventional-fallback"
+		}
+	}
 	r.discovery("mcp.endpoint", evidence.direct.source, probe, evidence.via)
 	return evidence.direct.source == "" && evidence.via == "" &&
-		(probe.status == 0 || probe.status == 404 || probe.status >= 500)
+		(probe.status == 0 || probe.status == 404 || probe.status == 405 || probe.status >= 500)
 }
 
 func (s *site) checkConnection(r *Report, evidence mcpDiscovery, missing bool, guide page) string {
