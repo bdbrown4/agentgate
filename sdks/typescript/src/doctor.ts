@@ -7,6 +7,10 @@ import { domainChecks, domainDiscovery, registryCheck } from './doctor-discovery
 import { isRegistryName } from './registry-manifest.ts';
 import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, isRecord, readListedTools, toolCardDifferences } from './doctor-tools.ts';
+import {
+  advertisesMcp, classify, DESTINATIONS, destinations, findSiteLinks, htmlLinks, mediaType, pageLinks, SURFACE_OF,
+  type DestinationKey, type FoundLink,
+} from './doctor-links.ts';
 import { versionList } from './doctor-protocol.ts';
 import { listTools, negotiate, type Connection, type ProbeRequest, type SendProbe } from './doctor-mcp.ts';
 import { readWebMcpResponse } from './webmcp-response.ts';
@@ -298,115 +302,6 @@ async function checkRegistry(state: DoctorState, name: string, endpoint?: string
 
 // ── Homepage link extraction ────────────────────────────────────────
 
-interface FoundLink {
-  href: string;
-  source: DiscoverySource;
-  /** Present only in a client-side script: invisible without JS. */
-  requiresJs?: boolean;
-}
-
-const decodeEntities = (value: string) =>
-  value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-
-function attr(tag: string, name: string): string | undefined {
-  const match = new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
-  return match ? decodeEntities(match[2] ?? match[3] ?? match[4] ?? '') : undefined;
-}
-
-function htmlLinks(html: string, inspectHead: boolean) {
-  const anchors: string[] = [];
-  const mcpLinks: string[] = [];
-  const scripts: string[] = [];
-  const visible = stripInert(html, scripts);
-  const metadata: string[] = [];
-  for (const tag of visible.match(/<(?:a|link)\b[^<>]*>/gi) ?? []) {
-    const href = attr(tag, 'href');
-    if (!href) continue;
-    (/^<a\b/i.test(tag) ? anchors : metadata).push(href);
-    if (attr(tag, 'rel')?.toLowerCase().split(/\s+/).includes('mcp')) mcpLinks.push(href);
-  }
-  return { anchors, metadata, mcpLinks, scripts, head: inspectHead ? initialLinks(visible) : [] };
-}
-
-type DestinationKey =
-  | 'guides.agents'
-  | 'guides.agents-md'
-  | 'llms-txt'
-  | 'ai-catalog'
-  | 'mcp.endpoint'
-  | 'mcp.tool-card'
-  | 'a2a.agent-card';
-
-const DESTINATIONS: Record<DestinationKey, { title: string; matches: (pathname: string) => boolean; conventional: (url: URL) => string[] }> = {
-  'guides.agents': {
-    title: 'Agent guide (/agents)',
-    matches: (p) => /\/agents$/.test(p),
-    conventional: (url) => [new URL('agents', directory(url)).toString()],
-  },
-  'guides.agents-md': {
-    title: 'Agent guide Markdown (/agents.md)',
-    matches: (p) => /\/agents\.md$/.test(p),
-    conventional: (url) => [new URL('agents.md', directory(url)).toString()],
-  },
-  'llms-txt': {
-    title: 'llms.txt',
-    matches: (p) => /\/llms\.txt$/.test(p),
-    conventional: (url) => [new URL('llms.txt', directory(url)).toString()],
-  },
-  'ai-catalog': {
-    title: 'AI Catalog',
-    matches: (p) => p.endsWith('/.well-known/ai-catalog.json'),
-    conventional: (url) => [new URL('/.well-known/ai-catalog.json', url).toString()],
-  },
-  'mcp.endpoint': {
-    title: 'MCP endpoint',
-    matches: (p) => /\/mcp$/.test(p),
-    conventional: (url) => [new URL('mcp', directory(url)).toString()],
-  },
-  'mcp.tool-card': {
-    title: 'MCP tool card',
-    matches: (p) => p.endsWith('/.well-known/mcp-server-card.json'),
-    conventional: (url) => [new URL('/.well-known/mcp-server-card.json', url).toString()],
-  },
-  'a2a.agent-card': {
-    title: 'A2A agent card',
-    matches: (p) => p.endsWith('/.well-known/agent-card.json') || p.endsWith('/.well-known/agent.json'),
-    conventional: (url) => [new URL('/.well-known/agent-card.json', url).toString()],
-  },
-};
-
-const SURFACE_OF: Record<DestinationKey, DoctorSurface> = {
-  'guides.agents': 'guides',
-  'guides.agents-md': 'guides',
-  'llms-txt': 'llmsTxt',
-  'ai-catalog': 'aiCatalog',
-  'mcp.endpoint': 'mcp',
-  'mcp.tool-card': 'mcp',
-  'a2a.agent-card': 'a2a',
-};
-
-function directory(url: URL): URL {
-  const copy = new URL(url.toString());
-  if (!copy.pathname.endsWith('/')) copy.pathname = copy.pathname.slice(0, copy.pathname.lastIndexOf('/') + 1);
-  return copy;
-}
-
-function linkPath(url: URL): string {
-  const path = url.pathname;
-  let end = path.length;
-  while (end > 1 && path[end - 1] === '/') end--;
-  return path.slice(0, end);
-}
-
-function classify(url: URL, base: URL): DestinationKey | undefined {
-  if (url.origin !== base.origin) return undefined;
-  const pathname = linkPath(url);
-  for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
-    if (destination.matches(pathname)) return key;
-  }
-  return undefined;
-}
-
 // ── MCP JSON-RPC over Streamable HTTP ────────────────────────────────
 
 async function rpc(state: DoctorState, endpoint: string, body: ProbeRequest, extraHeaders: Record<string, string> = {}) {
@@ -558,10 +453,6 @@ function summarize(checks: DoctorCheck[]): DoctorSummary {
   return summary;
 }
 
-function mediaType(value: string): string {
-  return value.split(';')[0].trim().toLowerCase();
-}
-
 function browserOrigin(value: string): string {
   try {
     const url = new URL(value);
@@ -677,56 +568,7 @@ async function checkDocuments(state: DoctorState, documents: DocumentProbe[], or
   }
 }
 
-const relSurface: Record<string, DoctorSurface> = {
-  'ai-catalog': 'aiCatalog', 'llms-txt': 'llmsTxt', 'service-doc': 'guides', mcp: 'mcp', a2a: 'a2a',
-};
-
-function pageLinks(entries: LinkEntry[], base: string, disabled: Set<DoctorSurface>) {
-  const links = new Set<string>();
-  for (const { rel, type, url } of entries) {
-    const mime = mediaType(type ?? '');
-    for (const name of new Set(rel.toLowerCase().split(/\s+/))) {
-      if (name === 'alternate' ? mime !== 'text/markdown' : !Object.hasOwn(relSurface, name) || disabled.has(relSurface[name])) continue;
-      try {
-        links.add([name, mime, new URL(url, base).href].join(' '));
-      } catch { /* a malformed link cannot match a required destination */ }
-    }
-  }
-  return links;
-}
-
 const varies = (res: Fetched) => /(?:^|,)\s*(?:accept|\*)\s*(?:,|$)/i.test(res.headers.get('vary') ?? '');
-
-function initialLinks(visible: string): LinkEntry[] {
-  const start = /<head\b[^<>]*>/i.exec(visible);
-  if (!start) return [];
-  const rest = visible.slice(start.index + start[0].length);
-  const end = rest.search(/<\/head\s*>/i);
-  if (end < 0) return [];
-  return [...rest.slice(0, end).matchAll(/<link\b[^<>]*>/gi)].flatMap(([tag]) => {
-    const url = attr(tag, 'href');
-    const rel = attr(tag, 'rel');
-    return url && rel ? [{ url, rel, type: attr(tag, 'type') }] : [];
-  });
-}
-
-/** A public route can be rewritten, e.g. /shop/guide.md instead of /agents.md. */
-function discoveryRoute(link: LinkEntry): DestinationKey | undefined {
-  const rels = link.rel.toLowerCase().split(/\s+/);
-  if (rels.includes('mcp')) return 'mcp.endpoint';
-  if (rels.includes('ai-catalog')) return 'ai-catalog';
-  if (rels.includes('llms-txt')) return 'llms-txt';
-  if (rels.includes('service-doc')) {
-    const type = mediaType(link.type ?? '');
-    if (type === 'text/markdown') return 'guides.agents-md';
-    if (type === 'text/html') return 'guides.agents';
-  }
-}
-
-function advertisesMcp(entries: LinkEntry[], base: URL, endpoint: URL) {
-  return entries.some(link => discoveryRoute(link) === 'mcp.endpoint'
-    && URL.canParse(link.url, base) && new URL(link.url, base).href === endpoint.href);
-}
 
 async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntry[],
   found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>, endpoint?: URL) {
@@ -852,6 +694,153 @@ export async function probePublishedSite(siteUrl: string, transport: PublishedTr
   }, undefined, transport);
 }
 
+async function checkHomepage(state: DoctorState, url: URL) {
+  const { publishedTransport } = state;
+  let home: Fetched | undefined;
+  try {
+    home = await boundedFetch(state, url.toString(), { headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' } });
+    add(state, { id: 'home.reachable', title: 'Homepage is reachable', status: 'pass', observed: `HTTP ${home.status}` });
+  } catch (error) {
+    state.incomplete = true;
+    add(state, {
+      id: 'home.reachable',
+      title: 'Homepage is reachable',
+      status: 'fail',
+      expected: 'HTTP 200 from the site URL',
+      observed: describeError(error),
+      remediation: 'Check the URL, the timeout (--timeout) and that the site is running.',
+    });
+  }
+  const pageType = mediaType(home?.contentType ?? '');
+  const html = publishedTransport ? ['text/html', 'application/xhtml+xml'].includes(pageType) : pageType.includes('html');
+  if (home) {
+    add(state, {
+      id: 'home.status',
+      title: 'Homepage answers 200',
+      status: home.status === 200 ? 'pass' : 'fail',
+      expected: '200',
+      observed: String(home.status),
+      ...(home.status === 200 ? {} : { remediation: 'Serve the homepage at the URL you pass to Doctor.' }),
+    });
+    add(state, {
+      id: 'home.content-type',
+      title: 'Homepage is HTML',
+      status: html ? 'pass' : 'warn',
+      expected: 'text/html',
+      observed: home.contentType || '(none)',
+      ...(html ? {} : { remediation: 'Pass the HTML homepage URL so Doctor can read its links.' }),
+    });
+    if (publishedTransport && (home.status !== 200 || !html)) state.incomplete = true;
+  }
+  return { home, html };
+}
+
+async function discoverDestinations(state: DoctorState, url: URL, home: Fetched, disabled: Set<DoctorSurface>,
+  found: Map<DestinationKey, FoundLink>) {
+  const { publishedTransport } = state;
+  for (const [key, destination] of destinations) {
+    const surface = SURFACE_OF[key];
+    if (disabled.has(surface)) {
+      found.delete(key);
+      add(state, { id: `discovery.${key}`, title: `Discover ${destination.title}`, status: 'skip', observed: `surface disabled (${surface})` });
+      continue;
+    }
+    const link = found.get(key);
+    if (link) {
+      add(state, {
+        id: `discovery.${key}`,
+        title: `Discover ${destination.title}`,
+        status: link.source === 'body-link' && !link.requiresJs ? 'pass' : 'warn',
+        expected: 'a server-rendered <a href> on the homepage',
+        observed: link.requiresJs
+          ? `${link.href} appears only in a client-side script (requires JS)`
+          : `${new URL(link.href, home.url)} via ${link.source}`,
+        discoverySource: link.source,
+        ...(link.source === 'body-link' && !link.requiresJs
+          ? {}
+          : { remediation: 'Add a plain <a href> in the homepage HTML; metadata alone cannot pass a body-link check.' }),
+      });
+      continue;
+    }
+    if (publishedTransport) {
+      add(state, {
+        id: `discovery.${key}`, title: `Discover ${destination.title}`,
+        status: 'skip', observed: 'not advertised on the submitted page',
+      });
+      continue;
+    }
+    const candidates = destination.conventional(url);
+    let conventional: Fetched | undefined;
+    for (const candidate of candidates) {
+      try {
+        conventional = await boundedFetch(state, candidate, { headers: { accept: '*/*' } });
+        if (conventionalAnswer(key, conventional)) break;
+      } catch {
+        conventional = undefined;
+      }
+    }
+    if (conventional && conventionalAnswer(key, conventional)) {
+      add(state, {
+        id: `discovery.${key}`,
+        title: `Discover ${destination.title}`,
+        status: 'warn',
+        expected: 'an advertised link',
+        observed: `${conventional.url} answers ${conventional.status} but nothing links to it (conventional fallback)`,
+        discoverySource: 'conventional-fallback',
+        remediation: 'Advertise it from the homepage or the AI Catalog.',
+      });
+      found.set(key, { href: conventional.url, source: 'conventional-fallback' });
+    } else {
+      add(state, {
+        id: `discovery.${key}`,
+        title: `Discover ${destination.title}`,
+        status: 'skip',
+        expected: 'an advertised link',
+        observed: 'not advertised and nothing at the conventional path',
+      });
+    }
+  }
+}
+
+async function fetchDestinations(state: DoctorState, home: Fetched, found: Map<DestinationKey, FoundLink>,
+  documents: DocumentProbe[]) {
+  const fetched = new Map<DestinationKey, Fetched>();
+  for (const [key, link] of found) {
+    const target = new URL(link.href, home.url).toString();
+    try {
+      const res = await boundedFetch(state, target, { headers: { accept: '*/*' } });
+      fetched.set(key, res);
+      // A protocol endpoint is POST-only (or auth-protected): a GET answering
+      // 400/401/403/405/406 proves it exists. 404 and 5xx do not.
+      const endpoint = key === 'mcp.endpoint';
+      const endpointAnswer = endpoint && res.status >= 400 && res.status < 500 && res.status !== 404;
+      const wrongGuideType = key === 'guides.agents' && res.status === 200 &&
+        !['text/html', 'application/xhtml+xml'].includes(mediaType(res.contentType));
+      const ok = (res.status === 200 && !wrongGuideType) || endpointAnswer;
+      add(state, {
+        id: `fetch.${key}`,
+        title: `${DESTINATIONS[key].title} answers`,
+        status: ok ? 'pass' : 'fail',
+        expected: endpoint ? 'HTTP 200, or a 4xx proving a POST-only endpoint' : key === 'guides.agents' ? 'HTTP 200 with HTML' : 'HTTP 200',
+        observed: wrongGuideType ? describeResponse(res, 'wrong guide media type')
+          : `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
+        ...(ok ? {} : { remediation: 'Fix the link or serve the document it points at.' }),
+      });
+    } catch (error) {
+      add(state, {
+        id: `fetch.${key}`,
+        title: `${DESTINATIONS[key].title} answers`,
+        status: 'fail',
+        expected: 'HTTP 200',
+        observed: describeError(error),
+        remediation: 'Fix the link or serve the document it points at.',
+      });
+    }
+    if (key !== 'mcp.endpoint') documents.push({ key, target, response: fetched.get(key) });
+  }
+  return fetched;
+}
+
 async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: ContractObserver,
   publishedTransport?: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   let url: URL;
@@ -893,209 +882,23 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
   const disabled = new Set(options.disabledSurfaces ?? []);
   const documents: DocumentProbe[] = [];
 
-  // 1. The homepage.
-  let home: Fetched | undefined;
-  try {
-    home = await boundedFetch(state, url.toString(), { headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' } });
-    add(state, { id: 'home.reachable', title: 'Homepage is reachable', status: 'pass', observed: `HTTP ${home.status}` });
-  } catch (error) {
-    state.incomplete = true;
-    add(state, {
-      id: 'home.reachable',
-      title: 'Homepage is reachable',
-      status: 'fail',
-      expected: 'HTTP 200 from the site URL',
-      observed: describeError(error),
-      remediation: 'Check the URL, the timeout (--timeout) and that the site is running.',
-    });
-  }
-  const pageType = mediaType(home?.contentType ?? '');
-  const html = publishedTransport ? ['text/html', 'application/xhtml+xml'].includes(pageType) : pageType.includes('html');
-  if (home) {
-    add(state, {
-      id: 'home.status',
-      title: 'Homepage answers 200',
-      status: home.status === 200 ? 'pass' : 'fail',
-      expected: '200',
-      observed: String(home.status),
-      ...(home.status === 200 ? {} : { remediation: 'Serve the homepage at the URL you pass to Doctor.' }),
-    });
-    add(state, {
-      id: 'home.content-type',
-      title: 'Homepage is HTML',
-      status: html ? 'pass' : 'warn',
-      expected: 'text/html',
-      observed: home.contentType || '(none)',
-      ...(html ? {} : { remediation: 'Pass the HTML homepage URL so Doctor can read its links.' }),
-    });
-    if (publishedTransport && (home.status !== 200 || !html)) state.incomplete = true;
-  }
+  const { home, html } = await checkHomepage(state, url);
   if (home && !state.incomplete) {
-    // 2. Discovery: body link beats head metadata beats HTTP header beats a convention.
     const parsed = htmlLinks(home.body, html);
     const headerEntries = parseLinkHeader(home.headers.get('link'));
     const pageUrl = new URL(home.url);
-    const ucpTarget = new URL(UCP_PROFILE_PATH, state.origin).href;
+    const links = findSiteLinks(parsed, headerEntries, pageUrl, url, {
+      hosted: Boolean(publishedTransport),
+      inspectDocuments: Boolean(options.frontDoor || origin),
+    });
+    const { found, externalEndpoint, ucpTarget } = links;
+    let ucpAdvertised = links.ucpAdvertised;
     // Preserve a homepage-only check when every document surface is disabled.
     const checkUcp = options.frontDoor && !publishedTransport && !disabled.has('ucp') &&
       Object.values(SURFACE_OF).some(surface => !disabled.has(surface));
-    let ucpAdvertised = false;
-    const routes = new Map<string, DestinationKey>();
-    let externalEndpoint: string | undefined;
-    for (const link of [...parsed.head, ...headerEntries]) {
-      const key = discoveryRoute(link);
-      if (!key || !URL.canParse(link.url, pageUrl)) continue;
-      if (!options.frontDoor && !origin && key !== 'mcp.endpoint' && key !== 'ai-catalog') continue;
-      const destination = new URL(link.url, pageUrl);
-      if (destination.origin === pageUrl.origin) routes.set(destination.href, key);
-      else if (publishedTransport && key === 'mcp.endpoint') externalEndpoint ??= destination.href;
-    }
-    const found = new Map<DestinationKey, FoundLink>();
-    const pageEndpoint = new URL('mcp', directory(pageUrl)).pathname;
-    // The local CLI also reads explicit relations on anchors and outside a
-    // head element. Preserve the narrower hosted Doctor transport contract.
-    if (!publishedTransport) for (const href of parsed.mcpLinks) {
-      if (!URL.canParse(href, pageUrl)) continue;
-      const destination = new URL(href, pageUrl);
-      if (destination.origin === pageUrl.origin) routes.set(destination.href, 'mcp.endpoint');
-    }
-    const rank: Record<DiscoverySource, number> = { 'body-link': 0, 'head-metadata': 1, 'http-header': 2, 'conventional-fallback': 3, 'ai-catalog': 4 };
-    let bestEndpointRank = 3;
-    const record = (href: string, source: DiscoverySource) => {
-      if (!URL.canParse(href, pageUrl)) return;
-      const resolved = new URL(href, pageUrl);
-      if (resolved.pathname === UCP_PROFILE_PATH) {
-        if (resolved.href === ucpTarget) ucpAdvertised = true;
-        return;
-      }
-      const route = routes.get(resolved.href);
-      const key = publishedTransport || route === 'mcp.endpoint'
-        ? route ?? classify(resolved, pageUrl) : classify(resolved, pageUrl) ?? route;
-      if (!key) return;
-      const existing = found.get(key);
-      // An explicit endpoint beats a suffix guess. For plain links prefer
-      // the conventional path, but keep a sole /api/mcp discoverable.
-      const lowerPriority = existing && rank[existing.source] <= rank[source];
-      if (key === 'mcp.endpoint') {
-        const path = publishedTransport ? resolved.pathname.replace(/\/$/, '') : linkPath(resolved);
-        const conventional = path === '/mcp' || path === pageEndpoint;
-        // The hosted transport only trusts custom endpoints via metadata.
-        if (publishedTransport && !route && (source !== 'body-link' || !conventional)) return;
-        const order = route ? 0 : conventional ? 1 : 2;
-        if (order > bestEndpointRank || (order === bestEndpointRank && lowerPriority)) return;
-        bestEndpointRank = order;
-      } else if (lowerPriority) return;
-      found.set(key, { href, source });
-    };
-    for (const href of parsed.anchors) record(href, 'body-link');
-    for (const href of parsed.metadata) record(href, 'head-metadata');
-    for (const entry of headerEntries) record(entry.url, 'http-header');
-    // Links that only exist inside client-side script are not discoverable
-    // without running JS: remember them, but never as a body link.
-    for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
-      if (publishedTransport || found.has(key)) continue;
-      const path = destination.conventional(url).map((candidate) => new URL(candidate).pathname).find((candidate) => parsed.scripts.some(s => s.includes(candidate)));
-      if (path) found.set(key, { href: path, source: 'head-metadata', requiresJs: true });
-    }
 
-    for (const [key, destination] of Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][]) {
-      const surface = SURFACE_OF[key];
-      if (disabled.has(surface)) {
-        found.delete(key);
-        add(state, { id: `discovery.${key}`, title: `Discover ${destination.title}`, status: 'skip', observed: `surface disabled (${surface})` });
-        continue;
-      }
-      const link = found.get(key);
-      if (link) {
-        add(state, {
-          id: `discovery.${key}`,
-          title: `Discover ${destination.title}`,
-          status: link.source === 'body-link' && !link.requiresJs ? 'pass' : 'warn',
-          expected: 'a server-rendered <a href> on the homepage',
-          observed: link.requiresJs
-            ? `${link.href} appears only in a client-side script (requires JS)`
-            : `${new URL(link.href, home.url)} via ${link.source}`,
-          discoverySource: link.source,
-          ...(link.source === 'body-link' && !link.requiresJs
-            ? {}
-            : { remediation: 'Add a plain <a href> in the homepage HTML; metadata alone cannot pass a body-link check.' }),
-        });
-        continue;
-      }
-      if (publishedTransport) {
-        add(state, {
-          id: `discovery.${key}`, title: `Discover ${destination.title}`,
-          status: 'skip', observed: 'not advertised on the submitted page',
-        });
-        continue;
-      }
-      const candidates = destination.conventional(url);
-      let conventional: Fetched | undefined;
-      for (const candidate of candidates) {
-        try {
-          conventional = await boundedFetch(state, candidate, { headers: { accept: '*/*' } });
-          if (conventionalAnswer(key, conventional)) break;
-        } catch {
-          conventional = undefined;
-        }
-      }
-      if (conventional && conventionalAnswer(key, conventional)) {
-        add(state, {
-          id: `discovery.${key}`,
-          title: `Discover ${destination.title}`,
-          status: 'warn',
-          expected: 'an advertised link',
-          observed: `${conventional.url} answers ${conventional.status} but nothing links to it (conventional fallback)`,
-          discoverySource: 'conventional-fallback',
-          remediation: 'Advertise it from the homepage or the AI Catalog.',
-        });
-        found.set(key, { href: conventional.url, source: 'conventional-fallback' });
-      } else {
-        add(state, {
-          id: `discovery.${key}`,
-          title: `Discover ${destination.title}`,
-          status: 'skip',
-          expected: 'an advertised link',
-          observed: 'not advertised and nothing at the conventional path',
-        });
-      }
-    }
-
-    // 3. Fetch every destination we have a URL for and check what it returns.
-    const fetched = new Map<DestinationKey, Fetched>();
-    for (const [key, link] of found) {
-      const target = new URL(link.href, home.url).toString();
-      try {
-        const res = await boundedFetch(state, target, { headers: { accept: '*/*' } });
-        fetched.set(key, res);
-        // A protocol endpoint is POST-only (or auth-protected): a GET answering
-        // 400/401/403/405/406 proves it exists. 404 and 5xx do not.
-        const endpoint = key === 'mcp.endpoint';
-        const endpointAnswer = endpoint && res.status >= 400 && res.status < 500 && res.status !== 404;
-        const wrongGuideType = key === 'guides.agents' && res.status === 200 &&
-          !['text/html', 'application/xhtml+xml'].includes(mediaType(res.contentType));
-        const ok = (res.status === 200 && !wrongGuideType) || endpointAnswer;
-        add(state, {
-          id: `fetch.${key}`,
-          title: `${DESTINATIONS[key].title} answers`,
-          status: ok ? 'pass' : 'fail',
-          expected: endpoint ? 'HTTP 200, or a 4xx proving a POST-only endpoint' : key === 'guides.agents' ? 'HTTP 200 with HTML' : 'HTTP 200',
-          observed: wrongGuideType ? describeResponse(res, 'wrong guide media type')
-            : `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
-          ...(ok ? {} : { remediation: 'Fix the link or serve the document it points at.' }),
-        });
-      } catch (error) {
-        add(state, {
-          id: `fetch.${key}`,
-          title: `${DESTINATIONS[key].title} answers`,
-          status: 'fail',
-          expected: 'HTTP 200',
-          observed: describeError(error),
-          remediation: 'Fix the link or serve the document it points at.',
-        });
-      }
-      if (key !== 'mcp.endpoint') documents.push({ key, target, response: fetched.get(key) });
-    }
+    await discoverDestinations(state, url, home, disabled, found);
+    const fetched = await fetchDestinations(state, home, found, documents);
 
     // 4. The AI Catalog: every entry's media type must match what the URL serves.
     const mcpCardEntries: { url?: string; data?: unknown }[] = [];
