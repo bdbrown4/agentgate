@@ -10,6 +10,7 @@ from ._standalone import ConnectError, Standalone, positive
 
 def server_for(app, host, port, *, announce=True):
     import uvicorn
+
     address = f"[{host}]" if ":" in host else host
 
     class Server(uvicorn.Server):
@@ -24,8 +25,19 @@ def server_for(app, host, port, *, announce=True):
             app.mcp.close_all()
             await super().shutdown(sockets=sockets)
 
-    return Server(uvicorn.Config(app, host=host, port=port, access_log=False, proxy_headers=False,
-                                 timeout_graceful_shutdown=5, lifespan="on", log_level="critical", ws="none"))
+    return Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            access_log=False,
+            proxy_headers=False,
+            timeout_graceful_shutdown=5,
+            lifespan="on",
+            log_level="critical",
+            ws="none",
+        )
+    )
 
 
 async def serve(app, host, port):
@@ -40,8 +52,14 @@ async def run(args):
     parser.add_argument("--port", type=int)
     parser.add_argument("--host", default="127.0.0.1")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--validate", action="store_true", help="Check local files without credentials or upstreams")
-    mode.add_argument("--check", action="store_true", help="Load credentials and check discovery without business calls")
+    mode.add_argument(
+        "--validate", action="store_true", help="Check local files without credentials or upstreams"
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="Load credentials and check discovery without business calls",
+    )
     if "--help" in args or "-h" in args:
         parser.print_help()
         return 0

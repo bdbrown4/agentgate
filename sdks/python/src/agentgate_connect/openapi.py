@@ -1,4 +1,5 @@
 """Import a reviewed OpenAPI 3 document into the local MCP tool registry."""
+
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +19,15 @@ from .schema import _is_number, dumps, validate_json_schema
 
 _TOKEN = r"[!#$%&'*+.^_\x60|~a-zA-Z0-9-]+"
 _TRANSPORT_HEADERS = {
-    "host", "content-length", "transfer-encoding", "connection", "content-type",
-    "content-encoding", "upgrade", "trailer", "te",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "content-type",
+    "content-encoding",
+    "upgrade",
+    "trailer",
+    "te",
 }
 _RESPONSE_LIMIT = 4 << 20
 _METHODS = ("get", "post", "put", "patch", "delete")
@@ -36,6 +44,7 @@ class OpenApiOperation:
 @dataclass(frozen=True)
 class ImportedTool:
     """An unmounted tool. The gateway validates access when register is called."""
+
     descriptor: dict
     handler: Callable
     _pool: HttpPool | None = None
@@ -46,8 +55,12 @@ class ImportedTool:
 
     def register(self, gateway):
         cfg = dict(self.descriptor)
-        for field, target in [("inputSchema","input_schema"),("outputSchema","output_schema"),
-                              ("requiresApproval","requires_approval"),("timeoutMs","timeout_ms")]:
+        for field, target in [
+            ("inputSchema", "input_schema"),
+            ("outputSchema", "output_schema"),
+            ("requiresApproval", "requires_approval"),
+            ("timeoutMs", "timeout_ms"),
+        ]:
             if field in cfg:
                 cfg[target] = cfg.pop(field)
         gateway.tool(**cfg)(self.handler)
@@ -57,7 +70,11 @@ class ImportedTool:
 
 
 def _pointer(ref, document):
-    if not isinstance(ref, str) or not ref.startswith("#") or re.search(r"%(?![a-fA-F0-9]{2})", ref):
+    if (
+        not isinstance(ref, str)
+        or not ref.startswith("#")
+        or re.search(r"%(?![a-fA-F0-9]{2})", ref)
+    ):
         raise ValueError("Expected a local OpenAPI JSON pointer")
     pointer = unquote(ref[1:], errors="strict")
     if not pointer.startswith("/") or re.search(r"~(?![01])", pointer):
@@ -67,8 +84,11 @@ def _pointer(ref, document):
         key = raw.replace("~1", "/").replace("~0", "~")
         if isinstance(target, dict) and key in target:
             target = target[key]
-        elif (isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]{0,8}", key)
-              and int(key) < len(target)):
+        elif (
+            isinstance(target, list)
+            and re.fullmatch(r"0|[1-9][0-9]{0,8}", key)
+            and int(key) < len(target)
+        ):
             target = target[int(key)]
         else:
             raise ValueError(f"Unresolved OpenAPI reference {ref[:256]!r}")
@@ -91,8 +111,16 @@ def _declaration(value, document):
 _SCHEMA_MAPS = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
 _SCHEMA_LISTS = {"allOf", "anyOf", "oneOf", "prefixItems"}
 _SCHEMA_SINGLES = {
-    "items", "additionalProperties", "not", "if", "then", "else", "contains",
-    "propertyNames", "unevaluatedProperties", "unevaluatedItems",
+    "items",
+    "additionalProperties",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contains",
+    "propertyNames",
+    "unevaluatedProperties",
+    "unevaluatedItems",
 }
 
 
@@ -185,7 +213,9 @@ def _request_fields(schema):
             elif (child := _request_fields(props[name])) is not None:
                 nested[name] = child
         if denied and "required" in node:
-            if not isinstance(node["required"], list) or not all(isinstance(n, str) for n in node["required"]):
+            if not isinstance(node["required"], list) or not all(
+                isinstance(n, str) for n in node["required"]
+            ):
                 raise ValueError("Expected a list of required OpenAPI field names")
             required = [name for name in node["required"] if name not in denied]
             if required:
@@ -222,7 +252,11 @@ def _normalize(schema, legacy):
         else:
             result.pop(field, None)
     if legacy:
-        if result.pop("nullable", None) is True and isinstance(schema.get("type"), str) and schema["type"] != "null":
+        if (
+            result.pop("nullable", None) is True
+            and isinstance(schema.get("type"), str)
+            and schema["type"] != "null"
+        ):
             result["type"] = [schema["type"], "null"]
         for key in ("minimum", "maximum"):
             exclusive = "exclusive" + key.capitalize()
@@ -250,13 +284,25 @@ def _kind(schema, kind):
 def _check(p):
     query = p["in"] == "query"
     explode = p.get("explode", True)
-    if ("content" in p or ("style" in p and p["style"] != ("form" if query else "simple"))
-            or not isinstance(explode, bool) or p.get("allowReserved", False) is not False):
+    if (
+        "content" in p
+        or ("style" in p and p["style"] != ("form" if query else "simple"))
+        or not isinstance(explode, bool)
+        or p.get("allowReserved", False) is not False
+    ):
         raise ValueError("Use scalar parameters or exploded form query arrays")
     for schema in _branches(p.get("schema")):
-        if _kind(schema, "object") or (_kind(schema, "array") and
-                (not query or not explode or any(_kind(node, "array") or _kind(node, "object")
-                                                for node in _branches(schema.get("items"))))):
+        if _kind(schema, "object") or (
+            _kind(schema, "array")
+            and (
+                not query
+                or not explode
+                or any(
+                    _kind(node, "array") or _kind(node, "object")
+                    for node in _branches(schema.get("items"))
+                )
+            )
+        ):
             raise ValueError("Use scalar parameters or exploded form query arrays")
 
 
@@ -306,9 +352,13 @@ def _json_media(media):
         for option in options:
             name, equal, value = option.strip().partition("=")
             name, value = name.strip().lower(), value.strip()
-            if (not equal or not re.fullmatch(_TOKEN, name)
-                    or not re.fullmatch(rf'{_TOKEN}|"[^"]*"', value)
-                    or name == "charset" and value.lower().strip('"') not in ("utf-8", "utf8")):
+            if (
+                not equal
+                or not re.fullmatch(_TOKEN, name)
+                or not re.fullmatch(rf'{_TOKEN}|"[^"]*"', value)
+                or name == "charset"
+                and value.lower().strip('"') not in ("utf-8", "utf8")
+            ):
                 break
         else:
             if kind == "application/json":
@@ -380,7 +430,7 @@ def _string(v):
 
 
 def _form(v):
-    return quote_plus(v, safe="*").replace("~","%7E")
+    return quote_plus(v, safe="*").replace("~", "%7E")
 
 
 def _request(operation, parameters, args, routes):
@@ -406,10 +456,13 @@ def _request(operation, parameters, args, routes):
         raise ValueError("Unresolved OpenAPI path")
     parts = _parts(path)
     for route, methods, pattern in routes:
-        if (route != operation.path and len(pattern) == len(parts)
-                and (operation.method in methods or "$ref" in methods)
-                and ("{" in operation.path or "{" not in route)
-                and all(_match(x, y) for x, y in zip(pattern, parts))):
+        if (
+            route != operation.path
+            and len(pattern) == len(parts)
+            and (operation.method in methods or "$ref" in methods)
+            and ("{" in operation.path or "{" not in route)
+            and all(_match(x, y) for x, y in zip(pattern, parts))
+        ):
             raise ValueError("Request must resolve to a unique OpenAPI operation")
     return path + ("?" + "&".join(query) if query else ""), headers
 
@@ -433,8 +486,19 @@ async def _send(pool, request):
         await response.aclose()
 
 
-def _handler(base, routes, operation, parameters, media_type, guard, headers,
-             upstream_auth, auth_header, pool, descriptor):
+def _handler(
+    base,
+    routes,
+    operation,
+    parameters,
+    media_type,
+    guard,
+    headers,
+    upstream_auth,
+    auth_header,
+    pool,
+    descriptor,
+):
     async def handle(args, context=None):
         native = isinstance(context, CallContext)
         run = context.gateway._call if native else invoke
@@ -459,8 +523,14 @@ def _handler(base, routes, operation, parameters, media_type, guard, headers,
             active()
             path, values = _request(operation, parameters, args, routes)
             target = urlsplit(base)
-            if (target.scheme not in ("http", "https") or not target.hostname or target.username is not None
-                    or "?" in base or "#" in base or "\\" in base):
+            if (
+                target.scheme not in ("http", "https")
+                or not target.hostname
+                or target.username is not None
+                or "?" in base
+                or "#" in base
+                or "\\" in base
+            ):
                 raise ValueError("Configure a fixed upstream HTTP base URL")
             body = None
             if media_type is not None and "body" in args:
@@ -472,8 +542,12 @@ def _handler(base, routes, operation, parameters, media_type, guard, headers,
             if upstream_auth is not None:
                 active()
                 secret = await run(upstream_auth) if callable(upstream_auth) else upstream_auth
-                values[auth_header.lower()] = await secret if inspect.isawaitable(secret) else secret
-            request = httpx.Request(operation.method.upper(), base + path, headers=values, content=body)
+                values[auth_header.lower()] = (
+                    await secret if inspect.isawaitable(secret) else secret
+                )
+            request = httpx.Request(
+                operation.method.upper(), base + path, headers=values, content=body
+            )
             active()
             return await _send(pool, request)
 
@@ -484,12 +558,22 @@ def _label(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
-def import_openapi_tools(document: dict | str, *, parse_document=None, base_url: str | None = None,
-                         filter: Callable[[OpenApiOperation], bool] | None = None, name=None, headers=None,
-                         include_sensitive_headers=False, upstream_auth=None, auth_header="authorization",
-                         transport: httpx.AsyncBaseTransport | None = None, require_approval=None,
-                         scopes: Callable[[OpenApiOperation], Iterable[str]] | None = None,
-                         public: Callable[[OpenApiOperation], bool] | None = None) -> list[ImportedTool]:
+def import_openapi_tools(
+    document: dict | str,
+    *,
+    parse_document=None,
+    base_url: str | None = None,
+    filter: Callable[[OpenApiOperation], bool] | None = None,
+    name=None,
+    headers=None,
+    include_sensitive_headers=False,
+    upstream_auth=None,
+    auth_header="authorization",
+    transport: httpx.AsyncBaseTransport | None = None,
+    require_approval=None,
+    scopes: Callable[[OpenApiOperation], Iterable[str]] | None = None,
+    public: Callable[[OpenApiOperation], bool] | None = None,
+) -> list[ImportedTool]:
     """Import reviewed OpenAPI 3 operations without fetching or executing them.
 
     Select a fixed base URL and explicit tool policies. The host provides service
@@ -516,8 +600,11 @@ def import_openapi_tools(document: dict | str, *, parse_document=None, base_url:
     paths = document.get("paths", {})
     if not isinstance(paths, dict):
         raise ValueError("Expected OpenAPI paths")
-    routes = [(path, item, _parts(path)) for path, item in paths.items()
-              if isinstance(path, str) and path.startswith("/") and isinstance(item, dict)]
+    routes = [
+        (path, item, _parts(path))
+        for path, item in paths.items()
+        if isinstance(path, str) and path.startswith("/") and isinstance(item, dict)
+    ]
     names, tools = set(), []
     pool = HttpPool(transport)
     for path, item, _ in routes:
@@ -528,14 +615,22 @@ def import_openapi_tools(document: dict | str, *, parse_document=None, base_url:
             operation = OpenApiOperation(method, path, _label(op.get("operationId")))
             if filter and not filter(operation):
                 continue
-            raw = (_label(name(operation)) if name else None) or operation.operation_id or method + "_" + path
+            raw = (
+                (_label(name(operation)) if name else None)
+                or operation.operation_id
+                or method + "_" + path
+            )
             key = re.sub(r"[^A-Za-z0-9-]+", "_", raw).strip("_")[:64] or "tool"
             if key in names:
                 raise ValueError("Duplicate imported tool name")
             names.add(key)
             parameters = _parameters(document, item, op, include_sensitive_headers, legacy)
             schema, media_type, guard = _input_schema(document, op, parameters, legacy)
-            desc = _label(op.get("summary")) or _label(op.get("description")) or method.upper() + " " + path
+            desc = (
+                _label(op.get("summary"))
+                or _label(op.get("description"))
+                or method.upper() + " " + path
+            )
             tool = dict(name=key, description=clean_metadata(desc), inputSchema=schema)
             permissions = list(scopes(operation)) if scopes else []
             if permissions:
@@ -548,7 +643,18 @@ def import_openapi_tools(document: dict | str, *, parse_document=None, base_url:
                 dumps(tool).encode("utf-8")
             except (TypeError, ValueError, RecursionError) as exc:
                 raise ValueError(f"Non-JSON OpenAPI definition for {key}") from exc
-            handler = _handler(base, routes, operation, parameters, media_type, guard, headers,
-                               upstream_auth, auth_header, pool, tool)
+            handler = _handler(
+                base,
+                routes,
+                operation,
+                parameters,
+                media_type,
+                guard,
+                headers,
+                upstream_auth,
+                auth_header,
+                pool,
+                tool,
+            )
             tools.append(ImportedTool(tool, handler, pool))
     return tools

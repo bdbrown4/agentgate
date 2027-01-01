@@ -1,4 +1,5 @@
 """Read-only UCP business profile checks. Never fetch a URL supplied by a profile."""
+
 from __future__ import annotations
 
 from datetime import date
@@ -41,13 +42,21 @@ def _secure(raw, namespace="", local=""):
         port = url.port
         if url.scheme != "https":
             base = urlsplit(local)
-            return (url.scheme == base.scheme == "http" and url.hostname == base.hostname
-                    and url.hostname in ("localhost", "127.0.0.1", "::1") and (port or 80) == (base.port or 80))
+            return (
+                url.scheme == base.scheme == "http"
+                and url.hostname == base.hostname
+                and url.hostname in ("localhost", "127.0.0.1", "::1")
+                and (port or 80) == (base.port or 80)
+            )
         if not namespace:
             return True
         host = url.hostname.removesuffix(".")
         authority = ".".join(reversed(host.split(".")))
-        return "." in host and not re.fullmatch(r"[0-9.]+", host) and (namespace + ".").startswith(authority + ".")
+        return (
+            "." in host
+            and not re.fullmatch(r"[0-9.]+", host)
+            and (namespace + ".").startswith(authority + ".")
+        )
     except ValueError:
         return False
 
@@ -81,8 +90,9 @@ def _validate(doc, site):
     if revision not in _KNOWN:
         return "warn", "unverified UCP revision " + revision
     older = u.get("supported_versions", {})
-    if not isinstance(older, dict) or any(not _dated(v) or v >= revision or not _secure(link)
-                                          for v, link in older.items()):
+    if not isinstance(older, dict) or any(
+        not _dated(v) or v >= revision or not _secure(link) for v, link in older.items()
+    ):
         return "fail", "ucp.supported_versions must map older revisions to HTTPS profile URLs"
     bindings, count = set(), 0
     for field in ("services", "capabilities", "payment_handlers"):
@@ -93,7 +103,10 @@ def _validate(doc, site):
             return "fail", "expected a ucp." + field + " object"
         for name, declarations in registry.items():
             if not _named(name) or not isinstance(declarations, list) or not declarations:
-                return "fail", "expected reverse-domain names and declaration arrays in ucp." + field
+                return (
+                    "fail",
+                    "expected reverse-domain names and declaration arrays in ucp." + field,
+                )
             for item in declarations:
                 if not isinstance(item, dict) or not _dated(item.get("version")):
                     return "fail", "invalid declaration or component version in ucp." + field
@@ -107,7 +120,9 @@ def _validate(doc, site):
                     transport = item.get("transport")
                     if transport not in ("mcp", "a2a", "embedded", "rest"):
                         return "fail", "invalid service transport"
-                    if (transport != "embedded" or "endpoint" in item) and not _secure(item.get("endpoint"), local=site):
+                    if (transport != "embedded" or "endpoint" in item) and not _secure(
+                        item.get("endpoint"), local=site
+                    ):
                         return "fail", "expected an HTTPS service endpoint"
                     bindings.add(transport)
                 elif field == "capabilities":
@@ -122,11 +137,16 @@ def _validate(doc, site):
                     count += 1
                 elif not _text(item.get("id")):
                     return "fail", "missing payment handler ID"
-    return "pass", f"UCP {revision}, capability declarations: {count}, transports: {', '.join(sorted(bindings)) or 'none'}"
+    return (
+        "pass",
+        f"UCP {revision}, capability declarations: {count}, transports: {', '.join(sorted(bindings)) or 'none'}",
+    )
 
 
 def check_profile(report: DoctorReport, page: Page, advertised: bool, site: str) -> None:
-    if not advertised and (page.status != 200 or page.media in ("text/html", "application/xhtml+xml")):
+    if not advertised and (
+        page.status != 200 or page.media in ("text/html", "application/xhtml+xml")
+    ):
         result = "skip", "no public UCP profile detected"
     elif page.status != 200:
         result = "fail", f"HTTP {page.status} at /.well-known/ucp"

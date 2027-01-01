@@ -33,6 +33,14 @@ storage = ["asyncpg>=0.30,<1", "redis>=5,<9"]
 example = ["pydantic>=2,<3"]
 test = ["pytest>=8,<10", "httpx>=0.28,<1"]
 
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+# The cross-SDK generator owns this file and checks it byte for byte.
+exclude = ["src/agentgate_connect/_guidance.py"]
+line-ending = "lf"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentgate_connect"]
 

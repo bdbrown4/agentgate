@@ -1,4 +1,5 @@
 """Short, renewable ACP request leases. Successful responses have their own TTL."""
+
 from __future__ import annotations
 
 import asyncio
@@ -63,7 +64,11 @@ class CheckoutLease:
     async def finish(self, reply: dict, ttl):
         self._stop.set()
         await self._task
-        if self._lost or self._done or not await self.store.compare_and_set(self.key, self.marker, reply, ttl):
+        if (
+            self._lost
+            or self._done
+            or not await self.store.compare_and_set(self.key, self.marker, reply, ttl)
+        ):
             raise LeaseLost()
         self._done = True
 

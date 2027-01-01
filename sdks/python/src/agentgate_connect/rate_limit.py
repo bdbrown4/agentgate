@@ -1,4 +1,5 @@
 """Process-local or atomic shared quotas, with a bounded verifier queue."""
+
 from __future__ import annotations
 
 import asyncio
@@ -49,13 +50,19 @@ class RateDecision:
     reset_at: int
 
     def headers(self):
-        return {"x-ratelimit-limit": str(self.limit), "x-ratelimit-remaining": str(self.remaining),
-                "x-ratelimit-reset": str((self.reset_at + 999) // 1000)}
+        return {
+            "x-ratelimit-limit": str(self.limit),
+            "x-ratelimit-remaining": str(self.remaining),
+            "x-ratelimit-reset": str((self.reset_at + 999) // 1000),
+        }
 
     def refused(self):
         delay = max(0, self.reset_at - _now())
-        return JSONResponse({"error": "rate_limited", "message": "Too many requests", "retryAfterMs": delay},
-                            429, headers={**self.headers(), "retry-after": str(max(1, (delay + 999) // 1000))})
+        return JSONResponse(
+            {"error": "rate_limited", "message": "Too many requests", "retryAfterMs": delay},
+            429,
+            headers={**self.headers(), "retry-after": str(max(1, (delay + 999) // 1000))},
+        )
 
 
 class RateLimiter:
@@ -65,8 +72,14 @@ class RateLimiter:
     failed credential never spends the verified caller's allowance. The
     in-flight work cap cannot limit the total number of sequential lookups.
     """
-    def __init__(self, max_requests: int = 120, window_ms: int = 60_000,
-                 store: StateStore | None = None, trust_proxy: bool = False):
+
+    def __init__(
+        self,
+        max_requests: int = 120,
+        window_ms: int = 60_000,
+        store: StateStore | None = None,
+        trust_proxy: bool = False,
+    ):
         if any(type(n) is not int or n < 1 for n in (max_requests, window_ms)):
             raise ValueError("Expected a positive integer quota and window")
         if type(trust_proxy) is not bool:
@@ -78,7 +91,9 @@ class RateLimiter:
         self._verifying: dict[str, int] = {}
 
     def _decision(self, count, reset):
-        return RateDecision(count <= self.max_requests, self.max_requests, max(0, self.max_requests - count), reset)
+        return RateDecision(
+            count <= self.max_requests, self.max_requests, max(0, self.max_requests - count), reset
+        )
 
     def check(self, key: str, units: int = 1) -> RateDecision:
         if type(units) is not int or units < 1:
@@ -106,8 +121,11 @@ class RateLimiter:
             if previous is not None and type(previous) is not int:
                 break
             count = (previous or 0) + units
-            if (await self.store.add(key, count, ttl) if previous is None
-                    else await self.store.compare_and_set(key, previous, count, ttl)):
+            if (
+                await self.store.add(key, count, ttl)
+                if previous is None
+                else await self.store.compare_and_set(key, previous, count, ttl)
+            ):
                 return count
         return self.max_requests + 1
 
@@ -120,7 +138,9 @@ class RateLimiter:
             reset = start + self.window_ms
             try:
                 async with asyncio.timeout(0.5):
-                    count = await self._reserve(f"rate:{key}:{start}", (reset - now + 999) // 1000 + 1, units)
+                    count = await self._reserve(
+                        f"rate:{key}:{start}", (reset - now + 999) // 1000 + 1, units
+                    )
                 return self._decision(count, reset)
             except Exception:
                 # Keep enforcing a local limit during a shared-store outage.
@@ -131,18 +151,24 @@ class RateLimiter:
         address = None
         if self.trust_proxy:
             forwarded = ",".join(req.headers.getlist("x-forwarded-for"))
-            address = (next((v.strip() for v in reversed(forwarded.split(",")) if v.strip()), "")
-                       or req.headers.get("x-real-ip", "").strip())
+            address = (
+                next((v.strip() for v in reversed(forwarded.split(",")) if v.strip()), "")
+                or req.headers.get("x-real-ip", "").strip()
+            )
         return _canonical_ip(address) or _canonical_ip(req.client.host if req.client else None)
 
     async def _admit(self, gateway, req, gated, units=1):
         token = credential(req)
         digest = hashlib.sha256(token.encode()).digest()
-        static = token and any(hmac.compare_digest(expected, digest) for expected, _ in gateway.keys)
+        static = token and any(
+            hmac.compare_digest(expected, digest) for expected, _ in gateway.keys
+        )
         ip = self.client_address(req)
         address = "ip:" + ip if ip else "unattributed"
         if static or not (gated and token):
-            quota = await self.check_shared("key:" + digest.hex()[:16] if static else address, units)
+            quota = await self.check_shared(
+                "key:" + digest.hex()[:16] if static else address, units
+            )
             return (await gateway.identify(req) if quota.ok and gated else None), quota
         capacity = 64 if address == "unattributed" else min(64, self.max_requests)
         with self._lock:
@@ -158,8 +184,11 @@ class RateLimiter:
                 if denied.ok:
                     raise
                 return None, denied
-            key = ("principal:" + hashlib.sha256(p.id.encode()).hexdigest()
-                   if p and not p.anonymous and p.id else "failed:" + address)
+            key = (
+                "principal:" + hashlib.sha256(p.id.encode()).hexdigest()
+                if p and not p.anonymous and p.id
+                else "failed:" + address
+            )
             return p, await self.check_shared(key, units if key.startswith("principal:") else 1)
         finally:
             with self._lock:

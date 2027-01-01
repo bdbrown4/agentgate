@@ -1,4 +1,5 @@
 """Offline policy capture and comparison. Only the aggregate result is suitable for sharing."""
+
 from __future__ import annotations
 
 from collections import Counter
@@ -17,7 +18,13 @@ from .schema import dumps, validate_json_schema
 
 _SCHEMA = json.loads(files(__package__).joinpath("governance.schema.json").read_text("utf-8"))
 _AREAS = ("transport", "authentication", "browser", "approvals", "quota", "hooks")
-_LISTS = {"tools": "name", "prompts": "name", "resources": "id", "skills": "id", "declarations": "tool"}
+_LISTS = {
+    "tools": "name",
+    "prompts": "name",
+    "resources": "id",
+    "skills": "id",
+    "declarations": "tool",
+}
 _INVALID = "Invalid AgentGate governance report."
 
 
@@ -27,6 +34,7 @@ def _timestamp():
 
 class GovernanceCounter:
     """Thread-safe single-worker counts. Neither raw events nor identifiers are retained."""
+
     def __init__(self):
         self._started = _timestamp()
         self._counts = dict(request=0, tool_call=0, a2a_message=0, approval=0)
@@ -44,8 +52,14 @@ class GovernanceCounter:
 
     def snapshot(self):
         with self._lock:
-            return dict(source="onEvent", coverage="single-worker", startedAt=self._started,
-                        endedAt=_timestamp(), counts=dict(self._counts), saturated=self._saturated)
+            return dict(
+                source="onEvent",
+                coverage="single-worker",
+                startedAt=self._started,
+                endedAt=_timestamp(),
+                counts=dict(self._counts),
+                saturated=self._saturated,
+            )
 
 
 def _hash(value: str):
@@ -64,31 +78,69 @@ def _scopes(values):
     return [_id(k) for k in set(values)]
 
 
-def build_governance_report(gateway, *, deployment: str, release: str, declarations=(), activity=None):
+def build_governance_report(
+    gateway, *, deployment: str, release: str, declarations=(), activity=None
+):
     """Read live registrations and settings. No handler, verifier, matcher or storage calls."""
     g = gateway
     a, q = g.approvals, g.rate_limit
-    if ((a is not None and not isinstance(a, ApprovalGate)) or (q is not None and not isinstance(q, RateLimiter))
-            or (g.oauth is not None and not isinstance(g.oauth, OAuthServer))):
+    if (
+        (a is not None and not isinstance(a, ApprovalGate))
+        or (q is not None and not isinstance(q, RateLimiter))
+        or (g.oauth is not None and not isinstance(g.oauth, OAuthServer))
+    ):
         raise ValueError("Governance capture requires inspectable gateway services.")
     rules = a.require if a else ()
-    mode = "dynamic" if callable(rules) else "all" if "*" in rules else "listed" if rules else "none"
+    mode = (
+        "dynamic" if callable(rules) else "all" if "*" in rules else "listed" if rules else "none"
+    )
     policy = dict(
-        transport=dict(mcp=g.surfaces["mcp"], a2a=g.surfaces["a2a"], explicitToolPolicy=g.strict,
-                       a2aScopes=_scopes(g.a2a.options.get("scopes", ()))),
-        authentication=dict(required=g.required, staticKeys=bool(g.keys), verify=g.verify is not None,
-                            oauth=g.oauth is not None, oauthWildcardScope=bool(g.oauth and g.oauth._wild),
-                            authenticators=len(g.authenticators)),
-        browser=dict(corsWildcard=g.wildcard, allowPrivateNetwork=g.allow_private_network,
-                     originSet=_set_hash(g.origins | ({"*"} if g.wildcard else set())),
-                     additionalMcpHosts=_set_hash(g._additional_hosts)),
-        approvals=dict(require=mode, authenticateApprover=a.authenticate is not None,
-                       separateRequester=a.separate, allowAnonymousDecisions=a.allow_anonymous,
-                       ttlMs=a.ttl_ms) if a else None,
-        quota=dict(max=q.max_requests, windowMs=q.window_ms, trustProxy=q.trust_proxy,
-                   storeConfigured=q.store is not None) if q else None,
-        hooks=dict(audit=g.on_event is not None, beforeToolCall=g.before is not None, afterToolCall=g.after is not None),
-        skills=[dict(id=_id(key), owner=_id(owner)) for key, (owner, _) in g._skills._registrations()])
+        transport=dict(
+            mcp=g.surfaces["mcp"],
+            a2a=g.surfaces["a2a"],
+            explicitToolPolicy=g.strict,
+            a2aScopes=_scopes(g.a2a.options.get("scopes", ())),
+        ),
+        authentication=dict(
+            required=g.required,
+            staticKeys=bool(g.keys),
+            verify=g.verify is not None,
+            oauth=g.oauth is not None,
+            oauthWildcardScope=bool(g.oauth and g.oauth._wild),
+            authenticators=len(g.authenticators),
+        ),
+        browser=dict(
+            corsWildcard=g.wildcard,
+            allowPrivateNetwork=g.allow_private_network,
+            originSet=_set_hash(g.origins | ({"*"} if g.wildcard else set())),
+            additionalMcpHosts=_set_hash(g._additional_hosts),
+        ),
+        approvals=dict(
+            require=mode,
+            authenticateApprover=a.authenticate is not None,
+            separateRequester=a.separate,
+            allowAnonymousDecisions=a.allow_anonymous,
+            ttlMs=a.ttl_ms,
+        )
+        if a
+        else None,
+        quota=dict(
+            max=q.max_requests,
+            windowMs=q.window_ms,
+            trustProxy=q.trust_proxy,
+            storeConfigured=q.store is not None,
+        )
+        if q
+        else None,
+        hooks=dict(
+            audit=g.on_event is not None,
+            beforeToolCall=g.before is not None,
+            afterToolCall=g.after is not None,
+        ),
+        skills=[
+            dict(id=_id(key), owner=_id(owner)) for key, (owner, _) in g._skills._registrations()
+        ],
+    )
     for kind, reg in g._entries.items():
         policy[kind] = []
         for key, (owner, entry) in reg._registrations():
@@ -103,15 +155,39 @@ def build_governance_report(gateway, *, deployment: str, release: str, declarati
                 label = info.get("title", meta.get("title"))
                 flag = info.get("requiresApproval", False)
                 review = flag or mode == "all" or mode == "listed" and key in rules
-                row.update(access="scoped" if entry.scopes else "public" if info.get("public") else "legacy",
-                           titleDigest=_hash(label) if label is not None else None,
-                           readOnlyHint=meta.get("readOnlyHint"), requiresApproval=flag,
-                           approval="required" if review else "conditional" if mode == "dynamic" else "none")
+                row.update(
+                    access="scoped"
+                    if entry.scopes
+                    else "public"
+                    if info.get("public")
+                    else "legacy",
+                    titleDigest=_hash(label) if label is not None else None,
+                    readOnlyHint=meta.get("readOnlyHint"),
+                    requiresApproval=flag,
+                    approval="required"
+                    if review
+                    else "conditional"
+                    if mode == "dynamic"
+                    else "none",
+                )
             policy[kind].append(row)
-    return read_governance_report(dict(
-        schemaVersion=1, kind="agentgate-governance", source="gateway", agentgate=__version__, deployment=deployment,
-        release=release, capturedAt=_timestamp(), policy=policy, declarations=list(declarations), activity=activity,
-        limitations=dict(dynamicRules="unevaluated", events="best-effort", businessEffects="unverified")))
+    return read_governance_report(
+        dict(
+            schemaVersion=1,
+            kind="agentgate-governance",
+            source="gateway",
+            agentgate=__version__,
+            deployment=deployment,
+            release=release,
+            capturedAt=_timestamp(),
+            policy=policy,
+            declarations=list(declarations),
+            activity=activity,
+            limitations=dict(
+                dynamicRules="unevaluated", events="best-effort", businessEffects="unverified"
+            ),
+        )
+    )
 
 
 def read_governance_report(report):
@@ -138,11 +214,19 @@ def read_governance_report(report):
         for t in policy["tools"]:
             if (t["access"] == "scoped") != bool(t["scopes"]):
                 raise ValueError
-            if t["consistent"] and policy["transport"]["explicitToolPolicy"] and t["access"] == "legacy":
+            if (
+                t["consistent"]
+                and policy["transport"]["explicitToolPolicy"]
+                and t["access"] == "legacy"
+            ):
                 raise ValueError
-            valid = (["required"] if a else []) if t["requiresApproval"] or mode == "all" else {
-                "none": ["none"], "listed": ["none", "required"], "dynamic": ["conditional"]
-            }[mode]
+            valid = (
+                (["required"] if a else [])
+                if t["requiresApproval"] or mode == "all"
+                else {"none": ["none"], "listed": ["none", "required"], "dynamic": ["conditional"]}[
+                    mode
+                ]
+            )
             if t["approval"] not in valid:
                 raise ValueError
         if r["activity"] and r["activity"]["startedAt"] > r["activity"]["endedAt"]:
@@ -153,7 +237,11 @@ def read_governance_report(report):
 
 
 def _inconsistent(r):
-    return sum(not row["consistent"] for kind in ("tools", "prompts", "resources") for row in r["policy"][kind])
+    return sum(
+        not row["consistent"]
+        for kind in ("tools", "prompts", "resources")
+        for row in r["policy"][kind]
+    )
 
 
 def summarize_governance_report(report):
@@ -163,13 +251,31 @@ def summarize_governance_report(report):
     count = _inconsistent(r)
     access = Counter(t["access"] for t in p["tools"])
     approvals = Counter(t["approval"] for t in p["tools"])
-    return dict(schemaVersion=1, kind="agentgate-governance-summary", ok=not count, inconsistent=count,
-                tools=dict(total=len(p["tools"]), public=access["public"], scoped=access["scoped"],
-                           legacy=access["legacy"], approvalRequired=approvals["required"], conditional=approvals["conditional"]),
-                **{k: dict(total=len(p[k]), scoped=sum(bool(v["scopes"]) for v in p[k])) for k in ("prompts", "resources")},
-                skills=len(p["skills"]), authenticationRequired=p["authentication"]["required"],
-                explicitToolPolicy=p["transport"]["explicitToolPolicy"], quota=p["quota"] is not None,
-                declarations=len(r["declarations"]), activity=r["activity"], limitations=r["limitations"])
+    return dict(
+        schemaVersion=1,
+        kind="agentgate-governance-summary",
+        ok=not count,
+        inconsistent=count,
+        tools=dict(
+            total=len(p["tools"]),
+            public=access["public"],
+            scoped=access["scoped"],
+            legacy=access["legacy"],
+            approvalRequired=approvals["required"],
+            conditional=approvals["conditional"],
+        ),
+        **{
+            k: dict(total=len(p[k]), scoped=sum(bool(v["scopes"]) for v in p[k]))
+            for k in ("prompts", "resources")
+        },
+        skills=len(p["skills"]),
+        authenticationRequired=p["authentication"]["required"],
+        explicitToolPolicy=p["transport"]["explicitToolPolicy"],
+        quota=p["quota"] is not None,
+        declarations=len(r["declarations"]),
+        activity=r["activity"],
+        limitations=r["limitations"],
+    )
 
 
 def compare_governance_reports(approved, candidate):
@@ -201,5 +307,10 @@ def compare_governance_reports(approved, candidate):
         if new:
             changes[area, "added"] += len(new)
     total = _inconsistent(a) + _inconsistent(b)
-    return dict(schemaVersion=1, kind="agentgate-governance-diff", ok=not changes and not total, inconsistent=total,
-                changes=[dict(area=k, field=f, count=n) for (k, f), n in changes.items()])
+    return dict(
+        schemaVersion=1,
+        kind="agentgate-governance-diff",
+        ok=not changes and not total,
+        inconsistent=total,
+        changes=[dict(area=k, field=f, count=n) for (k, f), n in changes.items()],
+    )

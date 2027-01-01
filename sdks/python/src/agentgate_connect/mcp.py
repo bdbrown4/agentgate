@@ -1,4 +1,5 @@
 """Stateful and stateless MCP over Streamable HTTP, including live progress."""
+
 from __future__ import annotations
 
 import asyncio
@@ -49,7 +50,11 @@ def frame(obj):
 
 
 def _id(obj):
-    return obj.get("id") if isinstance(obj, dict) and type(obj.get("id")) in (str, int, float) else None
+    return (
+        obj.get("id")
+        if isinstance(obj, dict) and type(obj.get("id")) in (str, int, float)
+        else None
+    )
 
 
 def _decode(value):
@@ -143,7 +148,9 @@ class McpServer:
             if idle is None:
                 return None
             self.close(idle)
-        self.sessions[sid] = Session(anonymous(sid).id if caller.anonymous else caller.id, version, caller.anonymous)
+        self.sessions[sid] = Session(
+            anonymous(sid).id if caller.anonymous else caller.id, version, caller.anonymous
+        )
         return sid, version
 
     def _channel(self, req, caller, sid, session):
@@ -180,7 +187,10 @@ class McpServer:
             finally:
                 session.streams.discard(queue)
                 self._touch(sid, session)
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
+
+        return StreamingResponse(
+            stream(), media_type="text/event-stream", headers={"cache-control": "no-cache"}
+        )
 
     @staticmethod
     async def envelope(request):
@@ -210,26 +220,49 @@ class McpServer:
             return error(None, -32001, "Session not found", 404)
         if version and version not in self.g.versions:
             if modern:
-                return error(rid, -32022, "Unsupported protocol version", 400,
-                             {"supported": self.g.versions, "requested": version})
+                return error(
+                    rid,
+                    -32022,
+                    "Unsupported protocol version",
+                    400,
+                    {"supported": self.g.versions, "requested": version},
+                )
             return error(None, -32600, "Unsupported MCP-Protocol-Version: " + version, 400)
         if modern:
             if not version:
                 return error(None, -32020, "MCP-Protocol-Version header is required", 400)
             if not isinstance(mv, str) or not isinstance(meta.get(CAPS_KEY), dict):
-                return error(rid, -32602, "Invalid params: missing protocol version or client capabilities", 400)
+                return error(
+                    rid,
+                    -32602,
+                    "Invalid params: missing protocol version or client capabilities",
+                    400,
+                )
             if not h.get("mcp-method") or version != mv or h.get("mcp-method") != msg.get("method"):
                 return error(rid, -32020, "Protocol or method header mismatch", 400)
-            key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(h["mcp-method"])
-            if key and key in params and (not h.get("mcp-name") or _decode(h["mcp-name"]) != params[key]):
+            key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(
+                h["mcp-method"]
+            )
+            if (
+                key
+                and key in params
+                and (not h.get("mcp-name") or _decode(h["mcp-name"]) != params[key])
+            ):
                 return error(rid, -32020, "Mcp-Name header mismatch", 400)
         accept = ",".join(h.getlist("accept")) if "accept" in h else "application/json"
         sse, explicit = media(accept, "text/event-stream")
         rpc, _ = media(accept, "application/json")
         if not sse and not rpc:
-            return error(rid, -32000, "Accept must allow application/json or text/event-stream", 406)
+            return error(
+                rid, -32000, "Accept must allow application/json or text/event-stream", 406
+            )
         as_stream = sse > rpc or (sse == rpc and explicit and "progressToken" in meta)
-        if as_stream and "progressToken" in meta and msg.get("method") == "tools/call" and "id" in msg:
+        if (
+            as_stream
+            and "progressToken" in meta
+            and msg.get("method") == "tools/call"
+            and "id" in msg
+        ):
             return self._progress(body, principal, request, sid, modern, meta["progressToken"])
         if isinstance(body, list):
             active = version or (session.version if session else None)
@@ -238,7 +271,9 @@ class McpServer:
             if not body or active and active >= "2025-06-18" or len(body) > 256:
                 response = error(None, -32600, "Invalid or unsupported batch")
             else:
-                responses = await asyncio.gather(*(self._dispatch(v, principal, request, sid, modern) for v in body))
+                responses = await asyncio.gather(
+                    *(self._dispatch(v, principal, request, sid, modern) for v in body)
+                )
                 data = [json.loads(r.body) for r in responses if r.status_code != 202]
                 response = JSONResponse(data) if data else Response(status_code=202)
         else:
@@ -246,10 +281,17 @@ class McpServer:
         response.headers["vary"] = merge_vary(response.headers.get("vary", ""), "Accept")
         if as_stream and response.body:
             obj = json.loads(response.body)
-            headers = {k: v for k, v in response.headers.items() if k not in ("content-length", "content-type")}
-            return Response("".join(frame(x) for x in (obj if isinstance(obj, list) else [obj])),
-                            response.status_code, media_type="text/event-stream",
-                            headers={**headers, "cache-control": "no-cache"})
+            headers = {
+                k: v
+                for k, v in response.headers.items()
+                if k not in ("content-length", "content-type")
+            }
+            return Response(
+                "".join(frame(x) for x in (obj if isinstance(obj, list) else [obj])),
+                response.status_code,
+                media_type="text/event-stream",
+                headers={**headers, "cache-control": "no-cache"},
+            )
         return response
 
     def _progress(self, body, principal, req, sid, modern, token):
@@ -267,7 +309,11 @@ class McpServer:
             if message:
                 fields["message"] = message
             try:
-                payload = json.loads(dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": fields}).encode())
+                payload = json.loads(
+                    dumps(
+                        {"jsonrpc": "2.0", "method": "notifications/progress", "params": fields}
+                    ).encode()
+                )
             except (ValueError, TypeError, RecursionError, OverflowError):
                 log.warning("Skipping non-JSON tool progress")
                 return
@@ -296,8 +342,11 @@ class McpServer:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-        return StreamingResponse(events(), media_type="text/event-stream",
-                                 headers={"cache-control": "no-cache", "vary": "Accept"})
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"cache-control": "no-cache", "vary": "Accept"},
+        )
 
     async def _dispatch(self, body, principal, request, sid, modern, progress=no_progress):
         session = self.sessions.get(sid) if not modern else None
@@ -308,7 +357,11 @@ class McpServer:
         try:
             response = await self._message(body, principal, request, sid, modern, progress)
             if self.g.mcp_analytics is not None:
-                outcome = "cancelled" if response.status_code == 202 else getattr(response, "_mcp_outcome", "error")
+                outcome = (
+                    "cancelled"
+                    if response.status_code == 202
+                    else getattr(response, "_mcp_outcome", "error")
+                )
             return response
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
@@ -337,19 +390,27 @@ class McpServer:
                 if value.get("resultType") == "input_required":
                     response._mcp_outcome = "pending"
                 else:
-                    response._mcp_outcome = "error" if value.get("isError") or value.get("error") else "success"
+                    response._mcp_outcome = (
+                        "error" if value.get("isError") or value.get("error") else "success"
+                    )
             return response
 
         def reply(value):
             if not modern:
                 return success(value)
-            output = {"resultType": "complete", **value, "_meta": {**_metadata(value), INFO_KEY: g.info}}
+            output = {
+                "resultType": "complete",
+                **value,
+                "_meta": {**_metadata(value), INFO_KEY: g.info},
+            }
             headers = {}
             if method == "server/discover":
                 output.update(ttlMs=3600000, cacheScope="public")
             elif method in ("tools/list", "resources/list", "prompts/list", "resources/read"):
                 output.update(ttlMs=60000, cacheScope="private")
-                headers.update({"cache-control": "private, no-store", "vary": "authorization, x-api-key"})
+                headers.update(
+                    {"cache-control": "private, no-store", "vary": "authorization, x-api-key"}
+                )
             return success(output, headers)
 
         if method == "notifications/cancelled":
@@ -359,8 +420,13 @@ class McpServer:
                 if active and len(active) == 1:
                     next(iter(active.values())).canceled.set()
             return Response(status_code=202)
-        if (isinstance(method, str) and "id" not in body or body.get("jsonrpc") == "2.0"
-                and not isinstance(method, str) and body.keys() & {"result", "error"}):
+        if (
+            isinstance(method, str)
+            and "id" not in body
+            or body.get("jsonrpc") == "2.0"
+            and not isinstance(method, str)
+            and body.keys() & {"result", "error"}
+        ):
             return Response(status_code=202)
         if body.get("jsonrpc") != "2.0" or not isinstance(method, str):
             return error(rid, -32600, "Invalid Request")
@@ -369,18 +435,33 @@ class McpServer:
             if not started:
                 return error(rid, -32000, "Maximum active sessions reached")
             key, version = started
-            return success({"protocolVersion": version, "serverInfo": g.info, "capabilities": g.capabilities(),
-                                "instructions": g.instructions}, {"mcp-session-id": key})
+            return success(
+                {
+                    "protocolVersion": version,
+                    "serverInfo": g.info,
+                    "capabilities": g.capabilities(),
+                    "instructions": g.instructions,
+                },
+                {"mcp-session-id": key},
+            )
         if not modern and method == "ping":
             return reply({})
         if modern and method == "server/discover":
-            return reply({"supportedVersions": g.versions, "capabilities": g.capabilities(),
-                          "instructions": g.instructions})
+            return reply(
+                {
+                    "supportedVersions": g.versions,
+                    "capabilities": g.capabilities(),
+                    "instructions": g.instructions,
+                }
+            )
         if method in ("tools/list", "resources/list", "prompts/list"):
             kind = method.partition("/")[0]
             return reply({kind: g.visible(kind, principal)})
-        action = {"tools/call": ("tool", "name"), "resources/read": ("resource", "uri"),
-                  "prompts/get": ("prompt", "name")}.get(method)
+        action = {
+            "tools/call": ("tool", "name"),
+            "resources/read": ("resource", "uri"),
+            "prompts/get": ("prompt", "name"),
+        }.get(method)
         if not action:
             return error(rid, -32601, "Method not found: " + method)
         kind, field = action
@@ -399,7 +480,9 @@ class McpServer:
                         return error(rid, -32602, "Expected prompt arguments object")
                     for arg in entry.info.get("arguments") or ():
                         if arg.get("required") and supplied.get(arg["name"]) is None:
-                            return error(rid, -32602, f"Missing required argument for {name}: {arg['name']}")
+                            return error(
+                                rid, -32602, f"Missing required argument for {name}: {arg['name']}"
+                            )
                     args = (supplied,)
                 return reply(await g._call(entry.handler, *args))
             except Exception as exc:
@@ -408,9 +491,20 @@ class McpServer:
         info = entry.info
         args = {} if params.get("arguments") is None else params["arguments"]
         if not isinstance(args, dict):
-            kind = ("array" if isinstance(args, list) else "boolean" if isinstance(args, bool)
-                    else "string" if isinstance(args, str) else "integer" if isinstance(args, int) or args.is_integer() else "number")
-            return error(rid, -32602, f"Invalid arguments for {name}: $: expected object, got {kind}")
+            kind = (
+                "array"
+                if isinstance(args, list)
+                else "boolean"
+                if isinstance(args, bool)
+                else "string"
+                if isinstance(args, str)
+                else "integer"
+                if isinstance(args, int) or args.is_integer()
+                else "number"
+            )
+            return error(
+                rid, -32602, f"Invalid arguments for {name}: $: expected object, got {kind}"
+            )
         compact = False
         if entry.project and "responseMode" in args:
             args = dict(args)
@@ -419,7 +513,9 @@ class McpServer:
                 return error(rid, -32602, 'responseMode must be "full" or "compact".')
             compact = mode == "compact"
         caps = params["_meta"][CAPS_KEY] if modern else {}
-        ctx = CallContext(g, principal, request, rid, progress, caps, meta=params.get("_meta") or {})
+        ctx = CallContext(
+            g, principal, request, rid, progress, caps, meta=params.get("_meta") or {}
+        )
         key = (principal.id, None if modern else sid, rid)
         loop = asyncio.get_running_loop()
         timeout = info.get("timeoutMs", 30000)
@@ -436,7 +532,9 @@ class McpServer:
             ctx.deadline = loop.time() + timeout / 1000
             timer = loop.call_at(ctx.deadline, expire)
 
-        task = asyncio.create_task(self._execute(entry, args, ctx, compact, params, modern, start_timer))
+        task = asyncio.create_task(
+            self._execute(entry, args, ctx, compact, params, modern, start_timer)
+        )
         stop = asyncio.create_task(ctx.canceled.wait())
         group = self.inflight.setdefault(key, {})
         group[task] = ctx
@@ -476,11 +574,18 @@ class McpServer:
                 # cannot answer this request or trigger a later pipeline stage.
                 task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
             if cancelled:
-                g._retain(g.emit("tool_call", tool=name, agent=principal.name, ok=False, cancelled=True))
+                g._retain(
+                    g.emit("tool_call", tool=name, agent=principal.name, ok=False, cancelled=True)
+                )
             group.pop(task, None)
             if not group:
                 self.inflight.pop(key, None)
-        await g.emit("tool_call", tool=name, agent=principal.name, ok=not value.get("isError") and not value.get("error"))
+        await g.emit(
+            "tool_call",
+            tool=name,
+            agent=principal.name,
+            ok=not value.get("isError") and not value.get("error"),
+        )
         if err := value.get("error"):
             return error(rid, err["code"], err["message"], data=err.get("data"))
         if info.get("outputSchema") and value.get("isError") and "structuredContent" in value:
@@ -566,11 +671,20 @@ class McpServer:
         def invalid(contract, payload):
             if not isinstance(payload, dict):
                 return failed("Tool result did not match its output schema.")
-            problem = (validate_json_schema(contract, payload, output=True) if g.validator is validate_json_schema
-                       else g.validator(contract, payload))
-            if problem and g.validator is validate_json_schema and problem.endswith("exceeds the work limit"):
+            problem = (
+                validate_json_schema(contract, payload, output=True)
+                if g.validator is validate_json_schema
+                else g.validator(contract, payload)
+            )
+            if (
+                problem
+                and g.validator is validate_json_schema
+                and problem.endswith("exceeds the work limit")
+            ):
                 log.warning("Output validation work limit exceeded for %s", info["name"])
-                return failed("Tool result withheld because output validation exceeded its work limit.")
+                return failed(
+                    "Tool result withheld because output validation exceeded its work limit."
+                )
             return failed("Tool result did not match its output schema.") if problem else None
 
         if failure := invalid(full, data):

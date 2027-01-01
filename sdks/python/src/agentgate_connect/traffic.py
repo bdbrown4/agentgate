@@ -1,4 +1,5 @@
 """Bounded, opt-in counters and an anonymous document-only CORS handler."""
+
 import asyncio
 import inspect
 from threading import Lock
@@ -13,18 +14,20 @@ from .gateway import invoke
 from .links import merge_vary
 from .storefront import content_signal
 
-DOCUMENT_PATHS = MappingProxyType({
-    "llms": "/llms.txt",
-    "agents-md": "/agents.md",
-    "agents": "/agents",
-    "catalog": "/.well-known/ai-catalog.json",
-    "a2a-card": "/.well-known/agent-card.json",
-    "a2a-alias": "/.well-known/agent.json",
-    "mcp-tool-card": "/.well-known/mcp-server-card.json",
-    "mcp-connection-card": "/mcp/server-card",
-    "mcp-connection-alias": "/.well-known/mcp/server-card.json",
-    "webmcp-script": "/webmcp.js",
-})
+DOCUMENT_PATHS = MappingProxyType(
+    {
+        "llms": "/llms.txt",
+        "agents-md": "/agents.md",
+        "agents": "/agents",
+        "catalog": "/.well-known/ai-catalog.json",
+        "a2a-card": "/.well-known/agent-card.json",
+        "a2a-alias": "/.well-known/agent.json",
+        "mcp-tool-card": "/.well-known/mcp-server-card.json",
+        "mcp-connection-card": "/mcp/server-card",
+        "mcp-connection-alias": "/.well-known/mcp/server-card.json",
+        "webmcp-script": "/webmcp.js",
+    }
+)
 
 _UCP_ROUTES = {
     "/.well-known/ucp": "ucp-profile",
@@ -103,19 +106,32 @@ class AgentCounter(_HourlyCounter):
         self._root = domain_root
         self._marker = object()
 
-    def record(self, request: Request, status: int, *, markdown=False, original: Request | None = None):
+    def record(
+        self, request: Request, status: int, *, markdown=False, original: Request | None = None
+    ):
         incoming = original if self._root and original is not None else request
         method = incoming.method
         if method not in ("GET", "HEAD", "POST"):
             return
-        surface = "markdown" if markdown else self._paths.get(_path(incoming)) or self._paths.get(_path(request))
-        if not surface or (method == "POST" and surface not in ("mcp", "a2a")
-                           and (not surface.startswith("ucp-") or surface == "ucp-profile")):
+        surface = (
+            "markdown"
+            if markdown
+            else self._paths.get(_path(incoming)) or self._paths.get(_path(request))
+        )
+        if not surface or (
+            method == "POST"
+            and surface not in ("mcp", "a2a")
+            and (not surface.startswith("ucp-") or surface == "ucp-profile")
+        ):
             return
         outcome = "served" if 200 <= status < 400 else "error"
         with self._lock:
             # A marker lives for the request lifetime. No URL, IP, request or ID is stored on the counter.
-            seen = [r.scope.setdefault("agentgate.counted", set()) for r in (request, original) if r is not None]
+            seen = [
+                r.scope.setdefault("agentgate.counted", set())
+                for r in (request, original)
+                if r is not None
+            ]
             if any(self._marker in s for s in seen):
                 return
             for s in seen:
@@ -137,10 +153,18 @@ class McpAnalytics(_HourlyCounter):
 
     def _observe(self, request, body, modern, outcome):
         rid = body.get("id")
-        if not (type(rid) is str or (type(rid) in (int, float) and abs(rid) <= 2**53 - 1 and int(rid) == rid)):
+        if not (
+            type(rid) is str
+            or (type(rid) in (int, float) and abs(rid) <= 2**53 - 1 and int(rid) == rid)
+        ):
             return
         method = body.get("method")
-        if body.get("jsonrpc") != "2.0" or method not in ("initialize", "server/discover", "tools/list", "tools/call"):
+        if body.get("jsonrpc") != "2.0" or method not in (
+            "initialize",
+            "server/discover",
+            "tools/list",
+            "tools/call",
+        ):
             return
         source = "unattributed"
         if self._classify:
@@ -157,7 +181,9 @@ class McpAnalytics(_HourlyCounter):
             hour = self._prune()
             bucket = self._buckets.setdefault(hour, {})
             key = (method, protocol, source, outcome)
-            delta = dict(hour=hour, method=method, protocol=protocol, source=source, outcome=outcome, count=1)
+            delta = dict(
+                hour=hour, method=method, protocol=protocol, source=source, outcome=outcome, count=1
+            )
             bucket[key] = dict(delta, count=bucket.get(key, {}).get("count", 0) + 1)
         self._publish(delta)
 
@@ -173,8 +199,16 @@ def document_enabled(g, path):
         return g.surfaces["a2a"]
     if path == "/webmcp.js":
         return g.surfaces["mcp"]
-    return bool(path in (DOCUMENT_PATHS["mcp-tool-card"], DOCUMENT_PATHS["mcp-connection-card"],
-                         DOCUMENT_PATHS["mcp-connection-alias"]) and g.surfaces["mcp"] and g.surfaces["aiCatalog"])
+    return bool(
+        path
+        in (
+            DOCUMENT_PATHS["mcp-tool-card"],
+            DOCUMENT_PATHS["mcp-connection-card"],
+            DOCUMENT_PATHS["mcp-connection-alias"],
+        )
+        and g.surfaces["mcp"]
+        and g.surfaces["aiCatalog"]
+    )
 
 
 def public_document_handler(gateway, *, documents, origins, signals=None, render=None):
@@ -201,32 +235,63 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
         if request.method not in ("GET", "HEAD", "OPTIONS") or not key:
             return None
         origin = request.headers.get("origin")
-        if len(request.headers.getlist("origin")) > 1 or (origin and not any_origin and origin not in origins):
+        if len(request.headers.getlist("origin")) > 1 or (
+            origin and not any_origin and origin not in origins
+        ):
             return deny()
         allowed = ("accept", "a2a-version") if key == "a2a-card" else ("accept",)
         if request.method == "OPTIONS":
             requested = ",".join(request.headers.getlist("access-control-request-method"))
             fields = ",".join(request.headers.getlist("access-control-request-headers"))
             if (requested and requested not in ("GET", "HEAD")) or any(
-                    v.strip() and v.strip().lower() not in allowed for v in fields.split(",")):
+                v.strip() and v.strip().lower() not in allowed for v in fields.split(",")
+            ):
                 return deny()
-            result = Response(status_code=204, headers={"allow": methods, "access-control-allow-methods": methods,
-                "access-control-allow-headers": ", ".join(allowed), "cache-control": "no-store",
-                "vary": "Access-Control-Request-Method, Access-Control-Request-Headers"})
+            result = Response(
+                status_code=204,
+                headers={
+                    "allow": methods,
+                    "access-control-allow-methods": methods,
+                    "access-control-allow-headers": ", ".join(allowed),
+                    "cache-control": "no-store",
+                    "vary": "Access-Control-Request-Method, Access-Control-Request-Headers",
+                },
+            )
         else:
             from .rate_limit import RateLimiter
+
             client = request.scope.get("client") if render is None else None
             if render is None and isinstance(gateway.rate_limit, RateLimiter):
                 ip = gateway.rate_limit.client_address(request)
                 client = (ip, 0) if ip else None
-            clean = Request(dict(type="http", http_version="1.1", method="GET", scheme=site.scheme, path=path,
-                raw_path=path.encode(), query_string=b"", server=(site.hostname, site.port or (443 if site.scheme == 'https' else 80)),
-                                 client=client,
-                headers=[(k.encode(), request.headers[k].encode("latin-1")) for k in allowed if request.headers.get(k)]))
+            clean = Request(
+                dict(
+                    type="http",
+                    http_version="1.1",
+                    method="GET",
+                    scheme=site.scheme,
+                    path=path,
+                    raw_path=path.encode(),
+                    query_string=b"",
+                    server=(site.hostname, site.port or (443 if site.scheme == "https" else 80)),
+                    client=client,
+                    headers=[
+                        (k.encode(), request.headers[k].encode("latin-1"))
+                        for k in allowed
+                        if request.headers.get(k)
+                    ],
+                )
+            )
             result = await invoke(render or gateway.handle, clean)
             vary = ",".join(result.headers.getlist("vary"))
-            if (any(k in result.headers for k in ("set-cookie", "www-authenticate", "access-control-allow-credentials"))
-                    or {f.strip().lower() for f in vary.split(",")} & {"authorization", "x-api-key", "cookie"}):
+            if any(
+                k in result.headers
+                for k in ("set-cookie", "www-authenticate", "access-control-allow-credentials")
+            ) or {f.strip().lower() for f in vary.split(",")} & {
+                "authorization",
+                "x-api-key",
+                "cookie",
+            }:
                 return deny()
             if request.method == "HEAD":
                 head = Response(status_code=result.status_code, background=result.background)
@@ -234,6 +299,7 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
                 result = head
             else:
                 from copy import copy
+
                 result = copy(result)
                 result.raw_headers = list(result.raw_headers)
                 vars(result).pop("_headers", None)
@@ -249,7 +315,12 @@ def public_document_handler(gateway, *, documents, origins, signals=None, render
             h["access-control-allow-origin"] = "*" if any_origin else origin
         if not any_origin:
             h["vary"] = merge_vary(*h.getlist("vary"), "Origin")
-        h["access-control-expose-headers"] = merge_vary(*h.getlist("access-control-expose-headers"),
-                                                        "Content-Signal", "Link", "X-Markdown-Tokens")
+        h["access-control-expose-headers"] = merge_vary(
+            *h.getlist("access-control-expose-headers"),
+            "Content-Signal",
+            "Link",
+            "X-Markdown-Tokens",
+        )
         return result
+
     return handle

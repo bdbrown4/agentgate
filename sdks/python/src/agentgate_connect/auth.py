@@ -1,4 +1,5 @@
 """JWT and opaque bearer-token verification. Only host-configured identity endpoints are used."""
+
 from __future__ import annotations
 
 import asyncio
@@ -18,14 +19,33 @@ from ._http_pool import HttpPool, chunks
 from .gateway import IdentityUnavailable, Principal
 from .rate_limit import credential
 
-ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA")
+ALGORITHMS = (
+    "RS256",
+    "RS384",
+    "RS512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "ES256",
+    "ES384",
+    "ES512",
+    "EdDSA",
+)
 _CURVES = {"ES256": "P-256", "ES384": "P-384", "ES512": "P-521", "EdDSA": "Ed25519"}
 
 
 def _endpoint(url):
     parsed = urlsplit(url)
-    if not parsed.hostname or parsed.username is not None or parsed.fragment or (
-        parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1"))
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.fragment
+        or (
+            parsed.scheme != "https"
+            and not (
+                parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+            )
+        )
     ):
         raise ValueError("Identity endpoints require HTTPS except on loopback")
     return url
@@ -39,15 +59,26 @@ def _audience(aud, allow):
 
 
 def _matches(value, expected):
-    return (expected is None or isinstance(value, str) and value in expected
-            or isinstance(value, list) and any(isinstance(v, str) and v in expected for v in value))
+    return (
+        expected is None
+        or isinstance(value, str)
+        and value in expected
+        or isinstance(value, list)
+        and any(isinstance(v, str) and v in expected for v in value)
+    )
 
 
 def _principal(body, ident, name_claim, scopes_claim):
-    name = next((body[k] for k in (name_claim, "name", "username", "sub")
-                 if k and isinstance(body.get(k), str) and body[k]), ident)
+    name = next(
+        (
+            body[k]
+            for k in (name_claim, "name", "username", "sub")
+            if k and isinstance(body.get(k), str) and body[k]
+        ),
+        ident,
+    )
     scopes = ()
-    for key in ((scopes_claim,) if scopes_claim else ("scope", "scp", "roles", "permissions")):
+    for key in (scopes_claim,) if scopes_claim else ("scope", "scp", "roles", "permissions"):
         value = body.get(key)
         if isinstance(value, str):
             scopes = tuple(filter(None, re.split(r"[\s,]+", value)))
@@ -80,17 +111,25 @@ async def _document(url, *, pool, timeout, max_bytes, form=None, authorization=N
 
 def _keys(jwks):
     keys = jwks.get("keys")
-    if not isinstance(keys, list) or not all(isinstance(k, dict) and isinstance(k.get("kty"), str) for k in keys):
+    if not isinstance(keys, list) or not all(
+        isinstance(k, dict) and isinstance(k.get("kty"), str) for k in keys
+    ):
         raise ValueError("Invalid JWKS")
     return tuple(copy.deepcopy(keys))
 
 
 def _compatible(key, alg, kid):
     expected = "RSA" if alg.startswith(("RS", "PS")) else "EC" if alg.startswith("ES") else "OKP"
-    return (key["kty"] == expected and (not kid or key.get("kid") == kid)
-            and key.get("alg", alg) == alg and key.get("use", "sig") == "sig"
-            and ("key_ops" not in key or isinstance(key["key_ops"], list) and "verify" in key["key_ops"])
-            and (alg not in _CURVES or key.get("crv") == _CURVES[alg]))
+    return (
+        key["kty"] == expected
+        and (not kid or key.get("kid") == kid)
+        and key.get("alg", alg) == alg
+        and key.get("use", "sig") == "sig"
+        and (
+            "key_ops" not in key or isinstance(key["key_ops"], list) and "verify" in key["key_ops"]
+        )
+        and (alg not in _CURVES or key.get("crv") == _CURVES[alg])
+    )
 
 
 class JwtAuthenticator:
@@ -99,14 +138,31 @@ class JwtAuthenticator:
     Configure an inline JWKS or a fixed JWKS URL. Refreshes are coalesced
     per instance. A failed early refresh never extends a key's lifetime.
     """
-    def __init__(self, *, issuer: str, audience=None, allow_any_audience=False, jwks=None, jwks_uri=None,
-                 algorithms=None, scopes_claim=None, name_claim=None, clock_tolerance_seconds=0,
-                 jwks_cache_ms=600_000, jwks_refresh_cooldown_ms=30_000, jwks_timeout_ms=5000,
-                 jwks_max_bytes=1 << 20, transport=None):
+
+    def __init__(
+        self,
+        *,
+        issuer: str,
+        audience=None,
+        allow_any_audience=False,
+        jwks=None,
+        jwks_uri=None,
+        algorithms=None,
+        scopes_claim=None,
+        name_claim=None,
+        clock_tolerance_seconds=0,
+        jwks_cache_ms=600_000,
+        jwks_refresh_cooldown_ms=30_000,
+        jwks_timeout_ms=5000,
+        jwks_max_bytes=1 << 20,
+        transport=None,
+    ):
         if not isinstance(issuer, str) or not issuer or (jwks is None and not jwks_uri):
             raise ValueError("Supply issuer and JWKS or JWKS URL")
-        if not all(isinstance(n, (int, float)) and math.isfinite(n) and n >= 0 for n in
-                   (clock_tolerance_seconds, jwks_cache_ms, jwks_refresh_cooldown_ms)):
+        if not all(
+            isinstance(n, (int, float)) and math.isfinite(n) and n >= 0
+            for n in (clock_tolerance_seconds, jwks_cache_ms, jwks_refresh_cooldown_ms)
+        ):
             raise ValueError("Invalid JWT timing option")
         if any(type(n) is not int or n < 1 for n in (jwks_timeout_ms, jwks_max_bytes)):
             raise ValueError("Invalid JWKS bounds")
@@ -123,7 +179,7 @@ class JwtAuthenticator:
         self._inline = _keys(jwks) if jwks is not None else None
         self._url = _endpoint(jwks_uri) if self._inline is None else None
         self._cache = ()
-        self._until = self._retry = self._refresh = 0.
+        self._until = self._retry = self._refresh = 0.0
         self._pending = None
 
     async def aclose(self):
@@ -133,10 +189,11 @@ class JwtAuthenticator:
 
     async def _read(self):
         try:
-            result = await _document(self._url, pool=self._pool, timeout=self._timeout,
-                                     max_bytes=self._max_bytes)
+            result = await _document(
+                self._url, pool=self._pool, timeout=self._timeout, max_bytes=self._max_bytes
+            )
             self._cache = _keys(result)
-            self._until, self._retry = time.monotonic() + self._interval, 0.
+            self._until, self._retry = time.monotonic() + self._interval, 0.0
             return self._cache
         except Exception:
             now = time.monotonic()
@@ -168,10 +225,21 @@ class JwtAuthenticator:
     def _valid(self, claims):
         now = int(time.time())
         exp, nbf = claims.get("exp"), claims.get("nbf")
-        return (isinstance(claims.get("sub"), str) and claims["sub"] and claims.get("iss") == self._issuer
-                and _matches(claims.get("aud"), self._aud)
-                and type(exp) in (int, float) and math.isfinite(exp) and exp + self._skew > now
-                and ("nbf" not in claims or type(nbf) in (int, float) and math.isfinite(nbf) and nbf - self._skew <= now))
+        return (
+            isinstance(claims.get("sub"), str)
+            and claims["sub"]
+            and claims.get("iss") == self._issuer
+            and _matches(claims.get("aud"), self._aud)
+            and type(exp) in (int, float)
+            and math.isfinite(exp)
+            and exp + self._skew > now
+            and (
+                "nbf" not in claims
+                or type(nbf) in (int, float)
+                and math.isfinite(nbf)
+                and nbf - self._skew <= now
+            )
+        )
 
     async def verify(self, token: str) -> Principal | None:
         if not token:
@@ -179,8 +247,12 @@ class JwtAuthenticator:
         try:
             header = jwt.get_unverified_header(token)
             alg, kid = header.get("alg"), header.get("kid")
-            if (alg not in self._algs or header.get("crit") or "kid" in header and
-                    (not isinstance(kid, str) or not kid)):
+            if (
+                alg not in self._algs
+                or header.get("crit")
+                or "kid" in header
+                and (not isinstance(kid, str) or not kid)
+            ):
                 return None
             # Reject irrelevant tokens before contacting a provider. Trust
             # claims only after PyJWT verifies the original signed bytes.
@@ -192,11 +264,23 @@ class JwtAuthenticator:
                     continue
                 try:
                     public = jwt.PyJWK.from_dict(key, algorithm=alg)
-                    claims = jwt.decode(token, public.key, algorithms=[alg], options={
-                        "verify_aud": False, "verify_iss": False, "verify_exp": False,
-                        "verify_nbf": False, "verify_iat": False, "verify_jti": False})
+                    claims = jwt.decode(
+                        token,
+                        public.key,
+                        algorithms=[alg],
+                        options={
+                            "verify_aud": False,
+                            "verify_iss": False,
+                            "verify_exp": False,
+                            "verify_nbf": False,
+                            "verify_iat": False,
+                            "verify_jti": False,
+                        },
+                    )
                     if self._valid(claims):
-                        return _principal(claims, f"jwt:{self._issuer}#{claims['sub']}", *self._names)
+                        return _principal(
+                            claims, f"jwt:{self._issuer}#{claims['sub']}", *self._names
+                        )
                 except Exception:
                     continue
         except IdentityUnavailable:
@@ -211,8 +295,22 @@ class JwtAuthenticator:
 
 class IntrospectionAuthenticator:
     """Verify an opaque token with an RFC 7662 provider, without caching decisions."""
-    def __init__(self, *, endpoint, client_id, client_secret, audience=None, allow_any_audience=False,
-                 scopes_claim=None, name_claim=None, timeout_ms=5000, max_bytes=1 << 20, transport=None, namespace=None):
+
+    def __init__(
+        self,
+        *,
+        endpoint,
+        client_id,
+        client_secret,
+        audience=None,
+        allow_any_audience=False,
+        scopes_claim=None,
+        name_claim=None,
+        timeout_ms=5000,
+        max_bytes=1 << 20,
+        transport=None,
+        namespace=None,
+    ):
         self._endpoint = _endpoint(endpoint)
         self._aud = _audience(audience, allow_any_audience)
         if not client_id or not client_secret or timeout_ms < 1 or max_bytes < 1:
@@ -220,11 +318,20 @@ class IntrospectionAuthenticator:
         namespace = endpoint if namespace is None else namespace
         if not isinstance(namespace, str) or not namespace.strip():
             raise ValueError("Provide a non-empty introspection namespace")
-        self._scope = base64.urlsafe_b64encode(hashlib.sha256(namespace.encode()).digest()).decode().rstrip("=")
+        self._scope = (
+            base64.urlsafe_b64encode(hashlib.sha256(namespace.encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
+
         # application/x-www-form-urlencoded, including the '*' and '~' rules.
         def form(value):
             return quote_plus(value, safe="*").replace("~", "%7E")
-        self._basic = "Basic " + base64.b64encode(f"{form(client_id)}:{form(client_secret)}".encode()).decode()
+
+        self._basic = (
+            "Basic "
+            + base64.b64encode(f"{form(client_id)}:{form(client_secret)}".encode()).decode()
+        )
         self._pool = HttpPool(transport)
         self._names = name_claim, scopes_claim
         self._timeout, self._size = timeout_ms / 1000, max_bytes
@@ -236,13 +343,23 @@ class IntrospectionAuthenticator:
         if not token:
             return None
         try:
-            claims = await _document(self._endpoint, pool=self._pool, authorization=self._basic,
-                                     timeout=self._timeout, max_bytes=self._size,
-                                     form={"token": token, "token_type_hint": "access_token"})
+            claims = await _document(
+                self._endpoint,
+                pool=self._pool,
+                authorization=self._basic,
+                timeout=self._timeout,
+                max_bytes=self._size,
+                form={"token": token, "token_type_hint": "access_token"},
+            )
             if claims.get("active") is not True or not _matches(claims.get("aud"), self._aud):
                 return None
-            kind, field = (("user", "sub") if "sub" in claims else
-                           ("username", "username") if "username" in claims else ("client", "client_id"))
+            kind, field = (
+                ("user", "sub")
+                if "sub" in claims
+                else ("username", "username")
+                if "username" in claims
+                else ("client", "client_id")
+            )
             subject = claims.get(field)
             if not isinstance(subject, str) or not subject.strip():
                 return None

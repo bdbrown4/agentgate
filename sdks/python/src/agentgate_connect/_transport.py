@@ -1,4 +1,5 @@
 """Bounded MCP transports. Only an explicit local command can receive a tools/call."""
+
 from __future__ import annotations
 
 import asyncio
@@ -21,15 +22,23 @@ from ._public import public_client
 def unpack(message, expected: int):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         raise ValueError()
-    if "method" in message or type(message.get("id")) not in (int, float) or message["id"] != expected:
+    if (
+        "method" in message
+        or type(message.get("id")) not in (int, float)
+        or message["id"] != expected
+    ):
         return None
     if "error" in message:
         if not isinstance(message["error"], dict) or "result" in message:
             raise ValueError()
         error = message["error"]
         code = error.get("code")
-        if (not isinstance(error.get("message"), str) or type(code) not in (int, float)
-                or abs(code) > 2**53 - 1 or code != int(code)):
+        if (
+            not isinstance(error.get("message"), str)
+            or type(code) not in (int, float)
+            or abs(code) > 2**53 - 1
+            or code != int(code)
+        ):
             raise ValueError()
         # Only server/discover can trigger a retry. An explicit version
         # rejection must name at least one compatible older revision.
@@ -78,7 +87,9 @@ class Stdio:
         async with asyncio.timeout(self.timeout):
             if method == "tools/call":
                 self.calls += 1
-            await self._send({"jsonrpc": "2.0", "id": self.count, "method": method, "params": params})
+            await self._send(
+                {"jsonrpc": "2.0", "id": self.count, "method": method, "params": params}
+            )
             assert self.proc.stdout is not None
             while True:
                 raw = await self.proc.stdout.readline()
@@ -86,24 +97,42 @@ class Stdio:
                     raise EOFError()
                 self.size += len(raw)
                 self.messages += 1
-                if self.messages > 2048 or self.size > 8 << 20 or len(raw) > 1 << 20 or not raw.endswith(b"\n"):
+                if (
+                    self.messages > 2048
+                    or self.size > 8 << 20
+                    or len(raw) > 1 << 20
+                    or not raw.endswith(b"\n")
+                ):
                     raise ValueError()
                 msg = strict_json(raw)
                 if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
                     raise ValueError()
                 if "method" in msg:
-                    if (not isinstance(msg["method"], str) or not msg["method"] or "result" in msg or
-                            "error" in msg or not isinstance(msg.get("params", {}), dict)):
+                    if (
+                        not isinstance(msg["method"], str)
+                        or not msg["method"]
+                        or "result" in msg
+                        or "error" in msg
+                        or not isinstance(msg.get("params", {}), dict)
+                    ):
                         raise ValueError()
                     if "id" not in msg:
                         continue
                     peer_id = msg["id"]
-                    valid_id = (isinstance(peer_id, str) and len(peer_id.encode("utf-16-le")) <= 512 or
-                                type(peer_id) in (int, float) and abs(peer_id) <= 2**53 - 1 and peer_id == int(peer_id))
+                    valid_id = (
+                        isinstance(peer_id, str)
+                        and len(peer_id.encode("utf-16-le")) <= 512
+                        or type(peer_id) in (int, float)
+                        and abs(peer_id) <= 2**53 - 1
+                        and peer_id == int(peer_id)
+                    )
                     if method == "server/discover" or self.version == MODERN or not valid_id:
                         raise ValueError()
-                    reply = {"result": {}} if msg["method"] == "ping" else {
-                        "error": {"code": -32601, "message": "Method not found"}}
+                    reply = (
+                        {"result": {}}
+                        if msg["method"] == "ping"
+                        else {"error": {"code": -32601, "message": "Method not found"}}
+                    )
                     await self._send({"jsonrpc": "2.0", "id": msg["id"], **reply})
                     continue
                 # Stdio has one outstanding request. Only a delayed discovery
@@ -121,7 +150,7 @@ class Stdio:
         try:
             if self.proc.stdin:
                 self.proc.stdin.close()
-            await asyncio.wait_for(self.proc.wait(), .4)
+            await asyncio.wait_for(self.proc.wait(), 0.4)
         except TimeoutError:
             pass
         finally:
@@ -156,27 +185,58 @@ def _npx_command(args: list[str]) -> list[str]:
 
 
 async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
-    if (not isinstance(command, (tuple, list)) or not command or not command[0]
-            or not all(isinstance(x, str) and "\x00" not in x for x in command) or not command[0].strip()):
+    if (
+        not isinstance(command, (tuple, list))
+        or not command
+        or not command[0]
+        or not all(isinstance(x, str) and "\x00" not in x for x in command)
+        or not command[0].strip()
+    ):
         raise ValueError("Expected a trusted executable and literal arguments")
     keep = {"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER"}
     flags = 0
     if os.name == "nt":
         from . import _windows_job
+
         flags = _windows_job.CREATION_FLAGS
         if command[0].lower() in ("npx", "npx.cmd"):
             command = _npx_command(list(command[1:]))
         elif command[0].lower().endswith((".cmd", ".bat")):
             raise ValueError("Expected an executable, not a batch file")
-        keep = {"APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT", "PROGRAMFILES",
-                "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR"}
-    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name not in os.environ for name in extra):
+        keep = {
+            "APPDATA",
+            "COMSPEC",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "LOCALAPPDATA",
+            "PATH",
+            "PATHEXT",
+            "PROGRAMFILES",
+            "SYSTEMROOT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "WINDIR",
+        }
+    if any(
+        not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name not in os.environ
+        for name in extra
+    ):
         raise ValueError("Invalid or missing environment name")
-    env = {k: os.environ[k] for k in keep.union(extra)
-           if k in os.environ and not os.environ[k].startswith("()")}
-    proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, limit=1 << 20,
-        creationflags=flags)
+    env = {
+        k: os.environ[k]
+        for k in keep.union(extra)
+        if k in os.environ and not os.environ[k].startswith("()")
+    }
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=env,
+        limit=1 << 20,
+        creationflags=flags,
+    )
     if os.name == "nt":
         try:
             close_tree = _windows_job.start(proc.pid)
@@ -195,8 +255,14 @@ async def launch(command: list[str], extra: tuple[str, ...], timeout: float):
 def absolute(base: str, ref: str) -> str:
     # Operator-supplied roots must be clean URLs. A site may publish links
     # with query parameters. Never put a discovered fragment on the wire.
-    if (not isinstance(ref, str) or not ref or len(ref) > 4096 or re.search(r"[\s\\\x00-\x1f\x7f{}]", ref)
-            or not base and ("?" in ref or "#" in ref)):
+    if (
+        not isinstance(ref, str)
+        or not ref
+        or len(ref) > 4096
+        or re.search(r"[\s\\\x00-\x1f\x7f{}]", ref)
+        or not base
+        and ("?" in ref or "#" in ref)
+    ):
         raise ValueError("Invalid URL")
     try:
         target = urljoin(base, ref)
@@ -227,7 +293,9 @@ class Page:
         return self.headers.get("content-type", "").split(";")[0].strip().lower()
 
     def json(self):
-        if not self.status == 200 or not (self.media == "application/json" or self.media.endswith("+json")):
+        if not self.status == 200 or not (
+            self.media == "application/json" or self.media.endswith("+json")
+        ):
             return {}
         value = strict_json(self.body)
         return value if isinstance(value, dict) else {}
@@ -268,8 +336,11 @@ async def _response_chunks(response: httpx.Response, limit: int):
 def _html_text(raw: bytearray, charset: str | None) -> str:
     # Restrict server-selected encodings to text codecs used on the web.
     charset = (charset or "").strip().lower().replace("_", "-")
-    if re.fullmatch(r"utf-?8|utf-?16(?:-?[bl]e)?|(?:us-)?ascii|(?:iso-?8859-?|latin)\d{1,2}"
-                    r"|(?:windows-|cp)125\d|shift-jis|sjis|euc-jp|euc-kr|gbk|gb18030|big5|koi8-[ru]", charset):
+    if re.fullmatch(
+        r"utf-?8|utf-?16(?:-?[bl]e)?|(?:us-)?ascii|(?:iso-?8859-?|latin)\d{1,2}"
+        r"|(?:windows-|cp)125\d|shift-jis|sjis|euc-jp|euc-kr|gbk|gb18030|big5|koi8-[ru]",
+        charset,
+    ):
         try:
             return raw.decode(charset, errors="replace")
         except (LookupError, UnicodeError):
@@ -288,25 +359,54 @@ class Http:
     cross_origin = False
     origin_violation = False
 
-    def __init__(self, client: httpx.AsyncClient, url: str, timeout: float, headers: dict[str, str]):
+    def __init__(
+        self, client: httpx.AsyncClient, url: str, timeout: float, headers: dict[str, str]
+    ):
         self.client, self.url, self.timeout = client, url, timeout
         self.origin = origin(url)
         self.headers = headers
 
-    async def fetch(self, url: str, method="GET", headers=None, body=None, *, anonymous=False, registry=False,
-                    rpc_id: int | None = None):
+    async def fetch(
+        self,
+        url: str,
+        method="GET",
+        headers=None,
+        body=None,
+        *,
+        anonymous=False,
+        registry=False,
+        rpc_id: int | None = None,
+    ):
         for n in range(self.max_redirects + 1):
             remote = origin(url) != self.origin
-            approved = anonymous and registry and method == "GET" and origin(url) == "https://registry.modelcontextprotocol.io/"
+            approved = (
+                anonymous
+                and registry
+                and method == "GET"
+                and origin(url) == "https://registry.modelcontextprotocol.io/"
+            )
             if remote and not (approved or self.cross_origin):
                 raise PermissionError()
             anonymous |= remote
-            request = httpx.Request(method, url, headers={
-                **({} if anonymous else self.headers), "accept-encoding": "identity", **(headers or {})}, content=body)
+            request = httpx.Request(
+                method,
+                url,
+                headers={
+                    **({} if anonymous else self.headers),
+                    "accept-encoding": "identity",
+                    **(headers or {}),
+                },
+                content=body,
+            )
             request.headers.setdefault("user-agent", USER_AGENT)
             page = await self._read(request, remote, rpc_id)
-            if (registry or n == self.max_redirects or not 300 <= page.status < 400 or
-                    not page.headers.get("location") or httpx.URL(url).path == "/.well-known/ucp"):
+            if (
+                registry
+                or n == self.max_redirects
+                or not 300 <= page.status < 400
+                or not page.headers.get("location")
+                or httpx.URL(url).path == "/.well-known/ucp"
+            ):
                 return page
             target = absolute(url, page.headers["location"])
             if origin(target) != self.origin and not self.cross_origin:
@@ -325,8 +425,12 @@ class Http:
                 page = Page(response.status_code, "", response.headers, str(request.url))
                 try:
                     # Error pages can still carry diagnostic discovery links. Never read an RPC error body here.
-                    inspect_html = request.method == "GET" and "html" in page.media and page.status >= 400
-                    if request.method == "HEAD" or (response.status_code != 200 and not inspect_html):
+                    inspect_html = (
+                        request.method == "GET" and "html" in page.media and page.status >= 400
+                    )
+                    if request.method == "HEAD" or (
+                        response.status_code != 200 and not inspect_html
+                    ):
                         return page
                     raw = bytearray()
                     line, data = bytearray(), bytearray()
@@ -346,8 +450,11 @@ class Http:
                                     continue
                                 if not line:
                                     # An empty data event can prime the SSE reconnect cursor.
-                                    if (event in (b"", b"message") and data.strip()
-                                            and unpack(strict_json(data), rpc_id) is not None):
+                                    if (
+                                        event in (b"", b"message")
+                                        and data.strip()
+                                        and unpack(strict_json(data), rpc_id) is not None
+                                    ):
                                         page.body = data.decode("utf-8")
                                         return page
                                     data.clear()
@@ -359,8 +466,11 @@ class Http:
                                 line.clear()
                     if rpc_id is not None and page.media == "text/event-stream":
                         raise ValueError("Incomplete event")
-                    page.body = (_html_text(raw, response.charset_encoding)
-                                 if page.media in ("text/html", "application/xhtml+xml") else raw.decode("utf-8"))
+                    page.body = (
+                        _html_text(raw, response.charset_encoding)
+                        if page.media in ("text/html", "application/xhtml+xml")
+                        else raw.decode("utf-8")
+                    )
                     return page
                 finally:
                     await response.aclose()
@@ -377,9 +487,17 @@ class Http:
             raise ValueError()
 
     async def _post(self, method: str, params: dict, request_id: int | None):
-        if method not in ("server/discover", "initialize", "notifications/initialized", "tools/list"):
+        if method not in (
+            "server/discover",
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+        ):
             raise ValueError()
-        headers = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+        headers = {
+            "accept": "application/json, text/event-stream",
+            "content-type": "application/json",
+        }
         if method == "server/discover" or self.version == MODERN:
             headers.update({"mcp-method": method, "mcp-protocol-version": MODERN})
         elif self.version:
@@ -389,7 +507,9 @@ class Http:
         body = {"jsonrpc": "2.0", "method": method, "params": params}
         if request_id is not None:
             body["id"] = request_id
-        return await self.fetch(self.url, "POST", headers, json.dumps(body).encode(), rpc_id=request_id)
+        return await self.fetch(
+            self.url, "POST", headers, json.dumps(body).encode(), rpc_id=request_id
+        )
 
     async def request(self, method: str, params: dict):
         self.count += 1
@@ -408,8 +528,11 @@ class Http:
             # Subsequent RPCs start at self.url. Never forward another
             # origin's session ID there after a redirect.
             ids = page.headers.get_list("mcp-session-id")
-            if (len(ids) != 1 or origin(page.address) != origin(self.url)
-                    or not re.fullmatch(r"[!-~]{1,2048}", ids[0])):
+            if (
+                len(ids) != 1
+                or origin(page.address) != origin(self.url)
+                or not re.fullmatch(r"[!-~]{1,2048}", ids[0])
+            ):
                 raise ValueError()
             self.session = ids[0]
         return result

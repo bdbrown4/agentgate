@@ -1,4 +1,5 @@
 """Mutable in-process tool policies. Gateway access scopes still apply."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -69,8 +70,14 @@ class _State:
 class ToolPolicy:
     """Evaluate without spending using decide, or reserve one use atomically with authorize."""
 
-    def __init__(self, rules: Iterable[PolicyRule] = (), *, default_effect: Effect = "ask",
-                 is_read_only: Callable[[str], bool] | None = None, now=lambda: time.time_ns() // 1_000_000):
+    def __init__(
+        self,
+        rules: Iterable[PolicyRule] = (),
+        *,
+        default_effect: Effect = "ask",
+        is_read_only: Callable[[str], bool] | None = None,
+        now=lambda: time.time_ns() // 1_000_000,
+    ):
         if default_effect not in ("ask", "allow", "deny"):
             raise ValueError("Invalid default policy")
         self._lock, self._paused = RLock(), False
@@ -106,12 +113,14 @@ class ToolPolicy:
 
     def _matches(self, state, tool, principal):
         r = state.rule
-        return ((not r.tool or r.tool in ("*", tool))
-                and (not r.read or self._read and self._read(tool))
-                and all(s in principal.scopes for s in r.scopes)
-                and (r.expires_at is None or self._now() < r.expires_at)
-                and (r.max_uses is None or state.uses < r.max_uses)
-                and (r.per_principal is None or state.counts.get(principal.id, 0) < r.per_principal))
+        return (
+            (not r.tool or r.tool in ("*", tool))
+            and (not r.read or self._read and self._read(tool))
+            and all(s in principal.scopes for s in r.scopes)
+            and (r.expires_at is None or self._now() < r.expires_at)
+            and (r.max_uses is None or state.uses < r.max_uses)
+            and (r.per_principal is None or state.counts.get(principal.id, 0) < r.per_principal)
+        )
 
     def _choose(self, tool, principal):
         if self._paused:
@@ -121,7 +130,9 @@ class ToolPolicy:
             return PolicyDecision(self._default, "default"), None
         state = min(matches, key=lambda s: (s.rule.effect != "deny", (s.rule.tool or "*") == "*"))
         effect = state.rule.effect
-        return PolicyDecision(effect, {"allow": "allowed", "ask": "ask", "deny": "denied"}[effect], state.rule), state
+        return PolicyDecision(
+            effect, {"allow": "allowed", "ask": "ask", "deny": "denied"}[effect], state.rule
+        ), state
 
     def decide(self, tool: str, principal: Principal) -> PolicyDecision:
         with self._lock:

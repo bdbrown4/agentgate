@@ -1,4 +1,5 @@
 """Native, bounded MCP inspection. No transport can opt itself into functional checks."""
+
 from __future__ import annotations
 
 import asyncio
@@ -20,14 +21,19 @@ MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOL = re.compile(r"[A-Za-z0-9_.-][A-Za-z0-9_.:/-]{0,127}")
 HINTS = ("readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint")
-META = {"io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {}}
+META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN,
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
 
 
 def legacy_offered(versions: Any) -> bool:
     """Require an explicit, well-formed offer of a supported older revision."""
-    return (isinstance(versions, list)
-            and all(isinstance(v, str) and v.strip() and v < MODERN for v in versions)
-            and any(v in LEGACY for v in versions))
+    return (
+        isinstance(versions, list)
+        and all(isinstance(v, str) and v.strip() and v < MODERN for v in versions)
+        and any(v in LEGACY for v in versions)
+    )
 
 
 def strict_json(data: bytes | str, *, repair_text: bool = False) -> Any:
@@ -46,10 +52,15 @@ def strict_json(data: bytes | str, *, repair_text: bool = False) -> Any:
         return number
 
     try:
-        result = json.loads(data.decode("utf-8") if isinstance(data, bytes) else data,
-                            object_pairs_hook=obj, parse_constant=finite, parse_float=finite)
+        result = json.loads(
+            data.decode("utf-8") if isinstance(data, bytes) else data,
+            object_pairs_hook=obj,
+            parse_constant=finite,
+            parse_float=finite,
+        )
     except RecursionError as exc:
         raise ValueError("Too deep") from exc
+
     def check(v, depth):
         if depth > 48:
             raise ValueError("Too deep")
@@ -83,7 +94,11 @@ class Check:
     @property
     def discovery_source(self) -> str | None:
         if self.id.startswith("discovery.") and self.observed in (
-            "body-link", "head-metadata", "http-header", "conventional-fallback", "ai-catalog"
+            "body-link",
+            "head-metadata",
+            "http-header",
+            "conventional-fallback",
+            "ai-catalog",
         ):
             return self.observed
         return None
@@ -110,6 +125,7 @@ class Check:
 @dataclass
 class DoctorReport:
     """A redacted report. Never retains arguments, raw responses, process details or keys."""
+
     transport: str
     checks: list[Check] = field(default_factory=list)
     listed: list[str] = field(default_factory=list)
@@ -141,14 +157,18 @@ class DoctorReport:
     def format(self) -> str:
         """Render a human report without printing process arguments or the contents of a case."""
         lines = ["agentgate doctor " + (self.url or "- local MCP over stdio")]
-        counts = {s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")}
+        counts = {
+            s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")
+        }
         if "searchQuality" in self.assessments:
             lines.append(format_quality(self.assessments["searchQuality"]))
         if "machineReadable" in self.assessments:
             lines.extend([f"origin {self.origin}", "", "MCP assessments (advisory)"])
-            for key, title in (("machineReadable", "Machine-readable discovery"),
-                               ("textOnly", "Text-only discoverability"),
-                               ("connection", "Connection readiness")):
+            for key, title in (
+                ("machineReadable", "Machine-readable discovery"),
+                ("textOnly", "Text-only discoverability"),
+                ("connection", "Connection readiness"),
+            ):
                 section = self.assessments[key]
                 lines.append(f"{section['status']:<5} {title} - {section['summary']}")
                 if section.get("guidance"):
@@ -163,24 +183,45 @@ class DoctorReport:
             if check.remediation:
                 lines.extend(["      Expected " + check.expected, "      " + check.remediation])
         if self.listed:
-            lines.append("Tools  " + ", ".join(self.listed[:20]) + (" ... (see --json)" if len(self.listed) > 20 else ""))
+            lines.append(
+                "Tools  "
+                + ", ".join(self.listed[:20])
+                + (" ... (see --json)" if len(self.listed) > 20 else "")
+            )
         status = "INCOMPLETE" if self.incomplete else "PASS" if self.ok else "FAIL"
         plural = "" if self.tool_calls == 1 else "s"
-        lines.append(f"{status} - {counts['pass']} passed, {counts['warn']} warning(s), {counts['fail']} failed, "
-                     f"{counts['skip']} skipped - {self.tool_calls} business tool call{plural} - {self.duration_ms} ms")
+        lines.append(
+            f"{status} - {counts['pass']} passed, {counts['warn']} warning(s), {counts['fail']} failed, "
+            f"{counts['skip']} skipped - {self.tool_calls} business tool call{plural} - {self.duration_ms} ms"
+        )
         return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schemaVersion": 1, "tool": "agentgate-doctor", "agentgate": __version__, "engine": "python",
-            "transport": self.transport, "ok": self.ok, "incomplete": self.incomplete,
+            "schemaVersion": 1,
+            "tool": "agentgate-doctor",
+            "agentgate": __version__,
+            "engine": "python",
+            "transport": self.transport,
+            "ok": self.ok,
+            "incomplete": self.incomplete,
             **({"url": self.url, "origin": self.origin} if self.url else {}),
-            "checks": [dict(asdict(c), title=c.title, expected=c.expected,
-                            **({"discoverySource": c.discovery_source} if c.discovery_source else {}),
-                            **({"remediation": c.remediation} if c.remediation else {})) for c in self.checks],
-            "summary": {s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")},
+            "checks": [
+                dict(
+                    asdict(c),
+                    title=c.title,
+                    expected=c.expected,
+                    **({"discoverySource": c.discovery_source} if c.discovery_source else {}),
+                    **({"remediation": c.remediation} if c.remediation else {}),
+                )
+                for c in self.checks
+            ],
+            "summary": {
+                s: sum(c.status == s for c in self.checks) for s in ("pass", "warn", "fail", "skip")
+            },
             "tools": {"count": len(self.listed), "listed": self.listed},
-            "toolCalls": self.tool_calls, "durationMs": self.duration_ms,
+            "toolCalls": self.tool_calls,
+            "durationMs": self.duration_ms,
             **({"handshake": self.handshake} if self.handshake else {}),
             **({"assessments": self.assessments} if self.assessments else {}),
         }
@@ -198,7 +239,9 @@ def same(a: Any, b: Any) -> bool:
 
 def _safe(x: Any) -> bool:
     if isinstance(x, dict):
-        return not x.keys() & {"__proto__", "prototype", "constructor"} and all(map(_safe, x.values()))
+        return not x.keys() & {"__proto__", "prototype", "constructor"} and all(
+            map(_safe, x.values())
+        )
     if isinstance(x, list):
         return all(map(_safe, x))
     if type(x) in (float, int):
@@ -210,7 +253,12 @@ def case_plan(path: Path | None, allow: tuple[str, ...]) -> list[dict]:
     if path is None and not allow:
         return []
     try:
-        if path is None or not allow or len(set(allow)) != len(allow) or str(path).startswith(("//", "\\\\")):
+        if (
+            path is None
+            or not allow
+            or len(set(allow)) != len(allow)
+            or str(path).startswith(("//", "\\\\"))
+        ):
             raise ValueError()
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
             raise ValueError()
@@ -225,19 +273,29 @@ def case_plan(path: Path | None, allow: tuple[str, ...]) -> list[dict]:
         if not isinstance(cases, list) or not 1 <= len(cases) <= 20:
             raise ValueError()
         for item in cases:
-            if (not isinstance(item, dict) or set(item) != {"tool", "arguments", "expect"}
-                    or not TOOL.fullmatch(item["tool"]) or not isinstance(item["arguments"], dict)):
+            if (
+                not isinstance(item, dict)
+                or set(item) != {"tool", "arguments", "expect"}
+                or not TOOL.fullmatch(item["tool"])
+                or not isinstance(item["arguments"], dict)
+            ):
                 raise ValueError()
             e = item["expect"]
             if isinstance(e, dict) and set(e) == {"search"} and valid_rule(e["search"]):
                 continue
             if not isinstance(e, dict) or not e or set(e) - {"textIncludes", "structuredContent"}:
                 raise ValueError()
-            if "textIncludes" in e and (not isinstance(e["textIncludes"], str) or not e["textIncludes"].strip()):
+            if "textIncludes" in e and (
+                not isinstance(e["textIncludes"], str) or not e["textIncludes"].strip()
+            ):
                 raise ValueError()
-            if "structuredContent" in e and (not isinstance(e["structuredContent"], dict) or not e["structuredContent"]):
+            if "structuredContent" in e and (
+                not isinstance(e["structuredContent"], dict) or not e["structuredContent"]
+            ):
                 raise ValueError()
-        if len({"search" in x["expect"] for x in cases}) > 1 or {x["tool"] for x in cases} != set(allow):
+        if len({"search" in x["expect"] for x in cases}) > 1 or {x["tool"] for x in cases} != set(
+            allow
+        ):
             raise ValueError()
         return cases
     except (OSError, ValueError, TypeError, RecursionError):
@@ -259,34 +317,76 @@ def valid_schema(schema: Any, depth: int = 0) -> bool:
     types = schema.get("type", [])
     if isinstance(types, str):
         types = [types]
-    if "type" in schema and (not isinstance(types, list) or not types or
-            not all(t in ("integer", "number", "object", "array", "boolean", "string", "null") for t in types)
-            or len(types) != len(set(types))):
+    if "type" in schema and (
+        not isinstance(types, list)
+        or not types
+        or not all(
+            t in ("integer", "number", "object", "array", "boolean", "string", "null")
+            for t in types
+        )
+        or len(types) != len(set(types))
+    ):
         return False
     required = schema.get("required", [])
-    if (not isinstance(required, list) or not all(isinstance(s, str) for s in required)
-            or len(required) != len(set(required))):
+    if (
+        not isinstance(required, list)
+        or not all(isinstance(s, str) for s in required)
+        or len(required) != len(set(required))
+    ):
         return False
     for k, v in schema.items():
         if k in ("properties", "patternProperties", "definitions", "$defs", "dependentSchemas"):
             if not isinstance(v, dict) or not all(valid_schema(x, depth + 1) for x in v.values()):
                 return False
-        if k in ("items", "additionalProperties", "not", "contains", "if", "then", "else",
-                  "propertyNames", "unevaluatedProperties", "contentSchema", "unevaluatedItems") and not valid_schema(v, depth + 1):
+        if k in (
+            "items",
+            "additionalProperties",
+            "not",
+            "contains",
+            "if",
+            "then",
+            "else",
+            "propertyNames",
+            "unevaluatedProperties",
+            "contentSchema",
+            "unevaluatedItems",
+        ) and not valid_schema(v, depth + 1):
             return False
         if k in ("anyOf", "oneOf", "allOf", "prefixItems") and (
-                not isinstance(v, list) or not v or not all(valid_schema(x, depth + 1) for x in v)):
+            not isinstance(v, list) or not v or not all(valid_schema(x, depth + 1) for x in v)
+        ):
             return False
-        if k in ("title", "description", "pattern", "format", "$ref", "$schema", "$id") and not isinstance(v, str):
+        if k in (
+            "title",
+            "description",
+            "pattern",
+            "format",
+            "$ref",
+            "$schema",
+            "$id",
+        ) and not isinstance(v, str):
             return False
-        if k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum") and type(v) not in (float, int):
+        if k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum") and type(v) not in (
+            float,
+            int,
+        ):
             return False
-        if k in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties") and not _count(v):
+        if k in (
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+            "minProperties",
+            "maxProperties",
+        ) and not _count(v):
             return False
         if k == "enum" and not isinstance(v, list):
             return False
-    return not (schema.get("additionalProperties") is False and "patternProperties" not in schema
-                and set(required) - schema.get("properties", {}).keys())
+    return not (
+        schema.get("additionalProperties") is False
+        and "patternProperties" not in schema
+        and set(required) - schema.get("properties", {}).keys()
+    )
 
 
 def accepts(schema: Any, v: Any) -> bool:
@@ -305,32 +405,62 @@ def _valid_part(part: Any) -> bool:
     if kind == "resource_link":
         return isinstance(part.get("uri"), str) and isinstance(part.get("name"), str)
     resource = part.get("resource")
-    return (kind == "resource" and isinstance(resource, dict) and isinstance(resource.get("uri"), str)
-            and (isinstance(resource.get("text"), str) or isinstance(resource.get("blob"), str)))
+    return (
+        kind == "resource"
+        and isinstance(resource, dict)
+        and isinstance(resource.get("uri"), str)
+        and (isinstance(resource.get("text"), str) or isinstance(resource.get("blob"), str))
+    )
 
 
 def _matches(result: dict, expect: dict, modern: bool) -> bool:
     parts = result.get("content")
-    if (result.get("isError", False) is not False or "error" in result or result.get("resultType", "complete") != "complete"
-            or not isinstance(parts, list) or not all(map(_valid_part, parts))
-            or (not modern and "structuredContent" in result and not isinstance(result["structuredContent"], dict))):
+    if (
+        result.get("isError", False) is not False
+        or "error" in result
+        or result.get("resultType", "complete") != "complete"
+        or not isinstance(parts, list)
+        or not all(map(_valid_part, parts))
+        or (
+            not modern
+            and "structuredContent" in result
+            and not isinstance(result["structuredContent"], dict)
+        )
+    ):
         return False
-    if "textIncludes" in expect and not any(p.get("type") == "text" and isinstance(p.get("text"), str)
-                                           and expect["textIncludes"] in p["text"] for p in parts):
+    if "textIncludes" in expect and not any(
+        p.get("type") == "text"
+        and isinstance(p.get("text"), str)
+        and expect["textIncludes"] in p["text"]
+        for p in parts
+    ):
         return False
-    return "structuredContent" not in expect or same(result.get("structuredContent"), expect["structuredContent"])
+    return "structuredContent" not in expect or same(
+        result.get("structuredContent"), expect["structuredContent"]
+    )
 
 
-def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], info: dict, modern: bool) -> dict:
+def inspect_tools(
+    report: DoctorReport, tools: list, expected: tuple[str, ...], info: dict, modern: bool
+) -> dict:
     named: dict[str, dict] = {}
     stdio = report.transport == "stdio"
     bad_name = bad_schema = bad_desc = bad_hints = conflict = missing_desc = False
     readonly = hints = 0
     for t in tools:
         name = t.get("name") if isinstance(t, dict) else None
-        if (not isinstance(name, str) or not name or name in named or
-                (not TOOL.fullmatch(name) if stdio else
-                 re.search(r"[\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", name))):
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in named
+            or (
+                not TOOL.fullmatch(name)
+                if stdio
+                else re.search(
+                    r"[\s\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", name
+                )
+            )
+        ):
             bad_name = True
             continue
         named[name] = t
@@ -338,13 +468,21 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
             if key == "outputSchema" and key not in t:
                 continue
             s = t.get(key)
-            if not isinstance(s, dict) or not valid_schema(s) or ((not modern or key == "inputSchema") and s.get("type") != "object"):
+            if (
+                not isinstance(s, dict)
+                or not valid_schema(s)
+                or ((not modern or key == "inputSchema") and s.get("type") != "object")
+            ):
                 bad_schema = True
         bad_desc |= any(k in t and not isinstance(t[k], str) for k in ("description", "title"))
         desc = t.get("description", "")
         missing_desc |= not isinstance(desc, str) or not desc.strip()
         h = t.get("annotations", {})
-        if not isinstance(h, dict) or any(k in h and type(h[k]) is not bool for k in HINTS) or not isinstance(h.get("title", ""), str):
+        if (
+            not isinstance(h, dict)
+            or any(k in h and type(h[k]) is not bool for k in HINTS)
+            or not isinstance(h.get("title", ""), str)
+        ):
             bad_hints = True
         elif h.get("readOnlyHint"):
             readonly += 1
@@ -360,8 +498,11 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
     if named and stdio:
         report.add("mcp.schemas", not bad_schema)
         report.add("mcp.descriptions", "fail" if bad_desc else "warn" if missing_desc else "pass")
-        report.add("mcp.annotations", "fail" if bad_hints else "warn" if conflict else "pass",
-                   f"{readonly} marked read-only, {hints} with other hints, {len(named)-readonly-hints} using MCP defaults")
+        report.add(
+            "mcp.annotations",
+            "fail" if bad_hints else "warn" if conflict else "pass",
+            f"{readonly} marked read-only, {hints} with other hints, {len(named) - readonly - hints} using MCP defaults",
+        )
     guidance = compact_guidance(named, info.get("instructions", ""))
     if guidance is not None:
         report.add("mcp.compact-guidance", "pass" if guidance else "warn")
@@ -370,8 +511,13 @@ def inspect_tools(report: DoctorReport, tools: list, expected: tuple[str, ...], 
     return named
 
 
-async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
-                      legacy: bool = False, cases: list[dict] | None = None) -> dict:
+async def inspect_mcp(
+    report: DoctorReport,
+    channel,
+    expected: tuple[str, ...],
+    legacy: bool = False,
+    cases: list[dict] | None = None,
+) -> dict:
     cases = cases or []
     quality = None
     if cases and "search" in cases[0]["expect"]:
@@ -391,33 +537,52 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         # revisions. Negotiate the actual session before listing any tools.
         modern = info is not None and not legacy_offered(info.get("supportedVersions"))
         if modern:
-            if (not isinstance(info.get("supportedVersions"), list) or MODERN not in info["supportedVersions"]
-                    or not all(isinstance(v, str) and v.strip() for v in info["supportedVersions"])
-                    or info.get("protocolVersion", MODERN) != MODERN or info.get("resultType", "complete") != "complete"):
+            if (
+                not isinstance(info.get("supportedVersions"), list)
+                or MODERN not in info["supportedVersions"]
+                or not all(isinstance(v, str) and v.strip() for v in info["supportedVersions"])
+                or info.get("protocolVersion", MODERN) != MODERN
+                or info.get("resultType", "complete") != "complete"
+            ):
                 raise ValueError()
             channel.version = MODERN
         else:
-            info = await channel.request("initialize", {"protocolVersion": LEGACY[0], "capabilities": {},
-                "clientInfo": {"name": "agentgate-doctor-py", "version": __version__}})
+            info = await channel.request(
+                "initialize",
+                {
+                    "protocolVersion": LEGACY[0],
+                    "capabilities": {},
+                    "clientInfo": {"name": "agentgate-doctor-py", "version": __version__},
+                },
+            )
             if info.get("protocolVersion") not in LEGACY:
                 raise ValueError()
             channel.version = info["protocolVersion"]
         capabilities = info.get("capabilities")
-        if (not isinstance(capabilities, dict) or not isinstance(capabilities.get("tools", {}), dict)
-                or not isinstance(info.get("instructions", ""), str)):
+        if (
+            not isinstance(capabilities, dict)
+            or not isinstance(capabilities.get("tools", {}), dict)
+            or not isinstance(info.get("instructions", ""), str)
+        ):
             raise ValueError()
         meta = info.get("_meta", {})
         if not isinstance(meta, dict):
             raise ValueError()
         server = info.get("serverInfo", meta.get("io.modelcontextprotocol/serverInfo"))
         supplied = "serverInfo" in info or "io.modelcontextprotocol/serverInfo" in meta
-        if (not modern or supplied) and (not isinstance(server, dict) or not isinstance(server.get("name"), str)
-                or not server["name"].strip() or not isinstance(server.get("version"), str)):
+        if (not modern or supplied) and (
+            not isinstance(server, dict)
+            or not isinstance(server.get("name"), str)
+            or not server["name"].strip()
+            or not isinstance(server.get("version"), str)
+        ):
             raise ValueError()
         if not modern:
             await channel.initialized()
-        report.handshake = {"method": "server/discover" if modern else "initialize",
-                            "protocolVersion": channel.version}
+        report.handshake = {
+            "method": "server/discover" if modern else "initialize",
+            "protocolVersion": channel.version,
+        }
         if report.transport != "stdio":
             report.handshake["session"] = bool(channel.session)
             if server and len(server["name"]) <= 128 and server["name"].isprintable():
@@ -434,11 +599,16 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
         params = {"_meta": META} if modern else {}
         for _ in range(20):
             result = await channel.request("tools/list", params)
-            if (not isinstance(result.get("tools"), list) or result.get("resultType", "complete") != "complete"
-                    or len(raw) + len(result["tools"]) > 4096):
+            if (
+                not isinstance(result.get("tools"), list)
+                or result.get("resultType", "complete") != "complete"
+                or len(raw) + len(result["tools"]) > 4096
+            ):
                 raise ValueError()
-            if modern and (not _count(result.get("ttlMs"))
-                           or result.get("cacheScope") not in ("private", "public")):
+            if modern and (
+                not _count(result.get("ttlMs"))
+                or result.get("cacheScope") not in ("private", "public")
+            ):
                 raise ValueError()
             raw.extend(result["tools"])
             if "nextCursor" not in result:
@@ -456,11 +626,21 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
             if quality is not None:
                 for c in cases:
                     hints = names.get(c["tool"], {}).get("annotations")
-                    if not isinstance(hints, dict) or hints.get("readOnlyHint") is not True or hints.get("destructiveHint"):
-                        report.add(stage, False, "Search cases require an explicitly read-only tool without a destructive hint")
+                    if (
+                        not isinstance(hints, dict)
+                        or hints.get("readOnlyHint") is not True
+                        or hints.get("destructiveHint")
+                    ):
+                        report.add(
+                            stage,
+                            False,
+                            "Search cases require an explicitly read-only tool without a destructive hint",
+                        )
                         return names
-            if not all(c["tool"] in names and accepts(names[c["tool"]]["inputSchema"], c["arguments"])
-                                        for c in cases):
+            if not all(
+                c["tool"] in names and accepts(names[c["tool"]]["inputSchema"], c["arguments"])
+                for c in cases
+            ):
                 report.add(stage, False, "No calls sent")
                 return names
             for i, case in enumerate(cases, 1):
@@ -472,13 +652,17 @@ async def inspect_mcp(report: DoctorReport, channel, expected: tuple[str, ...],
                 result = await channel.request("tools/call", args)
                 ok = _matches(result, case["expect"], modern)
                 if ok and quality is not None:
-                    issues = score_local(quality, case["expect"]["search"], result.get("structuredContent"))
+                    issues = score_local(
+                        quality, case["expect"]["search"], result.get("structuredContent")
+                    )
                     if issues is None:
                         report.add(stage, False, "Invalid search results")
                         break
                     report.add(stage, not issues, ", ".join(issues) or "Search matched")
                     continue
-                report.add(stage, ok, "Expectations matched" if ok else "Result mismatch or tool error")
+                report.add(
+                    stage, ok, "Expectations matched" if ok else "Result mismatch or tool error"
+                )
                 if not ok:
                     break
     except (OSError, asyncio.IncompleteReadError, TimeoutError, EOFError):

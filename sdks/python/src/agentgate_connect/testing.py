@@ -1,4 +1,5 @@
 """Opt-in tests of read-only tools against application-owned, isolated adapters."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +15,7 @@ Fields = dict[str, Any]
 
 class ContractRequest(TypedDict):
     """POST this JSON body to the indicated relative path with the supplied headers."""
+
     path: str
     headers: dict[str, str]
     body: Fields
@@ -21,12 +23,14 @@ class ContractRequest(TypedDict):
 
 class ContractResponse(TypedDict):
     """Return HTTP status and the decoded JSON-RPC envelope."""
+
     status: int
     body: Fields
 
 
 class ContractFailure(AssertionError):
     """Fixed labels only. No application values or adapter exceptions are included."""
+
     def __init__(self, protocol: str, stage: str):
         self.protocol = protocol
         self.stage = stage
@@ -77,27 +81,47 @@ def _request(tool: str, args: Fields, mcp: bool, rpc_id: str) -> ContractRequest
         params: Fields = {"name": tool, "arguments": args}
     else:
         headers["A2A-Version"] = "1.0"
-        params = {"message": {"messageId": str(uuid4()), "role": "ROLE_USER", "parts": [{"data": args}]},
-                  "configuration": {"acceptedOutputModes": ["application/json"]}}
-    return {"path": "/mcp" if mcp else "/a2a", "headers": headers,
-            "body": {"id": rpc_id, "jsonrpc": "2.0", "method": "tools/call" if mcp else "SendMessage",
-                     "params": params}}
+        params = {
+            "message": {"messageId": str(uuid4()), "role": "ROLE_USER", "parts": [{"data": args}]},
+            "configuration": {"acceptedOutputModes": ["application/json"]},
+        }
+    return {
+        "path": "/mcp" if mcp else "/a2a",
+        "headers": headers,
+        "body": {
+            "id": rpc_id,
+            "jsonrpc": "2.0",
+            "method": "tools/call" if mcp else "SendMessage",
+            "params": params,
+        },
+    }
 
 
 def _decode(reply: ContractResponse, rpc_id: str, mcp: bool) -> Fields:
     body = _record(reply["body"])
-    _require(reply["status"] == 200 and body["jsonrpc"] == "2.0" and body["id"] == rpc_id and "error" not in body)
+    _require(
+        reply["status"] == 200
+        and body["jsonrpc"] == "2.0"
+        and body["id"] == rpc_id
+        and "error" not in body
+    )
     result = _record(body["result"])
     if mcp:
         _require(isinstance(result["content"], list))
         if result.get("isError") is True:
             first = _record(result["content"][0])
-            _require(first["type"] == "text" and _text(first["text"]) and "structuredContent" not in result)
+            _require(
+                first["type"] == "text"
+                and _text(first["text"])
+                and "structuredContent" not in result
+            )
             return {"toolError": first["text"]}
         _require(result.get("isError", False) is False)
         return {"data": _record(result["structuredContent"])}
     message = _record(result["message"])
-    _require("task" not in result and message["role"] == "ROLE_AGENT" and _text(message["messageId"]))
+    _require(
+        "task" not in result and message["role"] == "ROLE_AGENT" and _text(message["messageId"])
+    )
     _require(isinstance(message["parts"], list) and len(message["parts"]) == 1)
     part = _record(message["parts"][0])
     _require(not {"text", "raw", "url"}.intersection(part))
@@ -109,7 +133,10 @@ async def _resolve(value):
 
 
 async def run_read_only_contract(
-    *, tool: str, input: Fields, expected: Fields,
+    *,
+    tool: str,
+    input: Fields,
+    expected: Fields,
     observe: Callable[[], Fields | Awaitable[Fields]],
     exchange: Callable[[ContractRequest], ContractResponse | Awaitable[ContractResponse]],
     web_mcp: Callable[[str, Fields], Fields | Awaitable[Fields]],
@@ -143,7 +170,9 @@ async def run_read_only_contract(
                 if protocol == "webmcp":
                     reply = await _resolve(web_mcp(tool, _copy(args)))
                 else:
-                    reply = await _resolve(exchange(_request(tool, _copy(args), protocol == "mcp", rpc_id)))
+                    reply = await _resolve(
+                        exchange(_request(tool, _copy(args), protocol == "mcp", rpc_id))
+                    )
             finally:
                 stage = "after"
                 after = _snapshot(await _resolve(observe()))
@@ -151,10 +180,17 @@ async def run_read_only_contract(
                 _require(before == after)
                 stage = "invoke"
             stage = "response"
-            result = _record(_copy(reply if protocol == "webmcp" else _decode(reply, rpc_id, protocol == "mcp")))
-            _require(len(result) == 1 and (isinstance(result.get("data"), dict) or _text(result.get("toolError"))))
+            result = _record(
+                _copy(reply if protocol == "webmcp" else _decode(reply, rpc_id, protocol == "mcp"))
+            )
+            _require(
+                len(result) == 1
+                and (isinstance(result.get("data"), dict) or _text(result.get("toolError")))
+            )
             stage = "project"
-            actual = _snapshot(await _resolve(project(result)) if project is not None else result["data"])
+            actual = _snapshot(
+                await _resolve(project(result)) if project is not None else result["data"]
+            )
             stage = "expect"
             _require(actual == target)
             passed.append(protocol)
@@ -163,17 +199,26 @@ async def run_read_only_contract(
         pass
     raise ContractFailure(protocol, stage)
 
+
 class TransactionContractFailure(AssertionError):
     """Fixed step and stage labels. Adapter exceptions and business data stay private."""
+
     def __init__(self, step: str, stage: str):
         self.step, self.stage = step, stage
         super().__init__(f"Transaction contract failed: {step}/{stage}")
 
 
 async def run_transaction_contract(
-    *, routes: list[str] | tuple[str, ...], scenario: str, before: Fields, after: Fields,
-    invoke: Callable[[str, str], Fields | Awaitable[Fields]], observe: Callable[[], Fields | Awaitable[Fields]],
-    reference: str = "", uncertain: Fields | None = None, restart: Callable[[], Any] | None = None,
+    *,
+    routes: list[str] | tuple[str, ...],
+    scenario: str,
+    before: Fields,
+    after: Fields,
+    invoke: Callable[[str, str], Fields | Awaitable[Fields]],
+    observe: Callable[[], Fields | Awaitable[Fields]],
+    reference: str = "",
+    uncertain: Fields | None = None,
+    restart: Callable[[], Any] | None = None,
 ) -> list[str]:
     """Run one isolated purchase across adapters. These checks perform writes and cannot undo them."""
     step, stage = "setup", "setup"
@@ -181,14 +226,28 @@ async def run_transaction_contract(
         _require(isinstance(routes, (list, tuple)))
         names = list(routes)
         _require(2 <= len(names) <= 16 and len(set(names)) == len(names))
-        _require(all(type(r) is str and 1 <= len(r) <= 64 and
-                     all(c.isascii() and (c.isalnum() or c in "._:/-") for c in r) for r in names))
-        _require(scenario in ("race", "recovery", "failed", "cancelled") and callable(invoke) and callable(observe))
+        _require(
+            all(
+                type(r) is str
+                and 1 <= len(r) <= 64
+                and all(c.isascii() and (c.isalnum() or c in "._:/-") for c in r)
+                for r in names
+            )
+        )
+        _require(
+            scenario in ("race", "recovery", "failed", "cancelled")
+            and callable(invoke)
+            and callable(observe)
+        )
         initial, final = _snapshot(before), _snapshot(after)
         terminal = "succeeded" if scenario in ("race", "recovery") else scenario
         if terminal == "succeeded":
-            _require(type(reference) is str and 1 <= len(reference) <= 256 and
-                     all("!" <= c <= "~" for c in reference) and initial != final)
+            _require(
+                type(reference) is str
+                and 1 <= len(reference) <= 256
+                and all("!" <= c <= "~" for c in reference)
+                and initial != final
+            )
         else:
             _require(reference == "")
         if scenario == "recovery":
@@ -208,7 +267,9 @@ async def run_transaction_contract(
         async def call(action: str, targets: list[str], state: str, expect: str):
             nonlocal step, stage
             step = action
-            replies = await asyncio.gather(*(one(r, action) for r in targets), return_exceptions=True)
+            replies = await asyncio.gather(
+                *(one(r, action) for r in targets), return_exceptions=True
+            )
             await check(state)
             stage = "invoke"
             _require(not any(isinstance(r, BaseException) for r in replies))

@@ -1,4 +1,5 @@
 """A2A JSON-RPC adapter. Hosts handle 0.3 message shapes for either negotiated version."""
+
 from __future__ import annotations
 
 import asyncio
@@ -15,8 +16,12 @@ from .mcp import error, result, _id
 from .schema import dumps
 
 log = logging.getLogger("agentgate")
-_V1 = {"SendMessage": "message/send", "SendStreamingMessage": "message/stream",
-       "GetTask": "tasks/get", "CancelTask": "tasks/cancel"}
+_V1 = {
+    "SendMessage": "message/send",
+    "SendStreamingMessage": "message/stream",
+    "GetTask": "tasks/get",
+    "CancelTask": "tasks/cancel",
+}
 
 
 class A2ARequestError(Exception):
@@ -27,7 +32,9 @@ class A2ARequestError(Exception):
 
 def _read(message):
     data = deepcopy(message)
-    data["role"] = {"ROLE_USER": "user", "ROLE_AGENT": "agent"}.get(data.get("role"), data.get("role"))
+    data["role"] = {"ROLE_USER": "user", "ROLE_AGENT": "agent"}.get(
+        data.get("role"), data.get("role")
+    )
     parts = []
     for p in data["parts"]:
         if not isinstance(p, dict):
@@ -62,8 +69,9 @@ def _translate(data):
                 out["parts"].append({key: p[key], **meta})
             elif key == "file":
                 file = p["file"]
-                part = ({"url": file["uri"]} if file.get("uri") is not None
-                        else {"raw": file["bytes"]})
+                part = (
+                    {"url": file["uri"]} if file.get("uri") is not None else {"raw": file["bytes"]}
+                )
                 if file.get("name") is not None:
                     part["filename"] = file["name"]
                 if file.get("mimeType") is not None:
@@ -76,7 +84,16 @@ def _translate(data):
     if data.get("status") is not None:
         status = dict(data["status"])
         state = status.get("state", "")
-        if state in ("submitted", "working", "completed", "failed", "canceled", "input-required", "rejected", "auth-required"):
+        if state in (
+            "submitted",
+            "working",
+            "completed",
+            "failed",
+            "canceled",
+            "input-required",
+            "rejected",
+            "auth-required",
+        ):
             status["state"] = "TASK_STATE_" + state.upper().replace("-", "_")
         if status.get("message") is not None:
             status["message"] = _translate(status["message"])
@@ -124,7 +141,12 @@ def _major(req):
 
 
 def _terminal(task):
-    return (task.get("status") or {}).get("state") in ("completed", "canceled", "failed", "rejected")
+    return (task.get("status") or {}).get("state") in (
+        "completed",
+        "canceled",
+        "failed",
+        "rejected",
+    )
 
 
 def _history(task, limit):
@@ -163,8 +185,9 @@ class _EventStream(StreamingResponse):
         self._active = active
         self._frames = asyncio.Queue(maxsize=64)
         self._closed = asyncio.Event()
-        super().__init__(self._read(), media_type="text/event-stream",
-                         headers={"cache-control": "no-cache"})
+        super().__init__(
+            self._read(), media_type="text/event-stream", headers={"cache-control": "no-cache"}
+        )
 
     def _disconnect(self):
         self._closed.set()
@@ -235,6 +258,7 @@ class _Active:
 
 class StateTaskStore:
     """Persist task snapshots and ownership on a StateStore shared by all workers."""
+
     def __init__(self, store, ttl_seconds=None):
         self.store, self.ttl = store, ttl_seconds
 
@@ -311,9 +335,15 @@ class A2AServer:
         for skill in skills:
             if skill.get("tags") is None:
                 skill["tags"] = []
-        card = {"name": g.name, "description": g.description or f"{g.name} agent endpoint.", "version": opts.get("version", "1.0.0"),
-                "capabilities": {"streaming": True, "pushNotifications": False}, "skills": skills,
-                "defaultInputModes": modes, "defaultOutputModes": modes}
+        card = {
+            "name": g.name,
+            "description": g.description or f"{g.name} agent endpoint.",
+            "version": opts.get("version", "1.0.0"),
+            "capabilities": {"streaming": True, "pushNotifications": False},
+            "skills": skills,
+            "defaultInputModes": modes,
+            "defaultOutputModes": modes,
+        }
         if "provider" in opts:
             card["provider"] = opts["provider"]
         if "documentation_url" in opts:
@@ -324,11 +354,17 @@ class A2AServer:
                 "apiKey": {"apiKeySecurityScheme": {"name": "X-API-Key", "location": "header"}},
                 "bearer": {"httpAuthSecurityScheme": {"scheme": "bearer"}},
             }
-            card[security] = [{"schemes": {scheme: {"list": []}}} for scheme in ("apiKey", "bearer")]
+            card[security] = [
+                {"schemes": {scheme: {"list": []}}} for scheme in ("apiKey", "bearer")
+            ]
         elif g.keys:
             card["securitySchemes"] = {
-                "apiKey": {"type": "apiKey", "in": "header", "name": "Authorization",
-                           "description": "Bearer <api key>"},
+                "apiKey": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "Authorization",
+                    "description": "Bearer <api key>",
+                },
                 "bearer": {"type": "http", "scheme": "bearer"},
             }
             card[security] = [{"apiKey": []}, {"bearer": []}]
@@ -336,8 +372,10 @@ class A2AServer:
             card["securitySchemes"] = {}
             card[security] = []
         if modern:
-            card["supportedInterfaces"] = [{"url": url, "protocolBinding": "JSONRPC", "protocolVersion": v}
-                                           for v in ("1.0", "0.3")]
+            card["supportedInterfaces"] = [
+                {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": v}
+                for v in ("1.0", "0.3")
+            ]
             for skill in skills:
                 for key in ("examples", "inputModes", "outputModes", "securityRequirements"):
                     skill.setdefault(key, [])
@@ -374,7 +412,11 @@ class A2AServer:
     async def _persist(self, value, principal, active=None):
         kind = value.get("kind")
         tid = value.get("id" if kind == "task" else "taskId")
-        if kind not in ("task", "status-update", "artifact-update") or not isinstance(tid, str) or not tid:
+        if (
+            kind not in ("task", "status-update", "artifact-update")
+            or not isinstance(tid, str)
+            or not tid
+        ):
             return None
 
         def change(task):
@@ -386,7 +428,11 @@ class A2AServer:
             if kind == "task":
                 saved = deepcopy(value)
                 prior = (task or {}).get("metadata") or {}
-                meta = {**prior, **(saved.get("metadata") or {}), "owner": prior.get("owner", principal.id)}
+                meta = {
+                    **prior,
+                    **(saved.get("metadata") or {}),
+                    "owner": prior.get("owner", principal.id),
+                }
                 if principal.tenant is None:
                     meta.pop("tenant", None)
                 else:
@@ -443,7 +489,12 @@ class A2AServer:
                 if not value or value.get("id") != tid:
                     raise missing
                 meta = value.get("metadata") or {}
-                bound = task and "owner" not in meta and "tenant" not in meta and not self.options.get("task_owner")
+                bound = (
+                    task
+                    and "owner" not in meta
+                    and "tenant" not in meta
+                    and not self.options.get("task_owner")
+                )
                 if not (bound or self._owns(value, ctx.principal)):
                     raise missing
                 if finished:
@@ -467,9 +518,15 @@ class A2AServer:
                 raise missing
             if _terminal(previous):
                 raise A2ARequestError(-32002, "Task cannot be canceled")
-            status = (deepcopy(remote["status"]) if remote else
-                      {**(previous.get("status") or {}), "state": "canceled",
-                       "timestamp": datetime.now(timezone.utc).isoformat()})
+            status = (
+                deepcopy(remote["status"])
+                if remote
+                else {
+                    **(previous.get("status") or {}),
+                    "state": "canceled",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
             return {**previous, "status": status}
 
         snapshot, _ = await self._update(tid, canceled)
@@ -488,7 +545,11 @@ class A2AServer:
             if value.get("kind") == "task":
                 value = _history(value, limit)
             if modern:
-                keys = {"task": "task", "status-update": "statusUpdate", "artifact-update": "artifactUpdate"}
+                keys = {
+                    "task": "task",
+                    "status-update": "statusUpdate",
+                    "artifact-update": "artifactUpdate",
+                }
                 value = {keys.get(value.get("kind"), "message"): _translate(value)}
             if stream is None:
                 return result(rid, value)
@@ -533,7 +594,11 @@ class A2AServer:
         try:
             await self._message(active, handler, message, stream, modern, limit)
         except Exception as exc:
-            frame = {"jsonrpc": "2.0", "id": active.ctx.request_id, "error": self._public_error(exc)}
+            frame = {
+                "jsonrpc": "2.0",
+                "id": active.ctx.request_id,
+                "error": self._public_error(exc),
+            }
             await stream.write("data: " + dumps(frame) + "\n\n")
         finally:
             await stream.write(None)
@@ -545,7 +610,11 @@ class A2AServer:
         except (ValueError, RecursionError):
             return error(None, -32700, "Parse error")
         rid = _id(body)
-        if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or not isinstance(body.get("method"), str):
+        if (
+            not isinstance(body, dict)
+            or body.get("jsonrpc") != "2.0"
+            or not isinstance(body.get("method"), str)
+        ):
             return error(rid, -32600, "Invalid Request")
         if _major(req) not in ("0", "1"):
             return error(rid, -32009, "Unsupported A2A version")
@@ -567,7 +636,11 @@ class A2AServer:
                 return error(rid, -32601, "Method not found: " + method)
             incoming = params.get("message")
             requested = incoming.get("taskId") if isinstance(incoming, dict) else None
-            if isinstance(requested, str) and requested.startswith("agf-task-") and not self.delegated:
+            if (
+                isinstance(requested, str)
+                and requested.startswith("agf-task-")
+                and not self.delegated
+            ):
                 return error(rid, -32001, "Task not found")
             handler = self.options.get("on_message")
             if not handler:
@@ -583,8 +656,14 @@ class A2AServer:
             if not isinstance(config, dict):
                 return error(rid, -32602, "Invalid configuration")
             modes = config.get("acceptedOutputModes")
-            if ("acceptedOutputModes" in config and not (modern and modes is None)
-                    and (not isinstance(modes, list) or any(not isinstance(v, str) or not v.strip() for v in modes))):
+            if (
+                "acceptedOutputModes" in config
+                and not (modern and modes is None)
+                and (
+                    not isinstance(modes, list)
+                    or any(not isinstance(v, str) or not v.strip() for v in modes)
+                )
+            ):
                 return error(rid, -32602, "Invalid acceptedOutputModes")
             ctx.accepted_output_modes = modes
             limit = config.get("historyLength")
@@ -607,7 +686,9 @@ class A2AServer:
                 stream = _EventStream(active)
                 self.g._retain(self._stream(active, handler, message, stream, modern, limit))
                 return stream
-            return await self.g._finish_write(self._message(active, handler, message, None, modern, limit))
+            return await self.g._finish_write(
+                self._message(active, handler, message, None, modern, limit)
+            )
         except Exception as exc:
             err = self._public_error(exc)
             return error(rid, err["code"], err["message"])

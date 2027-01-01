@@ -1,4 +1,5 @@
 """Local, exclusive file handling for baseline capture and comparison."""
+
 import json
 import os
 from pathlib import Path
@@ -48,19 +49,31 @@ def _parse(args):
         name = values["--header-env"]
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
             raise ValueError()
-        match = re.fullmatch(r"(authorization|x-api-key): *([ -~]+)", os.environ.get(name, ""), re.I | re.ASCII)
+        match = re.fullmatch(
+            r"(authorization|x-api-key): *([ -~]+)", os.environ.get(name, ""), re.I | re.ASCII
+        )
         if not match:
             raise ValueError()
         headers = {match[1]: match[2]}
-    return args[1], Path(path), dict(profile=values["--profile"], headers=headers, timeout_ms=int(timeout),
-                                     endpoint=values.get("--endpoint"))
+    return (
+        args[1],
+        Path(path),
+        dict(
+            profile=values["--profile"],
+            headers=headers,
+            timeout_ms=int(timeout),
+            endpoint=values.get("--endpoint"),
+        ),
+    )
 
 
 async def run(args):
     if args in (["-h"], ["--help"]):
-        print("baseline capture URL --profile NAME --out FILE [--endpoint URL]\n"
-              "baseline compare URL --profile NAME --against FILE\n"
-              "Both accept --header-env NAME, --timeout MS and --json.")
+        print(
+            "baseline capture URL --profile NAME --out FILE [--endpoint URL]\n"
+            "baseline compare URL --profile NAME --against FILE\n"
+            "Both accept --header-env NAME, --timeout MS and --json."
+        )
         return 0
     capture = args[:1] == ["capture"]
     kind = "agentgate-baseline-" + ("capture" if capture else "comparison")
@@ -75,14 +88,26 @@ async def run(args):
                 with open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as target:
                     target.write(raw)
             except OSError:
-                raise BaselineError("cannot create candidate. Use a new file in a private directory.") from None
-            result = {"kind": kind, "schemaVersion": 1, "status": "captured", "toolCalls": 0,
-                      "toolCount": len(contract["tools"])}
+                raise BaselineError(
+                    "cannot create candidate. Use a new file in a private directory."
+                ) from None
+            result = {
+                "kind": kind,
+                "schemaVersion": 1,
+                "status": "captured",
+                "toolCalls": 0,
+                "toolCount": len(contract["tools"]),
+            }
         else:
             result = await compare_baseline(site, _read(path), **opts)
     except Exception as exc:
-        result = {"kind": kind, "schemaVersion": 1, "status": "inconclusive",
-                  "reason": "invalid options or unreadable baseline", "toolCalls": 0}
+        result = {
+            "kind": kind,
+            "schemaVersion": 1,
+            "status": "inconclusive",
+            "reason": "invalid options or unreadable baseline",
+            "toolCalls": 0,
+        }
         if isinstance(exc, BaselineError):
             result.update(status=exc.status, reason=str(exc))
         if not capture:
@@ -90,7 +115,9 @@ async def run(args):
     if "--json" in args:
         print(json.dumps(result, indent=2))
     elif result["status"] == "captured":
-        print(f"Captured {result['toolCount']} tools. Review the private candidate before approval. No tools called.")
+        print(
+            f"Captured {result['toolCount']} tools. Review the private candidate before approval. No tools called."
+        )
     else:
         print(result["status"], "-", result["reason"])
         for change in result.get("changes", []):

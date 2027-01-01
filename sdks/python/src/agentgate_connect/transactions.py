@@ -1,4 +1,5 @@
 """Durable admission for one merchant purchase and effect across transports."""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -42,6 +43,7 @@ class TransactionResolution:
 
 class TransactionError(Exception):
     """A stable error code. Only confirmed outcomes can close a claim."""
+
     def __init__(self, code: str):
         self.code = code
         super().__init__("Transaction " + code)
@@ -71,10 +73,19 @@ def _digest(*fields: str) -> str:
 
 def transaction_claim(intent: TransactionIntent, route: str) -> TransactionRecord:
     """Compute a proposed row. Host databases must authorize and insert it atomically if absent."""
-    if not (isinstance(intent, TransactionIntent) and _opaque(intent.merchant) and _opaque(intent.purchase_id)
-            and _opaque(intent.subject) and _label(intent.effect) and _hash(intent.terms_hash) and _label(route)):
+    if not (
+        isinstance(intent, TransactionIntent)
+        and _opaque(intent.merchant)
+        and _opaque(intent.purchase_id)
+        and _opaque(intent.subject)
+        and _label(intent.effect)
+        and _hash(intent.terms_hash)
+        and _label(route)
+    ):
         raise TransactionError("invalid")
-    key = "agt1_" + _digest("agentgate/transaction/v1", intent.merchant, intent.purchase_id, intent.effect)
+    key = "agt1_" + _digest(
+        "agentgate/transaction/v1", intent.merchant, intent.purchase_id, intent.effect
+    )
     binding = _digest("agentgate/binding/v1", key, intent.subject, intent.terms_hash)
     return TransactionRecord(key=key, binding=binding, route=route, status="running", reference="")
 
@@ -105,8 +116,12 @@ async def _resolve(action: Action, row: TransactionRecord) -> TransactionRecord:
     try:
         answer = action(TransactionContext(row["key"], row["route"]))
         result = await answer if isawaitable(answer) else answer
-        if (isinstance(result, TransactionResolution) and type(result.status) is str
-                and result.status in _TERMINAL and _valid_reference(result.status, result.reference)):
+        if (
+            isinstance(result, TransactionResolution)
+            and type(result.status) is str
+            and result.status in _TERMINAL
+            and _valid_reference(result.status, result.reference)
+        ):
             return {**row, "status": result.status, "reference": result.reference}
     except Exception:
         pass  # No inference from a lost response. Cancellation also leaves a durable claim.
@@ -115,6 +130,7 @@ async def _resolve(action: Action, row: TransactionRecord) -> TransactionRecord:
 
 class TransactionJournal:
     """One conditional insert and monotonic updates. An interrupted worker never loses its claim."""
+
     def __init__(self, store: StateStore):
         if not all(callable(getattr(store, f, None)) for f in ("get", "add", "compare_and_set")):
             raise TransactionError("store")
@@ -124,10 +140,15 @@ class TransactionJournal:
         row = await _stored(lambda: self._store.get("transactions:v1:" + claim["key"]))
         if row is None:
             raise TransactionError("missing")
-        if (type(row) is not dict or row.keys() != claim.keys() or row["key"] != claim["key"]
-                or not _label(row["route"]) or not _hash(row["binding"])
-                or row["status"] not in _PENDING + _TERMINAL
-                or not _valid_reference(row["status"], row["reference"])):
+        if (
+            type(row) is not dict
+            or row.keys() != claim.keys()
+            or row["key"] != claim["key"]
+            or not _label(row["route"])
+            or not _hash(row["binding"])
+            or row["status"] not in _PENDING + _TERMINAL
+            or not _valid_reference(row["status"], row["reference"])
+        ):
             raise TransactionError("store")
         if row["binding"] != claim["binding"]:
             raise TransactionError("conflict")
@@ -143,7 +164,9 @@ class TransactionJournal:
                 return row
             if new == row:
                 return row
-            won = await _stored(lambda: self._store.compare_and_set("transactions:v1:" + row["key"], row, new))
+            won = await _stored(
+                lambda: self._store.compare_and_set("transactions:v1:" + row["key"], row, new)
+            )
             if won is True:
                 return new.copy()
             if won is not False:
@@ -153,8 +176,9 @@ class TransactionJournal:
             return row
         raise TransactionError("inconsistent")
 
-    async def execute(self, intent: TransactionIntent, route: str, authorize: Authorization,
-                      dispatch: Action) -> TransactionRecord:
+    async def execute(
+        self, intent: TransactionIntent, route: str, authorize: Authorization, dispatch: Action
+    ) -> TransactionRecord:
         """Reauthorize every route, including replays. Dispatch only on confirmed insertion."""
         claim = transaction_claim(intent, route)
         if not callable(dispatch):
@@ -167,13 +191,16 @@ class TransactionJournal:
             raise TransactionError("store")
         return await self._finish(claim, await _resolve(dispatch, claim))
 
-    async def inspect(self, intent: TransactionIntent, authorize: Authorization) -> TransactionRecord:
+    async def inspect(
+        self, intent: TransactionIntent, authorize: Authorization
+    ) -> TransactionRecord:
         claim = transaction_claim(intent, "inspect")
         await _permitted(authorize)
         return await self._read(claim)
 
-    async def recover(self, intent: TransactionIntent, authorize: Authorization,
-                      lookup: Action) -> TransactionRecord:
+    async def recover(
+        self, intent: TransactionIntent, authorize: Authorization, lookup: Action
+    ) -> TransactionRecord:
         """Read authoritative provider state. Never dispatch a payment from lookup."""
         if not callable(lookup):
             raise TransactionError("invalid")
