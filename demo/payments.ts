@@ -42,12 +42,12 @@ const setup = () => {
   });
   mountPayments(gateway, { engine, merchant: 'Mentor Market', price: catalogPrice({ widget: money(1299, USD) }, 'widget') });
   const auth = { authorization: 'Bearer ben-key' };
-  return { gateway, sandbox, receipts, auth };
+  return { gateway, sandbox, auth };
 };
 
 const checkout = async () => {
   console.log('\n── Checkout: preview, replay, changed terms ──');
-  const { gateway, sandbox, receipts, auth } = setup();
+  const { gateway, sandbox, auth } = setup();
   const quote = async (q: number) =>
     (await (await gateway.handle(new Request(`https://shop.example/payments/quote?item=widget&quantity=${q}`, { headers: auth }))).json());
   const pay = async (body: Record<string, unknown>) =>

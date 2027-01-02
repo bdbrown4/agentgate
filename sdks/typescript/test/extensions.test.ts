@@ -184,7 +184,7 @@ test('the handler receives an AbortSignal that fires on timeout', async () => {
       tools: [{
         ...echoTool('slow'),
         timeoutMs: 30,
-        handler: (args, ctx) => new Promise((resolve) => {
+        handler: (_args, ctx) => new Promise((resolve) => {
           ctx.signal.addEventListener('abort', () => {
             abortedWith = (ctx.signal.reason as Error | undefined)?.message ?? 'aborted';
             resolve({ content: [{ type: 'text', text: 'stopped early' }] });

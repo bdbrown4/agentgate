@@ -8,7 +8,7 @@ import { createAgentGateway } from '../src/gateway.ts';
 import { MemoryStore, type StateStore } from '../src/state.ts';
 import { createSqliteStore } from '../src/state/sqlite.ts';
 import { createStateTaskStore } from '../src/surfaces/a2a.ts';
-import type { Approver, Principal } from '../src/types.ts';
+import type { Approver } from '../src/types.ts';
 
 /**
  * A1: multi-instance behavior.
