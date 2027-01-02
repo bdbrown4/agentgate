@@ -1,9 +1,11 @@
 """Cross-SDK verification, credential isolation and aligned atomic quotas."""
 import argparse
 from collections import Counter
+from contextlib import closing
 from hashlib import sha256
 import json
 import secrets
+import sqlite3
 import time
 
 from consumer import sessions, COMMANDS, race
@@ -13,6 +15,19 @@ CARD = "/.well-known/mcp-server-card.json"
 PUBLIC = "/.well-known/ai-catalog.json"
 
 
+def quota_window_seconds(now):
+    # Keep the run in one window, even when CI starts near a six-hour reset.
+    # A local window starting now must also be distinguishable from a shared one.
+    for minutes in range(360, 300, -1):
+        span = minutes * 60
+        if 60 <= now % span <= span - 60:
+            return span
+    raise AssertionError("Could not find a stable shared quota window")
+
+
+WINDOW_SECONDS = quota_window_seconds(int(time.time()))
+
+
 def req(token="", path=CARD, *, remote="127.0.0.1", header="authorization", method="GET", **headers):
     if token:
         headers[header] = ("Bearer " if header == "authorization" else "") + token
@@ -20,7 +35,7 @@ def req(token="", path=CARD, *, remote="127.0.0.1", header="authorization", meth
 
 
 def batch(c, requests, expected, maximum=2, **options):
-    result = c("rate", requests=requests, max=maximum, windowMs=21600000, **options)
+    result = c("rate", requests=requests, max=maximum, windowMs=WINDOW_SECONDS * 1000, **options)
     codes = [r["status"] for r in result["replies"]]
     assert codes == expected, (c.name, codes, expected)
     for source, r in zip(requests, result["replies"], strict=True):
@@ -86,18 +101,50 @@ def legacy(size, key=""):
     return {**req(key, "/mcp", method="POST", **{"content-type": "application/json"}), "body": json.dumps(envelope)}
 
 
-def together(clients):
+def check_race(clients, backend, request, *, maximum, per_client, admitted):
+    expected_reset = (int(time.time()) // WINDOW_SECONDS + 1) * WINDOW_SECONDS
+    charge = dict(op="rate", max=maximum, windowMs=WINDOW_SECONDS * 1000, requests=[request])
+    started = time.monotonic()
+    results = race(clients, charge, per_client)
+    duration = f"{time.monotonic() - started:.3f}s"
+    # race() returns one group per client in input order. Only report public
+    # response metadata, never the synthetic credentials or request bodies.
+    observed = []
+    for index, result in enumerate(results):
+        [reply] = result["replies"]
+        name = clients[index // per_client].name
+        observed.append((name, reply["status"], int(reply["headers"]["x-ratelimit-reset"])))
+
+    resets = {reset for _, _, reset in observed}
+    statuses = Counter(status for _, status, _ in observed)
+    assert resets == {expected_reset}, (
+        backend, duration, "expected shared reset", expected_reset, "check for local fallback", observed
+    )
+    assert statuses == {200: admitted, 429: len(results) - admitted}, (
+        backend, duration, "unexpected quota decisions", observed
+    )
+
+
+def together(clients, backend):
     for index, c in enumerate(clients):
         res = batch(c, [req("alice" if index % 2 == 0 else "renewed", remote="10.0.0." + str(index + 1))],
                     [200 if index < 2 else 429])
         assert int(res["replies"][0]["headers"]["x-ratelimit-remaining"]) == max(0, 1-index)
     clients[0]("clear")
-    results = race(clients, dict(op="rate", max=2, windowMs=21600000, requests=[req("alice")]), 4)
-    assert sum(r["replies"][0]["status"] == 200 for r in results) == 2
+    check_race(clients, backend, req("alice"), maximum=2, per_client=4, admitted=2)
     clients[0]("clear")
-    replies = race(clients, dict(op="rate", max=3, windowMs=21600000, requests=[legacy(2, "alice")]), 2)
-    assert sum(r["replies"][0]["status"] == 200 for r in replies) == 1
+    # Two operations cost two units. Only one whole batch fits a limit of three.
+    check_race(clients, backend, legacy(2, "alice"), maximum=3, per_client=2, admitted=1)
     clients[0]("clear")
+
+
+def prepare_sqlite(path):
+    # Readers and writers contend on the same quota row. In rollback mode a
+    # busy writer can outlast the 500 ms store budget and trigger the local
+    # outage policy. Set WAL only on this temporary database before peers open it.
+    with closing(sqlite3.connect(path)) as db:
+        (mode,) = db.execute("PRAGMA journal_mode=WAL").fetchone()
+        assert mode == "wal", mode
 
 
 if __name__ == "__main__":
@@ -111,8 +158,10 @@ if __name__ == "__main__":
             individual(client)
             print("PASS", client.name, "static keys, bearer renewal, proxy trust, preflight and verification cap", flush=True)
         for backend in ["sqlite"] + (["postgres", "redis"] if opts.external else []):
+            if backend == "sqlite":
+                prepare_sqlite(clients[0].folder / "test.sqlite3")
             ns = "quota_" + secrets.token_hex(4)
             for client in clients:
                 client("open", store=backend, namespace=ns)
-            together(clients)
+            together(clients, backend)
             print("PASS", backend, len(clients), "SDKs enforcing one window", flush=True)
