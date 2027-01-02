@@ -21,6 +21,9 @@ use std::{collections::HashSet, panic::AssertUnwindSafe, sync::Arc, time::Durati
 use uuid::Uuid;
 
 mod complete;
+mod edit;
+use super::lease::CheckoutChanged;
+use edit::SessionEdit;
 
 const MAX_RECORD: usize = 1024 * 1024;
 const LEASE: Duration = Duration::from_secs(30);
@@ -292,7 +295,7 @@ impl AcpSurface {
             .await?
             .filter(|r| r["principalId"] == who.id && r["session"]["id"] == id))
     }
-    pub async fn save(&self, rec: &Value) -> StoreResult<()> {
+    fn record_ttl(&self, rec: &Value) -> StoreResult<Duration> {
         if serde_json::to_vec(rec)?.len() > MAX_RECORD {
             return Err("checkout exceeds one MiB".into());
         }
@@ -301,6 +304,13 @@ impl AcpSurface {
         } else {
             self.session_ttl
         };
+        Ok(ttl)
+    }
+
+    /// Replace a record as the trusted host. HTTP mutations instead hold a
+    /// session lease and compare the previous snapshot on every write.
+    pub async fn save(&self, rec: &Value) -> StoreResult<()> {
+        let ttl = self.record_ttl(rec)?;
         self.store
             .set(
                 &format!("acp:session:{}", field(&rec["session"], "id")),
@@ -448,9 +458,14 @@ impl AcpSurface {
        "line_items":terms,"total":t.total,"revision":rec["revision"]})).await?{rec["checkoutJwt"]=json!(jwt)}
         Ok(())
     }
-    async fn quote(&self, rec: &mut Value, body: &Value, create: bool) -> StoreResult<Reply> {
-        if self.price(rec, body, create).await.is_err()
-            || serde_json::to_vec(rec)?.len() > MAX_RECORD
+    async fn quote(
+        &self,
+        edit: &mut SessionEdit<'_>,
+        body: &Value,
+        create: bool,
+    ) -> StoreResult<Reply> {
+        if self.price(&mut edit.record, body, create).await.is_err()
+            || serde_json::to_vec(&edit.record)?.len() > MAX_RECORD
         {
             return Ok(error(
                 400,
@@ -458,11 +473,12 @@ impl AcpSurface {
                 "The merchant could not price or sign the requested checkout",
             ));
         }
-        self.save(rec).await?;
-        Ok(ok(rec))
+        edit.save().await?;
+        Ok(ok(&edit.record))
     }
     async fn create(
         &self,
+        request: &Lease,
         who: &Principal,
         body: &Value,
         idem: &str,
@@ -483,8 +499,9 @@ impl AcpSurface {
         if !body["metadata"].is_null() {
             session["metadata"] = body["metadata"].clone()
         }
-        let mut rec = json!({"session":session,"principalId":who.id,"revision":1,"createdAt":ts});
-        let mut r = self.quote(&mut rec, body, true).await?;
+        let record = json!({"session":session,"principalId":who.id,"revision":1,"createdAt":ts});
+        let mut edit = SessionEdit::create(self, request, record);
+        let mut r = self.quote(&mut edit, body, true).await?;
         if r.status == 200 {
             r.status = 201;
             r = r.header("Idempotency-Key", idem);
@@ -499,10 +516,11 @@ impl AcpSurface {
         &self,
         g: &AgentGateway,
         p: &Principal,
-        rec: &mut Value,
+        edit: &mut SessionEdit<'_>,
         action: &str,
         body: &Value,
     ) -> StoreResult<Reply> {
+        let rec = &mut edit.record;
         let s = &rec["session"];
         let status = field(s, "status");
         let closed = matches!(status, "completed" | "canceled");
@@ -510,11 +528,11 @@ impl AcpSurface {
         if !closed && status != "complete_in_progress" && ts >= epoch(s)? {
             let msg = format!("Checkout session '{}' expired", field(s, "id"));
             rec["session"]["status"] = json!("expired");
-            self.save(rec).await?;
+            edit.save().await?;
             return Ok(error(409, "session_expired", &msg).cache());
         }
         if action == "complete" {
-            return self.complete(g, p, rec, body).await;
+            return self.complete(g, p, edit, body).await;
         }
         if status == "complete_in_progress" {
             return Ok(error(
@@ -533,14 +551,14 @@ impl AcpSurface {
             }
             if !closed {
                 renewal(rec, "canceled", stamp(ts)?);
-                self.save(rec).await?
+                edit.save().await?
             }
-            return Ok(ok(rec));
+            return Ok(ok(&edit.record));
         }
         if closed {
             return Ok(error(409, "session_closed", "The checkout is closed"));
         }
-        self.quote(rec, body, false).await
+        self.quote(edit, body, false).await
     }
 
     async fn dispatch(
@@ -672,7 +690,8 @@ impl AcpSurface {
         let work = request.guard(async {
             let mut saved = json!({"requestHash":hash});
             let r = if action == "create" {
-                self.create(p, &body, idem, header("request-id")).await?
+                self.create(&request, p, &body, idem, header("request-id"))
+                    .await?
             } else {
                 if self.owned(p, id).await?.is_none() {
                     return Ok(missing());
@@ -693,11 +712,12 @@ impl AcpSurface {
                 };
                 lease
                     .guard(async {
-                        let Some(mut rec) = self.owned(p, id).await? else {
+                        let Some(rec) = self.owned(p, id).await? else {
                             return Ok(missing());
                         };
-                        let answer = self.change(g, p, &mut rec, action, &body).await?;
-                        saved["revision"] = rec["revision"].clone();
+                        let mut edit = SessionEdit::existing(self, &request, lease, rec);
+                        let answer = self.change(g, p, &mut edit, action, &body).await?;
+                        saved["revision"] = edit.record["revision"].clone();
                         Ok(answer)
                     })
                     .await?
@@ -724,7 +744,14 @@ impl AcpSurface {
         if !result.as_ref().is_ok_and(|r| r.cache) {
             request.release().await
         }
-        result
+        match result {
+            Err(e) if e.is::<CheckoutChanged>() => Ok(error(
+                409,
+                "payment_in_progress",
+                "The checkout changed. Reload it before continuing.",
+            )),
+            other => other,
+        }
     }
     pub fn mount(self, g: &mut AgentGateway) -> GatewayResult<Arc<Self>> {
         if self.require_ap2 && self.engine.ap2.is_none() {

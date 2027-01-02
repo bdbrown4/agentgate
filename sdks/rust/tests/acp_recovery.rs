@@ -84,13 +84,20 @@ impl AcpMerchantHost for Shop {
         Ok(t)
     }
     async fn validate_token(&self, t: AcpTokenInput<'_>) -> StoreResult<()> {
-        self.seen.fetch_add(1, Ordering::Relaxed);
+        if self.seen.fetch_add(1, Ordering::Relaxed) == 0 && self.mode == "pause-validation" {
+            self.started.notify_one();
+            self.ready.notified().await;
+        }
         if t.token != "local-token" {
             return Err("bad".into());
         }
         Ok(())
     }
     async fn redeem_token(&self, _: AcpTokenInput<'_>) -> StoreResult<String> {
+        if self.mode == "pause-redemption" {
+            self.started.notify_one();
+            self.ready.notified().await;
+        }
         Ok("local-reference".into())
     }
     async fn create_order(&self, session: &Value, _: &str, _: &str) -> StoreResult<Value> {
@@ -387,6 +394,111 @@ async fn disconnect_during_order_releases_lock_and_retains_order() -> StoreResul
     assert_eq!(e.shop.orders.load(Ordering::Relaxed), 1);
     Ok(())
 }
+#[tokio::test]
+async fn stale_validation_cannot_overwrite_a_cancel_or_dispatch() -> StoreResult<()> {
+    let e = Example::new("pause-validation", "USD")?;
+    let id = e.cart().await?;
+    let mut checkout = Box::pin(e.complete(&id, "slow"));
+    tokio::select! {
+        res = &mut checkout => panic!("unexpected completion {res:?}"),
+        w = timeout(Duration::from_secs(3), e.shop.started.notified()) => w?,
+    }
+    // Expire the mutation lease without waiting for the next heartbeat.
+    e.store.delete(&format!("acp:mutation:{id}")).await?;
+    let cancel = e.op(&format!("/{id}/cancel"), "cancel", json!({})).await?;
+    assert_eq!(cancel.0, 200, "{cancel:?}");
+    e.shop.ready.notify_one();
+    assert_eq!(checkout.await?.0, 409);
+    let stored = e.surface.load(&id).await?.unwrap();
+    assert_eq!(stored["session"]["status"], "canceled");
+    assert!(e.provider.dispatches().is_empty());
+    assert_eq!(e.shop.orders.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn checkout_snapshot_is_checked_even_if_the_lease_still_matches() -> StoreResult<()> {
+    let e = Example::new("pause-validation", "USD")?;
+    let id = e.cart().await?;
+    let mut checkout = Box::pin(e.complete(&id, "paused"));
+    tokio::select! {
+        res = &mut checkout => panic!("unexpected completion {res:?}"),
+        w = timeout(Duration::from_secs(3), e.shop.started.notified()) => w?,
+    }
+    let mut updated = e.surface.load(&id).await?.unwrap();
+    updated["revision"] = json!(9);
+    e.surface.save(&updated).await?;
+    e.shop.ready.notify_one();
+    assert_eq!(checkout.await?.0, 409);
+    assert_eq!(e.surface.load(&id).await?, Some(updated));
+    assert!(e.provider.dispatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn checkout_rechecks_leases_after_payment_preparation() -> StoreResult<()> {
+    let e = Example::new("capture", "USD")?;
+    let id = e.cart().await?;
+    e.store.once("pause_read_running", "operations:op:pay2:");
+    let mut checkout = Box::pin(e.complete(&id, "first"));
+    tokio::select! {
+        res = &mut checkout => panic!("unexpected completion {res:?}"),
+        w = timeout(Duration::from_secs(3), e.store.paused.notified()) => w?,
+    }
+    e.store.delete(&format!("acp:mutation:{id}")).await?;
+    e.store.resume.notify_one();
+    assert_eq!(checkout.await?.0, 409);
+    assert!(e.provider.dispatches().is_empty());
+    assert_eq!(e.complete(&id, "next").await?.0, 200);
+    assert_eq!(e.provider.dispatches().len(), 1);
+    assert_eq!(e.shop.orders.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_request_during_redemption_does_not_place_an_order() -> StoreResult<()> {
+    let e = Example::new("pause-redemption", "USD")?;
+    let id = e.cart().await?;
+    let mut checkout = Box::pin(e.complete(&id, "complete"));
+    tokio::select! {
+        res = &mut checkout => panic!("unexpected completion {res:?}"),
+        w = timeout(Duration::from_secs(3), e.shop.started.notified()) => w?,
+    }
+    let mut removed = false;
+    for key in e.store.list("acp:v2:idem:").await? {
+        if e.store
+            .get(&key)
+            .await?
+            .is_some_and(|r| r["processing"] == true)
+        {
+            e.store.delete(&key).await?;
+            removed = true;
+        }
+    }
+    assert!(removed);
+    e.shop.ready.notify_one();
+    assert_eq!(checkout.await?.0, 409);
+    assert_eq!(e.provider.dispatches().len(), 1);
+    assert_eq!(e.shop.orders.load(Ordering::Relaxed), 0);
+    let record = e.surface.load(&id).await?.unwrap();
+    assert_eq!(record["session"]["status"], "complete_in_progress");
+    assert!(record.get("redemption").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn checkout_lost_acknowledgements_are_verified_before_continuing() -> StoreResult<()> {
+    let e = Example::new("capture", "USD")?;
+    e.store.once("after_add", "acp:session:");
+    let id = e.cart().await?;
+    e.store.once("after_cas", "acp:session:");
+    assert_eq!(e.complete(&id, "checkout").await?.0, 200);
+    e.store.checked();
+    assert_eq!(e.provider.dispatches().len(), 1);
+    assert_eq!(e.shop.orders.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn pending_approval_uses_location_and_message_only() -> StoreResult<()> {
     let e = Example::new("approval", "USD")?;

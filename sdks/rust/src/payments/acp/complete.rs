@@ -1,5 +1,8 @@
 //! Recovery uses the payment journal. A checkout lock alone does not establish dispatch.
-use super::{AcpSurface, AcpTokenInput, MAX_RECORD, Reply, epoch, error, ok, renewal, total, view};
+use super::{
+    AcpSurface, AcpTokenInput, CheckoutChanged, MAX_RECORD, Reply, SessionEdit, epoch, error, ok,
+    renewal, total, view,
+};
 use crate::{
     gateway::{AgentGateway, Principal},
     payments::{Money, budget::stamp, engine::field},
@@ -107,9 +110,10 @@ impl AcpSurface {
         &self,
         gateway: &AgentGateway,
         caller: &Principal,
-        rec: &mut Value,
+        edit: &mut SessionEdit<'_>,
         body: &Value,
     ) -> StoreResult<Reply> {
+        let rec = &mut edit.record;
         let previous = field(&rec["session"], "status").to_owned();
         match previous.as_str() {
             "completed" => return Ok(ok(rec)),
@@ -163,7 +167,7 @@ impl AcpSurface {
             && self.prior_attempt(&attempt).await? != AttemptState::PossiblyDispatched
         {
             rec["session"]["status"] = json!("expired");
-            self.save(rec).await?;
+            edit.save().await?;
             return Ok(error(
                 409,
                 "session_expired",
@@ -178,21 +182,22 @@ impl AcpSurface {
                 "Checkout record is too large",
             ));
         }
-        self.save(rec).await?;
+        edit.save().await?;
 
-        let outcome = match AssertUnwindSafe(self.engine.pay(caller, &input))
+        let result = AssertUnwindSafe(self.engine.pay_checked(caller, &input, edit.check()))
             .catch_unwind()
-            .await
-        {
+            .await;
+        let outcome = match result {
             Ok(Ok(out)) => out,
-            Ok(Err(error)) => return self.payment_error(rec, &attempt, &error.to_string()).await,
+            Ok(Err(error)) if error.is::<CheckoutChanged>() => return Err(error),
+            Ok(Err(error)) => return self.payment_error(edit, &attempt, &error.to_string()).await,
             Err(_) => {
                 return self
-                    .payment_error(rec, &attempt, "payment callback panicked")
+                    .payment_error(edit, &attempt, "payment callback panicked")
                     .await;
             }
         };
-        self.apply_outcome(gateway, rec, &attempt, &outcome).await
+        self.apply_outcome(gateway, edit, &attempt, &outcome).await
     }
 
     fn credentials<'a>(&self, data: &'a Value) -> Result<Credentials<'a>, Reply> {
@@ -343,10 +348,11 @@ impl AcpSurface {
 
     async fn payment_error(
         &self,
-        rec: &mut Value,
+        edit: &mut SessionEdit<'_>,
         attempt: &CheckoutAttempt<'_>,
         message: &str,
     ) -> StoreResult<Reply> {
+        let rec = &mut edit.record;
         log_merchant(
             rec,
             &attempt.key,
@@ -368,7 +374,7 @@ impl AcpSurface {
                 },
                 stamp((self.now)())?,
             );
-            self.save(rec).await?;
+            edit.save().await?;
         }
         Ok(error(
             502,
@@ -379,11 +385,12 @@ impl AcpSurface {
 
     async fn mark(
         &self,
-        rec: &mut Value,
+        edit: &mut SessionEdit<'_>,
         status: &str,
         code: &str,
         message: &str,
     ) -> StoreResult<()> {
+        let rec = &mut edit.record;
         let mut line = json!({
             "type": "error",
             "code": code,
@@ -395,13 +402,13 @@ impl AcpSurface {
         }
         renewal(rec, status, stamp((self.now)())?);
         rec["session"]["messages"] = json!([line]);
-        self.save(rec).await
+        edit.save().await
     }
 
     async fn apply_outcome(
         &self,
         gateway: &AgentGateway,
-        rec: &mut Value,
+        edit: &mut SessionEdit<'_>,
         attempt: &CheckoutAttempt<'_>,
         out: &Value,
     ) -> StoreResult<Reply> {
@@ -409,7 +416,7 @@ impl AcpSurface {
         match field(out, "result") {
             "needs-approval" => {
                 let url = field(out, "approvalUrl");
-                rec["session"]["links"] = json!([]);
+                edit.record["session"]["links"] = json!([]);
                 let status = if attempt.recovering() {
                     "complete_in_progress"
                 } else {
@@ -418,9 +425,9 @@ impl AcpSurface {
                 let message = format!(
                     "A human must approve this payment at {url} - then retry complete with the same Idempotency-Key."
                 );
-                self.mark(rec, status, "approval_required", &message)
+                self.mark(edit, status, "approval_required", &message)
                     .await?;
-                return Ok(Reply::new(202, view(rec)).header("Location", url));
+                return Ok(Reply::new(202, view(&edit.record)).header("Location", url));
             }
             "needs-reconcile" => {
                 let op = field(out, "operationId");
@@ -428,21 +435,21 @@ impl AcpSurface {
                     "The payment outcome is unknown (operation {op}). It will be reconciled before any new payment; do not pay again."
                 );
                 self.mark(
-                    rec,
+                    edit,
                     "complete_in_progress",
                     "intervention_required",
                     &message,
                 )
                 .await?;
-                return Ok(Reply::new(409, view(rec)));
+                return Ok(Reply::new(409, view(&edit.record)));
             }
             "declined" => {
                 let definitive = self.prior_attempt(attempt).await? == AttemptState::Failed;
                 if definitive {
-                    advance_attempt(rec)?;
+                    advance_attempt(&mut edit.record)?;
                 }
                 self.mark(
-                    rec,
+                    edit,
                     if attempt.recovering() && !definitive {
                         "complete_in_progress"
                     } else {
@@ -460,9 +467,10 @@ impl AcpSurface {
             }
             "failed" => {
                 if out["definitive"] == true {
-                    advance_attempt(rec)?;
+                    advance_attempt(&mut edit.record)?;
                 }
-                self.mark(rec, "ready_for_payment", "invalid", note).await?;
+                self.mark(edit, "ready_for_payment", "invalid", note)
+                    .await?;
                 return Ok(error(502, "payment_failed", note));
             }
             "paid" | "already-paid" => {}
@@ -470,7 +478,7 @@ impl AcpSurface {
         }
         if out["receipt"]["status"] == "refunded" {
             self.mark(
-                rec,
+                edit,
                 "canceled",
                 "payment_declined",
                 "The payment was refunded. No order will be created.",
@@ -484,27 +492,29 @@ impl AcpSurface {
         }
         if out["receipt"]["total"] != json!(attempt.amount) {
             self.mark(
-                rec,
+                edit,
                 "complete_in_progress",
                 "intervention_required",
                 "The payment amount does not match the checkout total. Reconcile before fulfilling this order. Do not pay again.",
             ).await?;
-            return Ok(Reply::new(409, view(rec)));
+            return Ok(Reply::new(409, view(&edit.record)));
         }
         let op = out["receipt"]["operationId"]
             .as_str()
             .ok_or("missing operation")?;
-        self.fulfill(gateway, rec, attempt, op).await
+        self.fulfill(gateway, edit, attempt, op).await
     }
 
     async fn fulfill(
         &self,
         gateway: &AgentGateway,
-        rec: &mut Value,
+        edit: &mut SessionEdit<'_>,
         attempt: &CheckoutAttempt<'_>,
         op: &str,
     ) -> StoreResult<Reply> {
-        if rec["redemption"].is_null() {
+        if edit.record["redemption"].is_null() {
+            edit.check().await?;
+            let rec = &mut edit.record;
             let reference = self
                 .merchant
                 .redeem_token(attempt.token_input(&rec["session"]))
@@ -523,7 +533,7 @@ impl AcpSurface {
                     "Payment succeeded ({op}) but the payment token could not be redeemed. Retry complete to recover."
                 );
                 self.mark(
-                    rec,
+                    edit,
                     "complete_in_progress",
                     "intervention_required",
                     &message,
@@ -536,9 +546,11 @@ impl AcpSurface {
                 ));
             };
             rec["redemption"] = json!({"reference":value});
-            self.save(rec).await?;
+            edit.save().await?;
         }
-        if !rec["order"].is_object() {
+        if !edit.record["order"].is_object() {
+            edit.check().await?;
+            let rec = &mut edit.record;
             let order = self
                 .merchant
                 .create_order(&rec["session"], field(&rec["redemption"], "reference"), op)
@@ -557,7 +569,7 @@ impl AcpSurface {
                     "Payment succeeded ({op}) but the order could not be created. Recover with the same Idempotency-Key."
                 );
                 self.mark(
-                    rec,
+                    edit,
                     "complete_in_progress",
                     "intervention_required",
                     &message,
@@ -567,16 +579,17 @@ impl AcpSurface {
             };
             rec["order"] = v;
         }
+        let rec = &mut edit.record;
         renewal(rec, "completed", stamp((self.now)())?);
         rec["session"]["links"] = json!([]);
         rec["session"]["messages"] = json!([]);
-        self.save(rec).await?;
+        edit.save().await?;
         gateway.emit(json!({
             "type": "tool_call",
             "tool": COMPLETION_TOOL,
             "agent": attempt.caller.name,
             "ok": true,
         }));
-        Ok(ok(rec))
+        Ok(ok(&edit.record))
     }
 }

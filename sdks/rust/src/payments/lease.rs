@@ -5,6 +5,17 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[derive(Debug)]
+pub(super) struct CheckoutChanged;
+
+impl std::fmt::Display for CheckoutChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("checkout ownership or record changed")
+    }
+}
+
+impl std::error::Error for CheckoutChanged {}
+
 pub(super) struct Lease {
     store: SharedStore,
     key: String,
@@ -48,6 +59,13 @@ impl Lease {
             ttl,
         }))
     }
+    pub(super) async fn check(&self) -> StoreResult<()> {
+        if self.store.get(&self.key).await?.as_ref() != Some(&self.owner) {
+            return Err(CheckoutChanged.into());
+        }
+        Ok(())
+    }
+
     pub(super) async fn renew(&self) -> StoreResult<bool> {
         self.store
             .compare_and_set(&self.key, &self.owner, self.owner.clone(), Some(self.ttl))
@@ -69,7 +87,7 @@ impl Lease {
                         if renewed.is_ok(){break;}
                         renewed=self.renew().await;
                     }
-                    if !renewed?{return Err("checkout lease expired".into())}
+                    if !renewed?{return Err(CheckoutChanged.into())}
                 }
                 v=&mut work=>return v
             }

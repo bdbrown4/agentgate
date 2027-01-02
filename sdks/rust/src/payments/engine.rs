@@ -580,6 +580,17 @@ impl PaymentsEngine {
     }
     /// Dispatch only after merchant pricing and scope checks. Unknown outcomes are never retried here.
     pub async fn pay(&self, p: &Principal, input: &Value) -> StoreResult<Value> {
+        self.pay_checked(p, input, std::future::ready(Ok(()))).await
+    }
+
+    // A transport may need to confirm its own request is still current
+    // after consent and budget writes. No provider work has started here.
+    pub(super) async fn pay_checked(
+        &self,
+        p: &Principal,
+        input: &Value,
+        before_dispatch: impl std::future::Future<Output = StoreResult<()>>,
+    ) -> StoreResult<Value> {
         let raw = field(input, "idempotencyKey");
         if raw.chars().count() > 255 {
             return Err("idempotencyKey cannot exceed 255 characters".into());
@@ -716,6 +727,10 @@ impl PaymentsEngine {
             Preparation::Ready(claim) => claim,
             Preparation::Reply(reply) => return Ok(reply),
         };
+        if let Err(error) = before_dispatch.await {
+            claim.recover().await?;
+            return Err(error);
+        }
         // Consume a bounded grant only after the last asynchronous check.
         if let Some(policy) = &self.policy
             && !policy.consume(tool, p, decision.as_ref().and_then(|d| d.rule.as_ref()))
