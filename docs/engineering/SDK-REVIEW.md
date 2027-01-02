@@ -222,9 +222,9 @@ links each task to the language and workflow guides.
 
 ## Verification
 
-All runs used local fixtures on Windows x64. The table gives passing
-counts before and after. Counts use each runner's units, so adding them
-together would be misleading. See [local commands](../../CONTRIBUTING.md#check-a-change-locally)
+All runs used local fixtures on Windows x64. The table compares the
+baseline with the 4.4.1 and 1.4.1 candidates after independent review.
+Each runner counts different units. Read the rows separately. See [local commands](../../CONTRIBUTING.md#check-a-change-locally)
 and the [cross-language workflow](../../.github/workflows/connect.yml).
 The workflow runs the [conformance suites](../../connect/README.md) on
 pull requests and pushes to `main`. The API comparisons and latency samples
@@ -232,26 +232,53 @@ below describe this review only.
 
 | SDK | Before | After | Other checks that passed |
 | --- | ---: | ---: | --- |
-| TypeScript 5.9.3, Node 22.23.4 | 1,314 | 1,325 | Six extension tests as well, strict type and unused checks, build, npm tarball, Express and Next.js consumers |
-| Python 3.12.14 | 236 | 250 | Ruff format and lint, mypy for Linux and Windows, wheel install, source distribution, Twine and dependency checks |
+| TypeScript 5.9.3, Node 22.23.4 | 1,314 | 1,334 | Six extension tests as well, strict type and unused checks, build, npm tarball, Express and Next.js consumers |
+| Python 3.12.14 | 236 | 252 | Ruff format and lint, mypy for Linux and Windows, wheel install, source distribution, Twine and dependency checks |
 | .NET SDK 10.0.405 | 17 groups | 17 groups | Additional cases within groups, library formatting and analyzers, six Release builds with warnings as errors, NuGet consumers and Doctor tool |
 | Go 1.27.5 | 170 | 184 | Includes subtests. Same result under the race detector, clean gofmt, vet, module checks, build and package installation |
-| Rust 1.97.0 | 127 | 131 | All features. Packaged default tests rose from 124 to 128. rustfmt, Clippy with warnings denied, build and package checks passed |
+| Rust 1.97.0 | 127 | 137 | All features. Packaged default tests rose from 124 to 134. rustfmt, Clippy with warnings denied, build and package checks passed |
 | Documentation | 46 | 52 | Local site build, browser checks at five widths, interactive catalog and both MCP client generations |
+
+### Independent review and follow-up
+
+The second pass traced requests through cancellation, storage failures and
+restarts. Three examples illustrate why a successful response alone is an
+incomplete test.
+
+- **MCP streams.** The TypeScript gateway now releases a session slot
+  when Fetch signals a disconnect, including when the consumer never
+  cancels the response body. The [.NET checks](../../sdks/dotnet/Checks)
+  require outstanding progress frames to finish before the final reply.
+- **Checkout.** The [payment fixtures](../../connect/payments-conformance.py)
+  exercise 176 dispatch and surface checks per SDK. They also interrupt
+  a budget write, retry a cancelled operation and keep unresolved evidence
+  available for reconciliation. A processor can report a smaller capture
+  than the basket total. The receipt keeps that amount and
+  [ACP](../../connect/acp-conformance.py) withholds the order.
+- **Single-use consent.** [AP2 fixtures](../../connect/ap2-conformance.py)
+  exercise release, reuse and a legacy marker with a one-minute expiry.
+  An old expiry must never attach to a new claim. Follow the
+  [payment rollout steps](../migration.md#typescript-441-and-connect-141)
+  when upgrading a shared store.
 
 ### Compatibility evidence
 
 - Compared declarations and exports across all npm entry points. All 414
-  type and value names counted by entry point remained available. Three
-  policy methods now use `Pick<McpTool, …>` with the same field types.
+  type and value names counted by entry point remained available. Changes
+  include narrower internal helper inputs, private members and a symbol
+  used between the budget and payment engine. The symbol is outside the
+  public package exports.
   The .NET assembly comparison covered 165 exported types, including
   parameter defaults and nullability. The Go comparison covered eight
-  packages including method sets and field tags. Public rustdoc signatures
-  matched across 272 item pages.
+  packages including method sets and field tags. The 272 public rustdoc
+  item pages
+  retained their signatures. Version values changed in the .NET gateway
+  defaults and in the Go and Rust constants.
 - Comparing the Python wheels caught a constructor annotation that
   excluded partial plugin hosts. The [typed callers](../../sdks/python/tests/test_public_api.py)
-  now run under pytest and mypy. The remaining difference in 644 inspected
-  Python entries was the explicit `None` return annotation on `SQLiteStore.close`.
+  run under pytest and mypy. Across 644 inspected Python entries, the
+  cleanup methods `SQLiteStore.close` and `AgentGateway.aclose` now have
+  explicit `None` return annotations.
 - Compared 120 MCP replies from the two builds, including both protocol
   families, tool visibility, compact quotes, errors, prompts and resources.
   The JSON and selected headers matched after normalizing ephemeral
@@ -259,21 +286,21 @@ below describe this review only.
   separate tests. These samples are not an exhaustive equivalence proof.
 - Each standalone gateway passed 1,086 assertions over 204 requests, up
   from 819 over 160. All 25 gateway and service pairings agreed on the
-  $20 quote and scoped stock access. Doctor matched 150 shared scenarios
+  $20 quote and scoped stock access. Doctor matched 155 shared scenarios
   across five engines. The two-process fixture intentionally disables
   optional surfaces and reports one skipped check. Standalone tests include
   MCP clients 1.x and 2.x, A2A 0.3 and 1.0, and WebMCP with three provider
   fixtures and Chrome 159's experimental API.
 - Each SDK passed 30 read-only contract cases, 19 transaction cases and
-  103 checkout lifecycle requests. On each of SQLite, PostgreSQL 17.12 and
+  104 checkout lifecycle requests. On each of SQLite, PostgreSQL 17.12 and
   Redis 8.12.2 the journal suite exercised five races and 25 ordered
   recovery handoffs. Ten further mixed-SDK HTTP and MCP races produced a
   single simulated capture per purchase.
 
 ### Performance check
 
-Timings were taken before the final Python plugin registration adjustment
-and documentation edits. Neither measured operation registers plugins.
+Timings were taken during the original refactor, before the follow-up
+fixes and the patch version bumps.
 The [local bakery fixture](../../connect/gateway-conformance.py) ran
 anonymous MCP `tools/list` and a `tools/call` quote for two sliced loaves.
 Each round warmed both revisions with 40 requests per operation, then
@@ -300,8 +327,8 @@ per 32-line basket fell from 435 to 403. Repeat from `sdks/go` with
 
 - Linux, macOS and Docker execution remain unverified locally. The Linux
   mypy target checks types only. Payments used simulated providers.
-  Publishing packages, production orders and deployments were
-  outside the exercise.
+  The tests did not create production orders. The results above describe
+  local packages built from the repository, before registry publication.
 - Broader checks outside the repository configuration still report work.
   The ESLint recommended rules reported 27 findings, down from 92.
   Fourteen flag deliberate control-character checks, six flag fields
