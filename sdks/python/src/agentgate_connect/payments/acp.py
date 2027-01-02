@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from secrets import token_urlsafe
 from typing import Protocol
@@ -17,13 +18,13 @@ from uuid import uuid4
 from starlette.responses import JSONResponse
 
 from .._protocol import strict_json
-from ..gateway import AgentGateway, invoke
+from ..gateway import AgentGateway, Principal, invoke
 from ..operations import hash_arguments
 from ..state import StateStore
 from ._acp_lease import CheckoutLease, LeaseLost
 from ._iso4217 import minor_digits
 from .engine import PaymentsEngine
-from .money import assert_money, money, money_format, now_ms, stamp
+from .money import Money, assert_money, money, money_format, now_ms, stamp
 
 ACP_SNAPSHOT = "2026-04-17"
 ACP_SUPPORTED_VERSIONS = (ACP_SNAPSHOT, "2026-01-16")
@@ -270,6 +271,324 @@ def _quantity(item):
     return item["id"], int(n)
 
 
+_COMPLETE_TOOL = "acp__checkout_complete"
+
+
+def _expired(session: dict, now: int) -> bool:
+    return now >= round(datetime.fromisoformat(session["expires_at"]).timestamp() * 1000)
+
+
+def _credentials(data: object) -> tuple[str, str] | None:
+    if not isinstance(data, dict):
+        return None
+    handler_id = data.get("handler_id")
+    if not isinstance(handler_id, str) or not handler_id:
+        return None
+
+    # The legacy token can confirm an instrument, never repair an incomplete one.
+    if "instrument" in data:
+        instrument = data["instrument"]
+        credential = instrument.get("credential") if isinstance(instrument, dict) else None
+        token = credential.get("token") if isinstance(credential, dict) else None
+    else:
+        token = data.get("token")
+    if not isinstance(token, str) or not token.strip() or data.get("token", token) != token:
+        return None
+    return handler_id, token
+
+
+def _read_mandates(raw: object, record: dict, required: bool) -> dict | JSONResponse | None:
+    mandates = None
+    if isinstance(raw, dict) and all(isinstance(raw.get(k), str) for k in ("checkout", "payment")):
+        if not record.get("checkoutJwt"):
+            return _err(500, "checkout_not_signed", "The merchant has no signed checkout")
+        if raw.get("checkout_jwt", record["checkoutJwt"]) != record["checkoutJwt"]:
+            return _err(400, "checkout_mismatch", "The mandates are bound to a different checkout")
+        mandates = {
+            "checkout": raw["checkout"],
+            "payment": raw["payment"],
+            "checkoutJwt": record["checkoutJwt"],
+        }
+        for k, key in (("open_checkout", "openCheckout"), ("open_payment", "openPayment")):
+            if isinstance(raw.get(k), list):
+                mandates[key] = raw[k]
+    elif required:
+        return _err(
+            400,
+            "ap2_mandate_required",
+            "This merchant requires AP2 Checkout and Payment Mandates",
+            "$.mandates",
+        )
+    return mandates
+
+
+@dataclass(slots=True, repr=False)
+class _Payment:
+    """The token is for merchant callbacks only. Never persist it in the session."""
+
+    handler_id: str
+    token: str
+    method: str
+    total: Money
+    mandates: dict | None
+
+    def token_input(self, principal: Principal, session: dict) -> dict:
+        return {
+            "handlerId": self.handler_id,
+            "token": self.token,
+            "principalId": principal.id,
+            "amount": deepcopy(self.total),
+            "session": deepcopy(session),
+        }
+
+
+class _Completion:
+    """One locked checkout revision. The HTTP idempotency key can change between retries."""
+
+    def __init__(
+        self, surface: AcpSurface, principal: Principal, record: dict, lease: CheckoutLease
+    ):
+        self.surface = surface
+        self.principal = principal
+        self.record = record
+        self.lease = lease
+        self.session = record["session"]
+        self.recovering = self.session["status"] == "complete_in_progress"
+        attempt = record.get("paymentAttempt", 0)
+        self.key = f"acp:{self.session['id']}:r{record['revision']}" + (
+            f":a{attempt}" if attempt else ""
+        )
+
+    async def run(self, gateway: AgentGateway, body: dict) -> dict | JSONResponse:
+        if self.session["status"] == "completed":
+            return self.record
+        if self.session["status"] == "canceled":
+            return _err(409, "session_canceled", "The checkout was canceled")
+
+        payment = await self._prepare(body)
+        if isinstance(payment, JSONResponse):
+            return payment
+        if self.recovering and _expired(self.session, self.surface.now()):
+            error = await self._check_recovery(payment)
+            if error is not None:
+                return error
+
+        previous = self.session["status"]
+        self.session.update(status="complete_in_progress", updated_at=stamp(self.surface.now()))
+        await self._save()
+        await self.lease.check()
+        try:
+            outcome = await self._dispatch(payment)
+        except Exception as error:
+            _report("payment", error, self.session["id"], self.key, payment.token)
+            self.session["status"] = await self._retry_status(
+                "ready_for_payment" if self.recovering else previous
+            )
+            if self.session["status"] != "complete_in_progress":
+                await self._save()
+            return _err(502, "payment_engine_error", "The payment could not be processed")
+        await self.lease.check()
+        self.session["links"] = []
+        response = await self._apply_outcome(outcome)
+        if response is not None:
+            return response
+        return await self._fulfill(gateway, payment, outcome["receipt"]["operationId"])
+
+    async def _prepare(self, body: dict) -> _Payment | JSONResponse:
+        credentials = _credentials(body.get("payment_data"))
+        if credentials is None:
+            return _err(
+                400,
+                "missing_payment_data",
+                "Expected handler_id and payment token",
+                "$.payment_data",
+            )
+        handler_id, token = credentials
+        handler = next((h for h in self.surface.merchant.handlers() if h["id"] == handler_id), None)
+        if handler is None:
+            return _err(400, "unsupported_handler", "Unknown payment handler")
+        method = (
+            await invoke(self.surface.method, handler) if self.surface.method else handler["id"]
+        )
+        if not isinstance(method, str) or not method.strip():
+            return _err(400, "unsupported_handler", "The payment handler is not mapped")
+        if "buyer" in body:
+            if self.recovering and body["buyer"] != self.session.get("buyer"):
+                return _err(400, "invalid_buyer", "The buyer cannot change during recovery")
+            self.session["buyer"] = body["buyer"]
+
+        mandates = _read_mandates(
+            body.get("mandates"), self.record, self.surface.engine.requires_ap2
+        )
+        if isinstance(mandates, JSONResponse):
+            return mandates
+        payment = _Payment(
+            handler_id=handler["id"],
+            token=token,
+            method=method,
+            total=money(_total(self.session["totals"]), self.surface.fmt),
+            mandates=mandates,
+        )
+        if not self.record.get("redemption") and (
+            validate_token := getattr(self.surface.merchant, "validate_token", None)
+        ):
+            try:
+                await invoke(validate_token, payment.token_input(self.principal, self.session))
+            except Exception:
+                return _err(
+                    400, "invalid_payment_token", "The payment token is invalid for this checkout"
+                )
+        return payment
+
+    async def _save(self) -> None:
+        await self.surface.save(self.record, self.lease)
+
+    async def _attempt_state(self) -> str:
+        return await self.surface.engine.attempt_state(self.principal, self.key, _COMPLETE_TOOL)
+
+    async def _check_recovery(self, payment: _Payment) -> JSONResponse | None:
+        # A lock alone cannot justify payment after expiry. A failed read must
+        # leave the checkout locked without starting a new payment.
+        try:
+            state = await self._attempt_state()
+        except Exception as error:
+            _report("recovery", error, self.session["id"], self.key, payment.token)
+            return _err(502, "payment_engine_error", "The payment could not be processed")
+        if state != "in-progress":
+            self.session["status"] = "expired"
+            await self._save()
+            return _err(409, "session_expired", "The checkout expired before payment")
+        return None
+
+    async def _retry_status(self, normal: str = "ready_for_payment") -> str:
+        try:
+            state = await self._attempt_state()
+        except Exception:
+            return "complete_in_progress"
+        if state == "in-progress":
+            return "complete_in_progress"
+        if state == "failed":
+            self.record["paymentAttempt"] = self.record.get("paymentAttempt", 0) + 1
+        return normal
+
+    async def _mark(
+        self, code: str, content: str, status: str = "complete_in_progress", **details
+    ) -> None:
+        self.session.update(
+            status=status,
+            updated_at=stamp(self.surface.now()),
+            messages=[
+                dict(type="error", code=code, content_type="plain", content=content, **details)
+            ],
+        )
+        await self._save()
+
+    async def _dispatch(self, payment: _Payment) -> dict:
+        return await self.surface.engine.pay(
+            self.principal,
+            action="checkout:complete",
+            merchant=self.surface.merchant.name,
+            items=[
+                {
+                    "id": line["id"],
+                    "quantity": line["quantity"],
+                    "unit": money(line["unit_amount"], self.surface.fmt),
+                }
+                for line in self.session["line_items"]
+            ],
+            total=payment.total,
+            idempotency_key=self.key,
+            tool=_COMPLETE_TOOL,
+            method=payment.method,
+            mandates=payment.mandates,
+            description=f"ACP checkout {self.session['id']} revision {self.record['revision']}",
+        )
+
+    async def _apply_outcome(self, out: dict) -> JSONResponse | None:
+        if out["result"] == "needs-approval":
+            url = out["approvalUrl"]
+            await self._mark(
+                "approval_required",
+                f"A human must approve this payment at {url} - then retry complete with the same Idempotency-Key.",
+                "pending_approval",
+                resolution="requires_buyer_review",
+            )
+            return JSONResponse(_body(self.record), 202, headers={"Location": url})
+        if out["result"] == "needs-reconcile":
+            await self._mark(
+                "intervention_required",
+                f"The payment outcome is unknown (operation {out['operationId']}). It will be reconciled before any new payment; do not pay again.",
+            )
+            return JSONResponse(_body(self.record), 409)
+        if out["result"] == "declined":
+            await self._mark("payment_declined", out["note"], await self._retry_status())
+            is_ap2 = out["note"].startswith("AP2:")
+            return _err(
+                400 if is_ap2 else 402,
+                "ap2_mandate_rejected" if is_ap2 else "payment_declined",
+                out["note"],
+            )
+        if out["result"] == "failed":
+            await self._mark("invalid", out["note"], await self._retry_status())
+            return _err(502, "payment_failed", out["note"])
+        if out["receipt"]["status"] == "refunded":
+            await self._mark(
+                "payment_declined", "The payment was refunded. No order was created.", "canceled"
+            )
+            return _err(409, "payment_refunded", "The payment was refunded. No order was created.")
+        return None
+
+    async def _fulfill(
+        self, gateway: AgentGateway, payment: _Payment, op: str
+    ) -> dict | JSONResponse:
+        if not self.record.get("redemption"):
+            try:
+                redemption = await invoke(
+                    self.surface.merchant.redeem_token,
+                    payment.token_input(self.principal, self.session),
+                )
+                if not isinstance(redemption.get("reference"), str) or not redemption["reference"]:
+                    raise ValueError()
+                self.record["redemption"] = {"reference": redemption["reference"]}
+            except Exception as error:
+                _report("redemption", error, self.session["id"], op, payment.token)
+                await self._mark(
+                    "intervention_required",
+                    f"Payment succeeded ({op}) but the payment token could not be redeemed. Retry complete to recover.",
+                )
+                return _err(500, "redemption_failed", "The payment token could not be redeemed")
+            await self._save()
+        if not self.record.get("order"):
+            await self.lease.check()
+            try:
+                order = await invoke(
+                    self.surface.merchant.create_order,
+                    {
+                        "session": deepcopy(self.session),
+                        "payment": {
+                            "reference": self.record["redemption"]["reference"],
+                            "operationId": op,
+                        },
+                    },
+                )
+                if not order.get("id"):
+                    raise ValueError()
+                self.record["order"] = order
+            except Exception as error:
+                _report("order", error, self.session["id"], op, payment.token)
+                await self._mark(
+                    "intervention_required",
+                    f"Payment succeeded ({op}) but the order could not be created. Recover with the same Idempotency-Key.",
+                )
+                return _err(500, "order_failed", "The order could not be created")
+        self.session.update(
+            status="completed", messages=[], links=[], updated_at=stamp(self.surface.now())
+        )
+        await self._save()
+        await gateway.emit("tool_call", tool=_COMPLETE_TOOL, agent=self.principal.name, ok=True)
+        return self.record
+
+
 class AcpSurface:
     """Register only through mount_acp. Use a dedicated state namespace per merchant."""
 
@@ -477,245 +796,18 @@ class AcpSurface:
         err = await self._quote(rec, body, True, lease)
         return err or rec
 
-    async def _complete(self, gateway, principal, rec, body, lease):
-        s = rec["session"]
-        if s["status"] == "completed":
-            return rec
-        if s["status"] == "canceled":
-            return _err(409, "session_canceled", "The checkout was canceled")
-        data = body.get("payment_data")
-        if isinstance(data, dict) and "instrument" in data:
-            instrument = data["instrument"]
-            credential = instrument.get("credential") if isinstance(instrument, dict) else None
-            token = credential.get("token") if isinstance(credential, dict) else None
-        else:
-            token = data.get("token") if isinstance(data, dict) else None
-        if (
-            not isinstance(token, str)
-            or not token.strip()
-            or data.get("token", token) != token
-            or not isinstance(data.get("handler_id"), str)
-            or not data["handler_id"]
-        ):
-            return _err(
-                400,
-                "missing_payment_data",
-                "Expected handler_id and payment token",
-                "$.payment_data",
-            )
-        handler = next((h for h in self.merchant.handlers() if h["id"] == data["handler_id"]), None)
-        if handler is None:
-            return _err(400, "unsupported_handler", "Unknown payment handler")
-        method = await invoke(self.method, handler) if self.method else handler["id"]
-        if not isinstance(method, str) or not method.strip():
-            return _err(400, "unsupported_handler", "The payment handler is not mapped")
-        recovering = s["status"] == "complete_in_progress"
-        if "buyer" in body:
-            if recovering and body["buyer"] != s.get("buyer"):
-                return _err(400, "invalid_buyer", "The buyer cannot change during recovery")
-            s["buyer"] = body["buyer"]
-        raw = body.get("mandates")
-        mandates = None
-        if isinstance(raw, dict) and all(
-            isinstance(raw.get(k), str) for k in ("checkout", "payment")
-        ):
-            if not rec.get("checkoutJwt"):
-                return _err(500, "checkout_not_signed", "The merchant has no signed checkout")
-            if raw.get("checkout_jwt", rec["checkoutJwt"]) != rec["checkoutJwt"]:
-                return _err(
-                    400, "checkout_mismatch", "The mandates are bound to a different checkout"
-                )
-            mandates = {
-                "checkout": raw["checkout"],
-                "payment": raw["payment"],
-                "checkoutJwt": rec["checkoutJwt"],
-            }
-            for k, key in (("open_checkout", "openCheckout"), ("open_payment", "openPayment")):
-                if isinstance(raw.get(k), list):
-                    mandates[key] = raw[k]
-        elif self.engine.requires_ap2:
-            return _err(
-                400,
-                "ap2_mandate_required",
-                "This merchant requires AP2 Checkout and Payment Mandates",
-                "$.mandates",
-            )
-        total = money(_total(s["totals"]), self.fmt)
-
-        def token_input():
-            return {
-                "handlerId": handler["id"],
-                "token": token,
-                "principalId": principal.id,
-                "amount": deepcopy(total),
-                "session": deepcopy(s),
-            }
-
-        if not rec.get("redemption") and (
-            validate_token := getattr(self.merchant, "validate_token", None)
-        ):
-            try:
-                await invoke(validate_token, token_input())
-            except Exception:
-                return _err(
-                    400, "invalid_payment_token", "The payment token is invalid for this checkout"
-                )
-        before = s["status"]
-        attempt = rec.get("paymentAttempt", 0)
-        key = f"acp:{s['id']}:r{rec['revision']}" + (f":a{attempt}" if attempt else "")
-
-        async def retry_status(normal="ready_for_payment"):
-            try:
-                state = await self.engine.attempt_state(principal, key, "acp__checkout_complete")
-            except Exception:
-                return "complete_in_progress"
-            if state == "in-progress":
-                return "complete_in_progress"
-            if state == "failed":
-                rec["paymentAttempt"] = attempt + 1
-            return normal
-
-        if recovering and self.now() >= round(
-            datetime.fromisoformat(s["expires_at"]).timestamp() * 1000
-        ):
-            # A lock alone cannot justify payment after expiry. A failed read must
-            # leave the checkout locked without starting a new payment.
-            try:
-                state = await self.engine.attempt_state(principal, key, "acp__checkout_complete")
-            except Exception as error:
-                _report("recovery", error, s["id"], key, token)
-                return _err(502, "payment_engine_error", "The payment could not be processed")
-            if state != "in-progress":
-                s["status"] = "expired"
-                await self.save(rec, lease)
-                return _err(409, "session_expired", "The checkout expired before payment")
-        s.update(status="complete_in_progress", updated_at=stamp(self.now()))
-        await self.save(rec, lease)
-
-        async def mark(code, content, status="complete_in_progress", **details):
-            s.update(
-                status=status,
-                updated_at=stamp(self.now()),
-                messages=[
-                    dict(type="error", code=code, content_type="plain", content=content, **details)
-                ],
-            )
-            await self.save(rec, lease)
-
-        await lease.check()
-        try:
-            out = await self.engine.pay(
-                principal,
-                action="checkout:complete",
-                merchant=self.merchant.name,
-                items=[
-                    {
-                        "id": line["id"],
-                        "quantity": line["quantity"],
-                        "unit": money(line["unit_amount"], self.fmt),
-                    }
-                    for line in s["line_items"]
-                ],
-                total=total,
-                idempotency_key=key,
-                tool="acp__checkout_complete",
-                method=method,
-                mandates=mandates,
-                description=f"ACP checkout {s['id']} revision {rec['revision']}",
-            )
-        except Exception as error:
-            _report("payment", error, s["id"], key, token)
-            s["status"] = await retry_status("ready_for_payment" if recovering else before)
-            if s["status"] != "complete_in_progress":
-                await self.save(rec, lease)
-            return _err(502, "payment_engine_error", "The payment could not be processed")
-        await lease.check()
-        s["links"] = []
-        if out["result"] == "needs-approval":
-            url = out["approvalUrl"]
-            await mark(
-                "approval_required",
-                f"A human must approve this payment at {url} - then retry complete with the same Idempotency-Key.",
-                "pending_approval",
-                resolution="requires_buyer_review",
-            )
-            return JSONResponse(_body(rec), 202, headers={"Location": url})
-        if out["result"] == "needs-reconcile":
-            await mark(
-                "intervention_required",
-                f"The payment outcome is unknown (operation {out['operationId']}). It will be reconciled before any new payment; do not pay again.",
-            )
-            return JSONResponse(_body(rec), 409)
-        if out["result"] == "declined":
-            await mark("payment_declined", out["note"], await retry_status())
-            is_ap2 = out["note"].startswith("AP2:")
-            return _err(
-                400 if is_ap2 else 402,
-                "ap2_mandate_rejected" if is_ap2 else "payment_declined",
-                out["note"],
-            )
-        if out["result"] == "failed":
-            await mark("invalid", out["note"], await retry_status())
-            return _err(502, "payment_failed", out["note"])
-        op = out["receipt"]["operationId"]
-        if out["receipt"]["status"] == "refunded":
-            await mark(
-                "payment_declined", "The payment was refunded. No order was created.", "canceled"
-            )
-            return _err(409, "payment_refunded", "The payment was refunded. No order was created.")
-        if not rec.get("redemption"):
-            try:
-                redemption = await invoke(self.merchant.redeem_token, token_input())
-                if not isinstance(redemption.get("reference"), str) or not redemption["reference"]:
-                    raise ValueError()
-                rec["redemption"] = {"reference": redemption["reference"]}
-            except Exception as error:
-                _report("redemption", error, s["id"], op, token)
-                await mark(
-                    "intervention_required",
-                    f"Payment succeeded ({op}) but the payment token could not be redeemed. Retry complete to recover.",
-                )
-                return _err(500, "redemption_failed", "The payment token could not be redeemed")
-            await self.save(rec, lease)
-        if not rec.get("order"):
-            await lease.check()
-            try:
-                order = await invoke(
-                    self.merchant.create_order,
-                    {
-                        "session": deepcopy(s),
-                        "payment": {"reference": rec["redemption"]["reference"], "operationId": op},
-                    },
-                )
-                if not order.get("id"):
-                    raise ValueError()
-                rec["order"] = order
-            except Exception as error:
-                _report("order", error, s["id"], op, token)
-                await mark(
-                    "intervention_required",
-                    f"Payment succeeded ({op}) but the order could not be created. Recover with the same Idempotency-Key.",
-                )
-                return _err(500, "order_failed", "The order could not be created")
-        s.update(status="completed", messages=[], links=[], updated_at=stamp(self.now()))
-        await self.save(rec, lease)
-        await gateway.emit(
-            "tool_call", tool="acp__checkout_complete", agent=principal.name, ok=True
-        )
-        return rec
-
     async def _change(self, gateway, principal, action, rec, body, lease):
         s = rec["session"]
         if s["status"] not in (
             "completed",
             "canceled",
             "complete_in_progress",
-        ) and self.now() >= round(datetime.fromisoformat(s["expires_at"]).timestamp() * 1000):
+        ) and _expired(s, self.now()):
             s["status"] = "expired"
             await self.save(rec, lease)
             return _err(409, "session_expired", f"Checkout session '{s['id']}' expired")
         if action == "complete":
-            return await self._complete(gateway, principal, rec, body, lease)
+            return await _Completion(self, principal, rec, lease).run(gateway, body)
         if s["status"] == "complete_in_progress":
             return _err(
                 409, "payment_in_progress", "A payment is in progress or awaiting reconciliation"
