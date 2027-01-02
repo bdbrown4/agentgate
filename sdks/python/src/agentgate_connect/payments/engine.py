@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from typing import NotRequired, Protocol, TypedDict
@@ -238,7 +238,7 @@ class PaymentsEngine:
     def _terms(ident):
         return "payments:engine:terms:" + ident
 
-    async def _expire_settled_terms(self, ident: str, terms: dict) -> None:
+    async def _expire_settled_terms(self, ident: str, terms: Mapping[str, object]) -> None:
         # After durable success, failed cleanup can only retain evidence longer.
         with suppress(Exception):
             await self.store.compare_and_set(self._terms(ident), terms, terms, 86_400)
@@ -282,16 +282,19 @@ class PaymentsEngine:
                 if delay == 0.25:
                     raise
 
-    async def _release_interrupted_hold(self, claim: dict, amount: dict) -> None:
+    async def _release_interrupted_hold(self, claim: dict, amount: Money) -> None:
         budget = self.budget
         if not budget:
             return
         # The store may have committed before reserve() raised. Verify the
         # exact terms on every CAS attempt, including after a lost reply.
         ident = f"{claim['id']}:{claim['attempt']}"
-        expected = dict(
-            id=ident, principalId=claim["principalId"], operationId=claim["id"], amount=amount
-        )
+        expected = {
+            "id": ident,
+            "principalId": claim["principalId"],
+            "operationId": claim["id"],
+            "amount": amount,
+        }
 
         async def release():
             with suppress(_InactiveReservationError, BudgetExceededError):
@@ -340,7 +343,10 @@ class PaymentsEngine:
     def _matches_payment(status: object, total: dict) -> bool:
         """A mismatched status must neither close the hold nor overwrite a receipt."""
         if not isinstance(status, dict) or status.get("state") not in (
-            "failed", "refunded", "authorized", "captured"
+            "failed",
+            "refunded",
+            "authorized",
+            "captured",
         ):
             return False
         if "amount" not in status:
@@ -385,7 +391,9 @@ class PaymentsEngine:
             "principalId": row["principalId"],
             "status": response["state"],
             "payee": merchant,
-            "total": assert_money(total if response["state"] == "failed" else response.get("amount", total)),
+            "total": assert_money(
+                total if response["state"] == "failed" else response.get("amount", total)
+            ),
             "at": stamp(self.now()),
             "nextAction": "Reconciled from provider evidence.",
             "supportReference": row["id"],
@@ -433,7 +441,10 @@ class PaymentsEngine:
                     row, {"payee": merchant, "total": total, "method": method}
                 )
         if not receipt or receipt.get("status") not in (
-            "authorized", "captured", "refunded", "failed"
+            "authorized",
+            "captured",
+            "refunded",
+            "failed",
         ):
             return _uncertain(
                 ident,
