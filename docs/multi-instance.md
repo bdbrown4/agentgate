@@ -61,10 +61,19 @@ rows after every 64 counted writes. These sweeps require traffic. Schedule
 separate maintenance if the database must reclaim space while idle.
 
 `GET /health` checks process liveness without consulting shared quota
-state. Test database readiness separately. A failed quota operation, or
-one taking over 500 ms in TypeScript, activates the local cap. Each worker
-can then admit its own allowance. The [rate settings](config-reference.md#ratelimit)
-explain batch costs and the separate verification limit.
+state. Test database readiness separately. All five SDKs give a shared
+quota operation a 500 ms budget. If it fails or times out, that worker
+uses its local cap. A busy store can trigger this fallback while it is
+still online. Each worker can then admit its own allowance. Enforce a
+separate limit at ingress if a cluster must stay under a hard ceiling.
+
+To check whether workers share a window, compare `X-RateLimit-Reset`
+on requests for the same identity. With a 60-second window, shared
+resets land on whole minutes in UTC. A reset at `12:01:17` suggests
+a local window. Check store errors and latency before changing the
+limit. Matching reset times alone cannot prove that workers share a
+counter. The [rate settings](config-reference.md#ratelimit) explain
+batch costs and the separate verification limit.
 
 ### Adapter requirements
 
@@ -72,7 +81,11 @@ explain batch costs and the separate verification limit.
   (the database serializes writers). Keep it off network shares. The
   TypeScript adapter sets `PRAGMA busy_timeout` on the supplied connection,
   including during setup. `busyTimeoutMs` defaults to 5000. Use short
-  transactions and allow for the wait in your request timeout.
+  transactions. A busy timeout longer than the quota budget does not
+  extend that budget. Exercise concurrent reads and writes on the
+  target filesystem. The [quota test](../connect/rate-conformance.py)
+  uses write-ahead logging (WAL) on its disposable local database to
+  reduce contention. Applications choose their own journal mode.
 - **Redis and PostgreSQL** clients can emit asynchronous `error` events.
   Install a listener on your client or pool before connecting. For example,
   `pool.on('error', () => logger.warn('Database connection interrupted'))`

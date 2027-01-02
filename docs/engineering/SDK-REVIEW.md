@@ -222,8 +222,8 @@ links each task to the language and workflow guides.
 
 ## Verification
 
-All runs used local fixtures on Windows x64. The table compares the
-baseline with the 4.4.1 and 1.4.1 candidates after independent review.
+The table compares the baseline with the 4.4.1 and 1.4.1 candidates
+after independent review, using local fixtures on Windows x64.
 Each runner counts different units. Read the rows separately. See [local commands](../../CONTRIBUTING.md#check-a-change-locally)
 and the [cross-language workflow](../../.github/workflows/connect.yml).
 The workflow runs the [conformance suites](../../connect/README.md) on
@@ -242,7 +242,7 @@ below describe this review only.
 ### Independent review and follow-up
 
 The second pass traced requests through cancellation, storage failures and
-restarts. Three examples illustrate why a successful response alone is an
+restarts. These examples illustrate why a successful response alone is an
 incomplete test.
 
 - **MCP streams.** The TypeScript gateway now releases a session slot
@@ -274,9 +274,8 @@ incomplete test.
   public package exports.
   The .NET assembly comparison covered 165 exported types, including
   parameter defaults and nullability. The Go comparison covered eight
-  packages including method sets and field tags. The 272 public rustdoc
-  item pages
-  retained their signatures. Version values changed in the .NET gateway
+  packages including method sets and field tags. All 272 public rustdoc
+  item pages retained their signatures. Version values changed in the .NET gateway
   defaults and in the Go and Rust constants.
 - Comparing the Python wheels caught a constructor annotation that
   excluded partial plugin hosts. The [typed callers](../../sdks/python/tests/test_public_api.py)
@@ -301,26 +300,52 @@ incomplete test.
   recovery handoffs. Ten further mixed-SDK HTTP and MCP races produced a
   single simulated capture per purchase.
 
+### Checks on the published packages
+
+The [release commit](https://github.com/bdbrown4/agentgate/commit/736c59f98f98ead61f38e3a50c2320dd93c07df6)
+passed the [Linux and Docker checks](https://github.com/bdbrown4/agentgate/actions/runs/53247302408).
+After publication, fresh Windows consumers installed TypeScript 4.4.1
+from npm and Connect 1.4.1 from PyPI, NuGet, Go modules and crates.io.
+The .NET library and Doctor ship separately. Both NuGet packages passed
+signature verification.
+
+- Each installed gateway passed the 1,086 wire assertions above.
+  The [Doctor matrix](../../connect/gateway-matrix.py) paired each of
+  the five CLIs with every gateway. All 25 pairs agreed on public
+  discovery, scoped tool visibility and deliberately disabled MCP.
+  Each CLI also passed the [48 search checks](../../connect/doctor-search.py).
+- The [read-only contracts](../../connect/contract-conformance.py) and
+  [transaction cases](../../connect/transaction-conformance.py) passed
+  against the installed SDKs. The recovery fixtures used disposable
+  SQLite, PostgreSQL and Redis stores with simulated providers.
+- The same 120 MCP samples matched the baseline after publication.
+  These samples check wire compatibility. The separate fault tests
+  exercise the corrected cancellation and recovery behavior.
+
 ### Performance check
 
-Timings were taken during the original refactor, before the follow-up
-fixes and the patch version bumps.
+The timing rerun compared saved builds from the baseline commit with
+the published packages on the same Windows machine. It used the example
+gateway builds, including a Rust debug build. Compare versions within a
+row. Build settings and runtimes differ across rows.
+
 The [local bakery fixture](../../connect/gateway-conformance.py) ran
 anonymous MCP `tools/list` and a `tools/call` quote for two sliced loaves.
 Each round warmed both revisions with 40 requests per operation, then
 alternated them over 12 blocks of 30 requests. The table gives medians
 of 36 block means across three rounds, in milliseconds per request.
 
-| SDK | List before | List after | Quote before | Quote after |
+| SDK | List baseline | List published | Quote baseline | Quote published |
 | --- | ---: | ---: | ---: | ---: |
-| TypeScript | 15.03 | 15.45 | 14.97 | 14.92 |
-| Python | 15.44 | 15.50 | 15.45 | 15.23 |
-| .NET | 13.91 | 13.98 | 14.19 | 13.95 |
-| Go | 13.16 | 13.19 | 13.93 | 13.49 |
-| Rust | 14.75 | 15.03 | 14.99 | 14.98 |
+| TypeScript | 14.71 | 14.57 | 14.54 | 14.47 |
+| Python | 14.91 | 15.01 | 15.00 | 15.47 |
+| .NET | 13.50 | 13.43 | 13.63 | 13.40 |
+| Go | 13.88 | 13.23 | 13.64 | 13.88 |
+| Rust | 14.91 | 14.96 | 14.60 | 15.00 |
 
-Each call opened a new loopback connection. For both operations the
-before and after interquartile ranges overlapped in each SDK. The timings
+Each call opened a new loopback connection. The largest increase in
+median time was 0.47 ms for the Python quote. The interquartile ranges
+overlapped in all ten comparisons. The timings
 include client and Windows network overhead. They cannot predict production
 throughput or tail latency. For the isolated
 [Go validator](../../sdks/go/gateway/schema_validation_test.go), allocations
@@ -329,10 +354,9 @@ per 32-line basket fell from 435 to 403. Repeat from `sdks/go` with
 
 ## Limits and follow-up
 
-- Linux, macOS and Docker execution remain unverified locally. The Linux
-  mypy target checks types only. Payments used simulated providers.
-  The tests did not create production orders. The results above describe
-  local packages built from the repository, before registry publication.
+- Windows and Linux were exercised. macOS remains untested. The Linux
+  mypy target checks types only. The Linux runtime and Docker results
+  come from CI. No test placed a production order or charged a customer.
 - Broader checks outside the repository configuration still report work.
   The ESLint recommended rules reported 27 findings, down from 92.
   Fourteen flag deliberate control-character checks, six flag fields

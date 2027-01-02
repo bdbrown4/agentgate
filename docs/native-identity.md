@@ -189,7 +189,13 @@ Quotas are opt-in. The built-in limiter defaults to 120 requests per 60 seconds 
 | Unauthenticated public route with an unrecognized token | Address, without contacting the identity provider |
 | CORS preflight | No charge |
 
-An exhausted bucket returns 429, `Retry-After` in seconds and `retryAfterMs` in JSON. Read `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` to schedule the next request. Reset is a Unix timestamp in seconds. On a shared-store outage the process falls back to a local limit. A cluster can then admit more traffic than the global allowance.
+An exhausted bucket returns 429, `Retry-After` in seconds and `retryAfterMs` in JSON. Read `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` to schedule the next request. Reset is a Unix timestamp in seconds.
+
+Shared quota checks have a 500 ms budget. A store error or timeout
+activates the worker's local cap, even if the database is still online.
+With several workers this can admit more requests than the shared limit.
+See [how to check the reset times](multi-instance.md#retention-and-availability)
+and enforce a separate ingress limit if the total must never be exceeded.
 
 The work limit bounds simultaneous credential verifications per address to the lesser of the configured maximum and 64. An unattributed connection has a separate ceiling of 64. **A sequential stream of invalid credentials can still reach a remote verifier.** If introspection costs money or has a hard upstream quota, enforce an additional request budget at the network edge. An anonymous caller exhausting a shared address bucket cannot take away a verified user's principal quota.
 
