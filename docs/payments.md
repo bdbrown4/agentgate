@@ -243,12 +243,15 @@ fulfillment must use. That guarantee is merchant-side, not unconditional.
 
 ## Privacy and retention
 
-Receipts and journal entries hold operation references, payee, totals and a
-support reference - never bearer tokens, card data, mandates or raw
-processor bodies. Hosts own retention: receipt and journal storage lives in
-the configured `StateStore`, so deletion follows its expiration rules.
-Evidence for this release lives outside the package under
-`C:/dev/agentgate-evidence/v2/payments/`.
+Receipts and journal entries hold operation references, the payee, totals
+and a support reference. Keep bearer tokens, card data, mandates and raw
+processor responses out of these records. The host controls retention
+through the expiration rules of its configured `StateStore`.
+
+The [checkout test](../sdks/typescript/test/payments-acp.test.ts) completes
+a sandbox order and checks that the payment token is absent from the
+completion response, a later session read and every stored value. Use the
+same check when adding a payment adapter.
 
 ## Spend budget semantics
 

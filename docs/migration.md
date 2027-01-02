@@ -238,8 +238,9 @@ shapes. Rolling back to 2.0.0 is safe: 2.0.1 writes no new state format.
 
 # Migrating to 2.0.0
 
-2.0.0 is a compatible upgrade from 1.0.0: no exported API was removed or
-renamed, and existing configs keep working. The additions below are opt-in.
+The 2.0.0 release keeps the exported API from 1.0.0. Review visibility
+and approval settings before upgrading. A configuration that previously
+started without an approval service can now fail at startup.
 
 ## Behavior changes (review these)
 
@@ -247,10 +248,10 @@ renamed, and existing configs keep working. The additions below are opt-in.
    `tools/list` and `/.well-known/mcp-server-card.json` listed every tool,
    including scoped ones, to anonymous callers (calling them was already
    refused). In 2.0.0 both use the same per-caller decision: anonymous callers
-   see public tools only, and a key sees what it may call. A request with a
-   sent-but-invalid key gets a 401. Verified by the upgrade fixture
-   (`C:/dev/agentgate-evidence/v2/upgrade-fixture`): anonymous `add_note` was
-   listed on 1.0.0 and is hidden on 2.0.0; the keyed view is unchanged.
+   see public tools only, and a key sees what it may call. A request with an
+   invalid key gets a 401. In the upgrade test, anonymous callers could
+   see the scoped `add_note` tool on 1.0.0. Only callers with the necessary
+   scope could see it on 2.0.0.
 2. **A tool with `requiresApproval` and no approval service is a startup
    error.** The published 1.0.0 accepted that configuration; 2.0.0 throws
    `ConfigurationError: Tool "..." requires approval but no approval service is
@@ -265,18 +266,17 @@ renamed, and existing configs keep working. The additions below are opt-in.
 
 ## Data and rollback
 
-No data migration is needed. The state adapters keep the same table/database
-layout; 2.0.0 adds methods (`compareAndSet`, `takeIsAtomic`, Redis/Postgres
-`getDel`) but writes the same JSON values. The upgrade fixture was upgraded
-1.0.0 -> 2.0.0, then downgraded back to 1.0.0, and the same journey passed on
-both versions after each step (logs in the fixture directory).
+The move from 1.0.0 to 2.0.0 needs no data migration. The state adapters
+keep the same storage layout and write the same JSON values. The 2.0.0
+release adds `compareAndSet`, `takeIsAtomic` and Redis and PostgreSQL
+`getDel` support.
 
-The operations journal is the exception from 2.0.1 onward: it moved to a
-separate key namespace, so mixed-version operation is unsupported and an
-upgrade is an exclusive cutover: stop every instance, back up the store, run
-`npx agentgate operations-migrate --to op` (dry run, then `--apply`), start
-the new version only - see "Storage layout and upgrading from 2.0.1" in
-[operations.md](operations.md).
+For a store written by 2.0.1, follow the
+[operations journal upgrade](operations.md#storage-layout-and-upgrading-from-201)
+before starting newer workers. The new journal uses a separate key
+namespace. Stop all instances, take a backup and review the migration
+dry run for your store before running it with `--apply`. Start only the
+new version.
 
 Rolling that journal back to 2.0.1 is refused (exit code 3, nothing written)
 once the new version has created a payment: its owner-scoped payment keys,
