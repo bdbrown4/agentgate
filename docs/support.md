@@ -7,7 +7,7 @@ we recommend and what qualifies a protocol for inclusion. The
 The [changelog](../CHANGELOG.md) records release changes.
 
 Each SDK has its own version and release process. This checkout contains
-TypeScript **4.4.0** and AgentGate Connect **1.4.0** for Python, .NET,
+TypeScript **4.4.1** and AgentGate Connect **1.4.1** for Python, .NET,
 Go and Rust. Check the documentation version and the
 [upgrade steps for your release](migration.md) before switching an existing gateway.
 [Choose your language](https://bdbrown4.github.io/agentgate/docs/languages/)

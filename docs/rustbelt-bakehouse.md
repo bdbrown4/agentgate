@@ -8,7 +8,7 @@ Eastern. The assistant stopped there. The bakery created no order, reserved
 no bread and took no payment.
 
 The original quote ran on AgentGate 2.5.1. This walkthrough covers the
-bakery’s integration with **AgentGate for TypeScript 4.4.0**. Use a
+bakery’s integration with **AgentGate for TypeScript 4.4.1**. Use a
 current product and pickup date if you request a fresh quote.
 
 How do you know a price check won’t reserve bread? And what happens if

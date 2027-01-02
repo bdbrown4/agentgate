@@ -9,7 +9,7 @@ integrations. This page records the clients and revisions we test. See the
 
 Each SDK can host its own public HTTP gateway and run its own Doctor. The
 [SDK reference](language-reference.md) maps the TypeScript entry points to
-the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.4.0** and TypeScript **4.4.0**.
+the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.4.1** and TypeScript **4.4.1**.
 The language versions, application interfaces and release schedules differ.
 The following comparisons use the same checkout and local fixtures.
 

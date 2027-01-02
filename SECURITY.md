@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-The current releases are [TypeScript 4.4.0](sdks/typescript/README.md) and
-[AgentGate Connect 1.4.0](sdks/README.md) for Python, .NET, Go and Rust.
+The current releases are [TypeScript 4.4.1](sdks/typescript/README.md) and
+[AgentGate Connect 1.4.1](sdks/README.md) for Python, .NET, Go and Rust.
 Each SDK has its own version. Please identify the language, package and
 version in your report, including the Doctor CLI version if relevant.
 

@@ -2,7 +2,7 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway inside a Python 3.11+ ASGI application. The `agentgate-connect` distribution includes an independent Python Doctor and an optional private server built on the MCP Python SDK. All three run without a Node process.
 
-**Python SDK 1.4.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+**Python SDK 1.4.1** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
 
 Use `agentgate_connect.testing.run_read_only_contract` to [check one read-only operation](https://bdbrown4.github.io/agentgate/docs/contract-testing/) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
 
@@ -12,10 +12,10 @@ Use `from agentgate_connect.doctor import assess_search_quality` in a test or `a
 
 ## Use this version
 
-Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.4.0/) and check the version.
+Activate a virtual environment with Python 3.11 or newer. Install [AgentGate Connect from PyPI](https://pypi.org/project/agentgate-connect/1.4.1/) and check the version.
 
 ```sh
-python -m pip install agentgate-connect==1.4.0
+python -m pip install agentgate-connect==1.4.1
 python -m agentgate_connect --version
 ```
 

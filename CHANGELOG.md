@@ -6,7 +6,32 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [4.4.1] - 2027-01-02
+
+TypeScript 4.4.1 and AgentGate Connect 1.4.1 tighten recovery after an
+interrupted payment. Before updating shared workers, read the
+[payment rollout steps](docs/migration.md#typescript-441-and-connect-141).
+No change to public package names or gateway entry points is required.
+
 ### Fixed
+
+- Retain payment terms through an uncertain dispatch. A cancellation
+  during dispatch requires reconciliation. Release an interrupted budget
+  hold only when its identity and amount match the original claim.
+- Verify recovered amounts against the approved currency, scale, network
+  and limit. A partial capture remains observable and cannot complete a
+  full ACP order. Prevent stale checkout snapshots from undoing refunds,
+  failures or pending reconciliation.
+- In Rust, check checkout ownership throughout session edits and
+  completion. Prevent a late worker from overwriting a newer edit.
+- Keep AP2 consent claims single-use across release and reuse. Wait for
+  old temporary release markers to expire before accepting new claims.
+- Protect private approval failures on both JSON and event streams,
+  release cancelled MCP requests, and validate A2A artifacts before
+  binding tasks. Stop journal migration on malformed scoped records.
+- Keep TypeScript Doctor within its discovery budget, including when
+  the homepage is missing or the conventional MCP path returns HTML.
+  Correct generated scoped tool examples and simulation inputs.
 
 - Recheck payment ownership and cancellation after reserving funds and
   before dispatch. On interruption before dispatch, release known holds

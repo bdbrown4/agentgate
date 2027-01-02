@@ -2,7 +2,7 @@
 
 Host a public [AgentGate](https://github.com/bdbrown4/agentgate) gateway as an `http.Handler` with Go 1.26+. The module `github.com/bdbrown4/agentgate/sdks/go` includes an independent Go Doctor and an optional private service built on the MCP Go SDK. The executables run without Node.
 
-**Go SDK 1.4.0** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
+**Go SDK 1.4.1** includes the public gateway, private connector and Doctor. Each SDK has its own release cycle. Compare the five implementations in the [SDK reference](https://bdbrown4.github.io/agentgate/docs/language-reference/). Check the [compatibility guide](https://bdbrown4.github.io/agentgate/docs/compatibility/) for protocol support. Payment adapters remain experimental.
 
 Use `contract.RunReadOnly` to [check one read-only operation](https://bdbrown4.github.io/agentgate/docs/contract-testing/) over MCP, WebMCP and A2A. In an isolated fixture, supply an independent state observer and a browser driver. The test checks the same expected result on each route and stops if monitored state changes.
 
@@ -15,11 +15,11 @@ Use `doctor.AssessSearchQuality` or `agentgate-doctor-go --search-quality menu.j
 Add the [Go gateway](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go/gateway) in a project with a `go.mod` file. The second command installs the optional Doctor CLI.
 
 ```sh
-go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.4.0
-go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.4.0
+go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.4.1
+go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.4.1
 ```
 
-The module lives in a subdirectory, so its repository tag is `sdks/go/v1.4.0`. To run from source, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
+The module lives in a subdirectory, so its repository tag is `sdks/go/v1.4.1`. To run from source, change to `sdks/go` and run `go run ./cmd/agentgate-doctor-go --version`. To use this checkout from another Go project, follow the [local module replacement instructions](https://bdbrown4.github.io/agentgate/docs/native-go/).
 
 ## Serve a public gateway
 

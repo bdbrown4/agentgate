@@ -212,6 +212,12 @@ struct fields safe.
 | `502` with `result: "failed"` and `definitive: true` | Tell the buyer the attempt failed. Correct the payment method and get a fresh decision before creating a new operation with a new key. The original attempt is terminal. |
 | Lost connection, timeout or `502` without a definitive result | Treat the outcome as unknown. Keep the same key and terms. Check the journal and provider before considering any new operation. |
 
+On upgrade, follow the [shared payment rollout](migration.md#typescript-441-and-connect-141).
+An interrupted provider call can still succeed. Look up the original
+payment and check the amount, currency, decimal scale and network.
+A partial capture records the amount received. ACP must still match the
+full checkout total before creating an order.
+
 The journal coordinates workers. The processor must also deduplicate by the supplied idempotency key and support status queries. A store transaction cannot make an external capture atomic with your database. Simulate `commit-then-drop` with the sandbox to rehearse a lost confirmation. Also test a definitive failure and a provider that cannot yet locate the charge.
 
 For example, a provider may authorize $20 and capture it later. Both the first call and a replay can return HTTP 200 while the receipt still says `authorized`. If your bakery requires capture before fulfillment, wait for evidence of `captured`. A later `refunded` receipt calls for review.

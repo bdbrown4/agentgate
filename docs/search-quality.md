@@ -2,7 +2,7 @@
 
 A shop listed 17 products for “sourdough” and zero for “sourdough bread.” Its MCP server was reachable and described the right search tool. A customer could still miss every loaf.
 
-**Search quality** checks which records came back. Supply the IDs you expect for each query, including cases where the right result is an empty list. TypeScript 4.4.0 and AgentGate Connect 1.4.0 support the same plans, findings and exit codes in five independent Doctor engines.
+**Search quality** checks which records came back. Supply the IDs you expect for each query, including cases where the right result is an empty list. TypeScript 4.4.1 and AgentGate Connect 1.4.1 support the same plans, findings and exit codes in five independent Doctor engines.
 
 | You have | Run | Side effects |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ Save this as `menu.json`. The first query should return two loaves. The second s
 Pick the command for your [installed SDK](native-doctor.md). The native CLIs also accept the command without the `doctor` prefix.
 
 ```sh
-npx @bdbrown4/agentgate@4.4.0 doctor --search-quality menu.json
+npx @bdbrown4/agentgate@4.4.1 doctor --search-quality menu.json
 agentgate-doctor-py doctor --search-quality menu.json
 agentgate-doctor-dotnet doctor --search-quality menu.json
 agentgate-doctor-go doctor --search-quality menu.json

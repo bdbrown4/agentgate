@@ -9,6 +9,10 @@ language's own gateway or payment engine and runs against a simulated method.
 
 ## Upgrade an existing integration
 
+Follow the [4.4.1 and 1.4.1 rollout steps](migration.md#typescript-441-and-connect-141)
+when upgrading a shared store. AP2 users must allow time for legacy
+release markers to expire.
+
 [Stop all older writers](migration.md#upgrading-shared-journals) before switching a shared journal or payment store. Use a store with atomic create and compare-and-set for checkout mutations and MPP delivery. Require the exact approved item
 IDs and quantities in the signed checkout. For paid resources, let outstanding
 challenges expire before rolling out changes to account, request body, query,
@@ -245,8 +249,12 @@ fulfillment must use. That guarantee is merchant-side, not unconditional.
 
 Receipts and journal entries hold operation references, the payee, totals
 and a support reference. Keep bearer tokens, card data, mandates and raw
-processor responses out of these records. The host controls retention
-through the expiration rules of its configured `StateStore`.
+processor responses out of these records. Do not apply a blanket expiry
+policy to the payment namespace. Uncertain attempts need their original
+terms for reconciliation. After durable success, the engine can expire
+those terms after 24 hours. A failed cleanup can leave them in place for
+longer. Receipts, journal entries and AP2 consent markers have separate
+lifecycles. Protect those records from eviction and accidental reuse.
 
 The [checkout test](../sdks/typescript/test/payments-acp.test.ts) completes
 a sandbox order and checks that the payment token is absent from the

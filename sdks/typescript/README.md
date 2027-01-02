@@ -12,6 +12,10 @@ and access rules you want to expose. Run the gateway in your Node.js process,
 then check discovery from the outside with the Doctor CLI. This package has
 zero runtime dependencies.
 
+**Running payments?** Before deploying 4.4.1, drain older workers and
+follow the [payment rollout steps](https://bdbrown4.github.io/agentgate/docs/migration/)
+for outstanding charges and AP2 consent records.
+
 **Upgrading from 3.x to 4.x?** Read the [4.0 migration guide](https://bdbrown4.github.io/agentgate/docs/migration/)
 before deploying. Review identity mappings and custom stores. Stop older workers
 that share a journal or payment store before starting a 4.0 worker.
@@ -28,7 +32,7 @@ Use Node.js 22.6 or later in an ESM project. Install [the TypeScript package
 from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starter.
 
 ```sh
-npm install @bdbrown4/agentgate@4.4.0
+npm install @bdbrown4/agentgate@4.4.1
 npx @bdbrown4/agentgate init
 ```
 

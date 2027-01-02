@@ -1,5 +1,40 @@
 # Upgrading AgentGate
 
+## TypeScript 4.4.1 and Connect 1.4.1
+
+Read-only gateways can upgrade in place. These steps apply to shared
+payment stores. Keep the namespace, operation IDs and idempotency keys
+unchanged throughout the rollout.
+
+1. Pause new payment requests. Drain old workers, including queued jobs
+   and reconciliation tasks. Keep a backup of the journal and receipts.
+2. If you use AP2, allow at least 60 seconds after the last old worker
+   stops writing. A temporary release marker from an older worker can
+   otherwise transfer its expiry to a new consent claim. Updated workers
+   reject that marker while it exists. Keep durable consent records.
+3. Review interrupted attempts against the original processor before
+   accepting retries. The upgrade cannot reconstruct expired evidence.
+   If an earlier claim may have expired, verify its history before
+   accepting the same mandate again.
+4. Start the updated workers together. Reconcile any outstanding attempts
+   with the original provider and key. Keep uncertain purchases blocked.
+   A partial capture can appear in a receipt, but ACP requires the exact
+   basket total before it creates an order. Investigate a mismatch before
+   requesting another payment.
+
+New workers keep payment terms while the result is uncertain. Account for
+that retention in storage and privacy policies. Keep recovered receipts
+and consent records through a rollback. An older worker can ignore the
+new recovery rules, so pause writes before switching versions again.
+See [payment recovery](payments.md#failure-runbook) and the
+[checkout guide](native-checkout.md).
+
+### Search quality in TypeScript 4.4 and Connect 1.4
+
+[Doctor search quality](search-quality.md) is opt-in. Start with an
+offline plan and captured results. Only allow a named search tool on a
+trusted local server when you intend Doctor to execute it.
+
 ## TypeScript 4.3 and Connect 1.3
 
 [Transaction contracts](transactions.md) add an opt-in journal and a separate

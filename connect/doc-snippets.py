@@ -89,9 +89,9 @@ def go_module(folder: Path, packed: bool) -> Path:
         return ROOT / "sdks/go"
 
     # Use the bytes shipped to reviewers, even when a local checkout is available.
-    prefix = "github.com/bdbrown4/agentgate/sdks/go@v1.4.0/"
+    prefix = "github.com/bdbrown4/agentgate/sdks/go@v1.4.1/"
     module = folder / "package"
-    with ZipFile(ARTIFACTS / "agentgate-connect-go-v1.4.0.zip") as package:
+    with ZipFile(ARTIFACTS / "agentgate-connect-go-v1.4.1.zip") as package:
         for item in package.infolist():
             if not item.filename.startswith(prefix):
                 raise ValueError("Unexpected module path in Go candidate")
@@ -115,7 +115,7 @@ def rust_manifest(packed: bool) -> str:
     manifest = template("rust", "Cargo.toml")
     if packed:
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "sdks/rust/target")).resolve()
-        crate = target / "package/agentgate-connect-1.4.0"
+        crate = target / "package/agentgate-connect-1.4.1"
         assert (crate / "Cargo.toml").is_file()
         manifest = manifest.replace((ROOT / "sdks/rust").as_posix(), crate.as_posix())
     return manifest
