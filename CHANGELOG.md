@@ -15,6 +15,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   outcomes for reconciliation. See [recovery](docs/transactions.md).
 - Reject an incomplete ACP payment instrument in Rust even if a legacy
   token is also present. Legacy requests that omit the instrument still work.
+- Refuse new ACP checkout completions at the exact expiration instant in
+  Go, .NET and Rust, matching Python and TypeScript. Existing receipts and
+  unresolved payment attempts keep their recovery paths.
 - Preserve storage failures during budget cleanup in Python, .NET and Rust,
   even when the backend uses the same message as a closed reservation.
 - Keep request-specific MCP fields out of cached approval notices in Go

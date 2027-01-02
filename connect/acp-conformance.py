@@ -89,6 +89,23 @@ def check_recovery_terms(c):
     reordered = dict(reversed(list(buyer.items())))
     request(c, endpoint, dict(PAY, buyer=reordered), key="reordered",
             check=409, state="complete_in_progress", dispatches=0)
+    request(c, endpoint, payment, key="after-expiry", clock=NOW + 86_400_000,
+            check=409, state="complete_in_progress", dispatches=0)
+
+
+def check_expiration(c):
+    """A new payment must start before expiry. Preserve a completed order."""
+    expires_at = NOW + 86_400_000
+    path = "/" + start(c, "just-in-time")["id"] + "/complete"
+    paid = request(c, path, PAY, clock=expires_at - 1, state="completed",
+                   captures=1, dispatches=1)
+    assert request(c, path, {}, key="order", clock=expires_at, dispatches=0) == paid
+
+    for offset in (0, 1):
+        path = "/" + start(c, f"deadline-{offset}")["id"]
+        request(c, path + "/complete", PAY, clock=expires_at + offset,
+                check=409, code="session_expired", dispatches=0, repeat=True)
+        request(c, path, state="expired")
 
 
 def checks(c):
@@ -160,9 +177,7 @@ def checks(c):
         assert gone["id"]==sub["id"]
         request(c,target+"/complete",PAY,check=409,code="session_canceled")
         request(c,target,{},check=409,code="session_closed")
-    late="/"+start(c,"old")["id"]
-    request(c,late+"/complete",PAY,clock=NOW+86400_001,check=409,code="session_expired",repeat=True)
-    request(c,late,state="expired")
+    check_expiration(c)
     for b,want,status,n in (("fail-before",502,"ready_for_payment",0),
                               ("fail-ambiguous",409,"complete_in_progress",0),
                               ("commit-then-drop",409,"complete_in_progress",1)):

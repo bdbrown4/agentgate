@@ -402,7 +402,7 @@ func (s *ACPSurface) mutate(ctx context.Context, g *ag.Gateway, who ag.Principal
 	if e != nil {
 		return acpInternal()
 	}
-	if ts.After(expires) && !closed && session["status"] != "complete_in_progress" {
+	if !closed && session["status"] != "complete_in_progress" && !ts.Before(expires) {
 		session["status"] = "expired"
 		if s.Save(ctx, rec) != nil {
 			return acpInternal()

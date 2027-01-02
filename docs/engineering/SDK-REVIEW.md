@@ -14,6 +14,10 @@ It covers five independent gateways and Doctor implementations. See the
    provider call count together. A cancelled attempt must stay cancelled,
    hold no funds and send no payment. Once a provider may have acted, the
    safe outcome changes. Keep uncertain attempts for reconciliation.
+   A clock-controlled [checkout test](../../connect/acp-conformance.py)
+   also found that Go, Rust and .NET accepted a new payment at the exact
+   expiration instant. All five now use an exclusive deadline. The test
+   covers both sides of that instant, an existing order and a lost receipt.
 2. **Caller isolation and protocol errors.** A handler can be correct while
    the adapter leaks a mutable notice between requests, drops the request
    ID or invokes a prompt on malformed input. The

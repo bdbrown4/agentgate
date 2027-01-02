@@ -234,10 +234,13 @@ public sealed partial class AcpSurface(PaymentsEngine engine, AcpMerchantHost me
         Mutation mutation, CancellationToken token)
     {
         var s = rec["session"]!.AsObject();
+        // Expiry bars new payments. Existing outcomes still need recovery.
         bool closed = Text(s["status"]) is "completed" or "canceled";
-        if (!closed && Text(s["status"]) != "complete_in_progress" && Now > DateTimeOffset.Parse(Text(s["expires_at"])!, CultureInfo.InvariantCulture))
+        if (!closed && Text(s["status"]) != "complete_in_progress" &&
+            Now >= DateTimeOffset.Parse(Text(s["expires_at"])!, CultureInfo.InvariantCulture))
         {
-            s["status"] = "expired"; await mutation.SaveAsync(rec, Retention(rec), token);
+            s["status"] = "expired";
+            await mutation.SaveAsync(rec, Retention(rec), token);
             return Error(409, "session_expired", $"Checkout session '{s["id"]}' expired") with { Cache = true };
         }
         if (action == "complete") return await Complete(g, who, rec, body, mutation, token);

@@ -860,7 +860,7 @@ impl AcpSurface {
         let status = field(s, "status");
         let closed = matches!(status, "completed" | "canceled");
         let ts = (self.now)();
-        if !closed && status != "complete_in_progress" && ts > epoch(s)? {
+        if !closed && status != "complete_in_progress" && ts >= epoch(s)? {
             let msg = format!("Checkout session '{}' expired", field(s, "id"));
             rec["session"]["status"] = json!("expired");
             self.save(rec).await?;
