@@ -153,10 +153,10 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
       return badRequest('Too many open streams for this session');
 
     const encoder = new TextEncoder();
-    let ping: ReturnType<typeof setInterval> | undefined;
-    let entry: ActiveStream | undefined;
+    let stop: (() => void) | undefined;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        let ping: ReturnType<typeof setInterval> | undefined;
         const streamEntry: ActiveStream = {
           write(message) {
             try {
@@ -166,8 +166,10 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
             }
           },
           close() {
-            if (ping) clearInterval(ping);
-            session.streams.delete(streamEntry);
+            if (!session.streams.delete(streamEntry)) return;
+            req.signal?.removeEventListener('abort', streamEntry.close);
+            if (ping !== undefined) clearInterval(ping);
+            touch(session);
             try {
               controller.close();
             } catch {
@@ -175,16 +177,17 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
             }
           },
         };
-        entry = streamEntry;
-        session.streams.add(entry);
-        entry.write(': connected\n\n');
+        stop = streamEntry.close;
+        session.streams.add(streamEntry);
+        // Some Fetch hosts only signal abort, others cancel the body as well.
+        if (req.signal?.aborted) return stop();
+        req.signal?.addEventListener('abort', stop, { once: true });
+        streamEntry.write(': connected\n\n');
         ping = setInterval(() => streamEntry.write(': ping\n\n'), 15_000);
         ping.unref?.();
       },
       cancel() {
-        if (ping) clearInterval(ping);
-        if (entry) session.streams.delete(entry);
-        touch(session);
+        stop?.();
       },
     });
     return new Response(stream, {
