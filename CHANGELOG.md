@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Recheck payment ownership and cancellation after reserving funds and
+  before dispatch. On interruption before dispatch, release known holds
+  before allowing a retry. In Python and Go, recheck the approval
+  policy before consuming a grant. In TypeScript, retain uncertain provider
+  outcomes for reconciliation. See [recovery](docs/transactions.md).
+- Preserve storage failures during budget cleanup in Python, .NET and Rust,
+  even when the backend uses the same message as a closed reservation.
+- Keep request-specific MCP fields out of cached approval notices in Go
+  and Python. Preserve the request ID and structured error details when a
+  tool returns malformed metadata. Reject malformed prompt arguments in Go
+  and .NET before invoking the handler.
+- Finish outstanding .NET progress writes before the final reply. Serialize
+  concurrent SQLite shutdown in Python and run gateway cleanup once.
+- Recognize a direct GET 405 at the conventional MCP endpoint in
+  TypeScript and .NET [Doctor](docs/doctor.md) when the server allows POST
+  or omits the Allow header.
+- Check the shape of federated A2A task responses in TypeScript before
+  recording a task binding.
+
+### Changed
+
+- Separate HTTP framing, tool execution, discovery and payment recovery
+  into smaller native components. Public package entry points stay the same.
+- Clarify approval retries, payment evidence and CLI side effects. Test
+  the documentation against packaged SDKs and run the approval and
+  spending examples with isolated data.
+
 ## [4.4.0] - 2026-12-29
 
 TypeScript 4.4.0 and AgentGate Connect 1.4.0 add [search quality](docs/search-quality.md)
