@@ -24,24 +24,22 @@
 // Checkout and Payment Mandates bound to the session's own signed
 // checkout. An ordinary ACP request never silently bypasses that.
 
-import { json, type Principal } from '../types.ts';
+import { json } from '../types.ts';
 import { isRecord } from '../json-object.ts';
 import { checkoutFormat, initialStatus, InvalidCheckout, priceCheckout, signTerms, totalOf } from './acp-pricing.ts';
-import { hashArguments, stableStringify } from '../approval.ts';
-import { parseJsonObject } from '../strict-json.ts';
+import { stableStringify } from '../approval.ts';
+import { acpError, busy, preparePost, requireScope, sessionResponse, versionCheck } from './acp-request.ts';
 import { randomUUID } from 'node:crypto';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
 import { assertMoney, money, moneyFormat, type Money } from './money.ts';
 import { minorDigits } from './iso4217.ts';
 import { CheckoutLease, CheckoutLeaseLost } from './acp-lease.ts';
-import { sha256b64 } from './jose.ts';
 import { sandboxTestSecret } from './sandbox.ts';
 import type { PayInput, PaymentOutcome, PaymentsEngine } from './engine.ts';
 
 export const ACP_SNAPSHOT = '2026-04-17';
-/** Versions this surface answers to. The snapshot is the supported one. */
-export const ACP_SUPPORTED_VERSIONS: readonly string[] = ['2026-04-17', '2026-01-16'];
+export { ACP_SUPPORTED_VERSIONS } from './acp-request.ts';
 
 // ── wire types ───────────────────────────────────────────────────────
 
@@ -203,7 +201,7 @@ export interface AcpMerchantHost {
 
 // ── stored records ──────────────────────────────────────────────────
 
-interface AcpSessionRecord {
+export interface AcpSessionRecord {
   session: AcpSession;
   principalId: string;
   /** Bumped whenever the priced terms change; an old decision never applies. */
@@ -219,16 +217,6 @@ interface AcpSessionRecord {
    * already-spent token a second time.
    */
   redemption?: { reference: string };
-  createdAt: number;
-}
-
-interface IdempotencyRecord {
-  requestHash: string;
-  /** For complete: the session revision the cached result belongs to. */
-  revision?: number;
-  status: number;
-  body: unknown;
-  headers: Record<string, string>;
   createdAt: number;
 }
 
@@ -264,11 +252,6 @@ function checkoutFailure(error: unknown, id?: string): Response {
   if (error instanceof InvalidCheckout) return acpError(400, 'invalid_request', 'invalid_checkout', error.message);
   report('prepare', error, id);
   return acpError(400, 'invalid_request', 'invalid_checkout', 'The merchant could not price or sign the requested checkout');
-}
-
-function acpError(status: number, type: AcpErrorBody['type'], code: string, message: string, param?: string): Response {
-  const body: AcpErrorBody = { type, code, message, ...(param ? { param } : {}) };
-  return json(body, status);
 }
 
 export class AcpSurface {
@@ -310,131 +293,23 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   const surface = new AcpSurface(options);
   const prefix = options.prefix ?? '/checkout_sessions';
   const store = options.store;
+  // Use the same store for the lifetime of the session and both leases.
+  const state = { surface, store };
   const merchant = options.merchant;
   const engine = options.engine;
   const now = () => options.now?.() ?? Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
   const format = () => checkoutFormat(merchant);
 
-  // ── request plumbing ──
-  type AcpContext = {
-    principal: Principal; body: Record<string, unknown>; idem: string;
-  } & ({ replay: Response; lease?: never } | { replay?: never; lease: CheckoutLease });
-
   const sessionTail = (req: Request) => {
     const raw = new URL(req.url).pathname.slice(gateway.path(prefix).length).replace(/^\/+/, '');
     if (/%2f/i.test(raw)) return undefined;
     try { return decodeURIComponent(raw); } catch { return undefined; }
   };
-  const versionCheck = (req: Request): Response | undefined => {
-    const version = req.headers.get('api-version');
-    if (!version) return acpError(400, 'invalid_request', 'api_version_required', 'API-Version header is required');
-    if (!ACP_SUPPORTED_VERSIONS.includes(version)) {
-      return acpError(400, 'invalid_request', 'unsupported_api_version', `API-Version '${version}' is not supported; supported: ${ACP_SUPPORTED_VERSIONS.join(', ')}`);
-    }
-    return undefined;
-  };
-
-  // Bind retries to the caller and the exact session. Encode client keys so
-  // they cannot overlap the claim suffix. JSON object order is immaterial.
-  const idemKey = (principalId: string, endpoint: string, idem: string, id = '') =>
-    `acp:v2:idem:${hashArguments([principalId,endpoint,id])}:${encodeURIComponent(idem)}`;
-  const hashBody = (body: unknown) => hashArguments(body);
-  const sameBody = (stored: string, body: unknown) =>
-    stored === hashBody(body) || stored === sha256b64(JSON.stringify(body)) || stored === JSON.stringify(body);
-  type Marker = { processing: true; requestHash: string; at: number; owner: string };
-  type Released = { status: 'released' };
-  const busy = () => json({ type: 'invalid_request', code: 'idempotency_in_flight', message: 'A request with this Idempotency-Key is currently being processed' }, 409, { 'Retry-After': '1' });
-
-  /** Begin an idempotent POST: replay a cached response or claim the key. */
-  const beginIdempotent = async (principalId: string, endpoint: string, idem: string, body: unknown, id: string): Promise<{ replay: IdempotencyRecord } | { lease: CheckoutLease } | Response> => {
-    const key = idemKey(principalId, endpoint, idem, id);
-    const requestHash = hashBody(body);
-    const read = (record: IdempotencyRecord | Marker) => {
-      if ('processing' in record) return busy();
-      if (!sameBody(record.requestHash, body)) {
-        return acpError(422, 'invalid_request', 'idempotency_conflict', 'Idempotency-Key has already been used with a different request body');
-      }
-      return { replay: record };
-    };
-    const available = (row: IdempotencyRecord | Marker | Released | undefined): row is IdempotencyRecord | Marker =>
-      !!row && !('status' in row && row.status === 'released');
-    const existing = await store.get<IdempotencyRecord | Marker | Released>(key);
-    if (available(existing)) return read(existing);
-    // Earlier releases used a delimiter-separated key without a session.
-    // Reuse a cached success only after checking its authoritative owner.
-    const prior = await store.get<IdempotencyRecord | Marker>(`acp:idem:${principalId}:${endpoint}:${idem}`);
-    if (prior && typeof prior === 'object') {
-      if ('processing' in prior) return busy();
-      const oldId = (prior.body as { id?: string } | null)?.id;
-      if (typeof oldId === 'string' && (!id || oldId === id) &&
-          (await surface.load(oldId))?.principalId === principalId) return read(prior);
-    }
-    const lease = await CheckoutLease.acquire(store, key, { processing: true, requestHash, at: now() });
-    if (lease) return { lease };
-    const raced = await store.get<IdempotencyRecord | Marker | Released>(key);
-    return available(raced) ? read(raced) : busy();
-  };
-
-  const finishIdempotent = async (lease: CheckoutLease, requestHash: string, status: number, body: unknown, headers: Record<string, string> = {}, revision?: number): Promise<void> => {
-    await lease.finish({ requestHash, revision, status, body, headers, createdAt: now() }, options.idempotencyTtlSeconds ?? 86400);
-  };
-
-  const replayOf = (record: IdempotencyRecord): Response =>
-    json(record.body, record.status, { ...record.headers, 'Idempotent-Replayed': 'true' });
-
-  /** Common auth + version + idempotency for a POST. */
-  const preparePost = async (req: Request, endpoint: string, resolveAuth: () => ReturnType<AgentGateway['requireAuth']>, id = ''): Promise<AcpContext | Response> => {
-    const auth = await resolveAuth();
-    if ('response' in auth) return auth.response;
-    const versionError = versionCheck(req);
-    if (versionError) return versionError;
-    const idem = req.headers.get('idempotency-key');
-    if (!idem) return acpError(400, 'invalid_request', 'idempotency_key_required', 'Idempotency-Key header is required');
-    if (idem.length > 255) return acpError(400, 'invalid_request', 'idempotency_key_invalid', 'Idempotency-Key is longer than 255 characters');
-    let body: Record<string, unknown>;
-    try {
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      if (bytes.length > 1_048_576) return acpError(400, 'invalid_request', 'invalid_checkout', 'Checkout exceeds the size limit');
-      body = parseJsonObject(bytes);
-      if (body.buyer !== undefined && !isRecord(body.buyer)) return acpError(400, 'invalid_request', 'invalid_buyer', 'Expected a buyer object');
-      hashBody(body);
-    } catch {
-      return acpError(400, 'invalid_request', 'invalid_json', 'Expected a JSON body');
-    }
-    const denied = requireScope(auth.principal, endpoint === 'complete' ? 'pay' : 'read');
-    if (denied) return denied;
-    const begun = await beginIdempotent(auth.principal.id, endpoint, idem, body, id);
-    if (begun instanceof Response) return begun;
-    const { principal } = auth;
-    if ('replay' in begun) return { principal, body, idem, replay: replayOf(begun.replay) };
-    return { principal, body, idem, lease: begun.lease };
-  };
-
-  const requireScope = (principal: { scopes: string[] }, action: 'read' | 'pay'): Response | undefined => {
-    const need = action === 'pay' ? 'payments:pay' : 'payments:read';
-    // A pay scope implies nothing about reading another principal's data, but
-    // a principal that may spend may also read its own session.
-    if (action === 'pay' && !principal.scopes.includes(need) && principal.scopes.includes('payments:read')) {
-      return acpError(403, 'invalid_request', 'insufficient_scope', `This action needs the '${need}' scope`);
-    }
-    if (!principal.scopes.includes(need) && !(action === 'read' && principal.scopes.includes('payments:pay'))) {
-      return acpError(403, 'invalid_request', 'insufficient_scope', `This action needs the '${need}' scope`);
-    }
-    return undefined;
-  };
-
-  const sessionResponse = (record: AcpSessionRecord): AcpSession & { order?: AcpOrder } => ({
-    ...record.session,
-    ...(record.checkoutJwt ? { ap2_checkout_jwt: record.checkoutJwt } : {}),
-    ...(record.order ? { order: record.order } : {}),
-  });
-
   // ── POST /checkout_sessions ──
   gateway.authRoute('POST', gateway.path(prefix), async (req, resolveAuth) => {
-    const ctx = await preparePost(req, 'create', resolveAuth);
+    const ctx = await preparePost(state, req, 'create', resolveAuth);
     if (ctx instanceof Response) return ctx;
-    if (ctx.replay) return ctx.replay;
     const createKey = ctx.lease;
     try {
     const body = ctx.body;
@@ -469,7 +344,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       record.checkoutJwt = await signTerms(merchant, session, record.revision);
       await createKey.check();
       await surface.save(record);
-      await finishIdempotent(createKey, hashBody(body), 201, sessionResponse(record), { 'Idempotency-Key': ctx.idem, 'Request-Id': req.headers.get('request-id') ?? '' });
+      await ctx.finish(201, sessionResponse(record), { 'Idempotency-Key': ctx.idem, 'Request-Id': req.headers.get('request-id') ?? '' });
       return json(sessionResponse(record), 201, { 'Idempotency-Key': ctx.idem, ...(req.headers.get('request-id') ? { 'Request-Id': req.headers.get('request-id')! } : {}) });
     } catch (error) {
       return checkoutFailure(error);
@@ -504,9 +379,8 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       return acpError(404, 'invalid_request', 'unknown_endpoint', `Unknown checkout session endpoint '${tail}'`);
     }
     const endpoint = action ?? 'update';
-    const ctx = await preparePost(req, endpoint, resolveAuth, id);
+    const ctx = await preparePost(state, req, endpoint, resolveAuth, id);
     if (ctx instanceof Response) return ctx;
-    if (ctx.replay) return ctx.replay;
     const idemStoreKey = ctx.lease;
     // A single checkout can receive concurrent DELETE-like cancels, edits
     // and completions with unrelated request keys. Serialize by session.
@@ -540,7 +414,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (expiresAt !== undefined && now() >= expiresAt && !['completed','canceled','complete_in_progress'].includes(session.status)) {
       session.status = 'expired';
       await save();
-      await finishIdempotent(idemStoreKey, hashBody(body), 409, acpErrorBody('session_expired', `Checkout session '${id}' expired`), {}, record.revision);
+      await ctx.finish(409, acpErrorBody('session_expired', `Checkout session '${id}' expired`), {}, record.revision);
       return acpError(409, 'invalid_request', 'session_expired', `Checkout session '${id}' expired`);
     }
 
@@ -559,7 +433,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         await save();
       }
       const responseBody = sessionResponse(record);
-      await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
+      await ctx.finish(200, responseBody, {}, record.revision);
       return json(responseBody, 200);
     }
 
@@ -595,7 +469,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         record.checkoutJwt = await signTerms(merchant, session, record.revision);
         await save();
         const responseBody = sessionResponse(record);
-        await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
+        await ctx.finish(200, responseBody, {}, record.revision);
         return json(responseBody, 200);
       } catch (error) {
         return checkoutFailure(error, id);
@@ -605,7 +479,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     // ── complete ──
     if (session.status === 'completed') {
       const responseBody = { ...sessionResponse(record), order: record.order };
-      await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
+      await ctx.finish(200, responseBody, {}, record.revision);
       return json(responseBody, 200);
     }
     if (session.status === 'canceled') return acpError(409, 'invalid_request', 'session_canceled', 'The checkout was canceled');
@@ -793,7 +667,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     session.updated_at = iso(now());
     await save();
     const responseBody = { ...sessionResponse(record), order: record.order };
-    await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
+    await ctx.finish(200, responseBody, {}, record.revision);
     gateway.emit({ type: 'tool_call', tool: 'acp__checkout_complete', agent: ctx.principal.name, ok: true });
     return json(responseBody, 200);
     } catch (error) {
