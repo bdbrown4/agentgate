@@ -70,8 +70,8 @@ test('release review symbols are preview features with the private workflow guid
 
 test('all imports and examples compile and match every export in every entry point', () => {
   // A reference page can show an import in isolation or end at a local
-  // result. Compile as a strict consumer, leaving unused-code checks to
-  // the SDK build where every declaration has a complete call site.
+  // result. Preserve strict type checking, but only require declarations
+  // to be used in complete programs, such as the SDK and its tests.
   const config = path.join(root, 'sdks/typescript/tsconfig.json');
   const options = ts.getParsedCommandLineOfConfigFile(config, {}, ts.sys).options;
   assert.equal(options.strict, true);
@@ -94,7 +94,13 @@ test('all imports and examples compile and match every export in every entry poi
       examples.set(key, line + '\n' + example);
     }
   }
-  const opts = { ...options, noEmit: true, paths, rootDir: root };
+  const opts = {
+    ...options,
+    noEmit: true,
+    noUnusedLocals: false,
+    paths,
+    rootDir: root,
+  };
   const host = ts.createCompilerHost(opts);
   const read = host.readFile;
   host.readFile = file => examples.get(file.replaceAll('\\', '/')) ?? read(file);
