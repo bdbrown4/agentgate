@@ -111,7 +111,8 @@ async function simulateMcp(base: string, step: RecordStep) {
     },
   });
   step(
-    typeof objectValue(init.result?.serverInfo)?.name === 'string' && typeof init.result?.protocolVersion === 'string',
+    typeof objectValue(init.result?.serverInfo)?.name === 'string' &&
+      typeof init.result?.protocolVersion === 'string',
     'MCP initialize',
     objectValue(init.result?.serverInfo)?.name ?? init.error?.message,
   );

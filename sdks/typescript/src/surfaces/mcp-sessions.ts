@@ -156,7 +156,7 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
     let stop: (() => void) | undefined;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        let ping: ReturnType<typeof setInterval> | undefined;
+        if (req.signal?.aborted) return controller.close();
         const streamEntry: ActiveStream = {
           write(message) {
             try {
@@ -168,7 +168,7 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
           close() {
             if (!session.streams.delete(streamEntry)) return;
             req.signal?.removeEventListener('abort', streamEntry.close);
-            if (ping !== undefined) clearInterval(ping);
+            clearInterval(ping);
             touch(session);
             try {
               controller.close();
@@ -177,14 +177,13 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
             }
           },
         };
+        const ping = setInterval(() => streamEntry.write(': ping\n\n'), 15_000);
+        ping.unref?.();
         stop = streamEntry.close;
         session.streams.add(streamEntry);
         // Some Fetch hosts only signal abort, others cancel the body as well.
-        if (req.signal?.aborted) return stop();
         req.signal?.addEventListener('abort', stop, { once: true });
         streamEntry.write(': connected\n\n');
-        ping = setInterval(() => streamEntry.write(': ping\n\n'), 15_000);
-        ping.unref?.();
       },
       cancel() {
         stop?.();

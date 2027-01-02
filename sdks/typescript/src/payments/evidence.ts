@@ -42,7 +42,11 @@ export function readPaymentStatus(value: unknown, expected: Money): PaymentStatu
       return { state: 'unknown' };
     }
     const { code, decimals, network } = amount.format;
-    if (code !== expected.format.code || decimals !== expected.format.decimals || network !== expected.format.network) {
+    if (
+      code !== expected.format.code ||
+      decimals !== expected.format.decimals ||
+      network !== expected.format.network
+    ) {
       return { state: 'unknown' };
     }
   }
