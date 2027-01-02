@@ -32,10 +32,13 @@ Open http://127.0.0.1:4173/agentgate/. The prefix matters because this is a proj
 `npm run pages:test` runs three complementary checks.
 
 - [Type-check the examples](guide-types-test.mjs) against the declarations
-  built by `pages:build`. All TypeScript and TSX snippets in the getting
-  started and technical guides and the two TypeScript-facing READMEs must
-  parse. Examples that depend on app code, optional libraries or framework
-  types get a syntax check. The test prints both counts.
+  built by `pages:build`. The test reads TypeScript and TSX from the guides
+  and the two TypeScript-facing READMEs. It reconstructs the sample files
+  in memory, checks the Express, React and YAML APIs, and uses bundler
+  resolution for Next.js routes. Node examples must include their relative
+  import extensions. Only two bakery excerpts need private application
+  helpers and receive syntax checks alone. Errors name the Markdown block
+  and the position in the assembled example.
 - [Exercise the quickstart and framework guides](guides-test.mjs) with
   in-process requests, using the same configuration a reader copies.
 - [Exercise server workflows](tutorials-test.mjs) with synthetic data.
