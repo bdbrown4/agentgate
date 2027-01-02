@@ -102,8 +102,10 @@ Routes that authenticate callers share a quota across tokens for the same
 verified identity, including OAuth grants for the same client and subject
 or JWTs for the same issuer and subject. Static keys have separate quotas.
 Anonymous requests and failed credentials each use a separate address
-quota. Neither can spend a verified user's quota. Public documentation
-requests never invoke external authenticators.
+quota. Neither can spend a verified user's quota. The AI Catalog and public
+connection card do not invoke external authenticators. The
+[caller-specific tool card](troubleshooting.md#an-agent-gets-401)
+resolves supplied credentials and can return 401.
 
 Pass a trusted socket address to `gateway.handle(request, { remoteAddress })`
 or configure a trusted proxy. Without an address, anonymous callers share

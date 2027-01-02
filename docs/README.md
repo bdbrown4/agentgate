@@ -14,6 +14,7 @@ or [follow a request](native-protocols.md) from discovery to a $20 quote.
 | Prevent two routes from starting the same purchase | [Transaction and recovery contracts](transactions.md) · [Deployment](deployment.md) |
 | Distinguish discovery, listings and tool calls | [MCP operation counts](mcp-analytics.md) · [Data boundaries](data-boundaries.md) |
 | Understand the storefront | [Production walkthrough](rustbelt-bakehouse.md) · [Catalogs and forms](storefront.md) |
+| Diagnose a 401, missing tool, timeout or empty listing | [Troubleshooting](troubleshooting.md) · [Configuration by language](native-configuration.md) |
 | Upgrade safely | [Migration](migration.md) · [Support](support.md) · [Compatibility](compatibility.md) · [Changelog](../CHANGELOG.md) |
 
 Contributing code? [Follow a request through the SDKs](engineering/CONVENTIONS.md),

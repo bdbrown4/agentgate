@@ -1,10 +1,16 @@
 # Troubleshooting
 
-Find your symptom, apply the fix.
+Start with the failing request. Record the SDK version, transport, path,
+HTTP status and protocol error code. Omit credentials and customer data.
+
+The configuration names below use TypeScript. For Python, .NET, Go and
+Rust, find [the equivalent settings](native-configuration.md), check
+[the gateway on the wire](native-protocols.md) or run the
+[Doctor for your language](native-doctor.md).
 
 ## `agentgate check` reports problems
 
-The check exits 1 when the config cannot load or a required setting is missing.
+The TypeScript CLI exits 1 when the config cannot load or a required setting is missing.
 
 - `site.url is missing or the placeholder https://example.com` - set your real
   public URL. Agents resolve every link in your documents against it.
@@ -15,11 +21,11 @@ The check exits 1 when the config cannot load or a required setting is missing.
 
 Warnings about v2 compatibility alone exit 0. Review every tool named in a
 warning, declare its policy and remove `access.requireExplicitPolicy: false`.
-Run the check again with the 3.0 default.
+Run the check again with the default policy.
 
 ## The gateway refuses to start (`ConfigurationError`)
 
-In 3.0 the gateway rejects a tool with no [access policy](permissions.md#tool-policy)
+Since 3.0 the TypeScript gateway rejects a tool with no [access policy](permissions.md#tool-policy)
 by default. For the named tool, declare the scopes a caller needs, such as
 `scopes: ['orders:read']`. Choose `public: true` for a tool everyone can use.
 Check imported tools and plugin registrations too.
@@ -30,12 +36,26 @@ requires an identity source when `auth.required` is false.
 
 ## An agent gets 401
 
-- Protocol endpoints require a credential when `auth.required: true`. Send
-  `Authorization: Bearer <key>` or `X-Api-Key: <key>`.
-- Discovery endpoints (`llms.txt`, cards, `/.well-known/*`) stay public by
-  design - a 401 there means something else (a proxy) is rejecting the request.
-- With OAuth, check `WWW-Authenticate` - it points at the protected-resource
-  metadata with the right authorization server.
+With `auth.required: true`, send a valid credential on protocol calls.
+Use `Authorization: Bearer <token>` or `X-Api-Key: <key>`. With OAuth,
+inspect `WWW-Authenticate` for the protected resource metadata URL.
+
+If discovery itself fails, check which card the client fetched. For a
+TypeScript gateway with `basePath: '/agent'`, the default discovery
+surfaces and no proxy rewrites, compare these GET requests.
+
+| Path | No credential | Rejected bearer token |
+| --- | --- | --- |
+| `/agent/.well-known/ai-catalog.json` | 200 | 200 |
+| `/agent/mcp/server-card` | 200 | 200 |
+| `/agent/.well-known/mcp/server-card.json` | 200 | 200 |
+| `/agent/.well-known/mcp-server-card.json` | 200 | 401 |
+| `/.well-known/ai-catalog.json` | 404 | 404 |
+
+The slash path serves the public connection card. The hyphenated path
+serves the caller's tool card. Remove an expired credential to inspect the
+anonymous view, or renew it to check the signed-in view. Keep the tool
+card out of shared caches. See [which documents a host can serve anonymously](public-documents.md).
 
 ## The MCP endpoint returns HTTP 403
 
@@ -52,15 +72,24 @@ error `-32602` with `Unknown tool: <name>`. The error omits the required scopes.
 
 ## 429 Too Many Requests
 
-`rateLimit.max` per `windowMs` per key/IP. Check `Retry-After` and
-`X-RateLimit-*`. If limits seem to reset too often behind a proxy, do **not**
-blindly set `trustProxy` - only enable it when a proxy you control sets
-`X-Forwarded-For`, or clients will rotate the header to get fresh buckets.
+Check `Retry-After` and `X-RateLimit-*`. Static keys and verified
+principals have individual quotas. Anonymous requests and failed
+credentials use separate address quotas. Without a trusted address,
+anonymous callers share one fallback quota and failed credentials
+share another. Concurrent verification also has a limit.
+
+Behind a reverse proxy, set `rateLimit.trustProxy` only if the proxy
+controls the forwarding headers and callers cannot bypass it. See
+[rate limit settings](config-reference.md#ratelimit) and
+[limits by language](native-identity.md).
 
 ## The MCP client connects but sees no tools
 
-Every tool was filtered out for that principal (scopes), or `surfaces.mcp`
-is off. `tools/list` is per-caller by design.
+If `tools/list` succeeds with an empty list, compare the caller's
+permissions with the registered tools. Repeat the request under the same
+identity as the client. Check whether a local allowlist also filters the
+results. If `/mcp` itself returns 404, check the route prefix and whether
+the MCP surface is enabled.
 
 ## Doctor passes but no one seems to call my tools
 
@@ -93,28 +122,28 @@ clearing the claim can admit a duplicate payment.
 
 ## `404` on a path that should exist
 
-- Paths are under `basePath` - `/mcp` becomes `/agent/mcp` with
-  `basePath: '/agent'`.
-- `/.well-known` documents are always served at the root as well.
-- A2A lives at `/a2a`; the card at `/.well-known/agent-card.json` (legacy
-  `agent.json` too).
+Check the public URL and route prefix together. With `basePath: '/agent'`,
+the gateway serves `/agent/mcp`, `/agent/a2a` and the catalog and cards
+under `/agent/.well-known/`. If a client starts at the domain root, the host
+must [serve or rewrite the discovery paths](https://bdbrown4.github.io/agentgate/docs/discovery/#help-clients-starting-with-a-domain).
+Keep the advertised MCP endpoint at the mounted path. Use Doctor with
+`--domain-root` to check what a client finds there.
 
 ## A2A client says the protocol version is unsupported
 
-The gateway serves both lines: `A2A-Version: 1.x` gets the 1.0 card
-(`supportedInterfaces`) and proto-JSON shapes, and a client that sends nothing
-(or `0.x`) gets the 0.3 card and shapes. If a client still fails, check that it
-reads the card from `/.well-known/agent-card.json` (legacy `agent.json` too)
-and that any version header it sends is a version the card lists - see
-[compatibility.md](compatibility.md).
+Fetch `/.well-known/agent-card.json` under the gateway prefix. Send
+`A2A-Version: 1.0` to read `supportedInterfaces` and use the 1.0 message
+format. Omit the header for the 0.3.0 card and message format. The legacy
+`/.well-known/agent.json` alias always serves the 0.3.0 card. Check that
+the client uses the same version for discovery and execution and that
+any cache respects `Vary: A2A-Version`. See [tested A2A versions](compatibility.md).
 
 ## Tool calls hang
 
-- Set `timeoutMs` on the tool: long calls are aborted with a signal you can
-  pass to fetch/db calls.
-- The handler receives `signal` - stop work when it fires.
-- Streamable HTTP sessions can be kept alive by proxies; check your proxy's
-  idle timeout.
+Set `timeoutMs` on the tool. In TypeScript, pass the handler's `signal`
+to downstream calls that support cancellation. A deadline cannot stop
+an operation that ignores it. Check the proxy's idle timeout for
+Streamable HTTP. See [hooks and cancellation in each SDK](native-tools.md#hooks-cancellation-and-errors).
 
 ## Errors say "internal error" with no detail
 
@@ -125,15 +154,19 @@ any error messages your own handlers deliberately return to callers.
 
 ## Approvals never arrive
 
-- `require` must match the tool name (`['*']` for all).
-- `onRequest`/`channels` must actually deliver `request.url` to a human.
-- The approval expires (`ttlMs`, default 5 minutes).
-- If the store is down, protected MCP calls fail closed rather than running.
+- Check whether the tool requires approval through `requiresApproval`
+  or the approval service's `require` rule.
+- Verify that `onRequest` or a notification channel delivers the private
+  review link to the intended human. Check the expiry time. The default
+  `ttlMs` is five minutes.
+- Check the store and reviewer identity. If the store is unavailable,
+  protected calls fail closed. After approval the caller still has to
+  [retry the same request](approver-integration.md).
 
 ## The approval page answers 401
 
-`authenticateApprover` is set and your session is not recognized - sign in
-first (the page is navigation only; an agent credential is never enough).
+Sign in with a session recognized by `authenticateApprover`. An agent's
+credential alone does not establish the reviewer's identity.
 
 ## WebMCP does nothing in the browser
 
@@ -165,6 +198,8 @@ runners from `@bdbrown4/agentgate/testing` and `TransactionJournal` from
 
 ## Still stuck?
 
-Run the failing test first: `npm test` in the repo, or write a one-line repro
-with `createAgentGateway` and `gateway.handle(new Request(...))` - the gateway
-is Fetch in / Fetch out, so a repro needs no server.
+Reduce the failure to one request with synthetic input. In TypeScript,
+`gateway.handle(new Request(...))` runs in process. For any SDK, follow
+[the local test instructions](../CONTRIBUTING.md#check-a-change-locally)
+and share the expected and observed behavior. Report sensitive issues
+through the [private security process](../SECURITY.md).
