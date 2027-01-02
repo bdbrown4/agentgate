@@ -186,3 +186,130 @@ resources an interrupted attempt still owns. Its recovery state distinguishes
 a known pre-dispatch interruption from a possible provider effect. Explicit
 cleanup and task cancellation exercise the same ownership rules. A process
 crash still requires [durable recovery](../transactions.md).
+
+## Documentation coverage
+
+The audit followed an installation through a first request, a permission
+failure, diagnosis and recovery. The [documentation index](../README.md)
+links each task to the language and workflow guides.
+
+- The [Pages checks](../../site/README.md#verify-the-examples) cover package
+  versions, guide navigation, HTML and Markdown, search, `llms.txt`, and
+  repository paths and headings in 106 Markdown files. They check local
+  destinations and project links. They do not test third-party uptime.
+- The regular suite type-checked 82 TypeScript and TSX examples, including
+  nine that rely on a framework, a parser or a particular file layout.
+  Temporary edits to an Express call, a YAML import, a JSX attribute and
+  relative paths produced diagnostics naming the affected Markdown blocks.
+  Both Express examples also served a tool list locally. The React forms
+  rendered with and without WebMCP attributes.
+- The regular suite checks syntax alone for the remaining two excerpts.
+  Both matched the bakery's source and compiled against its actual helpers
+  in memory during this review. Repeating those two type checks requires
+  access to the bakery application.
+- The [package checks](../../connect/doc-snippets.py) exercise published
+  usage patterns with local builds. They caught a stale .NET assembly
+  and two incorrect Rust error paths. The [comparison tables](../language-reference.md)
+  now resolve names using the Python package, C# compiler, Go documentation
+  and rustdoc. For TypeScript the index covers all 22 entry points and
+  154 distinct runtime exports. A name check alone cannot establish that
+  similarly named functions behave alike.
+- The guides now distinguish public connection cards from caller-specific
+  tool cards, show mounted paths, and explain when a CLI example can run
+  application code. CLI commands use the scoped npm name in source and on
+  Pages. Historical release guides retain their original wording.
+
+## Verification
+
+All runs used local fixtures on Windows x64. The table gives passing
+counts before and after. Counts use each runner's units, so adding them
+together would be misleading. See [local commands](../../CONTRIBUTING.md#check-a-change-locally)
+and the [cross-language workflow](../../.github/workflows/connect.yml).
+The workflow runs the [conformance suites](../../connect/README.md) on
+pull requests and pushes to `main`. The API comparisons and latency samples
+below describe this review only.
+
+| SDK | Before | After | Other checks that passed |
+| --- | ---: | ---: | --- |
+| TypeScript 5.9.3, Node 22.23.4 | 1,314 | 1,325 | Six extension tests as well, strict type and unused checks, build, npm tarball, Express and Next.js consumers |
+| Python 3.12.14 | 236 | 250 | Ruff format and lint, mypy for Linux and Windows, wheel install, source distribution, Twine and dependency checks |
+| .NET SDK 10.0.405 | 17 groups | 17 groups | Additional cases within groups, library formatting and analyzers, six Release builds with warnings as errors, NuGet consumers and Doctor tool |
+| Go 1.27.5 | 170 | 184 | Includes subtests. Same result under the race detector, clean gofmt, vet, module checks, build and package installation |
+| Rust 1.97.0 | 127 | 131 | All features. Packaged default tests rose from 124 to 128. rustfmt, Clippy with warnings denied, build and package checks passed |
+| Documentation | 46 | 52 | Local site build, browser checks at five widths, interactive catalog and both MCP client generations |
+
+### Compatibility evidence
+
+- Compared declarations and exports across all npm entry points. All 414
+  type and value names counted by entry point remained available. Three
+  policy methods now use `Pick<McpTool, …>` with the same field types.
+  The .NET assembly comparison covered 165 exported types, including
+  parameter defaults and nullability. The Go comparison covered eight
+  packages including method sets and field tags. Public rustdoc signatures
+  matched across 272 item pages.
+- Comparing the Python wheels caught a constructor annotation that
+  excluded partial plugin hosts. The [typed callers](../../sdks/python/tests/test_public_api.py)
+  now run under pytest and mypy. The remaining difference in 644 inspected
+  Python entries was the explicit `None` return annotation on `SQLiteStore.close`.
+- Compared 120 MCP replies from the two builds, including both protocol
+  families, tool visibility, compact quotes, errors, prompts and resources.
+  The JSON and selected headers matched after normalizing ephemeral
+  origins and object-key order. The intentional corrections above have
+  separate tests. These samples are not an exhaustive equivalence proof.
+- Each standalone gateway passed 1,086 assertions over 204 requests, up
+  from 819 over 160. All 25 gateway and service pairings agreed on the
+  $20 quote and scoped stock access. Doctor matched 150 shared scenarios
+  across five engines. The two-process fixture intentionally disables
+  optional surfaces and reports one skipped check. Standalone tests include
+  MCP clients 1.x and 2.x, A2A 0.3 and 1.0, and WebMCP with three provider
+  fixtures and Chrome 159's experimental API.
+- Each SDK passed 30 read-only contract cases, 19 transaction cases and
+  103 checkout lifecycle requests. On each of SQLite, PostgreSQL 17.12 and
+  Redis 8.12.2 the journal suite exercised five races and 25 ordered
+  recovery handoffs. Ten further mixed-SDK HTTP and MCP races produced a
+  single simulated capture per purchase.
+
+### Performance check
+
+Timings were taken before the final Python plugin registration adjustment
+and documentation edits. Neither measured operation registers plugins.
+The [local bakery fixture](../../connect/gateway-conformance.py) ran
+anonymous MCP `tools/list` and a `tools/call` quote for two sliced loaves.
+Each round warmed both revisions with 40 requests per operation, then
+alternated them over 12 blocks of 30 requests. The table gives medians
+of 36 block means across three rounds, in milliseconds per request.
+
+| SDK | List before | List after | Quote before | Quote after |
+| --- | ---: | ---: | ---: | ---: |
+| TypeScript | 15.03 | 15.45 | 14.97 | 14.92 |
+| Python | 15.44 | 15.50 | 15.45 | 15.23 |
+| .NET | 13.91 | 13.98 | 14.19 | 13.95 |
+| Go | 13.16 | 13.19 | 13.93 | 13.49 |
+| Rust | 14.75 | 15.03 | 14.99 | 14.98 |
+
+Each call opened a new loopback connection. For both operations the
+before and after interquartile ranges overlapped in each SDK. The timings
+include client and Windows network overhead. They cannot predict production
+throughput or tail latency. For the isolated
+[Go validator](../../sdks/go/gateway/schema_validation_test.go), allocations
+per 32-line basket fell from 435 to 403. Repeat from `sdks/go` with
+`go test ./gateway -run '^$' -bench BenchmarkValidateBasket -benchmem -benchtime=550ms -count=6`.
+
+## Limits and follow-up
+
+- Linux, macOS and Docker execution remain unverified locally. The Linux
+  mypy target checks types only. Payments used simulated providers.
+  Publishing packages, production orders and deployments were
+  outside the exercise.
+- Broader checks outside the repository configuration still report work.
+  The ESLint recommended rules reported 27 findings, down from 92.
+  Fourteen flag deliberate control-character checks, six flag fields
+  omitted by destructuring, and seven concern explicit `any`. A trial
+  Prettier profile (single quotes, width 110) would change 104 files,
+  down from 110. A separate `ruff check --isolated src` reported 128
+  findings, down from 531, including broad exception handling. Review
+  those boundaries individually before changing error or cleanup behavior.
+- The TypeScript MPP route setup, Python gateway constructor, Go HTTP
+  router, and .NET and Rust schema visitors still combine several
+  decisions. Further splits should start from a concrete change and a
+  test for the affected behavior.

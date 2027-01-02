@@ -38,6 +38,7 @@ The [TypeScript quickstart](/docs/quickstart/) builds this path on localhost wit
 | Reduce repeated data in a response | [Measure and shorten results](/docs/efficiency/) |
 | Upgrade an existing gateway or adopt the latest SDK features | [Follow the migration guide](/docs/migration/) |
 | Find a type, function or import path | [Compare SDKs](/docs/language-reference/) or [browse TypeScript signatures](/reference/) |
+| Contribute a fix | [Choose local checks](https://github.com/bdbrown4/agentgate/blob/main/CONTRIBUTING.md#check-a-change-locally) · [Trace one request](https://github.com/bdbrown4/agentgate/blob/main/docs/engineering/CONVENTIONS.md#follow-one-request) · [Read the SDK engineering review](https://github.com/bdbrown4/agentgate/blob/main/docs/engineering/SDK-REVIEW.md) |
 
 ## Fit the gateway into your application
 
