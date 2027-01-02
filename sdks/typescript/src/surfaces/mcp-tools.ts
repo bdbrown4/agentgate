@@ -5,9 +5,8 @@ import { isStandardSchema, type ApprovalNotice, type InputSchema } from '../type
 import { validateJsonSchema, validateOutputSchema, type JsonSchema } from '../validate.ts';
 import { objectValue } from '../json-object.ts';
 import { error, type McpMessage } from './mcp-http.ts';
-import type { McpToolResult } from './mcp.ts';
+import type { McpTool, McpToolResult } from './mcp.ts';
 
-type RegisteredTool = NonNullable<ReturnType<AgentGateway['registry']['tools']['get']>>;
 type Outcomes = WeakMap<Response, McpOutcome>;
 type Respond = (result: Record<string, unknown>) => Response;
 
@@ -17,7 +16,7 @@ interface ToolCall {
   params: Record<string, unknown>;
   id: string | number | null;
   name: string;
-  tool: RegisteredTool;
+  tool: McpTool<InputSchema>;
   format: ReturnType<AgentGateway['compactFormat']>;
   compact: boolean;
   signal: AbortSignal;

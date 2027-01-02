@@ -1,17 +1,20 @@
 import { compileCompactSchema } from './compact-schema.ts';
-import { isStandardSchema, type StandardSchemaV1 } from './types.ts';
+import { isStandardSchema, type InputSchema, type StandardSchemaV1 } from './types.ts';
 import type { McpTool } from './surfaces/mcp.ts';
 import type { JsonSchema } from './validate.ts';
 
 const guidance = 'Use responseMode: "compact" for a smaller result. Omit it for the full result.';
 
 /** Compile once per registration. Leave authored schemas and manual response modes untouched. */
-export function compactTool(tool: McpTool<any>, convert?: (schema: StandardSchemaV1) => JsonSchema) {
+export function compactTool(
+  tool: Pick<McpTool<InputSchema>, 'inputSchema' | 'outputSchema' | 'description'>,
+  convert?: (schema: StandardSchemaV1) => JsonSchema,
+) {
   if (!tool.outputSchema) return;
   const projection = compileCompactSchema(tool.outputSchema);
   if (!projection) return;
 
-  const input = isStandardSchema(tool.inputSchema) ? convert?.(tool.inputSchema) : tool.inputSchema as JsonSchema;
+  const input = isStandardSchema(tool.inputSchema) ? convert?.(tool.inputSchema) : tool.inputSchema;
   if (!input || input.type !== 'object') {
     throw new TypeError('Automatic compact mode needs an object input schema. For Standard Schema, provide mcp.jsonSchema.');
   }
