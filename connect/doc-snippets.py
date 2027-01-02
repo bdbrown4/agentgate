@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import runpy
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from guide_options import binding_check
+from guide_packages import check_node_install, check_python_install
 from guide_reference import check_go_symbols, reference_check
 from guide_server import verify_server
 
@@ -32,6 +34,7 @@ GUIDES = (
     "transactions",
     "mcp-analytics",
     "native-configuration",
+    "native-doctor",
     "native-identity",
     "native-discovery",
     "native-openapi",
@@ -167,7 +170,17 @@ def run(guide: str, lang: str, code: str, folder: Path, packed: bool, request: s
 
     if lang == "python":
         write("snippet.py", code)
-        launch(sys.executable, "-I", "snippet.py")
+        if packed:
+            launch(sys.executable, "-I", "snippet.py")
+        else:
+            launch(
+                sys.executable,
+                "-I",
+                "-c",
+                "import runpy, sys; sys.path.insert(0, sys.argv[1]); "
+                "runpy.run_path('snippet.py', run_name='__main__')",
+                str(ROOT / "sdks/python/src"),
+            )
     elif lang == "go":
         module = go_module(folder, packed)
         if guide == "language-reference":
@@ -193,7 +206,10 @@ def run(guide: str, lang: str, code: str, folder: Path, packed: bool, request: s
         write("Snippet.csproj", template("dotnet", "Conformance.csproj"))
         write("Program.cs", code)
         extra = (
-            ["-p:UsePackedConnect=true", "-p:RestoreAdditionalProjectSources=" + str(ARTIFACTS)]
+            [
+                "-p:UsePackedConnect=true",
+                "-p:RestoreAdditionalProjectSources=" + str(ARTIFACTS),
+            ]
             if packed
             else []
         )
@@ -208,7 +224,9 @@ def run(guide: str, lang: str, code: str, folder: Path, packed: bool, request: s
             write("src/lib.rs", code)
             check("cargo", "doc", "--lib", "--no-deps", "--locked", "--offline", "--quiet")
             return
-        if request:
+        # Doctor examples exit with the report status. Run them as binaries
+        # so process::exit cannot terminate the cargo test harness early.
+        if request or guide == "native-doctor":
             write("src/bin/guide_quote.rs", code)
             launch(rust_server(folder, env))
             return
@@ -217,8 +235,34 @@ def run(guide: str, lang: str, code: str, folder: Path, packed: bool, request: s
             code += "\n#[test]\nfn documented_example() { main().unwrap(); }\n"
         write("src/lib.rs", "#![allow(dead_code)]\n" + code)
         check(
-            "cargo", "test" if executable else "check", "--lib", "--locked", "--offline", "--quiet"
+            "cargo",
+            "test" if executable else "check",
+            "--lib",
+            "--locked",
+            "--offline",
+            "--quiet",
         )
+
+
+def exercise_doctor(lang: str, example: str, folder: Path, packed: bool) -> None:
+    # Start a private copy of the conformance fixture for this guide. Only
+    # the ephemeral port changes in the published code.
+    fixture = runpy.run_path(str(ROOT / "connect/doctor-conformance.py"))
+    fixture["TOOL"]["name"] = "bakery__quote_cart"
+    address = "http://127.0.0.1:3000"
+    assert example.count(address) == 1
+    with fixture["serve"]() as peer:
+        peer.mode = "modern"
+        run(
+            "native-doctor",
+            lang,
+            example.replace(address, peer.base),
+            folder,
+            packed,
+            None,
+        )
+        methods = [method for verb, method in peer.events if verb == "POST"]
+        assert methods == ["server/discover", "tools/list"], (lang, methods)
 
 
 if __name__ == "__main__":
@@ -228,16 +272,26 @@ if __name__ == "__main__":
     parser.add_argument("languages", nargs="*")
     args = parser.parse_args()
     ARTIFACTS.mkdir(exist_ok=True)
-    for name in [args.guide] if args.guide else (*GUIDES, *SERVERS):
+    installed = Path(os.environ.get("AGENTGATE_TEST_INSTALL", ARTIFACTS / "installed"))
+    guides = [args.guide] if args.guide else (*GUIDES, *SERVERS)
+    js_examples = {"search-quality", "transactions", "native-plugins", "mcp-analytics"}
+    if args.packed:
+        if not args.languages and js_examples.intersection(guides):
+            check_node_install(installed)
+        if (
+            "python" in (args.languages or LANGUAGES)
+            and SERVERS.get(args.guide, "python") == "python"
+        ):
+            check_python_install()
+    for name in guides:
         source = (ROOT / "docs" / (name + ".md")).read_text(encoding="utf-8")
         if name in SANDBOX_GUIDES:
-            assert "AGENTGATE_ALLOW_SANDBOX=1" in source, (name, "missing sandbox instructions")
-        if (
-            name in {"search-quality", "transactions", "native-plugins", "mcp-analytics"}
-            and not args.languages
-        ):
+            assert "AGENTGATE_ALLOW_SANDBOX=1" in source, (
+                name,
+                "missing sandbox instructions",
+            )
+        if name in js_examples and not args.languages:
             [script] = re.findall(r"^```js\n(.*?)^```$", source, re.DOTALL | re.MULTILINE)
-            installed = Path(os.environ.get("AGENTGATE_TEST_INSTALL", ARTIFACTS / "installed"))
             # Resolve imports from the chosen installation and keep the fixture
             # out of the repository root and any existing consumer project.
             with tempfile.TemporaryDirectory(dir=installed if args.packed else ARTIFACTS) as temp:
@@ -274,7 +328,10 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
                     path = Path(folder)
                     prepare_fixture(name, path)
-                    run(name, lang, example, path, args.packed, request)
+                    if name == "native-doctor":
+                        exercise_doctor(lang, example, path, args.packed)
+                    else:
+                        run(name, lang, example, path, args.packed, request)
                     if name == "native-operations":
                         original = receipt(path)
                         run(name, lang, example, path, args.packed, request)

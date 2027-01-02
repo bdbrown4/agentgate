@@ -106,7 +106,17 @@ Use a clean checkout at the revision you are reviewing. Follow the [Connect work
 | Go | Run `python connect/package-go.py`. It builds the module ZIP, downloads it via a temporary file proxy, compares each member and builds both examples and the consumer. |
 | Rust | Run `cargo package --locked` in `sdks/rust`. Run the unpacked crate's default tests first. Then use the workflow's manifest paths and `--all-features` to build Doctor and both examples, followed by the contract consumer. Reversing the order can replace Doctor with a build that lacks the storage drivers. The guide check uses `package/agentgate-connect-1.4.0` under `CARGO_TARGET_DIR`, defaulting to `sdks/rust/target`. |
 
-The [guide check](doc-snippets.py) builds the examples with the normal toolchains. When it starts each native quote or OAuth server, it restricts `PATH` to that example's temporary directory and omits the host's application credentials. The example runs on a temporary loopback port. The OAuth flow uses a freshly generated local key.
+In `--packed` mode the [guide check](doc-snippets.py) verifies the resolved
+Node entry and compares the installed JavaScript with the tarball in
+`connect/artifacts`. It checks the isolated Python interpreter against
+the wheel in `sdks/python/dist`. Keep both archives in place. A workspace
+link or an editable install can otherwise hide a packaging error.
+
+The [programmatic Doctor examples](../docs/native-doctor.md) run against a
+temporary loopback peer. The harness substitutes its port, checks each exit
+code and verifies that the only RPCs are discovery and tool listing.
+
+The guide check builds the examples with the normal toolchains. When it starts each native quote or OAuth server, it restricts `PATH` to that example's temporary directory and omits the host's application credentials. The example runs on a temporary loopback port. The OAuth flow uses a freshly generated local key.
 
 For a focused check of the [language reference](../docs/language-reference.md), run `node connect/check-sdk-reference.mjs` after building TypeScript and `python connect/doc-snippets.py --packed --guide language-reference` after preparing the four native packages. The latter checks Python attributes, compiles C# references, looks up Go symbols with `go doc` and resolves Rust paths with `rustdoc`. To check one column, append `python`, `csharp`, `go` or `rust`.
 

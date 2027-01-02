@@ -37,9 +37,10 @@ It covers five independent gateways and Doctor implementations. See the
    application decide business rules. Each SDK uses the language's own
    concurrency and error model.
 4. **Contributor experience.** An example that compiles can still promise
-   the wrong behavior. The tutorials now verify that an approval requires
-   a retry, that a revision change invalidates the example's approval and
-   that a denied charge never reaches the provider.
+   the wrong behavior. The tutorials verify that approval requires a retry,
+   a different revision cannot use the grant and a denied charge never
+   reaches the provider. The original grant remains valid for its exact
+   arguments. The host must check the current revision before sending.
 
 ## Findings by SDK
 

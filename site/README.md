@@ -6,8 +6,9 @@ The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Page
 
 The version selector compares all five SDKs with the repository tag for
 the TypeScript package version. Runtime sources, CLIs, bundled data and
-package manifests count. Editing a guide, test or example alone leaves
-the release label intact. A preview lists the SDKs that changed and links
+package manifests count. Standalone guides, examples and test directories
+are excluded. Tests inside a runtime source tree, such as Rust modules
+under `src/`, count as source changes. A preview lists the SDKs that changed and links
 to the newest tagged guides. The TypeScript API reference and its JSON
 export track TypeScript separately, so a Python change alone keeps the
 published TypeScript source links. The builder reads archived Markdown
