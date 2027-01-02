@@ -563,7 +563,9 @@ impl PaymentsEngine {
             let won = match self.store.get(&key).await? {
                 None => self.store.add(&key, marker, None).await?,
                 Some(v) if owned(&v) => true,
-                Some(v) if v["status"] == "released" => {
+                // Untagged legacy releases expire. A CAS would preserve
+                // that expiry on what must be a durable single-use claim.
+                Some(v) if v["status"] == "released" && !field(&v, "owner").is_empty() => {
                     self.store.compare_and_set(&key, &v, marker, None).await?
                 }
                 _ => false,

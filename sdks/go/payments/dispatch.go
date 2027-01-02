@@ -125,7 +125,9 @@ func (p *PaymentsEngine) claimConsents(ctx context.Context, claim, proof object)
 		switch {
 		case old == nil:
 			won, err = p.Store.Add(ctx, k, marker, 0)
-		case old["status"] == "released":
+		case old["status"] == "released" && asString(old["owner"]) != "":
+			// An untagged legacy release has a one-minute TTL. Let it
+			// expire instead of inheriting that deadline on a new claim.
 			won, err = p.Store.CompareAndSet(ctx, k, old, marker, 0)
 		case ownsConsent(old, claim):
 			continue

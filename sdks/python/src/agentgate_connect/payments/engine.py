@@ -9,6 +9,7 @@ from contextlib import suppress
 from copy import deepcopy
 from typing import NotRequired, Protocol, TypedDict
 from urllib.parse import quote
+from uuid import uuid4
 
 from ..approval import ApprovalGate
 from ..gateway import Principal, invoke
@@ -464,6 +465,12 @@ class PaymentsEngine:
                 if not await self.store.add(key, marker):
                     return False
             elif old.get("status") == "released" or old.get("operationId") == claim["id"]:
+                # An untagged legacy release has a one-minute TTL. A CAS
+                # would inherit that deadline and make the new grant reusable.
+                if old.get("status") == "released" and not (
+                    isinstance(old.get("owner"), str) and old["owner"]
+                ):
+                    return False
                 if not await self.store.compare_and_set(key, old, marker):
                     return False
             else:
@@ -485,7 +492,8 @@ class PaymentsEngine:
                         or owner.get("attempt") != claim["attempt"]
                     ):
                         break
-                    if await self.store.compare_and_set(key, owner, {"status": "released"}, 60):
+                    released = {"status": "released", "owner": str(uuid4())}
+                    if await self.store.compare_and_set(key, owner, released):
                         break
                 except Exception:
                     # A persistent store failure must leave the grant bound.

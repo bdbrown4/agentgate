@@ -18,7 +18,7 @@
 //   - a replay returns the exact provider outcome that was recorded
 //     (authorized, captured, refunded) - a capture is never invented.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { interruptPayment, OperationTransitionError, type OperationJournal, type OperationRecord } from '../operations.ts';
 import type { ApprovalGate } from '../approval.ts';
 import { hashArguments, stableStringify } from '../approval.ts';
@@ -104,7 +104,13 @@ export interface PaymentsEngineOptions {
   ap2?: Ap2Verifier;
   now?: () => number;
 }
-interface ConsentMarker { operationId?: string; attempt?: number; at?: number; status?: 'released' }
+interface ConsentMarker {
+  operationId?: string;
+  attempt?: number;
+  at?: number;
+  status?: 'released';
+  owner?: string;
+}
 
 
 interface StoredTerms {
@@ -452,7 +458,13 @@ export class PaymentsEngine {
     for (const key of this.consentKeys(ap2)) {
       const marker = { operationId: record.id, attempt: record.attempt, at: this.now() };
       const current = await this.store.get<ConsentMarker>(key);
-      if (current && current.status !== 'released' && current.operationId !== record.id) return false;
+      // Legacy releases expire after 60 seconds. A CAS would preserve that
+      // deadline on the new claim, so wait for an untagged release to expire.
+      if (current?.status === 'released') {
+        if (typeof current.owner !== 'string' || !current.owner) return false;
+      } else if (current && current.operationId !== record.id) {
+        return false;
+      }
       // An older record without attempt is bound to this operation already.
       const won = current
         ? await this.store.compareAndSet!<ConsentMarker>(key, current, marker)
@@ -472,7 +484,8 @@ export class PaymentsEngine {
         try {
           const owner = await this.store.get<ConsentMarker>(key);
           if (!owner || owner.operationId !== record.id || owner.attempt !== record.attempt) break;
-          if (await this.store.compareAndSet<ConsentMarker>(key, owner, { status: 'released' }, 60)) break;
+          const released = { status: 'released' as const, owner: randomUUID() };
+          if (await this.store.compareAndSet<ConsentMarker>(key, owner, released)) break;
         } catch {
           // Failing closed may strand a grant. It cannot permit a second debit.
         }

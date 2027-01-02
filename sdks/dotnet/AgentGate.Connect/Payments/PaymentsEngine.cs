@@ -266,10 +266,19 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         {
             var marker = new JsonObject { ["operationId"] = id, ["attempt"] = attempt, ["at"] = Clock.GetUtcNow().ToUnixTimeMilliseconds() };
             var prior = await store.GetAsync(name, token);
-            var claimed = prior == null ? await store.AddAsync(name, marker, token: token)
-                : OwnsConsent(prior, id, attempt) || ((string?)prior["status"] == "released" ||
-                    (string?)prior["operationId"] == id && ((int?)prior["attempt"] ?? 1) < attempt) &&
-                    await store.CompareAndSetAsync(name, prior, marker, token: token);
+            bool claimed;
+            if (prior == null)
+                claimed = await store.AddAsync(name, marker, token: token);
+            else if (OwnsConsent(prior, id, attempt))
+                continue;
+            else
+            {
+                // CAS would carry a legacy release's one-minute TTL into the new claim.
+                var reusable = (string?)prior["status"] == "released"
+                    ? AgentGateway.Str(prior["owner"]) is { Length: > 0 }
+                    : (string?)prior["operationId"] == id && ((int?)prior["attempt"] ?? 1) < attempt;
+                claimed = reusable && await store.CompareAndSetAsync(name, prior, marker, token: token);
+            }
             if (!claimed && !OwnsConsent(await store.GetAsync(name, token), id, attempt))
             {
                 await ReleaseConsent(claim, proof);

@@ -332,10 +332,42 @@ def check(client,x,other):
     assert spend("first",order,charge)==dict(result="paid",captures=1)
     fresh_order,fresh_charge=grant("checkout",x.m),grant("payment",x.p)
     assert spend("next",reordered(order),fresh_charge)==dict(result="declined",captures=0)
+    # Refusing the reused open mandate unwinds the fresh checkout claim.
+    # Every released marker must be durable and uniquely identifiable.
+    markers = [client("get", key=key) for key in client("list", key="payments:ap2:")]
+    released = [row for row in markers if row.get("status") == "released"]
+    assert released and all(row.get("owner") for row in released), (client.name, "release marker")
+    assert len({row["owner"] for row in released}) == len(released)
     assert spend("third",fresh_order,reordered(charge))==dict(result="declined",captures=0)
     assert spend("last",fresh_order,fresh_charge)==dict(result="paid",captures=1)
     client("clear")
     return num
+
+
+def check_consent_expiry(client, sample):
+    """A successful claim must never inherit a legacy release deadline."""
+    import sqlite3
+    from contextlib import closing
+
+    client("open", store="sqlite", namespace="ap2_expiry")
+    client("clear")
+    key = "payments:ap2:consent:" + sample.hash
+
+    def spend(name):
+        return client("ap2", action="engine", value=sample.operation(name), **sample.args)
+
+    # Older release markers expired after one minute. CAS with no new TTL
+    # preserves that deadline, so leave the old marker alone until it expires.
+    client("set", key=key, value={"status": "released"}, ttlMs=60_000)
+    assert spend("legacy") == dict(result="declined", captures=0), client.name
+    assert client("get", key=key) == {"status": "released"}
+    with closing(sqlite3.connect(client.folder / "test.sqlite3")) as db:
+        db.execute("UPDATE ap2_expiry SET expires_at = 1 WHERE key = ?", (key,))
+        db.commit()
+        assert spend("after-expiry") == dict(result="paid", captures=1), client.name
+        assert db.execute("SELECT expires_at FROM ap2_expiry WHERE key = ?", (key,)).fetchone() == (None,)
+        assert spend("replay") == dict(result="declined", captures=0), client.name
+    client("clear")
 
 
 if __name__=="__main__":
@@ -348,6 +380,7 @@ if __name__=="__main__":
         for i,c in enumerate(clients):
             c("open",store="memory",namespace="ap2")
             n=sum(check(c,x,clients[(i+1)%len(clients)]) for x in samples)
+            check_consent_expiry(c, samples[0])
             print("PASS",c.name,n,"AP2 merchant checks across",*ALGS,flush=True)
         for backend in ["sqlite"]+(["postgres","redis"] if opts.external else []):
             name="ap2_"+secrets.token_hex(6)
