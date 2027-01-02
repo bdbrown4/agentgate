@@ -245,7 +245,7 @@ public sealed partial class AcpSurface(PaymentsEngine engine, AcpMerchantHost me
             await mutation.SaveAsync(rec, Retention(rec), token);
             return Error(409, "session_expired", $"Checkout session '{s["id"]}' expired") with { Cache = true };
         }
-        if (action == "complete") return await Complete(g, who, rec, body, mutation, token);
+        if (action == "complete") return await CompleteAsync(g, who, rec, body, mutation, token);
         if (Text(s["status"]) == "complete_in_progress") return Error(409, "payment_in_progress", "A payment is in progress or awaiting reconciliation");
         if (action == "cancel")
         {
