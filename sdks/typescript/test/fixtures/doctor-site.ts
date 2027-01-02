@@ -140,7 +140,10 @@ export async function startDoctorSite(options: DoctorSiteOptions = {}): Promise<
     if (options.legacyHandshakeOnly && req.method === 'POST' && pathname === at('/mcp') && req.headers['mcp-method'] === 'server/discover') {
       // Refuse the modern handshake; the client must fall back to initialize.
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32601, message: 'Method not found' } }));
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { id } = JSON.parse(body);
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }));
       return;
     }
     if (options.mcpCard && req.method === 'GET' && pathname === at('/mcp/server-card')) {

@@ -159,6 +159,7 @@ interface DoctorState {
     DoctorOptions;
   /** Epoch ms after which no new request starts (the run's total time budget). */
   deadline: number;
+  budgetSignal?: AbortSignal;
   origin: string;
   checks: DoctorCheck[];
   tools: string[];
@@ -224,7 +225,10 @@ async function readCapped(res: Response, max: number): Promise<string> {
 function requestSignal(state: DoctorState) {
   const remaining = state.deadline - Date.now();
   if (remaining <= 0) throw new Error('exceeded the total time budget for this run');
-  return AbortSignal.timeout(Math.min(state.options.timeoutMs, remaining));
+  if (remaining > state.options.timeoutMs) return AbortSignal.timeout(state.options.timeoutMs);
+  // A run-wide timeout must still be visible when an optional probe
+  // catches its own network failures and records a skip.
+  return (state.budgetSignal ??= AbortSignal.timeout(remaining));
 }
 
 /**
@@ -1015,13 +1019,20 @@ async function discoverDestinations(
       continue;
     }
     const candidates = destination.conventional(url);
+    if (key === 'mcp.endpoint') {
+      const root = new URL('/mcp', url).href;
+      if (!candidates.includes(root)) candidates.push(root);
+    }
     let conventional: Fetched | undefined;
     for (const candidate of candidates) {
       try {
         conventional = await boundedFetch(state, candidate, { headers: { accept: '*/*' } });
-        if (conventionalAnswer(key, conventional)) break;
+        // Only a missing page-relative route permits probing the origin root.
+        // In particular, a 405 excluding POST is an explicit refusal.
+        if (conventional.status !== 404 || conventional.redirected) break;
       } catch {
         conventional = undefined;
+        break;
       }
     }
     if (conventional && conventionalAnswer(key, conventional)) {
@@ -1476,6 +1487,16 @@ async function checkMcp(state: DoctorState, page: VisitedPage, plan: McpPlan) {
     if (server) await checkToolListing(state, send, server, fetched);
     checkCardAgreement(state, mcpEndpoint, plan, server);
   }
+  const expected = state.options.expectedTools;
+  if (!mcpDisabled && (remoteBlocked || !mcpEndpoint) && expected?.length) {
+    add(state, {
+      id: 'mcp.expected-tools',
+      title: 'Expected tools are listed',
+      status: 'fail',
+      expected: expected.join(', '),
+      observed: remoteBlocked ? 'Cannot verify an off-origin endpoint.' : 'No MCP endpoint found.',
+    });
+  }
 }
 
 async function visitPage(
@@ -1648,6 +1669,7 @@ async function runDoctor(
     });
   }
 
+  if (state.budgetSignal?.aborted || Date.now() >= state.deadline) state.incomplete = true;
   const summary = summarize(state.checks);
   return {
     schemaVersion: 1,

@@ -78,10 +78,14 @@ class Peer(BaseHTTPRequestHandler):
         self.server.requests.append((self.command, self.path, "Authorization" in self.headers,
                                      self.headers.get("Origin"), self.headers.get("Accept")))
         if mode.startswith("conventional-"):
-            if self.path == "/":
+            if self.path in ("/", "/shop/"):
                 self.respond("<html><body>Bakery</body></html>", "text/html")
+            elif self.path == "/shop/mcp" and mode == "conventional-nested-denied":
+                self.respond("", "text/plain", 405, Allow="OPTIONS")
             elif self.path == "/mcp":
-                if mode == "conventional-other":
+                if mode == "conventional-nested-denied":
+                    self.respond("", "text/plain", 405, Allow="POST")
+                elif mode == "conventional-other":
                     self.respond("", "text/plain", 405, Allow="OPTIONS, XPOST")
                 elif mode == "conventional-no-allow":
                     self.respond("", "text/plain", 405)

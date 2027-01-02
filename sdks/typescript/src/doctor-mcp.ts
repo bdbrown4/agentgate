@@ -32,17 +32,12 @@ const modernMeta = {
   'io.modelcontextprotocol/clientCapabilities': {},
 };
 
+function isReply(data: unknown, id: number): data is Record<string, unknown> {
+  return isRecord(data) && data.jsonrpc === '2.0' && data.id === id && !('method' in data);
+}
+
 function rpcResult({ status, data }: RpcOutcome, id: number) {
-  if (
-    status !== 200 ||
-    !isRecord(data) ||
-    data.jsonrpc !== '2.0' ||
-    data.id !== id ||
-    'method' in data ||
-    'error' in data ||
-    !isRecord(data.result)
-  )
-    return;
+  if (status !== 200 || !isReply(data, id) || 'error' in data || !isRecord(data.result)) return;
   return data.result;
 }
 
@@ -76,7 +71,17 @@ export async function negotiate(send: SendProbe): Promise<Connection | undefined
   ) {
     throw new Error('No compatible version in the server’s protocol rejection.');
   }
-  if (!result && discover.status === 200 && !error) throw new Error('Invalid server/discover response.');
+  if (!result && discover.status === 200) {
+    if (
+      !isReply(discover.data, 1) ||
+      'result' in discover.data ||
+      !isRecord(error) ||
+      !Number.isSafeInteger(error.code) ||
+      typeof error.message !== 'string'
+    ) {
+      throw new Error('Invalid server/discover response.');
+    }
+  }
   return initialize(send);
 }
 

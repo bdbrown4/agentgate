@@ -159,6 +159,24 @@ test('a malformed successful discovery does not trigger legacy negotiation or a 
   }
 });
 
+test('a malformed discovery error cannot be hidden by a legacy retry', async () => {
+  const error = { code: -32601, message: 'Unsupported method' };
+  for (const change of [
+    { error: 'invalid' }, { id: 2 }, { result: {} }, { method: 'initialize' },
+    { error: { code: 1.5, message: 'invalid' } }, { error: { code: -32601 } },
+    { jsonrpc: '1.0' }, { id: null },
+  ]) {
+    const { report, methods } = await run(async request => {
+      if (request.url === origin + '/') return html('<a href="/mcp">Connect</a>');
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const { id } = await request.json();
+      return Response.json({ jsonrpc: '2.0', id, error, ...change });
+    });
+    assert.equal(report.assessments.connection.outcome, 'handshake-failed');
+    assert.deepEqual(methods, ['server/discover']);
+  }
+});
+
 test('direct and catalog metadata can describe an off-origin endpoint without requesting it', async () => {
   for (const link of ['<link rel="mcp" href="https://other.example/mcp">', '<link rel="ai-catalog" href="/catalog">']) {
     const { report, methods, paths } = await run(request => request.url === origin + '/' ? html('<head>' + link + '</head>') :

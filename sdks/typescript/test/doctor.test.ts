@@ -130,6 +130,20 @@ test('the total time budget bounds the whole run, not just one request', async (
   assert.equal(check(report, 'mcp.handshake').status, 'fail');
 });
 
+test('a hanging unadvertised probe cannot turn a spent run budget into a pass', async () => {
+  const { report, toolCalls } = await probe({
+    hangMcp: true,
+    onRequest(req, res) {
+      if (req.url === '/') res.writeHead(200, { 'content-type': 'text/html' }).end('<html>Bakery</html>');
+      else if (req.url !== '/mcp') res.writeHead(404).end();
+    },
+  }, { timeoutMs: 5_000, maxDurationMs: 400 });
+  assert.equal(check(report, 'home.status').status, 'pass');
+  assert.equal(report.incomplete, true);
+  assert.equal(report.ok, false);
+  assert.equal(toolCalls, 0);
+});
+
 test('legacy servers: falls back to initialize when server/discover is refused', async () => {
   const { report } = await probe({ legacyHandshakeOnly: true });
   assert.equal(check(report, 'mcp.handshake').status, 'pass');

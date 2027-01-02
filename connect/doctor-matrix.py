@@ -43,6 +43,11 @@ def http_scenarios():
     for name in ("conventional-200", "conventional-405", "conventional-404",
                  "conventional-other", "conventional-no-allow"):
         yield name, name, []
+    yield "nested-fallback", "conventional-nested-405", REQUIRED
+    yield "nested-stop", "conventional-nested-denied", REQUIRED
+    yield "required-absent", "conventional-404", REQUIRED
+    yield "required-no-post", "conventional-other", REQUIRED
+    yield "required-offsite", "foreign", REQUIRED
     yield "redirect-root", "redirect", ROOT
     yield "redirect-loop", "redirect-loop", []
     yield "html-404", "html-404", []
@@ -88,7 +93,7 @@ def capture(language, options):
             if args[0] == "--stdio":
                 assert "url" not in doc and "origin" not in doc
             else:
-                assert doc["url"] == args[0] + "/" and doc["origin"] == args[0], (language, label)
+                assert doc["url"] == args[0].rstrip("/") + "/" and doc["origin"] == peer.base, (language, label)
             if language != "typescript":
                 assert all(c["title"] != "Doctor finding" for c in doc["checks"]), (language, label)
             results[label] = doc
@@ -98,10 +103,18 @@ def capture(language, options):
                 if options.only and label not in options.only:
                     continue
                 peer.mode, peer.events, peer.requests = mode, [], []
-                run(label, peer.base, "--json", *flags)
+                url = peer.base + "/shop/" if mode.startswith("conventional-nested-") else peer.base
+                run(label, url, "--json", *flags)
                 assert not other.events and ("POST", "tools/call") not in peer.events
+                if label in ("required-absent", "required-no-post", "required-offsite", "nested-stop"):
+                    report = results[label]
+                    assert not report["ok"] and not report["incomplete"], (language, label)
+                    assert any(c["id"] == "mcp.expected-tools" and c["status"] == "fail"
+                               for c in report["checks"]), (language, label)
+                    assert not any(verb == "POST" for verb, _ in peer.events), (language, label)
                 if mode.startswith("conventional-"):
-                    reachable = mode in ("conventional-200", "conventional-405", "conventional-no-allow")
+                    reachable = mode in ("conventional-200", "conventional-405", "conventional-no-allow",
+                                         "conventional-nested-405")
                     methods = [method for verb, method in peer.events if verb == "POST"]
                     assert methods == (["server/discover", "tools/list"] if reachable else []), (language, mode, methods)
                     assessments = results[label]["assessments"]
