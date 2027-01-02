@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import re
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -36,7 +37,11 @@ _RESERVED = {
     "a2a-version",
 }
 _background: set[asyncio.Task[None]] = set()
-exchange_deadline: ContextVar[float | None] = ContextVar("federation_deadline", default=None)
+# Let the owner of the outer deadline decide whether it fired. In particular,
+# event loops may deliver a scheduled callback up to one clock tick early.
+exchange_expired: ContextVar[Callable[[], bool]] = ContextVar(
+    "federation_expired", default=lambda: False
+)
 
 
 def background(coro):
@@ -312,12 +317,8 @@ class Source:
                     )
                     return result, res.headers
         except asyncio.CancelledError:
-            deadline = exchange_deadline.get()
-            outcome = (
-                "timeout"
-                if deadline is not None and asyncio.get_running_loop().time() >= deadline
-                else "cancelled"
-            )
+            expired = exchange_expired.get()
+            outcome = "timeout" if expired() else "cancelled"
             raise
         except Exception as err:
             outcome = (

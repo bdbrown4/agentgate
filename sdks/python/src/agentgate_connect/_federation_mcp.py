@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
-from ._federation_http import background, exchange_deadline
+from ._federation_http import background, exchange_expired
 from ._federation_params import compile_param_headers, field_value
 from ._version import __version__
 from .federation_inventory import _contract, _require, _version
@@ -88,7 +88,12 @@ def _descriptor(raw):
 
 def _handler(s, name, bindings):
     async def handle(args, ctx):
-        token = exchange_deadline.set(ctx.deadline)
+        deadline = ctx.deadline
+
+        def expired() -> bool:
+            return deadline is not None and asyncio.get_running_loop().time() >= deadline
+
+        token = exchange_expired.set(expired)
         try:
             async with _connection(s) as request:
                 result = await request(
@@ -120,16 +125,16 @@ def _handler(s, name, bindings):
                 ],
             }
         finally:
-            exchange_deadline.reset(token)
+            exchange_expired.reset(token)
 
     return handle
 
 
 async def discover(s):
-    deadline = asyncio.get_running_loop().time() + (s.timeout_ms or 30000) / 1000
-    token = exchange_deadline.set(deadline)
+    timer = asyncio.timeout((s.timeout_ms or 30000) / 1000)
+    token = exchange_expired.set(timer.expired)
     try:
-        async with asyncio.timeout_at(deadline), _connection(s, True) as request:
+        async with timer, _connection(s, True) as request:
             if s.version == _MODERN:
                 info = await request("server/discover", {})
                 _require(
@@ -182,4 +187,4 @@ async def discover(s):
         s.update(status="failed")
         raise RuntimeError("Federation discovery failed for " + s.namespace) from None
     finally:
-        exchange_deadline.reset(token)
+        exchange_expired.reset(token)

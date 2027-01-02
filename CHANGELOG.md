@@ -29,6 +29,9 @@ No change to public package names or gateway entry points is required.
 - Protect private approval failures on both JSON and event streams,
   release cancelled MCP requests, and validate A2A artifacts before
   binding tasks. Stop journal migration on malformed scoped records.
+- Report a Python MCP discovery deadline as a timeout even when the
+  event loop delivers the timer callback before the next clock tick.
+  Explicit caller cancellation keeps its own outcome.
 - Keep TypeScript Doctor within its discovery budget, including when
   the homepage is missing or the conventional MCP path returns HTML.
   Correct generated scoped tool examples and simulation inputs.

@@ -233,7 +233,7 @@ below describe this review only.
 | SDK | Before | After | Other checks that passed |
 | --- | ---: | ---: | --- |
 | TypeScript 5.9.3, Node 22.23.4 | 1,314 | 1,334 | Six extension tests as well, strict type and unused checks, build, npm tarball, Express and Next.js consumers |
-| Python 3.12.14 | 236 | 252 | Ruff format and lint, mypy for Linux and Windows, wheel install, source distribution, Twine and dependency checks |
+| Python 3.12.14 | 236 | 254 | Ruff format and lint, mypy for Linux and Windows, wheel install, source distribution, Twine and dependency checks |
 | .NET SDK 10.0.405 | 17 groups | 17 groups | Additional cases within groups, library formatting and analyzers, six Release builds with warnings as errors, NuGet consumers and Doctor tool |
 | Go 1.27.5 | 170 | 184 | Includes subtests. Same result under the race detector, clean gofmt, vet, module checks, build and package installation |
 | Rust 1.97.0 | 127 | 137 | All features. Packaged default tests rose from 124 to 134. rustfmt, Clippy with warnings denied, build and package checks passed |
@@ -249,6 +249,10 @@ incomplete test.
   when Fetch signals a disconnect, including when the consumer never
   cancels the response body. The [.NET checks](../../sdks/dotnet/Checks)
   require outstanding progress frames to finish before the final reply.
+- **Federation.** The Python [deadline tests](../../sdks/python/tests/test_federation_timing.py)
+  distinguish a discovery timer firing early from caller cancellation.
+  The transport uses the timeout owner's signal instead of sampling a
+  second clock to decide why discovery stopped.
 - **Checkout.** The [payment fixtures](../../connect/payments-conformance.py)
   exercise 176 dispatch and surface checks per SDK. They also interrupt
   a budget write, retry a cancelled operation and keep unresolved evidence
