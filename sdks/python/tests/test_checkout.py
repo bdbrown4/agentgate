@@ -85,6 +85,36 @@ def test_checkout_retries_and_refunds():
     asyncio.run(run(True))
 
 
+def test_expired_checkout_waits_for_positive_recovery_evidence():
+    async def run():
+        async with shop() as s:
+            path = await s.create()
+            # The worker stopped after locking the session but before starting a payment.
+            key = "acp:session:" + path.rsplit("/", 1)[1]
+            record = await s.store.get(key)
+            record["session"]["status"] = "complete_in_progress"
+            await s.store.set(key, record)
+            s.clock.ms += 61_000
+
+            async def unavailable(*args):
+                raise OSError("internal journal detail")
+
+            lookup = s.engine.attempt_state
+            s.engine.attempt_state = unavailable
+            response = await s.pay(path)
+            assert not s.provider.dispatches
+            assert response.status_code == 502 and response.json()["code"] == "payment_engine_error"
+            assert "internal journal detail" not in response.text
+            assert (await s.store.get(key))["session"]["status"] == "complete_in_progress"
+
+            s.engine.attempt_state = lookup
+            retry = await s.pay(path)
+            assert retry.status_code == 409 and retry.json()["code"] == "session_expired"
+            assert not s.provider.dispatches
+
+    asyncio.run(run())
+
+
 def test_checkout_lease_ownership_and_expiry():
     async def run():
         clock = SimpleNamespace(ms=100)

@@ -21,6 +21,9 @@ It covers five independent gateways and Doctor implementations. See the
    It also distinguishes a worker stopping before the first journal entry
    from a cancellation while the provider may still be acting. The first
    must expire. The second must keep the attempt key for reconciliation.
+   A [Python regression](../../sdks/python/tests/test_checkout.py) also
+   checks a failed journal read. Recovery waits until the store can
+   distinguish these two cases.
 2. **Caller isolation and protocol errors.** A handler can be correct while
    the adapter leaks a mutable notice between requests, drops the request
    ID or invokes a prompt on malformed input. The

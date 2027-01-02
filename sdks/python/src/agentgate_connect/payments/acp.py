@@ -575,14 +575,20 @@ class AcpSurface:
                 rec["paymentAttempt"] = attempt + 1
             return normal
 
-        if (
-            recovering
-            and self.now() >= round(datetime.fromisoformat(s["expires_at"]).timestamp() * 1000)
-            and await retry_status() != "complete_in_progress"
+        if recovering and self.now() >= round(
+            datetime.fromisoformat(s["expires_at"]).timestamp() * 1000
         ):
-            s["status"] = "expired"
-            await self.save(rec, lease)
-            return _err(409, "session_expired", "The checkout expired before payment")
+            # A lock alone cannot justify payment after expiry. A failed read must
+            # leave the checkout locked without starting a new payment.
+            try:
+                state = await self.engine.attempt_state(principal, key, "acp__checkout_complete")
+            except Exception as error:
+                _report("recovery", error, s["id"], key, token)
+                return _err(502, "payment_engine_error", "The payment could not be processed")
+            if state != "in-progress":
+                s["status"] = "expired"
+                await self.save(rec, lease)
+                return _err(409, "session_expired", "The checkout expired before payment")
         s.update(status="complete_in_progress", updated_at=stamp(self.now()))
         await self.save(rec, lease)
 
