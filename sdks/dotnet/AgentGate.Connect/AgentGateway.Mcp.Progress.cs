@@ -16,11 +16,14 @@ public sealed partial class AgentGateway
 
         public async Task ReportAsync(double value, double? total, string? message)
         {
+            HttpContext target;
             Task previous;
             TaskCompletionSource finished;
             lock (gate)
             {
                 if (destination is null || cancellation.IsCancellationRequested) return;
+                // Closing stops admission but cannot revoke a queued frame.
+                target = destination;
                 previous = tail;
                 finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 tail = finished.Task;
@@ -29,9 +32,7 @@ public sealed partial class AgentGateway
             try
             {
                 await previous;
-                HttpContext? target;
-                lock (gate) target = destination;
-                if (target is null || cancellation.IsCancellationRequested) return;
+                if (cancellation.IsCancellationRequested) return;
 
                 JsonObject data = new() { ["progressToken"] = token?.DeepClone(), ["progress"] = value };
                 if (total.HasValue) data["total"] = total;

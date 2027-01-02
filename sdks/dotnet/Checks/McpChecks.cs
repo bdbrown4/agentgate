@@ -39,10 +39,10 @@ internal static partial class GatewayChecks
         var gateway = new AgentGateway(new("Progress", Site));
         var stream = new BlockedFrame();
         var reported = Signal();
-        Task? write = null;
+        Task[]? writes = null;
         gateway.Tool(new("report", "Test", Obj, (_, call) =>
         {
-            write = call.ProgressAsync(1);
+            writes = [call.ProgressAsync(1), call.ProgressAsync(2)];
             reported.TrySetResult();
             return ValueTask.FromResult(new JsonObject { ["done"] = true });
         }, Public: true));
@@ -56,10 +56,11 @@ internal static partial class GatewayChecks
         }
         finally { stream.Release.TrySetResult(); }
 
-        await Task.WhenAll(handling, write!).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(handling, Task.WhenAll(writes!)).WaitAsync(TimeSpan.FromSeconds(5));
         var frames = Raw(request).Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
-        Require(frames.Length == 2 && frames[0].Contains("notifications/progress") && frames[1].Contains("\"result\""),
-            "final response must follow the in-flight progress frame");
+        Require(frames.Length == 3 && frames[0].Contains("\"progress\":1")
+            && frames[1].Contains("\"progress\":2") && frames[2].Contains("\"result\""),
+            "the final response must follow both admitted progress frames in order");
     }
 
     private sealed class SharedNotice : IApprovalService
