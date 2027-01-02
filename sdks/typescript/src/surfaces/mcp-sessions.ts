@@ -31,7 +31,7 @@ export function createSessions(handlers: McpHandlers) {
   const sessions = new Map<string, Session>();
   const MAX_SESSIONS = handlers.maxSessions ?? 1000;
   const MAX_PER_PRINCIPAL = handlers.maxSessionsPerPrincipal ?? 100;
-  if (![MAX_SESSIONS, MAX_PER_PRINCIPAL].every(n => Number.isSafeInteger(n) && n > 0)) {
+  if (![MAX_SESSIONS, MAX_PER_PRINCIPAL].every((n) => Number.isSafeInteger(n) && n > 0)) {
     throw new RangeError('MCP session limits must be positive integers');
   }
   let sequence = 0;
@@ -55,7 +55,11 @@ export function createSessions(handlers: McpHandlers) {
         sessions.delete(id);
         continue;
       }
-      if (session.anonymous !== principal.anonymous || (!principal.anonymous && session.principal !== principal.id)) continue;
+      if (
+        session.anonymous !== principal.anonymous ||
+        (!principal.anonymous && session.principal !== principal.id)
+      )
+        continue;
       count++;
       if (!busy && (!idle || idle.touched > session.touched)) idle = session;
     }
@@ -100,8 +104,13 @@ export function createSessions(handlers: McpHandlers) {
     // the id, so two anonymous visitors never share the same owner.
     const id = crypto.randomUUID();
     sessions.set(id, {
-      id, protocolVersion, streams: new Set(), lastUsed: Date.now(), touched: ++sequence,
-      inUse: 0, anonymous: principal.anonymous,
+      id,
+      protocolVersion,
+      streams: new Set(),
+      lastUsed: Date.now(),
+      touched: ++sequence,
+      inUse: 0,
+      anonymous: principal.anonymous,
       principal: principal.anonymous ? anonymousSessionId(id) : principal.id,
     });
     return id;
@@ -140,7 +149,8 @@ export function mountSessionRoutes(gateway: AgentGateway, legacy: ReturnType<typ
     const session = sessions.get(sessionId);
     if (!session || session.principal !== auth.principal.id) return sessionNotFound();
     touch(session);
-    if (session.streams.size >= MAX_STREAMS_PER_SESSION) return badRequest('Too many open streams for this session');
+    if (session.streams.size >= MAX_STREAMS_PER_SESSION)
+      return badRequest('Too many open streams for this session');
 
     const encoder = new TextEncoder();
     let ping: ReturnType<typeof setInterval> | undefined;

@@ -13,13 +13,21 @@ interface Reply {
 async function rpc(url: string, body: JsonObject, headers: Record<string, string> = {}): Promise<Reply> {
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...headers,
+    },
     body: JSON.stringify(body),
   });
   const text = await response.text();
-  const payload = text.startsWith('event:') || text.startsWith('data:')
-    ? text.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? '{}'
-    : text;
+  const payload =
+    text.startsWith('event:') || text.startsWith('data:')
+      ? (text
+          .split('\n')
+          .find((line) => line.startsWith('data: '))
+          ?.slice(6) ?? '{}')
+      : text;
   const data = objectValue(JSON.parse(payload));
   return { status: response.status, result: objectValue(data?.result), error: objectValue(data?.error) };
 }
@@ -56,7 +64,11 @@ function toolStep({ status, result, error }: Reply): Step {
     return { status: 'ok', detail: 'approval pending (expected, tool not executed)' };
   }
   if (!result.isError) return { status: 'ok', detail: text };
-  if (/^(?:Tool failed|Hook failed|Tool timed out after |Tool policy changed |Tool result (?:withheld|did not match)|Approval service unavailable)/.test(text)) {
+  if (
+    /^(?:Tool failed|Hook failed|Tool timed out after |Tool policy changed |Tool result (?:withheld|did not match)|Approval service unavailable)/.test(
+      text,
+    )
+  ) {
     return { status: 'FAIL', detail: text };
   }
   if (/scope|Forbidden|unauthorized/i.test(text)) {
@@ -77,56 +89,91 @@ export async function runSimulation(base: string, output: NodeJS.WritableStream)
   write('simulating ' + base);
   const endpoint = base + '/mcp';
   const init = await rpc(endpoint, {
-    jsonrpc: '2.0', id: 1, method: 'initialize',
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
     params: {
-      protocolVersion: MCP_LEGACY_VERSION, capabilities: {},
+      protocolVersion: MCP_LEGACY_VERSION,
+      capabilities: {},
       clientInfo: { name: 'agentgate simulate', version: VERSION },
     },
   });
-  step(init.status === 200 && !init.error, 'MCP initialize', objectValue(init.result?.serverInfo)?.name ?? init.error?.message);
+  step(
+    init.status === 200 && !init.error,
+    'MCP initialize',
+    objectValue(init.result?.serverInfo)?.name ?? init.error?.message,
+  );
 
   const list = await rpc(endpoint, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const tools = Array.isArray(list.result?.tools) ? list.result.tools.filter(isRecord) : [];
-  const names = tools.map(tool => tool.name).join(', ') || 'none';
+  const names = tools.map((tool) => tool.name).join(', ') || 'none';
   step(tools.length > 0, 'MCP tools/list', tools.length + ' tool(s): ' + names);
   for (const tool of tools) {
     const args = sampleArguments(tool.inputSchema);
     const call = await rpc(endpoint, {
-      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: tool.name, arguments: args },
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: tool.name, arguments: args },
     });
-    const label = 'MCP tools/call ' + tool.name + (Object.keys(args).length ? ' ' + JSON.stringify(args) : '');
+    const label =
+      'MCP tools/call ' + tool.name + (Object.keys(args).length ? ' ' + JSON.stringify(args) : '');
     const { status, detail } = toolStep(call);
     if (status === 'warn') write('warn ' + label + ' - ' + detail);
     else step(status === 'ok', label, detail);
   }
 
   const card = objectValue(await (await fetch(base + '/.well-known/agent-card.json')).json());
-  const first = Array.isArray(card?.supportedInterfaces) ? objectValue(card.supportedInterfaces[0]) : undefined;
+  const first = Array.isArray(card?.supportedInterfaces)
+    ? objectValue(card.supportedInterfaces[0])
+    : undefined;
   const version = card?.protocolVersion ?? first?.protocolVersion;
   step(Boolean(card?.name && version), 'A2A agent card', card?.name + ' (' + version + ')');
 
-  const modern = await rpc(endpoint, {
-    jsonrpc: '2.0', id: 5, method: 'server/discover',
-    params: {
-      _meta: {
-        'io.modelcontextprotocol/protocolVersion': MCP_MODERN_VERSION,
-        'io.modelcontextprotocol/clientCapabilities': {},
+  const modern = await rpc(
+    endpoint,
+    {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'server/discover',
+      params: {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': MCP_MODERN_VERSION,
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
       },
     },
-  }, { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'server/discover' });
+    { 'mcp-protocol-version': MCP_MODERN_VERSION, 'mcp-method': 'server/discover' },
+  );
   const versions = modern.result?.supportedVersions;
-  step(modern.status === 200 && !modern.error, 'MCP ' + MCP_MODERN_VERSION + ' server/discover',
-    (Array.isArray(versions) && versions.join(', ')) || modern.error?.message);
+  step(
+    modern.status === 200 && !modern.error,
+    'MCP ' + MCP_MODERN_VERSION + ' server/discover',
+    (Array.isArray(versions) && versions.join(', ')) || modern.error?.message,
+  );
 
   const message = {
-    kind: 'message', messageId: crypto.randomUUID(), role: 'user',
+    kind: 'message',
+    messageId: crypto.randomUUID(),
+    role: 'user',
     parts: [{ kind: 'text', text: 'Hello from agentgate simulate' }],
   };
-  const a2a = await rpc(base + '/a2a', { jsonrpc: '2.0', id: 4, method: 'message/send', params: { message } });
-  step(!a2a.error, 'A2A message/send', String(a2a.error?.message ?? a2a.result?.kind ?? 'answered').slice(0, 90));
+  const a2a = await rpc(base + '/a2a', {
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'message/send',
+    params: { message },
+  });
+  step(
+    !a2a.error,
+    'A2A message/send',
+    String(a2a.error?.message ?? a2a.result?.kind ?? 'answered').slice(0, 90),
+  );
 
-  write(failures
-    ? '\n' + failures + ' step(s) failed. Fix the config, then run "agentgate simulate" again.'
-    : '\nEverything answered. Next: mount the gateway in your app (agentgate --help).');
+  write(
+    failures
+      ? '\n' + failures + ' step(s) failed. Fix the config, then run "agentgate simulate" again.'
+      : '\nEverything answered. Next: mount the gateway in your app (agentgate --help).',
+  );
   return failures ? 1 : 0;
 }

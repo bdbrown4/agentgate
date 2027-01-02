@@ -31,7 +31,9 @@ function stopped(): Response {
 
 function formatIssuePath(path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string {
   return path
-    .map((segment) => String(typeof segment === 'object' && segment !== null && 'key' in segment ? segment.key : segment))
+    .map((segment) =>
+      String(typeof segment === 'object' && segment !== null && 'key' in segment ? segment.key : segment),
+    )
     .join('.');
 }
 
@@ -45,7 +47,9 @@ async function validateToolArguments(
     const outcome = await schema['~standard'].validate(args);
     if (outcome.issues) {
       const message = outcome.issues
-        .map((issue) => (issue.path?.length ? `${formatIssuePath(issue.path)}: ${issue.message}` : issue.message))
+        .map((issue) =>
+          issue.path?.length ? `${formatIssuePath(issue.path)}: ${issue.message}` : issue.message,
+        )
         .join('; ');
       return { ok: false, message };
     }
@@ -71,11 +75,21 @@ interface MrtrRecord {
   approvalId: string;
 }
 
-async function mintRequestState(gateway: AgentGateway, principal: string, tool: string, args: unknown, approvalId: string): Promise<string | undefined> {
+async function mintRequestState(
+  gateway: AgentGateway,
+  principal: string,
+  tool: string,
+  args: unknown,
+  approvalId: string,
+): Promise<string | undefined> {
   const store = gateway.options.state;
   if (!store) return undefined;
   const token = crypto.randomUUID();
-  await store.set<MrtrRecord>(mrtrKey(token), { principal, tool, args: argsFingerprint(args), approvalId }, MRTR_TTL_SECONDS);
+  await store.set<MrtrRecord>(
+    mrtrKey(token),
+    { principal, tool, args: argsFingerprint(args), approvalId },
+    MRTR_TTL_SECONDS,
+  );
   return token;
 }
 
@@ -88,14 +102,26 @@ async function redeemRequestState(gateway: AgentGateway, token: unknown): Promis
 // Re-check after asynchronous work. A plugin can replace a tool while its
 // input is being parsed, an approval is pending, or a hook is running.
 function checkCurrent(call: ToolCall): Response | undefined {
-  const { signal, gateway, tool, name, id, message: { principal }, audit, respond } = call;
+  const {
+    signal,
+    gateway,
+    tool,
+    name,
+    id,
+    message: { principal },
+    audit,
+    respond,
+  } = call;
   if (signal.aborted) return stopped();
   if (gateway.registry.tools.get(name) !== tool) return error(id, -32602, `Unknown tool: ${name}`);
   try {
     gateway.assertToolPolicyUnchanged(tool);
   } catch (err) {
     audit(false);
-    const text = gateway.options.exposeErrors && err instanceof Error ? err.message : 'Tool policy changed after registration; refusing to run it';
+    const text =
+      gateway.options.exposeErrors && err instanceof Error
+        ? err.message
+        : 'Tool policy changed after registration; refusing to run it';
     return respond({ content: [{ type: 'text', text }], isError: true });
   }
   if (!gateway.decideToolCall(principal, tool).allowed) return error(id, -32602, `Unknown tool: ${name}`);
@@ -108,12 +134,26 @@ function toolReply(call: ToolCall, value: McpToolResult): Response {
   if (!tool.outputSchema || !value.isError || value.structuredContent === undefined) return respond(value);
   const { structuredContent, _meta, ...rest } = value;
   return respond({
-    ...rest, _meta: { ...objectValue(_meta), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
+    ...rest,
+    _meta: { ...objectValue(_meta), 'io.github.bdbrown4.agentgate/errorData': structuredContent },
   });
 }
 
-async function checkApproval(call: ToolCall, args: unknown, gate: ApprovalGate): Promise<Response | undefined> {
-  const { params, message: { principal, modern }, gateway, tool, signal, audit, respond, id } = call;
+async function checkApproval(
+  call: ToolCall,
+  args: unknown,
+  gate: ApprovalGate,
+): Promise<Response | undefined> {
+  const {
+    params,
+    message: { principal, modern },
+    gateway,
+    tool,
+    signal,
+    audit,
+    respond,
+    id,
+  } = call;
   let approval: ApprovalOutcome;
   // Modern continuation: requestState is single-use and bound to this
   // principal, tool and argument set. It is only a hint that a prompt
@@ -123,13 +163,21 @@ async function checkApproval(call: ToolCall, args: unknown, gate: ApprovalGate):
   if (modern && params.requestState !== undefined && !requestState) {
     return error(id, -32602, 'Unknown, expired or already-used requestState: retry the original call');
   }
-  if (requestState && (requestState.principal !== principal.id || requestState.tool !== tool.name || argsFingerprint(JSON.parse(requestState.args)) !== argsFingerprint(args))) {
+  if (
+    requestState &&
+    (requestState.principal !== principal.id ||
+      requestState.tool !== tool.name ||
+      argsFingerprint(JSON.parse(requestState.args)) !== argsFingerprint(args))
+  ) {
     return error(id, -32602, 'requestState does not match this principal, tool and arguments');
   }
   const elicitation = modern ? objectValue(objectValue(params.inputResponses)?.approval) : undefined;
   if (elicitation?.action === 'decline' || elicitation?.action === 'cancel') {
     audit(false);
-    return respond({ content: [{ type: 'text', text: 'Approval declined: the call was not executed.' }], isError: true });
+    return respond({
+      content: [{ type: 'text', text: 'Approval declined: the call was not executed.' }],
+      isError: true,
+    });
   }
   try {
     approval = await gate.check(principal, tool.name, args);
@@ -137,7 +185,9 @@ async function checkApproval(call: ToolCall, args: unknown, gate: ApprovalGate):
     // Authorization state is unavailable: fail closed, write nothing.
     audit(false);
     return respond({
-      content: [{ type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' }],
+      content: [
+        { type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' },
+      ],
       isError: true,
     });
   }
@@ -168,7 +218,14 @@ async function checkApproval(call: ToolCall, args: unknown, gate: ApprovalGate):
 type Pending = Extract<ApprovalOutcome, { kind: 'pending' }>;
 
 async function requestApproval(call: ToolCall, args: unknown, approval: Pending): Promise<Response> {
-  const { message: { principal, modern, clientCapabilities }, gateway, tool, signal, respond, outcomes } = call;
+  const {
+    message: { principal, modern, clientCapabilities },
+    gateway,
+    tool,
+    signal,
+    respond,
+    outcomes,
+  } = call;
   if (modern && clientCapabilities.elicitation) {
     const nextState = await mintRequestState(gateway, principal.id, tool.name, args, approval.id);
     if (signal.aborted) return stopped();
@@ -193,11 +250,23 @@ async function requestApproval(call: ToolCall, args: unknown, approval: Pending)
       });
     }
   }
-  const notice: ApprovalNotice = { id: approval.id, url: approval.url, tool: tool.name, status: 'pending', channel: 'link' };
+  const notice: ApprovalNotice = {
+    id: approval.id,
+    url: approval.url,
+    tool: tool.name,
+    status: 'pending',
+    channel: 'link',
+  };
   let delivered: McpToolResult | void = undefined;
   for (const channel of gateway.options.approvals?.channels ?? []) {
     try {
-      delivered = await channel.deliver({ id: approval.id, url: approval.url, tool: tool.name, principal, arguments: JSON.parse(argsFingerprint(args)) });
+      delivered = await channel.deliver({
+        id: approval.id,
+        url: approval.url,
+        tool: tool.name,
+        principal,
+        arguments: JSON.parse(argsFingerprint(args)),
+      });
     } catch (err) {
       console.error(`[agentgate] approval channel ${channel.name} threw:`, err);
       delivered = undefined;
@@ -209,24 +278,41 @@ async function requestApproval(call: ToolCall, args: unknown, approval: Pending)
     }
   }
   const base = delivered ?? {
-    content: [{ type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` }],
+    content: [
+      { type: 'text', text: `Approval required: open ${approval.url} and approve, then retry this call.` },
+    ],
     isError: true,
   };
   const structured = { ...(base.structuredContent as Record<string, unknown> | undefined), approval: notice };
-  const pending = toolReply(call, { ...base, ...(tool.outputSchema && { isError: true }), structuredContent: structured });
+  const pending = toolReply(call, {
+    ...base,
+    ...(tool.outputSchema && { isError: true }),
+    structuredContent: structured,
+  });
   outcomes?.set(pending, 'pending');
   return pending;
 }
 
 async function execute(call: ToolCall, args: unknown, startTimer: () => void): Promise<Response> {
-  const { gateway, tool, signal, audit, id, message: { principal } } = call;
+  const {
+    gateway,
+    tool,
+    signal,
+    audit,
+    id,
+    message: { principal },
+  } = call;
   let checked: Awaited<ReturnType<typeof validateToolArguments>>;
   try {
     checked = await validateToolArguments(tool.inputSchema, args, gateway.options.validator);
   } catch (err) {
     if (signal.aborted) return stopped();
     audit(false);
-    return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
+    return error(
+      id,
+      -32603,
+      gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error',
+    );
   }
   const refused = checkCurrent(call);
   if (refused) return refused;
@@ -245,7 +331,15 @@ async function execute(call: ToolCall, args: unknown, startTimer: () => void): P
 }
 
 async function invoke(call: ToolCall, args: unknown): Promise<Response> {
-  const { gateway, tool, signal, params, audit, respond, message: { principal, request, progress } } = call;
+  const {
+    gateway,
+    tool,
+    signal,
+    params,
+    audit,
+    respond,
+    message: { principal, request, progress },
+  } = call;
   const hookCtx = { tool: tool.name, args, principal };
   const hookError = (err: unknown): Response => {
     audit(false);
@@ -262,10 +356,17 @@ async function invoke(call: ToolCall, args: unknown): Promise<Response> {
     }
     const refused = checkCurrent(call);
     if (refused) return refused;
-    const out = early ?? await tool.handler(args, {
-      principal, request, signal, meta: objectValue(params._meta),
-      progress: (...args) => { if (!signal.aborted) progress?.(...args); },
-    });
+    const out =
+      early ??
+      (await tool.handler(args, {
+        principal,
+        request,
+        signal,
+        meta: objectValue(params._meta),
+        progress: (...args) => {
+          if (!signal.aborted) progress?.(...args);
+        },
+      }));
     if (signal.aborted) return stopped();
     let final = out;
     try {
@@ -292,10 +393,12 @@ function finish(call: ToolCall, final: McpToolResult): Response {
     const wire: McpToolResult = JSON.parse(JSON.stringify(final));
     const data = objectValue(wire.structuredContent);
     const invalidOutput = (reason: 'invalid' | 'limit') => {
-      if (reason === 'limit') console.warn(`[agentgate] tool ${tool.name}: output validation exceeded its work limit`);
-      const text = reason === 'limit'
-        ? 'Tool result withheld because output validation exceeded its work limit.'
-        : 'Tool result did not match its output schema.';
+      if (reason === 'limit')
+        console.warn(`[agentgate] tool ${tool.name}: output validation exceeded its work limit`);
+      const text =
+        reason === 'limit'
+          ? 'Tool result withheld because output validation exceeded its work limit.'
+          : 'Tool result did not match its output schema.';
       audit(false);
       return respond({ isError: true, content: [{ type: 'text', text }] });
     };
@@ -327,8 +430,11 @@ export function createToolCalls(gateway: AgentGateway, outcomes?: Outcomes) {
     JSON.stringify([principalId, sessionId, id]);
 
   async function withinCall(
-    message: McpMessage, id: ToolCall['id'], timeoutMs: number,
-    onInterrupt: (timedOut: boolean) => Response, run: (signal: AbortSignal, startTimer: () => void) => Promise<Response>,
+    message: McpMessage,
+    id: ToolCall['id'],
+    timeoutMs: number,
+    onInterrupt: (timedOut: boolean) => Response,
+    run: (signal: AbortSignal, startTimer: () => void) => Promise<Response>,
   ): Promise<Response> {
     const { request, scope, principal, modern, sessionId } = message;
     const key = inflightKey(principal.id, modern ? undefined : sessionId, id);
@@ -339,9 +445,11 @@ export function createToolCalls(gateway: AgentGateway, outcomes?: Outcomes) {
     inflight.set(key, group);
     const disconnect = () => controller.abort('disconnect');
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const startTimer = () => { timer = setTimeout(() => controller.abort('timeout'), timeoutMs); };
+    const startTimer = () => {
+      timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
+    };
     let interrupt!: () => void;
-    const interrupted = new Promise<Response>(resolve => {
+    const interrupted = new Promise<Response>((resolve) => {
       interrupt = () => resolve(onInterrupt(signal.reason === 'timeout'));
       signal.addEventListener('abort', interrupt, { once: true });
     });
@@ -400,17 +508,42 @@ export function createToolCalls(gateway: AgentGateway, outcomes?: Outcomes) {
     const audit = (ok: boolean, cancelled = false) => {
       if (finished) return;
       finished = true;
-      gateway.emit({ type: 'tool_call', tool: tool.name, agent: principal.name, ok, ...(cancelled ? { cancelled } : {}) });
+      gateway.emit({
+        type: 'tool_call',
+        tool: tool.name,
+        agent: principal.name,
+        ok,
+        ...(cancelled ? { cancelled } : {}),
+      });
     };
     const onInterrupt = (timeout: boolean) => {
       audit(false, !timeout);
       if (!timeout) return new Response(null, { status: 202 });
-      return respond({ content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }], isError: true });
+      return respond({
+        content: [{ type: 'text', text: `Tool timed out after ${timeoutMs}ms` }],
+        isError: true,
+      });
     };
     return withinCall(message, id, timeoutMs, onInterrupt, (signal, startTimer) =>
-      execute({
-        gateway, message, params, id, name, tool, format, compact, signal, respond, audit, outcomes,
-      }, args, startTimer));
+      execute(
+        {
+          gateway,
+          message,
+          params,
+          id,
+          name,
+          tool,
+          format,
+          compact,
+          signal,
+          respond,
+          audit,
+          outcomes,
+        },
+        args,
+        startTimer,
+      ),
+    );
   }
 
   return { run, cancel };

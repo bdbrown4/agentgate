@@ -1,8 +1,19 @@
 import type { AgentGateway } from '../gateway.ts';
 import { objectValue } from '../json-object.ts';
 import { recordMcp, type McpOutcome } from '../mcp-analytics.ts';
-import { MCP_DEFAULT_VERSION, MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, isModernMcpVersion } from '../mcp-versions.ts';
-import { json, type InferToolArgs, type InputSchema, type StandardSchemaV1, type ToolContext } from '../types.ts';
+import {
+  MCP_DEFAULT_VERSION,
+  MCP_MODERN_VERSION,
+  MCP_PROTOCOL_VERSIONS,
+  isModernMcpVersion,
+} from '../mcp-versions.ts';
+import {
+  json,
+  type InferToolArgs,
+  type InputSchema,
+  type StandardSchemaV1,
+  type ToolContext,
+} from '../types.ts';
 import type { JsonSchema } from '../validate.ts';
 import { VERSION } from '../version.ts';
 import { error, messageId, serveMcpPost, type McpMessage } from './mcp-http.ts';
@@ -76,7 +87,9 @@ export interface McpResource {
   name: string;
   description?: string;
   mimeType?: string;
-  read: () => Promise<{ contents: { uri: string; mimeType?: string; text?: string }[] }> | { contents: { uri: string; mimeType?: string; text?: string }[] };
+  read: () =>
+    | Promise<{ contents: { uri: string; mimeType?: string; text?: string }[] }>
+    | { contents: { uri: string; mimeType?: string; text?: string }[] };
 }
 
 export interface McpPrompt {
@@ -85,7 +98,11 @@ export interface McpPrompt {
   name: string;
   description?: string;
   arguments?: { name: string; description?: string; required?: boolean }[];
-  get: (args: Record<string, string>) => Promise<{ messages: { role: string; content: { type: string; text: string } }[] }> | { messages: { role: string; content: { type: string; text: string } }[] };
+  get: (
+    args: Record<string, string>,
+  ) =>
+    | Promise<{ messages: { role: string; content: { type: string; text: string } }[] }>
+    | { messages: { role: string; content: { type: string; text: string } }[] };
 }
 
 /** Server-side control over open MCP sessions and streams. */
@@ -151,20 +168,31 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
   // Keep the final outcome beside the response, including in cancellation races.
   // A losing tool promise must never count again or change the winner's outcome.
   const outcomes = analytics ? new WeakMap<Response, McpOutcome>() : undefined;
-  function result(id: string | number | null, value: Record<string, unknown>, headers: Record<string, string> = {}): Response {
+  function result(
+    id: string | number | null,
+    value: Record<string, unknown>,
+    headers: Record<string, string> = {},
+  ): Response {
     const response = json({ jsonrpc: '2.0', id, result: value }, 200, headers);
-    outcomes?.set(response, value.resultType === 'input_required' ? 'pending'
-      : value.isError || value.error ? 'error' : 'success');
+    outcomes?.set(
+      response,
+      value.resultType === 'input_required' ? 'pending' : value.isError || value.error ? 'error' : 'success',
+    );
     return response;
   }
   const serverInfo = handlers.serverInfo ?? { name: 'agentgate', version: VERSION };
-  const baseInstructions = handlers.instructions?.trim() || `Agent endpoint for ${gateway.options.site.name}.`;
+  const baseInstructions =
+    handlers.instructions?.trim() || `Agent endpoint for ${gateway.options.site.name}.`;
   function instructions(): string {
     // server/discover is publicly cacheable. Protected tools describe their
     // options only in the caller-specific listing. Re-read after late plugins.
-    const hints = gateway.registry.tools.list()
-      .filter(tool => tool.public === true && !tool.scopes?.length && gateway.compactFormat(tool))
-      .map(tool => `For ${tool.name}, use responseMode: "compact" for a smaller result or omit it for full details.`);
+    const hints = gateway.registry.tools
+      .list()
+      .filter((tool) => tool.public === true && !tool.scopes?.length && gateway.compactFormat(tool))
+      .map(
+        (tool) =>
+          `For ${tool.name}, use responseMode: "compact" for a smaller result or omit it for full details.`,
+      );
     return [baseInstructions, ...hints].join('\n');
   }
   const legacy = createSessions(handlers);
@@ -189,8 +217,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       return response;
     } finally {
       release?.();
-      if (analytics) recordMcp(analytics, request, body, !!modern, response?.status === 202 ? 'cancelled'
-        : (response && outcomes?.get(response)) ?? 'error');
+      if (analytics)
+        recordMcp(
+          analytics,
+          request,
+          body,
+          !!modern,
+          response?.status === 202 ? 'cancelled' : ((response && outcomes?.get(response)) ?? 'error'),
+        );
     }
   }
 
@@ -203,7 +237,14 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
      * Modern (2026-07-28) results carry resultType, server identity in _meta
      * and cache hints on the cacheable verbs. Legacy results are untouched.
      */
-    const CACHEABLE = new Set(['server/discover', 'tools/list', 'resources/list', 'resources/read', 'resources/templates/list', 'prompts/list']);
+    const CACHEABLE = new Set([
+      'server/discover',
+      'tools/list',
+      'resources/list',
+      'resources/read',
+      'resources/templates/list',
+      'prompts/list',
+    ]);
     const respond = (value: Record<string, unknown>): Response => {
       if (!modern) return result(id, value);
       const publicResult = method === 'server/discover';
@@ -211,12 +252,20 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       // resource lists are filtered per principal), so the response also
       // varies on the credential: a shared cache never hands one caller's
       // discovery to another.
-      return result(id, {
-        resultType: 'complete',
-        ...value,
-        ...(CACHEABLE.has(method) ? { ttlMs: publicResult ? 3_600_000 : 60_000, cacheScope: publicResult ? 'public' : 'private' } : {}),
-        _meta: { ...objectValue(value._meta), [SERVER_INFO_META]: serverInfo },
-      }, CACHEABLE.has(method) && !publicResult ? { vary: 'authorization, x-api-key', 'cache-control': 'private, no-store' } : {});
+      return result(
+        id,
+        {
+          resultType: 'complete',
+          ...value,
+          ...(CACHEABLE.has(method)
+            ? { ttlMs: publicResult ? 3_600_000 : 60_000, cacheScope: publicResult ? 'public' : 'private' }
+            : {}),
+          _meta: { ...objectValue(value._meta), [SERVER_INFO_META]: serverInfo },
+        },
+        CACHEABLE.has(method) && !publicResult
+          ? { vary: 'authorization, x-api-key', 'cache-control': 'private, no-store' }
+          : {},
+      );
     };
 
     // Cancellation: abort the matching in-flight call; its own dispatch will
@@ -249,16 +298,21 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     switch (body.method) {
       case 'initialize': {
         // Removed in MCP 2026-07-28: modern requests are self-describing.
-        if (modern) return error(id, -32601, `Method not found: initialize (removed in MCP ${MCP_MODERN_VERSION})`);
+        if (modern)
+          return error(id, -32601, `Method not found: initialize (removed in MCP ${MCP_MODERN_VERSION})`);
         const negotiated = negotiateVersion(params.protocolVersion, gateway.options.mcp?.protocolVersions);
         const sessionId = legacy.create(principal, negotiated);
         if (!sessionId) return error(id, -32000, 'Maximum active sessions reached');
-        return result(id, {
-          protocolVersion: negotiated,
-          capabilities: capabilities(),
-          serverInfo,
-          instructions: instructions(),
-        }, { 'mcp-session-id': sessionId });
+        return result(
+          id,
+          {
+            protocolVersion: negotiated,
+            capabilities: capabilities(),
+            serverInfo,
+            instructions: instructions(),
+          },
+          { 'mcp-session-id': sessionId },
+        );
       }
       case 'server/discover': {
         if (!modern) return error(id, -32601, 'Method not found: server/discover (MCP 2026-07-28 and later)');
@@ -280,12 +334,17 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       case 'resources/read': {
         const uri = params.uri;
         const resource = typeof uri === 'string' ? gateway.registry.resources.get(uri) : undefined;
-        if (!resource || !gateway.canRead(principal, resource)) return error(id, -32602, `Unknown resource: ${String(uri)}`);
+        if (!resource || !gateway.canRead(principal, resource))
+          return error(id, -32602, `Unknown resource: ${String(uri)}`);
         try {
           return respond(await resource.read());
         } catch (err) {
           console.error(`[agentgate] resource ${uri} threw:`, err);
-          return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
+          return error(
+            id,
+            -32603,
+            gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error',
+          );
         }
       }
       case 'prompts/list':
@@ -293,18 +352,25 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
       case 'prompts/get': {
         const name = params.name;
         const prompt = typeof name === 'string' ? gateway.registry.prompts.get(name) : undefined;
-        if (!prompt || !gateway.canRead(principal, prompt)) return error(id, -32602, `Unknown prompt: ${String(name)}`);
+        if (!prompt || !gateway.canRead(principal, prompt))
+          return error(id, -32602, `Unknown prompt: ${String(name)}`);
         try {
           const args = objectValue(params.arguments ?? {});
           if (!args) return error(id, -32602, 'Expected prompt arguments object');
-          const missing = prompt.arguments?.find(arg => arg.required && (!Object.hasOwn(args, arg.name) || args[arg.name] == null));
+          const missing = prompt.arguments?.find(
+            (arg) => arg.required && (!Object.hasOwn(args, arg.name) || args[arg.name] == null),
+          );
           if (missing) return error(id, -32602, `Missing required argument for ${name}: ${missing.name}`);
           // Preserve the legacy prompt contract. Additional keys pass through
           // unchanged, and prompt handlers own per-field validation.
           return respond(await prompt.get(args as Record<string, string>));
         } catch (err) {
           console.error(`[agentgate] prompt ${name} threw:`, err);
-          return error(id, -32603, gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error');
+          return error(
+            id,
+            -32603,
+            gateway.options.exposeErrors && err instanceof Error ? err.message : 'Internal error',
+          );
         }
       }
       default:
@@ -318,7 +384,11 @@ export function mountMcp(gateway: AgentGateway, handlers: McpHandlers = {}): Mcp
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
     return serveMcpPost({
-      request: req, principal: auth.principal, readJson, sessions: legacy.sessions, dispatch,
+      request: req,
+      principal: auth.principal,
+      readJson,
+      sessions: legacy.sessions,
+      dispatch,
       extraVersions: gateway.options.mcp?.protocolVersions,
     });
   });

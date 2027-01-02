@@ -16,20 +16,44 @@ export function compactTool(
 
   const input = isStandardSchema(tool.inputSchema) ? convert?.(tool.inputSchema) : tool.inputSchema;
   if (!input || input.type !== 'object') {
-    throw new TypeError('Automatic compact mode needs an object input schema. For Standard Schema, provide mcp.jsonSchema.');
+    throw new TypeError(
+      'Automatic compact mode needs an object input schema. For Standard Schema, provide mcp.jsonSchema.',
+    );
   }
   if (input.properties?.responseMode !== undefined || input.required?.includes('responseMode')) {
     throw new TypeError('The responseMode input is already in use. Choose manual or automatic compact mode.');
   }
   // A root constraint can reject the generated option even though it never
   // reaches the application. Leave complex input contracts to manual tools.
-  if (['$ref', '$dynamicRef', '$recursiveRef', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'const', 'enum',
-    'minProperties', 'maxProperties', 'patternProperties',
-    'dependentSchemas', 'dependentRequired', 'dependencies', 'propertyNames'].some(key => Object.hasOwn(input, key))) {
-    throw new TypeError('Automatic compact mode needs a plain object input. Use manual compact mode for complex constraints.');
+  if (
+    [
+      '$ref',
+      '$dynamicRef',
+      '$recursiveRef',
+      'allOf',
+      'anyOf',
+      'oneOf',
+      'not',
+      'if',
+      'const',
+      'enum',
+      'minProperties',
+      'maxProperties',
+      'patternProperties',
+      'dependentSchemas',
+      'dependentRequired',
+      'dependencies',
+      'propertyNames',
+    ].some((key) => Object.hasOwn(input, key))
+  ) {
+    throw new TypeError(
+      'Automatic compact mode needs a plain object input. Use manual compact mode for complex constraints.',
+    );
   }
   const responseMode = {
-    type: 'string', enum: ['full', 'compact'], default: 'full',
+    type: 'string',
+    enum: ['full', 'compact'],
+    default: 'full',
     description: 'Choose compact to omit optional detail. Full is the default.',
   };
   const descriptor = {

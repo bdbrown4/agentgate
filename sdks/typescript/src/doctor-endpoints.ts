@@ -13,16 +13,22 @@ const HOSTED_REMOTE_LIMIT = 8;
 
 // Keep valid candidates seen before a malformed URL. The caller reports the
 // error against the card that contained it and can still check prior entries.
-export function appendRemotes(remotes: AdvertisedRemote[], document: unknown, base: string,
-  source: DiscoverySource, hosted: boolean): void {
+export function appendRemotes(
+  remotes: AdvertisedRemote[],
+  document: unknown,
+  base: string,
+  source: DiscoverySource,
+  hosted: boolean,
+): void {
   if (!isRecord(document)) return;
   if (Array.isArray(document.remotes)) {
     const entries = hosted ? document.remotes.slice(0, HOSTED_REMOTE_LIMIT) : document.remotes;
     for (const remote of entries) {
       if (!isRecord(remote) || typeof remote.url !== 'string') continue;
-      const transport = typeof remote.transport === 'string'
-        ? remote.transport
-        : (isRecord(remote.transport) ? remote.transport.type : undefined) ?? remote.type;
+      const transport =
+        typeof remote.transport === 'string'
+          ? remote.transport
+          : ((isRecord(remote.transport) ? remote.transport.type : undefined) ?? remote.type);
       remotes.push({
         url: new URL(remote.url, base).href,
         source,
@@ -70,7 +76,7 @@ export function selectEndpoint(candidates: EndpointCandidates) {
   const eligible = local.length || !allowCrossOrigin ? local : offOrigin;
   const cardBlocked = remotes.length > 0 && !eligible.length;
   const blocked = cardBlocked || (!wanted && !remotes.length && Boolean(externalEndpoint));
-  const selected = eligible.find(remote => remote.url === wanted) ?? eligible[0];
+  const selected = eligible.find((remote) => remote.url === wanted) ?? eligible[0];
   const advertised = cardBlocked ? offOrigin[0] : selected;
   const endpoint = selected?.url ?? wanted;
   const target = advertised?.url ?? endpoint ?? externalEndpoint;

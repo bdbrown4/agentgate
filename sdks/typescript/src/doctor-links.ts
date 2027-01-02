@@ -11,7 +11,12 @@ export interface FoundLink {
 }
 
 const decodeEntities = (value: string) =>
-  value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  value
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
 
 function attr(tag: string, name: string): string | undefined {
   const match = new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
@@ -42,7 +47,10 @@ export type DestinationKey =
   | 'mcp.tool-card'
   | 'a2a.agent-card';
 
-export const DESTINATIONS: Record<DestinationKey, { title: string; matches: (pathname: string) => boolean; conventional: (url: URL) => string[] }> = {
+export const DESTINATIONS: Record<
+  DestinationKey,
+  { title: string; matches: (pathname: string) => boolean; conventional: (url: URL) => string[] }
+> = {
   'guides.agents': {
     title: 'Agent guide (/agents)',
     matches: (p) => /\/agents$/.test(p),
@@ -92,11 +100,15 @@ export const SURFACE_OF: Record<DestinationKey, DoctorSurface> = {
 
 // Object.entries erases the checked keys of a record. Keep this one cast
 // at the declaration so every consumer walks the same ordered entries.
-export const destinations = Object.entries(DESTINATIONS) as [DestinationKey, (typeof DESTINATIONS)[DestinationKey]][];
+export const destinations = Object.entries(DESTINATIONS) as [
+  DestinationKey,
+  (typeof DESTINATIONS)[DestinationKey],
+][];
 
 function directory(url: URL): URL {
   const copy = new URL(url.toString());
-  if (!copy.pathname.endsWith('/')) copy.pathname = copy.pathname.slice(0, copy.pathname.lastIndexOf('/') + 1);
+  if (!copy.pathname.endsWith('/'))
+    copy.pathname = copy.pathname.slice(0, copy.pathname.lastIndexOf('/') + 1);
   return copy;
 }
 
@@ -121,7 +133,11 @@ export function mediaType(value: string): string {
 }
 
 const relSurface: Record<string, DoctorSurface> = {
-  'ai-catalog': 'aiCatalog', 'llms-txt': 'llmsTxt', 'service-doc': 'guides', mcp: 'mcp', a2a: 'a2a',
+  'ai-catalog': 'aiCatalog',
+  'llms-txt': 'llmsTxt',
+  'service-doc': 'guides',
+  mcp: 'mcp',
+  a2a: 'a2a',
 };
 
 export function pageLinks(entries: LinkEntry[], base: string, disabled: Set<DoctorSurface>) {
@@ -129,10 +145,17 @@ export function pageLinks(entries: LinkEntry[], base: string, disabled: Set<Doct
   for (const { rel, type, url } of entries) {
     const mime = mediaType(type ?? '');
     for (const name of new Set(rel.toLowerCase().split(/\s+/))) {
-      if (name === 'alternate' ? mime !== 'text/markdown' : !Object.hasOwn(relSurface, name) || disabled.has(relSurface[name])) continue;
+      if (
+        name === 'alternate'
+          ? mime !== 'text/markdown'
+          : !Object.hasOwn(relSurface, name) || disabled.has(relSurface[name])
+      )
+        continue;
       try {
         links.add([name, mime, new URL(url, base).href].join(' '));
-      } catch { /* a malformed link cannot match a required destination */ }
+      } catch {
+        /* a malformed link cannot match a required destination */
+      }
     }
   }
   return links;
@@ -165,14 +188,23 @@ function discoveryRoute(link: LinkEntry): DestinationKey | undefined {
 }
 
 export function advertisesMcp(entries: LinkEntry[], base: URL, endpoint: URL) {
-  return entries.some(link => discoveryRoute(link) === 'mcp.endpoint'
-    && URL.canParse(link.url, base) && new URL(link.url, base).href === endpoint.href);
+  return entries.some(
+    (link) =>
+      discoveryRoute(link) === 'mcp.endpoint' &&
+      URL.canParse(link.url, base) &&
+      new URL(link.url, base).href === endpoint.href,
+  );
 }
 
 type ParsedPage = ReturnType<typeof htmlLinks>;
 
-function explicitRoutes(parsed: ParsedPage, headerEntries: LinkEntry[], pageUrl: URL,
-  hosted: boolean, inspectDocuments: boolean) {
+function explicitRoutes(
+  parsed: ParsedPage,
+  headerEntries: LinkEntry[],
+  pageUrl: URL,
+  hosted: boolean,
+  inspectDocuments: boolean,
+) {
   const routes = new Map<string, DestinationKey>();
   let externalEndpoint: string | undefined;
   for (const link of [...parsed.head, ...headerEntries]) {
@@ -195,7 +227,11 @@ function explicitRoutes(parsed: ParsedPage, headerEntries: LinkEntry[], pageUrl:
 }
 
 const sourceRank: Record<DiscoverySource, number> = {
-  'body-link': 0, 'head-metadata': 1, 'http-header': 2, 'conventional-fallback': 3, 'ai-catalog': 4,
+  'body-link': 0,
+  'head-metadata': 1,
+  'http-header': 2,
+  'conventional-fallback': 3,
+  'ai-catalog': 4,
 };
 
 interface LinkOptions {
@@ -205,9 +241,20 @@ interface LinkOptions {
 
 // Resolve relative links against the final homepage. Conventional script paths
 // and the anonymous UCP profile stay anchored to the original site URL.
-export function findSiteLinks(parsed: ParsedPage, headerEntries: LinkEntry[], pageUrl: URL,
-  url: URL, { hosted, inspectDocuments }: LinkOptions) {
-  const { routes, externalEndpoint } = explicitRoutes(parsed, headerEntries, pageUrl, hosted, inspectDocuments);
+export function findSiteLinks(
+  parsed: ParsedPage,
+  headerEntries: LinkEntry[],
+  pageUrl: URL,
+  url: URL,
+  { hosted, inspectDocuments }: LinkOptions,
+) {
+  const { routes, externalEndpoint } = explicitRoutes(
+    parsed,
+    headerEntries,
+    pageUrl,
+    hosted,
+    inspectDocuments,
+  );
   const ucpTarget = new URL(UCP_PROFILE_PATH, url.origin).href;
   let ucpAdvertised = false;
   const found = new Map<DestinationKey, FoundLink>();
@@ -221,8 +268,10 @@ export function findSiteLinks(parsed: ParsedPage, headerEntries: LinkEntry[], pa
       return;
     }
     const route = routes.get(resolved.href);
-    const key = hosted || route === 'mcp.endpoint'
-      ? route ?? classify(resolved, pageUrl) : classify(resolved, pageUrl) ?? route;
+    const key =
+      hosted || route === 'mcp.endpoint'
+        ? (route ?? classify(resolved, pageUrl))
+        : (classify(resolved, pageUrl) ?? route);
     if (!key) return;
     const existing = found.get(key);
     // An explicit endpoint beats a suffix guess. For plain links prefer
@@ -246,9 +295,10 @@ export function findSiteLinks(parsed: ParsedPage, headerEntries: LinkEntry[], pa
   // without running JS: remember them, but never as a body link.
   for (const [key, destination] of destinations) {
     if (hosted || found.has(key)) continue;
-    const path = destination.conventional(url)
-      .map(candidate => new URL(candidate).pathname)
-      .find(candidate => parsed.scripts.some(script => script.includes(candidate)));
+    const path = destination
+      .conventional(url)
+      .map((candidate) => new URL(candidate).pathname)
+      .find((candidate) => parsed.scripts.some((script) => script.includes(candidate)));
     if (path) found.set(key, { href: path, source: 'head-metadata', requiresJs: true });
   }
 

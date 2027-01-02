@@ -67,8 +67,13 @@ export function error(id: string | number | null, code: number, message: string,
   return json({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } });
 }
 
-function modernCapabilities(request: Request, body: JsonObject, meta: JsonObject | undefined,
-  versionHeader: string | null, requestedVersion: string): JsonObject | Response {
+function modernCapabilities(
+  request: Request,
+  body: JsonObject,
+  meta: JsonObject | undefined,
+  versionHeader: string | null,
+  requestedVersion: string,
+): JsonObject | Response {
   const bodyId = messageId(body);
   const metaVersion = meta?.[PROTOCOL_VERSION_META];
   if (!versionHeader) return headerMismatch('MCP-Protocol-Version header is required');
@@ -80,21 +85,34 @@ function modernCapabilities(request: Request, body: JsonObject, meta: JsonObject
     );
   }
   if (metaVersion !== versionHeader) {
-    return headerMismatch(`MCP-Protocol-Version header '${versionHeader}' does not match _meta protocolVersion '${metaVersion}'`, bodyId);
+    return headerMismatch(
+      `MCP-Protocol-Version header '${versionHeader}' does not match _meta protocolVersion '${metaVersion}'`,
+      bodyId,
+    );
   }
   const methodHeader = request.headers.get('mcp-method');
   if (!methodHeader || methodHeader !== body.method) {
-    return headerMismatch(`Mcp-Method header '${methodHeader ?? ''}' does not match body method '${String(body.method)}'`, bodyId);
+    return headerMismatch(
+      `Mcp-Method header '${methodHeader ?? ''}' does not match body method '${String(body.method)}'`,
+      bodyId,
+    );
   }
   const params = objectValue(body.params);
-  const nameSource = body.method === 'tools/call' ? params?.name
-    : body.method === 'resources/read' ? params?.uri
-    : body.method === 'prompts/get' ? params?.name
-    : undefined;
+  const nameSource =
+    body.method === 'tools/call'
+      ? params?.name
+      : body.method === 'resources/read'
+        ? params?.uri
+        : body.method === 'prompts/get'
+          ? params?.name
+          : undefined;
   if (nameSource !== undefined) {
     const nameHeader = request.headers.get('mcp-name');
     if (!nameHeader || decodeHeaderValue(nameHeader) !== nameSource) {
-      return headerMismatch(`Mcp-Name header '${nameHeader ?? ''}' does not match body value '${String(nameSource)}'`, bodyId);
+      return headerMismatch(
+        `Mcp-Name header '${nameHeader ?? ''}' does not match body value '${String(nameSource)}'`,
+        bodyId,
+      );
     }
   }
   return caps;
@@ -118,7 +136,12 @@ function streamProgress(message: McpMessage, progressToken: unknown, dispatch: D
         write({
           jsonrpc: '2.0',
           method: 'notifications/progress',
-          params: { progressToken, progress: value, ...(total === undefined ? {} : { total }), ...(message ? { message } : {}) },
+          params: {
+            progressToken,
+            progress: value,
+            ...(total === undefined ? {} : { total }),
+            ...(message ? { message } : {}),
+          },
         });
       };
       const response = await dispatch({ ...message, progress, scope: scope.signal });
@@ -148,20 +171,34 @@ async function reply(response: Response, stream: boolean): Promise<Response> {
   return new Response(frames, response);
 }
 
-async function batch(items: unknown[], message: McpMessage, dispatch: Dispatch, stream: boolean, sessionVersion?: string) {
+async function batch(
+  items: unknown[],
+  message: McpMessage,
+  dispatch: Dispatch,
+  stream: boolean,
+  sessionVersion?: string,
+) {
   const versionHeader = message.request.headers.get('mcp-protocol-version');
   // JSON-RPC batching was removed in MCP 2025-06-18: refuse it once the
   // client has negotiated that version or later. The session's agreed
   // version counts even when the request carries no header.
   if (versionHeader && sessionVersion && versionHeader !== sessionVersion) {
-    return badRequest(`MCP-Protocol-Version ${versionHeader} does not match the negotiated session version ${sessionVersion}`);
+    return badRequest(
+      `MCP-Protocol-Version ${versionHeader} does not match the negotiated session version ${sessionVersion}`,
+    );
   }
   const effectiveVersion = versionHeader ?? sessionVersion;
   if (effectiveVersion && effectiveVersion >= '2025-06-18') {
-    return reply(error(null, -32600, `JSON-RPC batches are not supported in MCP ${effectiveVersion}`), stream);
+    return reply(
+      error(null, -32600, `JSON-RPC batches are not supported in MCP ${effectiveVersion}`),
+      stream,
+    );
   }
-  if (!items.length || items.length > 256) return reply(error(null, -32600, 'Invalid or unsupported batch'), stream);
-  const responses = await Promise.all(items.map(item => dispatch({ ...message, body: objectValue(item) ?? {} })));
+  if (!items.length || items.length > 256)
+    return reply(error(null, -32600, 'Invalid or unsupported batch'), stream);
+  const responses = await Promise.all(
+    items.map((item) => dispatch({ ...message, body: objectValue(item) ?? {} })),
+  );
   const payloads = [];
   for (const res of responses) {
     if (res.status !== 202) payloads.push(await res.json());
@@ -194,27 +231,49 @@ export async function serveMcpPost(context: PostContext): Promise<Response> {
   const supported = [...(context.extraVersions ?? []), ...MCP_PROTOCOL_VERSIONS];
   if (versionHeader && !supported.includes(versionHeader)) {
     if (modern) {
-      return json({
-        jsonrpc: '2.0',
-        id: bodyId,
-        error: { code: -32022, message: 'Unsupported protocol version', data: { supported: supported, requested: versionHeader } },
-      }, 400);
+      return json(
+        {
+          jsonrpc: '2.0',
+          id: bodyId,
+          error: {
+            code: -32022,
+            message: 'Unsupported protocol version',
+            data: { supported: supported, requested: versionHeader },
+          },
+        },
+        400,
+      );
     }
     return badRequest(`Unsupported MCP-Protocol-Version: ${versionHeader}`);
   }
 
-  const clientCapabilities = modern ? modernCapabilities(request, body, meta, versionHeader, requestedVersion) : {};
+  const clientCapabilities = modern
+    ? modernCapabilities(request, body, meta, versionHeader, requestedVersion)
+    : {};
   if (clientCapabilities instanceof Response) return clientCapabilities;
   const message: McpMessage = { body, principal, request, sessionId, modern, clientCapabilities };
 
-  const [sse, rpc] = mediaPreferences(request.headers.get('accept') || 'application/json', 'text/event-stream', 'application/json');
+  const [sse, rpc] = mediaPreferences(
+    request.headers.get('accept') || 'application/json',
+    'text/event-stream',
+    'application/json',
+  );
   if (!sse.quality && !rpc.quality) {
     // Reject before dispatch: a client may retry this request with a different Accept.
-    return json({ jsonrpc: '2.0', id: bodyId, error: { code: -32000, message: 'Accept must allow application/json or text/event-stream' } }, 406, { vary: 'Accept' });
+    return json(
+      {
+        jsonrpc: '2.0',
+        id: bodyId,
+        error: { code: -32000, message: 'Accept must allow application/json or text/event-stream' },
+      },
+      406,
+      { vary: 'Accept' },
+    );
   }
   const progressToken = meta?.progressToken;
   // On a tie prefer JSON unless the caller explicitly accepts progress SSE.
-  const streamReply = sse.quality > rpc.quality || (sse.quality === rpc.quality && sse.explicit && progressToken !== undefined);
+  const streamReply =
+    sse.quality > rpc.quality || (sse.quality === rpc.quality && sse.explicit && progressToken !== undefined);
   if (streamReply && progressToken !== undefined && body.method === 'tools/call' && body.id !== undefined) {
     return streamProgress(message, progressToken, dispatch);
   }

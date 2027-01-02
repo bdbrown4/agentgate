@@ -9,8 +9,17 @@ import { parseLinkHeader, type LinkEntry } from './discovery.ts';
 import { compactGuidance, readListedTools, toolCardDifferences } from './doctor-tools.ts';
 import { isRecord } from './json-object.ts';
 import {
-  advertisesMcp, classify, DESTINATIONS, destinations, findSiteLinks, htmlLinks, mediaType, pageLinks, SURFACE_OF,
-  type DestinationKey, type FoundLink,
+  advertisesMcp,
+  classify,
+  DESTINATIONS,
+  destinations,
+  findSiteLinks,
+  htmlLinks,
+  mediaType,
+  pageLinks,
+  SURFACE_OF,
+  type DestinationKey,
+  type FoundLink,
 } from './doctor-links.ts';
 import { appendRemotes, selectEndpoint, type AdvertisedRemote } from './doctor-endpoints.ts';
 import { versionList } from './doctor-protocol.ts';
@@ -30,7 +39,8 @@ import { A2A_AGENT_CARD_TYPE, AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './su
 export type DoctorCheckStatus = 'pass' | 'warn' | 'fail' | 'skip';
 
 /** Where a destination was found, best evidence first. */
-export type DiscoverySource = 'body-link' | 'head-metadata' | 'http-header' | 'conventional-fallback' | 'ai-catalog';
+export type DiscoverySource =
+  'body-link' | 'head-metadata' | 'http-header' | 'conventional-fallback' | 'ai-catalog';
 
 export interface DoctorCheck {
   /** Stable identifier; scripts may assert on it. */
@@ -134,13 +144,19 @@ function conventionalAnswer(key: DestinationKey, response: Fetched): boolean {
   if (response.status < 400) return true;
   if (key !== 'mcp.endpoint' || response.status !== 405 || response.redirected) return false;
   const allow = response.headers.get('allow');
-  return allow === null || allow.split(',').some(method => method.trim().toUpperCase() === 'POST');
+  return allow === null || allow.split(',').some((method) => method.trim().toUpperCase() === 'POST');
 }
 
-type PublishedTransport = (url: URL, init: RequestInit & { headers: Headers; signal: AbortSignal }) => Promise<Response>;
+type PublishedTransport = (
+  url: URL,
+  init: RequestInit & { headers: Headers; signal: AbortSignal },
+) => Promise<Response>;
 
 interface DoctorState {
-  options: Required<Pick<DoctorOptions, 'timeoutMs' | 'maxRedirects' | 'maxResponseBytes' | 'allowCrossOrigin'>> & DoctorOptions;
+  options: Required<
+    Pick<DoctorOptions, 'timeoutMs' | 'maxRedirects' | 'maxResponseBytes' | 'allowCrossOrigin'>
+  > &
+    DoctorOptions;
   /** Epoch ms after which no new request starts (the run's total time budget). */
   deadline: number;
   origin: string;
@@ -160,7 +176,12 @@ interface ContractObserver {
   useHeaders(target: URL, method: string): boolean;
   select(endpoint: string): void;
   redirected(): void;
-  listed(tools: ReturnType<typeof readListedTools>, serverVersion: unknown, instructions: unknown, sessionId?: string): void;
+  listed(
+    tools: ReturnType<typeof readListedTools>,
+    serverVersion: unknown,
+    instructions: unknown,
+    sessionId?: string,
+  ): void;
 }
 
 function add(state: DoctorState, check: DoctorCheck): DoctorCheck {
@@ -210,7 +231,13 @@ function requestSignal(state: DoctorState) {
  * fetch with Doctor's bounds: per-request timeout, a redirect cap that stays
  * on the site's origin unless explicitly allowed, and a response size cap.
  */
-async function boundedFetch(state: DoctorState, target: string, init: RequestInit = {}, anonymous = false, rpcId?: number): Promise<Fetched> {
+async function boundedFetch(
+  state: DoctorState,
+  target: string,
+  init: RequestInit = {},
+  anonymous = false,
+  rpcId?: number,
+): Promise<Fetched> {
   const origin = state.origin;
   let current = new URL(target);
   let useCallerHeaders = !anonymous;
@@ -222,13 +249,20 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
       throw new Error('destination outside the site origin (use --allow-cross-origin to follow it)');
     }
     if (remote) useCallerHeaders = false;
-    const withHeaders = useCallerHeaders && (!state.observer || state.observer.useHeaders(current, init.method ?? 'GET'));
+    const withHeaders =
+      useCallerHeaders && (!state.observer || state.observer.useHeaders(current, init.method ?? 'GET'));
     const headers = new Headers(withHeaders ? state.options.headers : undefined);
     new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     const request = { ...init, redirect: 'manual' as const, headers, signal };
     let res: Response;
     if (state.publishedTransport) {
-      if (current.protocol !== 'https:' || current.username || current.password || current.search || current.hash) {
+      if (
+        current.protocol !== 'https:' ||
+        current.username ||
+        current.password ||
+        current.search ||
+        current.hash
+      ) {
         throw new Error('Expected a public HTTPS link without credentials, a query or a fragment');
       }
       res = await state.publishedTransport(current, request);
@@ -258,19 +292,24 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
         state.originViolation = `${next.origin} (from ${current})`;
         throw new Error(`redirect leaves ${origin}: ${next.origin}`);
       }
-      if (redirects >= state.options.maxRedirects) throw new Error(`more than ${state.options.maxRedirects} redirects`);
+      if (redirects >= state.options.maxRedirects)
+        throw new Error(`more than ${state.options.maxRedirects} redirects`);
       current = next;
       continue;
     }
     // An SSE stream may remain open after our response. Count the entire
     // stream against the same budget and cancel at the matching JSON-RPC ID.
-    const stream = rpcId !== undefined && res.status === 200 && mediaType(res.headers.get('content-type') ?? '') === 'text/event-stream';
+    const stream =
+      rpcId !== undefined &&
+      res.status === 200 &&
+      mediaType(res.headers.get('content-type') ?? '') === 'text/event-stream';
     return {
       url: current.toString(),
       status: res.status,
       contentType: res.headers.get('content-type') ?? '',
       headers: res.headers,
-      body: stream ? JSON.stringify(await readWebMcpResponse(res, rpcId, signal, state.options.maxResponseBytes))
+      body: stream
+        ? JSON.stringify(await readWebMcpResponse(res, rpcId, signal, state.options.maxResponseBytes))
         : await readCapped(res, state.options.maxResponseBytes),
       redirected: redirects > 0,
     };
@@ -280,14 +319,20 @@ async function boundedFetch(state: DoctorState, target: string, init: RequestIni
 // Explicit permission for one anonymous GET at a fixed public origin. Site
 // headers, redirects and --allow-cross-origin never enter this request.
 async function checkRegistry(state: DoctorState, name: string, endpoint?: string) {
-  const url = 'https://registry.modelcontextprotocol.io/v0.1/servers/' + encodeURIComponent(name) + '/versions/latest';
+  const url =
+    'https://registry.modelcontextprotocol.io/v0.1/servers/' + encodeURIComponent(name) + '/versions/latest';
   try {
     const { getPublicHttps } = await import('./public-https.ts');
     const response = await getPublicHttps(url, requestSignal(state));
     const json = mediaType(response.headers.get('content-type') ?? '') === 'application/json';
     if (response.status !== 200 || !json) {
       await response.body?.cancel();
-      return registryCheck(name, endpoint, undefined, response.status === 200 ? 'unexpected media type' : 'HTTP ' + response.status);
+      return registryCheck(
+        name,
+        endpoint,
+        undefined,
+        response.status === 200 ? 'unexpected media type' : 'HTTP ' + response.status,
+      );
     }
     const body = await readCapped(response, state.options.maxResponseBytes);
     let document: unknown;
@@ -306,16 +351,38 @@ async function checkRegistry(state: DoctorState, name: string, endpoint?: string
 
 // ── MCP JSON-RPC over Streamable HTTP ────────────────────────────────
 
-async function rpc(state: DoctorState, endpoint: string, body: ProbeRequest, extraHeaders: Record<string, string> = {}) {
-  const res = await boundedFetch(state, endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders },
-    body: JSON.stringify(body),
-  }, false, body.id);
+async function rpc(
+  state: DoctorState,
+  endpoint: string,
+  body: ProbeRequest,
+  extraHeaders: Record<string, string> = {},
+) {
+  const res = await boundedFetch(
+    state,
+    endpoint,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...extraHeaders,
+      },
+      body: JSON.stringify(body),
+    },
+    false,
+    body.id,
+  );
   if (res.status === 401 || res.status === 403) state.evidence.denied = res.status;
   let data: unknown;
-  if (body.id !== undefined && ['application/json', 'text/event-stream'].includes(mediaType(res.contentType))) {
-    try { data = JSON.parse(res.body); } catch { /* An empty or invalid envelope cannot represent success. */ }
+  if (
+    body.id !== undefined &&
+    ['application/json', 'text/event-stream'].includes(mediaType(res.contentType))
+  ) {
+    try {
+      data = JSON.parse(res.body);
+    } catch {
+      /* An empty or invalid envelope cannot represent success. */
+    }
   }
   const sessionId = res.headers.get('mcp-session-id') ?? undefined;
   if (sessionId && new URL(res.url).origin !== new URL(endpoint).origin) {
@@ -324,8 +391,13 @@ async function rpc(state: DoctorState, endpoint: string, body: ProbeRequest, ext
   return { status: res.status, data, sessionId };
 }
 
-async function checkHandshake(state: DoctorState, send: SendProbe, endpoint: string,
-  source: DiscoverySource | undefined, advertised: boolean) {
+async function checkHandshake(
+  state: DoctorState,
+  send: SendProbe,
+  endpoint: string,
+  source: DiscoverySource | undefined,
+  advertised: boolean,
+) {
   try {
     const server = await negotiate(send);
     add(state, {
@@ -346,13 +418,19 @@ async function checkHandshake(state: DoctorState, send: SendProbe, endpoint: str
       id: 'mcp.handshake',
       title: 'MCP handshake',
       status: 'fail',
-      observed: advertised ? `advertised MCP server at ${endpoint} is unreachable: ${describeError(error)}` : describeError(error),
+      observed: advertised
+        ? `advertised MCP server at ${endpoint} is unreachable: ${describeError(error)}`
+        : describeError(error),
     });
   }
 }
 
-async function checkToolListing(state: DoctorState, send: SendProbe, server: Connection,
-  fetched: Map<DestinationKey, Fetched>) {
+async function checkToolListing(
+  state: DoctorState,
+  send: SendProbe,
+  server: Connection,
+  fetched: Map<DestinationKey, Fetched>,
+) {
   const { options } = state;
   const { method, protocolVersion, serverName, sessionId } = server;
   // A successful fallback handshake supersedes an earlier denial.
@@ -360,10 +438,20 @@ async function checkToolListing(state: DoctorState, send: SendProbe, server: Con
   state.handshake = { method, protocolVersion, serverName, session: Boolean(sessionId) };
   if (!server.hasTools) {
     state.evidence.noTools = options.expectedTools?.length ? 'fail' : 'skip';
-    add(state, { id: 'mcp.tools-list', title: 'MCP tools/list', status: 'skip', observed: 'No tools capability declared.' });
+    add(state, {
+      id: 'mcp.tools-list',
+      title: 'MCP tools/list',
+      status: 'skip',
+      observed: 'No tools capability declared.',
+    });
     if (options.expectedTools?.length) {
-      add(state, { id: 'mcp.expected-tools', title: 'Expected tools are listed', status: 'fail',
-        expected: options.expectedTools.join(', '), observed: 'No tools capability declared.' });
+      add(state, {
+        id: 'mcp.expected-tools',
+        title: 'Expected tools are listed',
+        status: 'fail',
+        expected: options.expectedTools.join(', '),
+        observed: 'No tools capability declared.',
+      });
     }
     return;
   }
@@ -381,7 +469,10 @@ async function checkToolListing(state: DoctorState, send: SendProbe, server: Con
     });
   } catch (error) {
     add(state, {
-      id: 'mcp.tools-list', title: 'MCP tools/list', status: 'fail', observed: describeError(error),
+      id: 'mcp.tools-list',
+      title: 'MCP tools/list',
+      status: 'fail',
+      observed: describeError(error),
       remediation: 'Serve a successful tools/list response with a tools array and unique tool names.',
     });
     return;
@@ -390,8 +481,12 @@ async function checkToolListing(state: DoctorState, send: SendProbe, server: Con
   compareToolDocuments(state, fetched, server, listed);
 }
 
-function compareToolDocuments(state: DoctorState, fetched: Map<DestinationKey, Fetched>,
-  server: Connection, listed: ReturnType<typeof readListedTools>) {
+function compareToolDocuments(
+  state: DoctorState,
+  fetched: Map<DestinationKey, Fetched>,
+  server: Connection,
+  listed: ReturnType<typeof readListedTools>,
+) {
   const { options } = state;
   const guidance = compactGuidance(listed, server.instructions);
   if (guidance) {
@@ -399,11 +494,17 @@ function compareToolDocuments(state: DoctorState, fetched: Map<DestinationKey, F
       id: 'mcp.compact-guidance',
       title: 'Compact responses are explained to agents',
       status: guidance.missing ? 'warn' : 'pass',
-      expected: 'Compact mode is mentioned in each applicable tool description or the MCP server instructions.',
-      observed: guidance.missing ? `Missing compact guidance for ${guidance.missing}` : `Compact guidance found for ${guidance.count} tool(s)`,
-      ...(guidance.missing ? {
-        remediation: 'In the tool description or MCP instructions, explain when to use responseMode: "compact" and what the full result adds.',
-      } : {}),
+      expected:
+        'Compact mode is mentioned in each applicable tool description or the MCP server instructions.',
+      observed: guidance.missing
+        ? `Missing compact guidance for ${guidance.missing}`
+        : `Compact guidance found for ${guidance.count} tool(s)`,
+      ...(guidance.missing
+        ? {
+            remediation:
+              'In the tool description or MCP instructions, explain when to use responseMode: "compact" and what the full result adds.',
+          }
+        : {}),
     });
   }
 
@@ -416,7 +517,12 @@ function compareToolDocuments(state: DoctorState, fetched: Map<DestinationKey, F
       status: differences ? 'fail' : 'pass',
       expected: 'same unique tool names, inputSchema, outputSchema and annotations for this caller',
       observed: differences || `${listed.size} tool(s) match`,
-      ...(differences ? { remediation: 'Generate the card and tools/list from the same tool definitions and caller permissions.' } : {}),
+      ...(differences
+        ? {
+            remediation:
+              'Generate the card and tools/list from the same tool definitions and caller permissions.',
+          }
+        : {}),
     });
   }
 
@@ -441,8 +547,12 @@ function compareToolDocuments(state: DoctorState, fetched: Map<DestinationKey, F
       title: 'Guide lists only tools that exist',
       status: unknown.length ? 'fail' : 'pass',
       expected: 'guide tool names are a subset of tools/list',
-      observed: unknown.length ? `unknown in guide: ${unknown.join(', ')}` : `${names.length} tool name(s) match`,
-      ...(unknown.length ? { remediation: 'Regenerate the guide from the same anonymous view as tools/list.' } : {}),
+      observed: unknown.length
+        ? `unknown in guide: ${unknown.join(', ')}`
+        : `${names.length} tool name(s) match`,
+      ...(unknown.length
+        ? { remediation: 'Regenerate the guide from the same anonymous view as tools/list.' }
+        : {}),
     });
   }
 }
@@ -458,10 +568,19 @@ function summarize(checks: DoctorCheck[]): DoctorSummary {
 function browserOrigin(value: string): string {
   try {
     const url = new URL(value);
-    if (/^https?:$/.test(url.protocol) && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash) {
+    if (
+      /^https?:$/.test(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      url.pathname === '/' &&
+      !url.search &&
+      !url.hash
+    ) {
       return url.origin;
     }
-  } catch { /* report a usage error without including caller input */ }
+  } catch {
+    /* report a usage error without including caller input */
+  }
   throw new DoctorUsageError('--origin needs an HTTP(S) origin without credentials, path, query or fragment');
 }
 
@@ -477,7 +596,9 @@ const documentTypes: Record<DocumentKey, string> = {
 };
 
 function documentType(key: DocumentKey, url: string) {
-  return key === 'a2a.agent-card' && new URL(url).pathname.endsWith('/agent.json') ? 'application/json' : documentTypes[key];
+  return key === 'a2a.agent-card' && new URL(url).pathname.endsWith('/agent.json')
+    ? 'application/json'
+    : documentTypes[key];
 }
 
 // Diagnostics describe the failing property without copying response bodies into reports.
@@ -488,23 +609,32 @@ function documentProblem(response: Fetched, key: DocumentKey): string | undefine
   const type = mediaType(response.contentType);
   if (type !== documentType(key, response.url)) return 'wrong media type';
   if (type === 'text/html') {
-    const text = stripInert(body, undefined, true).replace(/<[^<>]*>/g, ' ').trim();
+    const text = stripInert(body, undefined, true)
+      .replace(/<[^<>]*>/g, ' ')
+      .trim();
     return !text || /^(?:40[134]|5\d\d|access denied|forbidden|not found|internal server error)\b/i.test(text)
-      ? 'empty or error page' : undefined;
+      ? 'empty or error page'
+      : undefined;
   }
   if (type === 'text/markdown') {
     const content = stripInert(body).trim();
-    if (!content || /^(?:<!doctype\s+html|<(?:html|head|title|body|form)\b)/i.test(content)) return 'empty or HTML page';
+    if (!content || /^(?:<!doctype\s+html|<(?:html|head|title|body|form)\b)/i.test(content))
+      return 'empty or HTML page';
     return undefined;
   }
   try {
     const data = JSON.parse(body);
-    if (key === 'ai-catalog' && (!Array.isArray(data?.entries) || !data.entries.length)) return 'missing catalog entries';
+    if (key === 'ai-catalog' && (!Array.isArray(data?.entries) || !data.entries.length))
+      return 'missing catalog entries';
     if (key === 'mcp.tool-card' && !Array.isArray(data?.tools)) return 'missing tools array';
-    if (key === 'a2a.agent-card' && (!data?.name || !Array.isArray(data.skills))) return 'missing name or skills';
+    if (key === 'a2a.agent-card' && (!data?.name || !Array.isArray(data.skills)))
+      return 'missing name or skills';
     if (key === 'mcp.connection-card') {
       const remotes = Array.isArray(data?.remotes) ? data.remotes : [];
-      if (![...remotes, data?.transport].some((remote) => typeof remote?.url === 'string' && remote.url.trim())) return 'missing connection URL';
+      if (
+        ![...remotes, data?.transport].some((remote) => typeof remote?.url === 'string' && remote.url.trim())
+      )
+        return 'missing connection URL';
     }
   } catch {
     return 'malformed JSON';
@@ -512,7 +642,13 @@ function documentProblem(response: Fetched, key: DocumentKey): string | undefine
 }
 
 function describeResponse(response: Fetched, problem?: string): string {
-  return 'HTTP ' + response.status + ' ' + (mediaType(response.contentType) || '(no type)') + (problem ? ' (' + problem + ')' : '');
+  return (
+    'HTTP ' +
+    response.status +
+    ' ' +
+    (mediaType(response.contentType) || '(no type)') +
+    (problem ? ' (' + problem + ')' : '')
+  );
 }
 
 interface DocumentProbe {
@@ -536,13 +672,22 @@ async function checkDocuments(state: DoctorState, documents: DocumentProbe[], or
         status: problem ? 'fail' : 'pass',
         expected: 'HTTP 200 with nonempty ' + type + ' content',
         observed: response ? describeResponse(response, problem) : 'document unavailable',
-        ...(problem && { remediation: 'Serve the requested document with the advertised type and content, including on direct GETs.' }),
+        ...(problem && {
+          remediation:
+            'Serve the requested document with the advertised type and content, including on direct GETs.',
+        }),
       });
     }
 
     // Only public machine-readable documents. The caller's tool card, HTML,
     // protocol endpoints and arbitrary catalog entries are outside this check.
-    if (!origin || key === 'mcp.tool-card' || key === 'guides.agents' || DESTINATIONS['mcp.tool-card'].matches(new URL(target).pathname)) continue;
+    if (
+      !origin ||
+      key === 'mcp.tool-card' ||
+      key === 'guides.agents' ||
+      DESTINATIONS['mcp.tool-card'].matches(new URL(target).pathname)
+    )
+      continue;
     let ok = false;
     const result: string[] = [];
     try {
@@ -553,7 +698,11 @@ async function checkDocuments(state: DoctorState, documents: DocumentProbe[], or
       const after = documentProblem(browser, key);
       const allow = browser.headers.get('access-control-allow-origin');
       const readable = new URL(browser.url).origin === origin || allow === '*' || allow === origin;
-      result.push('with Origin: ' + describeResponse(browser, after) + (readable ? '' : ' (missing or mismatched Access-Control-Allow-Origin)'));
+      result.push(
+        'with Origin: ' +
+          describeResponse(browser, after) +
+          (readable ? '' : ' (missing or mismatched Access-Control-Allow-Origin)'),
+      );
       const same = plain.body === browser.body && plain.url === browser.url;
       if (!same) result.push('document or final URL changed');
       ok = !before && !after && readable && same;
@@ -561,28 +710,44 @@ async function checkDocuments(state: DoctorState, documents: DocumentProbe[], or
       result.push(describeError(error));
     }
     add(state, {
-      id: 'origin.' + id, title: 'Anonymous browser access to ' + key,
+      id: 'origin.' + id,
+      title: 'Anonymous browser access to ' + key,
       status: ok ? 'pass' : 'fail',
-      expected: 'same public ' + type + ' document, HTTP 200 with and without Origin, readable from ' + origin,
+      expected:
+        'same public ' + type + ' document, HTTP 200 with and without Origin, readable from ' + origin,
       observed: result.join(', '),
-      ...(!ok && { remediation: 'Check the public route and CDN Origin rules. Permit anonymous reads for this document only if intended.' }),
+      ...(!ok && {
+        remediation:
+          'Check the public route and CDN Origin rules. Permit anonymous reads for this document only if intended.',
+      }),
     });
   }
 }
 
 const varies = (res: Fetched) => /(?:^|,)\s*(?:accept|\*)\s*(?:,|$)/i.test(res.headers.get('vary') ?? '');
 
-async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntry[],
-  found: Map<DestinationKey, FoundLink>, disabled: Set<DoctorSurface>, endpoint?: URL) {
+async function checkFrontDoor(
+  state: DoctorState,
+  home: Fetched,
+  links: LinkEntry[],
+  found: Map<DestinationKey, FoundLink>,
+  disabled: Set<DoctorSurface>,
+  endpoint?: URL,
+) {
   const html = pageLinks(links, home.url, disabled);
   const expected = new Set(html);
   for (const [key, rel] of [
-    ['llms-txt', 'llms-txt'], ['ai-catalog', 'ai-catalog'], ['guides.agents', 'service-doc'],
-    ['guides.agents-md', 'service-doc'], ['mcp.endpoint', 'mcp'],
+    ['llms-txt', 'llms-txt'],
+    ['ai-catalog', 'ai-catalog'],
+    ['guides.agents', 'service-doc'],
+    ['guides.agents-md', 'service-doc'],
+    ['mcp.endpoint', 'mcp'],
   ] as const) {
     const link = found.get(key);
     if (!link || link.source === 'conventional-fallback' || link.requiresJs) continue;
-    expected.add([rel, key === 'mcp.endpoint' ? '' : documentTypes[key], new URL(link.href, home.url).href].join(' '));
+    expected.add(
+      [rel, key === 'mcp.endpoint' ? '' : documentTypes[key], new URL(link.href, home.url).href].join(' '),
+    );
   }
   const issues: string[] = [];
   const alternates = [...html].filter((value) => value.startsWith('alternate text/markdown '));
@@ -599,17 +764,24 @@ async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntr
   compare('GET Link', pageLinks(parseLinkHeader(home.headers.get('link')), home.url, disabled));
   try {
     const head = await boundedFetch(state, home.url, { method: 'HEAD', headers: { accept: 'text/html' } });
-    if (head.status !== 200 || mediaType(head.contentType) !== 'text/html') issues.push('HEAD ' + describeResponse(head));
+    if (head.status !== 200 || mediaType(head.contentType) !== 'text/html')
+      issues.push('HEAD ' + describeResponse(head));
     compare('HEAD Link', pageLinks(parseLinkHeader(head.headers.get('link')), home.url, disabled));
     if (!varies(home) || !varies(head)) issues.push('HTML GET or HEAD missing Vary: Accept');
   } catch (error) {
     issues.push('HEAD ' + describeError(error));
   }
   add(state, {
-    id: 'front-door.links', title: 'Initial HTML and HTTP discovery agree', status: issues.length ? 'fail' : 'pass',
-    expected: 'Matching discovery links and page Markdown alternate in <head>, GET and HEAD, varying by Accept',
+    id: 'front-door.links',
+    title: 'Initial HTML and HTTP discovery agree',
+    status: issues.length ? 'fail' : 'pass',
+    expected:
+      'Matching discovery links and page Markdown alternate in <head>, GET and HEAD, varying by Accept',
     observed: issues.join('; ') || html.size + ' matching links',
-    ...(issues.length && { remediation: 'Emit agentHeadTags and agentDiscoveryHeaders from the same page settings before streaming HTML.' }),
+    ...(issues.length && {
+      remediation:
+        'Emit agentHeadTags and agentDiscoveryHeaders from the same page settings before streaming HTML.',
+    }),
   });
 
   let md: Fetched | undefined;
@@ -625,36 +797,62 @@ async function checkFrontDoor(state: DoctorState, home: Fetched, links: LinkEntr
     results.push(describeError(error));
   }
   // The text of a valid GET is still useful if HEAD or cache negotiation fails.
-  if (endpoint) state.evidence.markdown = md && !documentProblem(md, 'guides.agents-md')
-    ? textPointer(md.body, 'markdown', endpoint, new URL(md.url)) : 'unavailable';
+  if (endpoint)
+    state.evidence.markdown =
+      md && !documentProblem(md, 'guides.agents-md')
+        ? textPointer(md.body, 'markdown', endpoint, new URL(md.url))
+        : 'unavailable';
   if (md && head && (!varies(md) || !varies(head))) results.push('missing Vary: Accept');
-  const ok = md && head && !documentProblem(md, 'guides.agents-md') && head.status === 200 &&
-    mediaType(head.contentType) === 'text/markdown' && varies(md) && varies(head);
+  const ok =
+    md &&
+    head &&
+    !documentProblem(md, 'guides.agents-md') &&
+    head.status === 200 &&
+    mediaType(head.contentType) === 'text/markdown' &&
+    varies(md) &&
+    varies(head);
   add(state, {
-    id: 'front-door.markdown', title: 'Homepage negotiates Markdown', status: ok ? 'pass' : 'fail',
+    id: 'front-door.markdown',
+    title: 'Homepage negotiates Markdown',
+    status: ok ? 'pass' : 'fail',
     expected: 'GET and HEAD return HTTP 200 text/markdown with Vary: Accept and a nonempty GET body',
     observed: results.join(', '),
-    ...(!ok && { remediation: 'Handle Accept: text/markdown for public GET and HEAD and vary both representations by Accept.' }),
+    ...(!ok && {
+      remediation:
+        'Handle Accept: text/markdown for public GET and HEAD and vary both representations by Accept.',
+    }),
   });
   if (!ok || !md || !head) return md;
   const tokens = md.headers.get('x-markdown-tokens');
   const headTokens = head.headers.get('x-markdown-tokens');
-  const valid = !!tokens && /^[1-9]\d*$/.test(tokens) && Number.isSafeInteger(Number(tokens)) && tokens === headTokens;
+  const valid =
+    !!tokens && /^[1-9]\d*$/.test(tokens) && Number.isSafeInteger(Number(tokens)) && tokens === headTokens;
   add(state, {
-    id: 'front-door.tokens', title: 'Markdown token estimate', status: valid ? 'pass' : tokens === null && headTokens === null ? 'warn' : 'fail',
+    id: 'front-door.tokens',
+    title: 'Markdown token estimate',
+    status: valid ? 'pass' : tokens === null && headTokens === null ? 'warn' : 'fail',
     expected: 'Matching positive integer X-Markdown-Tokens on Markdown GET and HEAD',
     observed: 'GET ' + (tokens ?? 'missing') + ', HEAD ' + (headTokens ?? 'missing'),
-    ...(!valid && { remediation: 'Estimate tokens from the final Markdown and use the same headers on HEAD.' }),
+    ...(!valid && {
+      remediation: 'Estimate tokens from the final Markdown and use the same headers on HEAD.',
+    }),
   });
   return md;
 }
 
 // Only follow an explicitly advertised document. Never guess an action URL,
 // submit a form or fetch product images, product links or JSON-LD contexts.
-async function storefrontMarkdown(state: DoctorState, home: Fetched, links: LinkEntry[],
-  negotiated?: Fetched): Promise<StorefrontMarkdown | undefined> {
-  const alternate = links.find(link => link.rel.toLowerCase().split(/\s+/).includes('alternate') &&
-    mediaType(link.type ?? '') === 'text/markdown');
+async function storefrontMarkdown(
+  state: DoctorState,
+  home: Fetched,
+  links: LinkEntry[],
+  negotiated?: Fetched,
+): Promise<StorefrontMarkdown | undefined> {
+  const alternate = links.find(
+    (link) =>
+      link.rel.toLowerCase().split(/\s+/).includes('alternate') &&
+      mediaType(link.type ?? '') === 'text/markdown',
+  );
   if (!alternate) return;
   try {
     const target = new URL(alternate.url, home.url);
@@ -662,8 +860,10 @@ async function storefrontMarkdown(state: DoctorState, home: Fetched, links: Link
       return { problem: 'invalid Markdown URL' };
     }
     target.hash = '';
-    const md = negotiated && target.href === home.url && !state.options.headers ? negotiated :
-      await boundedFetch(state, target.href, { headers: { accept: 'text/markdown' } }, true);
+    const md =
+      negotiated && target.href === home.url && !state.options.headers
+        ? negotiated
+        : await boundedFetch(state, target.href, { headers: { accept: 'text/markdown' } }, true);
     const problem = documentProblem(md, 'guides.agents-md');
     return problem ? { problem } : { body: md.body };
   } catch {
@@ -676,32 +876,58 @@ async function storefrontMarkdown(state: DoctorState, home: Fetched, links: Link
  * skipped checks and `incomplete` - only DoctorUsageError for an invalid URL
  * or options.
  */
-export async function probeSite(siteUrl: string, options: DoctorOptions = {}): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+export async function probeSite(
+  siteUrl: string,
+  options: DoctorOptions = {},
+): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   return probeSiteWithContract(siteUrl, options);
 }
 
 /** @internal Only the baseline collector supplies an observer. */
-export async function probeSiteWithContract(siteUrl: string, options: DoctorOptions, observer?: ContractObserver): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+export async function probeSiteWithContract(
+  siteUrl: string,
+  options: DoctorOptions,
+  observer?: ContractObserver,
+): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   return runDoctor(siteUrl, options, observer);
 }
 
 /** @internal Hosted compatibility check for an authorized public page. Only
  * follow published links. The service enforces public destinations and its
  * aggregate budget in the required per-run transport, including request one. */
-export async function probePublishedSite(siteUrl: string, transport: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+export async function probePublishedSite(
+  siteUrl: string,
+  transport: PublishedTransport,
+): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   if (typeof transport !== 'function') throw new DoctorUsageError('A published-site transport is required');
-  return runDoctor(siteUrl, {
-    frontDoor: true, disabledSurfaces: ['a2a', 'guides'],
-    maxDurationMs: 11_000, timeoutMs: 3_000, maxResponseBytes: DEFAULT_MAX_BYTES, maxRedirects: 0,
-  }, undefined, transport);
+  return runDoctor(
+    siteUrl,
+    {
+      frontDoor: true,
+      disabledSurfaces: ['a2a', 'guides'],
+      maxDurationMs: 11_000,
+      timeoutMs: 3_000,
+      maxResponseBytes: DEFAULT_MAX_BYTES,
+      maxRedirects: 0,
+    },
+    undefined,
+    transport,
+  );
 }
 
 async function checkHomepage(state: DoctorState, url: URL) {
   const { publishedTransport } = state;
   let home: Fetched | undefined;
   try {
-    home = await boundedFetch(state, url.toString(), { headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' } });
-    add(state, { id: 'home.reachable', title: 'Homepage is reachable', status: 'pass', observed: `HTTP ${home.status}` });
+    home = await boundedFetch(state, url.toString(), {
+      headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' },
+    });
+    add(state, {
+      id: 'home.reachable',
+      title: 'Homepage is reachable',
+      status: 'pass',
+      observed: `HTTP ${home.status}`,
+    });
   } catch (error) {
     state.incomplete = true;
     add(state, {
@@ -714,7 +940,9 @@ async function checkHomepage(state: DoctorState, url: URL) {
     });
   }
   const pageType = mediaType(home?.contentType ?? '');
-  const html = publishedTransport ? ['text/html', 'application/xhtml+xml'].includes(pageType) : pageType.includes('html');
+  const html = publishedTransport
+    ? ['text/html', 'application/xhtml+xml'].includes(pageType)
+    : pageType.includes('html');
   if (home) {
     add(state, {
       id: 'home.status',
@@ -737,14 +965,24 @@ async function checkHomepage(state: DoctorState, url: URL) {
   return { home, html };
 }
 
-async function discoverDestinations(state: DoctorState, url: URL, home: Fetched, disabled: Set<DoctorSurface>,
-  found: Map<DestinationKey, FoundLink>) {
+async function discoverDestinations(
+  state: DoctorState,
+  url: URL,
+  home: Fetched,
+  disabled: Set<DoctorSurface>,
+  found: Map<DestinationKey, FoundLink>,
+) {
   const { publishedTransport } = state;
   for (const [key, destination] of destinations) {
     const surface = SURFACE_OF[key];
     if (disabled.has(surface)) {
       found.delete(key);
-      add(state, { id: `discovery.${key}`, title: `Discover ${destination.title}`, status: 'skip', observed: `surface disabled (${surface})` });
+      add(state, {
+        id: `discovery.${key}`,
+        title: `Discover ${destination.title}`,
+        status: 'skip',
+        observed: `surface disabled (${surface})`,
+      });
       continue;
     }
     const link = found.get(key);
@@ -760,14 +998,19 @@ async function discoverDestinations(state: DoctorState, url: URL, home: Fetched,
         discoverySource: link.source,
         ...(link.source === 'body-link' && !link.requiresJs
           ? {}
-          : { remediation: 'Add a plain <a href> in the homepage HTML; metadata alone cannot pass a body-link check.' }),
+          : {
+              remediation:
+                'Add a plain <a href> in the homepage HTML; metadata alone cannot pass a body-link check.',
+            }),
       });
       continue;
     }
     if (publishedTransport) {
       add(state, {
-        id: `discovery.${key}`, title: `Discover ${destination.title}`,
-        status: 'skip', observed: 'not advertised on the submitted page',
+        id: `discovery.${key}`,
+        title: `Discover ${destination.title}`,
+        status: 'skip',
+        observed: 'not advertised on the submitted page',
       });
       continue;
     }
@@ -804,8 +1047,12 @@ async function discoverDestinations(state: DoctorState, url: URL, home: Fetched,
   }
 }
 
-async function fetchDestinations(state: DoctorState, home: Fetched, found: Map<DestinationKey, FoundLink>,
-  documents: DocumentProbe[]) {
+async function fetchDestinations(
+  state: DoctorState,
+  home: Fetched,
+  found: Map<DestinationKey, FoundLink>,
+  documents: DocumentProbe[],
+) {
   const fetched = new Map<DestinationKey, Fetched>();
   for (const [key, link] of found) {
     const target = new URL(link.href, home.url).toString();
@@ -816,15 +1063,22 @@ async function fetchDestinations(state: DoctorState, home: Fetched, found: Map<D
       // 400/401/403/405/406 proves it exists. 404 and 5xx do not.
       const endpoint = key === 'mcp.endpoint';
       const endpointAnswer = endpoint && res.status >= 400 && res.status < 500 && res.status !== 404;
-      const wrongGuideType = key === 'guides.agents' && res.status === 200 &&
+      const wrongGuideType =
+        key === 'guides.agents' &&
+        res.status === 200 &&
         !['text/html', 'application/xhtml+xml'].includes(mediaType(res.contentType));
       const ok = (res.status === 200 && !wrongGuideType) || endpointAnswer;
       add(state, {
         id: `fetch.${key}`,
         title: `${DESTINATIONS[key].title} answers`,
         status: ok ? 'pass' : 'fail',
-        expected: endpoint ? 'HTTP 200, or a 4xx proving a POST-only endpoint' : key === 'guides.agents' ? 'HTTP 200 with HTML' : 'HTTP 200',
-        observed: wrongGuideType ? describeResponse(res, 'wrong guide media type')
+        expected: endpoint
+          ? 'HTTP 200, or a 4xx proving a POST-only endpoint'
+          : key === 'guides.agents'
+            ? 'HTTP 200 with HTML'
+            : 'HTTP 200',
+        observed: wrongGuideType
+          ? describeResponse(res, 'wrong guide media type')
           : `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
         ...(ok ? {} : { remediation: 'Fix the link or serve the document it points at.' }),
       });
@@ -880,7 +1134,9 @@ async function checkCatalog(state: DoctorState, page: VisitedPage) {
     status: document && entries.length ? 'pass' : 'fail',
     expected: 'a JSON document with entries',
     observed: document ? `${entries.length} entries` : 'not JSON',
-    ...(document && entries.length ? {} : { remediation: 'Serve a valid catalog at /.well-known/ai-catalog.json.' }),
+    ...(document && entries.length
+      ? {}
+      : { remediation: 'Serve a valid catalog at /.well-known/ai-catalog.json.' }),
   });
   for (const entry of entries) {
     if (!isRecord(entry) || !entry.type) continue;
@@ -911,7 +1167,10 @@ async function checkCatalog(state: DoctorState, page: VisitedPage) {
     }
     if (connectionCard) {
       if (disabled.has('mcp')) continue;
-      mcpCardEntries.push({ ...(target ? { url: target } : {}), ...(entry.data !== undefined ? { data: entry.data } : {}) });
+      mcpCardEntries.push({
+        ...(target ? { url: target } : {}),
+        ...(entry.data !== undefined ? { data: entry.data } : {}),
+      });
     }
     if (!target) continue;
     const id = `catalog.entry.${String(entry.type).replace(/[^a-z0-9+.-]+/gi, '-')}`;
@@ -929,10 +1188,17 @@ async function checkCatalog(state: DoctorState, page: VisitedPage) {
         status,
         expected: `HTTP 200 with ${declared}`,
         observed: `HTTP ${res.status} with ${actual || '(none)'} at ${res.url}`,
-        ...(status === 'pass' ? {} : { remediation: 'Make the response media type match the catalog entry (or correct the entry).' }),
+        ...(status === 'pass'
+          ? {}
+          : { remediation: 'Make the response media type match the catalog entry (or correct the entry).' }),
       });
     } catch (error) {
-      add(state, { id, title: `Catalog entry ${entry.type} matches its URL`, status: 'fail', observed: describeError(error) });
+      add(state, {
+        id,
+        title: `Catalog entry ${entry.type} matches its URL`,
+        status: 'fail',
+        observed: describeError(error),
+      });
     }
   }
   return { mcpCardEntries, ucpAdvertised };
@@ -944,7 +1210,12 @@ async function resolveCards(state: DoctorState, page: VisitedPage, mcpCardEntrie
   if (page.disabled.has('mcp')) return { remotes, cardProblems };
 
   const hosted = Boolean(state.publishedTransport);
-  const { home, fetched, links: { found }, documents } = page;
+  const {
+    home,
+    fetched,
+    links: { found },
+    documents,
+  } = page;
   const seenCards = new Set<string>();
   const linkedCard = fetched.get('mcp.tool-card');
   for (const entry of mcpCardEntries) {
@@ -962,8 +1233,12 @@ async function resolveCards(state: DoctorState, page: VisitedPage, mcpCardEntrie
       seenCards.add(entry.url);
     }
     try {
-      const res = hosted && linkedCard?.url === entry.url ? linkedCard :
-        await boundedFetch(state, entry.url, { headers: { accept: 'application/mcp-server-card+json, application/json' } });
+      const res =
+        hosted && linkedCard?.url === entry.url
+          ? linkedCard
+          : await boundedFetch(state, entry.url, {
+              headers: { accept: 'application/mcp-server-card+json, application/json' },
+            });
       if (hosted) documents.push({ key: 'mcp.connection-card', target: entry.url, response: res });
       if (res.status !== 200) {
         cardProblems.push(`${entry.url} answers HTTP ${res.status}`);
@@ -995,10 +1270,12 @@ async function resolveMcp(state: DoctorState, page: VisitedPage, cards: CardEntr
   const { remotes, cardProblems } = await resolveCards(state, page, cards);
   const link = links.found.get('mcp.endpoint');
   const mcpDisabled = disabled.has('mcp');
-  const root = state.options.domainRoot && !mcpDisabled
-    ? await domainDiscovery(state.origin, !disabled.has('aiCatalog'), (target, accept) =>
-      boundedFetch(state, target, { headers: { accept } }, true))
-    : undefined;
+  const root =
+    state.options.domainRoot && !mcpDisabled
+      ? await domainDiscovery(state.origin, !disabled.has('aiCatalog'), (target, accept) =>
+          boundedFetch(state, target, { headers: { accept } }, true),
+        )
+      : undefined;
   // A domain-only route is a last resort. It must never replace an endpoint
   // selected by normal discovery, which is the independent comparison target.
   const rootOnly = Boolean(root && !link && !remotes.length);
@@ -1007,8 +1284,12 @@ async function resolveMcp(state: DoctorState, page: VisitedPage, cards: CardEntr
     for (const url of root.alias.remotes) remotes.push({ url, source: 'conventional-fallback' });
   }
   const selection = selectEndpoint({
-    pageUrl, link, externalEndpoint: links.externalEndpoint, remotes,
-    origin: state.origin, allowCrossOrigin: state.options.allowCrossOrigin,
+    pageUrl,
+    link,
+    externalEndpoint: links.externalEndpoint,
+    remotes,
+    origin: state.origin,
+    allowCrossOrigin: state.options.allowCrossOrigin,
   });
   const { target } = selection;
   if (target) state.observer?.select(target);
@@ -1022,7 +1303,16 @@ type McpPlan = Awaited<ReturnType<typeof resolveMcp>>;
 // Score each representation independently. A body link may win selection
 // even when a second machine-readable route would reach the same endpoint.
 function recordMcpEvidence(state: DoctorState, page: VisitedPage, plan: McpPlan) {
-  const { home, html, parsed, pageUrl, headerEntries, links: { found }, fetched, disabled } = page;
+  const {
+    home,
+    html,
+    parsed,
+    pageUrl,
+    headerEntries,
+    links: { found },
+    fetched,
+    disabled,
+  } = page;
   const { advertised, rootOnly, assessmentEndpoint, blocked } = plan;
   if (!assessmentEndpoint) return;
   const evidence = state.evidence;
@@ -1039,12 +1329,14 @@ function recordMcpEvidence(state: DoctorState, page: VisitedPage, plan: McpPlan)
       }
     }
   }
-  evidence.html = html && home.status === 200
-    ? textPointer(home.body, 'html', assessmentEndpoint, pageUrl) : 'unavailable';
+  evidence.html =
+    html && home.status === 200 ? textPointer(home.body, 'html', assessmentEndpoint, pageUrl) : 'unavailable';
   if (!disabled.has('llmsTxt')) {
     const llms = fetched.get('llms-txt');
-    evidence.llmsTxt = llms?.status === 200 && ['text/plain', 'text/markdown'].includes(mediaType(llms.contentType))
-      ? textPointer(llms.body, 'markdown', assessmentEndpoint, new URL(llms.url)) : 'unavailable';
+    evidence.llmsTxt =
+      llms?.status === 200 && ['text/plain', 'text/markdown'].includes(mediaType(llms.contentType))
+        ? textPointer(llms.body, 'markdown', assessmentEndpoint, new URL(llms.url))
+        : 'unavailable';
   }
 }
 
@@ -1058,7 +1350,9 @@ async function checkCardEndpoint(state: DoctorState, mcpEndpoint: string) {
       status: res.status === 200 || endpointAnswer ? 'pass' : 'fail',
       expected: 'HTTP 200, or a 4xx proving a POST-only endpoint',
       observed: `HTTP ${res.status} at ${res.url}${endpointAnswer ? ' (valid: POST-only or auth-protected endpoint)' : ''}`,
-      ...(res.status === 200 || endpointAnswer ? {} : { remediation: 'Fix the advertised URL or serve the endpoint it points at.' }),
+      ...(res.status === 200 || endpointAnswer
+        ? {}
+        : { remediation: 'Fix the advertised URL or serve the endpoint it points at.' }),
     });
   } catch (error) {
     add(state, {
@@ -1080,7 +1374,8 @@ function checkCardAgreement(state: DoctorState, mcpEndpoint: string, plan: McpPl
     const versions = selectedRemote.supportedProtocolVersions;
     const supported = versionList(versions) ? versions : undefined;
     const endpointAgrees = selectedRemote.url === mcpEndpoint;
-    const versionAgrees = versions === undefined || (supported && (!protocolVersion || supported.includes(protocolVersion)));
+    const versionAgrees =
+      versions === undefined || (supported && (!protocolVersion || supported.includes(protocolVersion)));
     const reachable = Boolean(server);
     const consistent = reachable && endpointAgrees && versionAgrees;
     add(state, {
@@ -1111,9 +1406,18 @@ function checkCardAgreement(state: DoctorState, mcpEndpoint: string, plan: McpPl
 }
 
 async function checkMcp(state: DoctorState, page: VisitedPage, plan: McpPlan) {
-  const { fetched, links: { found } } = page;
-  const { selected: selectedRemote, endpoint: mcpEndpoint, source: mcpSource, blocked: remoteBlocked,
-    cardBlocked, offOrigin: offOriginRemotes } = plan;
+  const {
+    fetched,
+    links: { found },
+  } = page;
+  const {
+    selected: selectedRemote,
+    endpoint: mcpEndpoint,
+    source: mcpSource,
+    blocked: remoteBlocked,
+    cardBlocked,
+    offOrigin: offOriginRemotes,
+  } = plan;
   const mcpDisabled = page.disabled.has('mcp');
   if (!mcpDisabled && selectedRemote && !found.has('mcp.endpoint')) {
     const check = state.checks.find((candidate) => candidate.id === 'discovery.mcp.endpoint');
@@ -1122,7 +1426,8 @@ async function checkMcp(state: DoctorState, page: VisitedPage, plan: McpPlan) {
       check.discoverySource = selectedRemote.source;
       const label = selectedRemote.source === 'ai-catalog' ? 'AI Catalog server card' : 'MCP card';
       check.observed = `not linked from the homepage; the ${label} advertises ${selectedRemote.url}`;
-      check.remediation = 'Add a plain <a href> to the MCP endpoint on the homepage so people and text-only clients can find it.';
+      check.remediation =
+        'Add a plain <a href> to the MCP endpoint on the homepage so people and text-only clients can find it.';
     }
   }
   if (!mcpDisabled && mcpEndpoint && !fetched.has('mcp.endpoint')) {
@@ -1137,22 +1442,34 @@ async function checkMcp(state: DoctorState, page: VisitedPage, plan: McpPlan) {
       title: 'MCP connection card is consistent',
       status: 'warn',
       observed: `card advertises ${offOriginRemotes.map((remote) => remote.url).join(', ')} outside ${state.origin}; not validated without --allow-cross-origin`,
-      remediation: 'Advertise a same-origin MCP URL, or pass --allow-cross-origin to probe the advertised server.',
+      remediation:
+        'Advertise a same-origin MCP URL, or pass --allow-cross-origin to probe the advertised server.',
     });
   }
 
   if (mcpDisabled) {
-    add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'surface disabled (mcp)' });
+    add(state, {
+      id: 'mcp.handshake',
+      title: 'MCP handshake',
+      status: 'skip',
+      observed: 'surface disabled (mcp)',
+    });
   } else if (remoteBlocked) {
     add(state, {
       id: 'mcp.handshake',
       title: 'MCP handshake',
       status: 'skip',
-      observed: state.publishedTransport ? 'advertised MCP server is off-origin' :
-        `advertised MCP server is off-origin (${offOriginRemotes.map((remote) => remote.url).join(', ')}); pass --allow-cross-origin to probe it`,
+      observed: state.publishedTransport
+        ? 'advertised MCP server is off-origin'
+        : `advertised MCP server is off-origin (${offOriginRemotes.map((remote) => remote.url).join(', ')}); pass --allow-cross-origin to probe it`,
     });
   } else if (!mcpEndpoint) {
-    add(state, { id: 'mcp.handshake', title: 'MCP handshake', status: 'skip', observed: 'no MCP endpoint advertised or found' });
+    add(state, {
+      id: 'mcp.handshake',
+      title: 'MCP handshake',
+      status: 'skip',
+      observed: 'no MCP endpoint advertised or found',
+    });
   } else {
     const send: SendProbe = (request, headers) => rpc(state, mcpEndpoint, request, headers);
     const server = await checkHandshake(state, send, mcpEndpoint, mcpSource, Boolean(selectedRemote));
@@ -1161,8 +1478,14 @@ async function checkMcp(state: DoctorState, page: VisitedPage, plan: McpPlan) {
   }
 }
 
-async function visitPage(state: DoctorState, url: URL, disabled: Set<DoctorSurface>,
-  home: Fetched, html: boolean, origin?: string) {
+async function visitPage(
+  state: DoctorState,
+  url: URL,
+  disabled: Set<DoctorSurface>,
+  home: Fetched,
+  html: boolean,
+  origin?: string,
+) {
   const { options, publishedTransport } = state;
   const documents: DocumentProbe[] = [];
   const parsed = htmlLinks(home.body, html);
@@ -1174,33 +1497,61 @@ async function visitPage(state: DoctorState, url: URL, disabled: Set<DoctorSurfa
   });
   const { found, ucpTarget } = links;
   // Preserve a homepage-only check when every document surface is disabled.
-  const checkUcp = options.frontDoor && !publishedTransport && !disabled.has('ucp') &&
-    Object.values(SURFACE_OF).some(surface => !disabled.has(surface));
+  const checkUcp =
+    options.frontDoor &&
+    !publishedTransport &&
+    !disabled.has('ucp') &&
+    Object.values(SURFACE_OF).some((surface) => !disabled.has(surface));
 
   await discoverDestinations(state, url, home, disabled, found);
   const fetched = await fetchDestinations(state, home, found, documents);
 
-  const page: VisitedPage = { home, html, parsed, headerEntries, pageUrl, links, disabled, documents, fetched };
+  const page: VisitedPage = {
+    home,
+    html,
+    parsed,
+    headerEntries,
+    pageUrl,
+    links,
+    disabled,
+    documents,
+    fetched,
+  };
   const { mcpCardEntries, ucpAdvertised } = await checkCatalog(state, page);
   const plan = await resolveMcp(state, page, mcpCardEntries);
   recordMcpEvidence(state, page, plan);
   await checkMcp(state, page, plan);
 
-  const negotiated = options.frontDoor ? await checkFrontDoor(state, home, parsed.head, found, disabled, plan.assessmentEndpoint) : undefined;
+  const negotiated = options.frontDoor
+    ? await checkFrontDoor(state, home, parsed.head, found, disabled, plan.assessmentEndpoint)
+    : undefined;
   if (options.storefront && html && home.status === 200) {
     const markdown = await storefrontMarkdown(state, home, [...parsed.head, ...headerEntries], negotiated);
     for (const check of storefrontChecks(home.body, parsed.scripts, markdown)) add(state, check);
   } else if (options.storefront) {
-    add(state, { id: 'storefront.catalog', title: 'Initial product JSON-LD', status: 'skip', observed: 'requires an HTTP 200 HTML page' });
+    add(state, {
+      id: 'storefront.catalog',
+      title: 'Initial product JSON-LD',
+      status: 'skip',
+      observed: 'requires an HTTP 200 HTML page',
+    });
   }
   if (options.frontDoor || origin) await checkDocuments(state, documents, origin);
   if (checkUcp) {
-    const response = await boundedFetch(state, ucpTarget, {
-      headers: { accept: 'application/json' }, credentials: 'omit', redirect: 'manual',
-    }, true).catch(() => undefined);
+    const response = await boundedFetch(
+      state,
+      ucpTarget,
+      {
+        headers: { accept: 'application/json' },
+        credentials: 'omit',
+        redirect: 'manual',
+      },
+      true,
+    ).catch(() => undefined);
     add(state, ucpProfileCheck(response, ucpAdvertised));
   }
-  if (options.registry && !disabled.has('mcp')) add(state, await checkRegistry(state, options.registry, plan.target));
+  if (options.registry && !disabled.has('mcp'))
+    add(state, await checkRegistry(state, options.registry, plan.target));
 }
 
 function parseSite(siteUrl: string, options: DoctorOptions): URL {
@@ -1210,22 +1561,34 @@ function parseSite(siteUrl: string, options: DoctorOptions): URL {
   } catch {
     throw new DoctorUsageError('not a URL');
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new DoctorUsageError(`unsupported scheme: ${url.protocol}`);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:')
+    throw new DoctorUsageError(`unsupported scheme: ${url.protocol}`);
   if (url.username || url.password) throw new DoctorUsageError('use a site URL without credentials');
-  if (options.headers && Object.keys(options.headers).length && url.protocol !== 'https:' &&
-      url.hostname !== '127.0.0.1' && url.hostname !== '[::1]') {
+  if (
+    options.headers &&
+    Object.keys(options.headers).length &&
+    url.protocol !== 'https:' &&
+    url.hostname !== '127.0.0.1' &&
+    url.hostname !== '[::1]'
+  ) {
     throw new DoctorUsageError('site headers require HTTPS or a literal loopback address');
   }
-  if (options.timeoutMs !== undefined && !(options.timeoutMs > 0)) throw new DoctorUsageError('timeoutMs must be positive');
-  if (options.maxDurationMs !== undefined && !(options.maxDurationMs > 0)) throw new DoctorUsageError('maxDurationMs must be positive');
+  if (options.timeoutMs !== undefined && !(options.timeoutMs > 0))
+    throw new DoctorUsageError('timeoutMs must be positive');
+  if (options.maxDurationMs !== undefined && !(options.maxDurationMs > 0))
+    throw new DoctorUsageError('maxDurationMs must be positive');
   if (options.registry !== undefined && !isRegistryName(options.registry)) {
     throw new DoctorUsageError('--registry needs an exact MCP server name such as com.example/storefront');
   }
   return url;
 }
 
-async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: ContractObserver,
-  publishedTransport?: PublishedTransport): Promise<DoctorReport & { assessments: DoctorAssessments }> {
+async function runDoctor(
+  siteUrl: string,
+  options: DoctorOptions,
+  observer?: ContractObserver,
+  publishedTransport?: PublishedTransport,
+): Promise<DoctorReport & { assessments: DoctorAssessments }> {
   const url = parseSite(siteUrl, options);
   const origin = options.origin === undefined ? undefined : browserOrigin(options.origin);
   const started = Date.now();
@@ -1253,10 +1616,21 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
   if (!home || disabled.has('mcp')) {
     const observed = home ? 'surface disabled (mcp)' : 'homepage unreachable';
     if (options.domainRoot) {
-      add(state, { id: 'domain-root.mcp', title: 'MCP discovery from the domain root', status: 'skip', observed });
-      add(state, { id: 'domain-root.alias', title: 'Optional MCP connection card alias', status: 'skip', observed });
+      add(state, {
+        id: 'domain-root.mcp',
+        title: 'MCP discovery from the domain root',
+        status: 'skip',
+        observed,
+      });
+      add(state, {
+        id: 'domain-root.alias',
+        title: 'Optional MCP connection card alias',
+        status: 'skip',
+        observed,
+      });
     }
-    if (options.registry) add(state, { id: 'registry.mcp', title: 'Official MCP Registry listing', status: 'skip', observed });
+    if (options.registry)
+      add(state, { id: 'registry.mcp', title: 'Official MCP Registry listing', status: 'skip', observed });
   }
 
   add(state, {
@@ -1266,7 +1640,12 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     observed: '0 tools/call requests',
   });
   if (state.originViolation) {
-    add(state, { id: 'network.origin-bound', title: 'Stays on the site origin', status: 'fail', observed: state.originViolation });
+    add(state, {
+      id: 'network.origin-bound',
+      title: 'Stays on the site origin',
+      status: 'fail',
+      observed: state.originViolation,
+    });
   }
 
   const summary = summarize(state.checks);
@@ -1278,8 +1657,14 @@ async function runDoctor(siteUrl: string, options: DoctorOptions, observer?: Con
     origin: url.origin,
     incomplete: state.incomplete,
     ok: !state.incomplete && summary.fail === 0,
-    assessments: assessMcp(state.evidence, disabled.has('mcp'), state.incomplete, state.handshake,
-      state.checks.some(check => check.id === 'mcp.tools-list' && check.status === 'pass'), state.tools.length),
+    assessments: assessMcp(
+      state.evidence,
+      disabled.has('mcp'),
+      state.incomplete,
+      state.handshake,
+      state.checks.some((check) => check.id === 'mcp.tools-list' && check.status === 'pass'),
+      state.tools.length,
+    ),
     checks: state.checks,
     summary,
     tools: { listed: state.tools, count: state.tools.length },
@@ -1333,7 +1718,9 @@ export function formatDoctorReport(report: DoctorReport): string {
       check.discoverySource ? `source: ${check.discoverySource}` : undefined,
       check.status !== 'pass' && check.expected ? `expected: ${check.expected}` : undefined,
     ].filter((bit): bit is string => Boolean(bit));
-    lines.push(`${MARK[check.status]} ${check.id} - ${check.title}${bits.length ? `: ${bits.join('; ')}` : ''}`);
+    lines.push(
+      `${MARK[check.status]} ${check.id} - ${check.title}${bits.length ? `: ${bits.join('; ')}` : ''}`,
+    );
     if (check.status === 'fail' && check.remediation) lines.push(`     fix: ${check.remediation}`);
   }
   lines.push('');

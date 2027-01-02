@@ -33,12 +33,24 @@ const modernMeta = {
 };
 
 function rpcResult({ status, data }: RpcOutcome, id: number) {
-  if (status !== 200 || !isRecord(data) || data.jsonrpc !== '2.0' || data.id !== id ||
-      'method' in data || 'error' in data || !isRecord(data.result)) return;
+  if (
+    status !== 200 ||
+    !isRecord(data) ||
+    data.jsonrpc !== '2.0' ||
+    data.id !== id ||
+    'method' in data ||
+    'error' in data ||
+    !isRecord(data.result)
+  )
+    return;
   return data.result;
 }
 
-function connection(result: Record<string, unknown>, method: Connection['method'], sessionId?: string): Connection {
+function connection(
+  result: Record<string, unknown>,
+  method: Connection['method'],
+  sessionId?: string,
+): Connection {
   const server = readHandshake(result, method === 'server/discover');
   if ('problem' in server) throw new Error(server.problem);
   return { ...server, method, sessionId };
@@ -57,7 +69,11 @@ export async function negotiate(send: SendProbe): Promise<Connection | undefined
   // Only fall back on a legacy offer or a rejected discovery. A malformed
   // success must remain visible as a protocol failure.
   const error = isRecord(discover.data) ? discover.data.error : undefined;
-  if (isRecord(error) && error.code === -32022 && !(isRecord(error.data) && legacyOffered(error.data.supported))) {
+  if (
+    isRecord(error) &&
+    error.code === -32022 &&
+    !(isRecord(error.data) && legacyOffered(error.data.supported))
+  ) {
     throw new Error('No compatible version in the server’s protocol rejection.');
   }
   if (!result && discover.status === 200 && !error) throw new Error('Invalid server/discover response.');
@@ -69,18 +85,28 @@ async function initialize(send: SendProbe): Promise<Connection | undefined> {
     jsonrpc: '2.0',
     id: 2,
     method: 'initialize',
-    params: { protocolVersion: MCP_LEGACY_VERSION, capabilities: {}, clientInfo: { name: 'agentgate-doctor', version: VERSION } },
+    params: {
+      protocolVersion: MCP_LEGACY_VERSION,
+      capabilities: {},
+      clientInfo: { name: 'agentgate-doctor', version: VERSION },
+    },
   });
   const result = rpcResult(init, 2);
   if (!result) return;
   const server = connection(result, 'initialize', init.sessionId);
-  if (server.sessionId !== undefined && !/^[!-~]{1,2048}$/.test(server.sessionId)) throw new Error('Invalid MCP session ID.');
-  const notified = await send({
-    jsonrpc: '2.0', method: 'notifications/initialized', params: {},
-  }, {
-    'mcp-protocol-version': server.protocolVersion,
-    ...(server.sessionId ? { 'mcp-session-id': server.sessionId } : {}),
-  });
+  if (server.sessionId !== undefined && !/^[!-~]{1,2048}$/.test(server.sessionId))
+    throw new Error('Invalid MCP session ID.');
+  const notified = await send(
+    {
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+      params: {},
+    },
+    {
+      'mcp-protocol-version': server.protocolVersion,
+      ...(server.sessionId ? { 'mcp-session-id': server.sessionId } : {}),
+    },
+  );
   if (notified.status < 200 || notified.status >= 300) {
     throw new Error('notifications/initialized returned HTTP ' + notified.status);
   }
@@ -107,14 +133,21 @@ export async function listTools(send: SendProbe, server: Connection) {
     if (!result) {
       const error = isRecord(reply.data) ? reply.data.error : undefined;
       const code = isRecord(error) ? error.code : undefined;
-      throw new Error(typeof code === 'number' ? 'tools/list RPC error ' + code : 'invalid tools/list JSON-RPC response');
+      throw new Error(
+        typeof code === 'number' ? 'tools/list RPC error ' + code : 'invalid tools/list JSON-RPC response',
+      );
     }
     const listing = readToolPage(result, modern, tools.length);
     if ('problem' in listing) throw new Error(listing.problem);
     for (const tool of listing.tools) tools.push(tool);
     const { nextCursor } = listing;
     if (nextCursor === undefined) return readListedTools(tools, modern);
-    if (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 4096 || cursors.has(nextCursor)) {
+    if (
+      typeof nextCursor !== 'string' ||
+      !nextCursor ||
+      nextCursor.length > 4096 ||
+      cursors.has(nextCursor)
+    ) {
       throw new Error('invalid or repeated tools/list nextCursor');
     }
     cursors.add(nextCursor);
