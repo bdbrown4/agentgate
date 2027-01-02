@@ -71,6 +71,12 @@ To regenerate the social preview after a branding change, run `node site/browser
 
 ## Add or update a page
 
+Stage new pages and linked files before running `npm run pages:test`. The
+[link check](links-test.mjs) compares paths with Git's case-sensitive file
+list and checks Markdown headings. Links to this project's Pages site are
+checked against the local build. Run a separate manual check for external
+sites and for older documents preserved under `docs/archive/`.
+
 - Author a new guide under `site/guides/` and register its path and section in `site/guides.mjs`. Start with an H1 title. Link to site pages with a project-relative path such as `/docs/quickstart/`. The builder supplies the GitHub Pages prefix.
 - Register each top-level technical guide from `docs/` in `site/content.mjs` with a title, description and sidebar group. `docs/README.md` is the repository index. `npm run pages:test` checks that each guide has HTML, Markdown, search and `llms.txt` entries. Keep the full link label and destination on one line so the builder can resolve the link in both formats. Links to other source files go to GitHub.
 - The TypeScript compiler builds the reference from the package export map and declarations. When adding an SDK entry point, update the module introductions in `site/reference.mjs` and add an example. The reference tests validate import coverage and declarations.
