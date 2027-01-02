@@ -43,6 +43,10 @@ test('agentgate init suggests the published package name and ships a working too
     const { code, out } = await withStdout(() => main(['init', dir]));
     assert.equal(code, 0);
     assert.match(out, /npm install @bdbrown4\/agentgate/);
+    assert.ok(out.includes('from ' + dir));
+    assert.match(out, /npx @bdbrown4\/agentgate check/);
+    assert.match(out, /npx @bdbrown4\/agentgate serve/);
+    assert.doesNotMatch(out, /npx agentgate /);
     const config = await readFile(join(dir, 'agentgate.config.ts'), 'utf8');
     assert.match(config, /name: 'search_products'/);
     assert.match(config, /requireExplicitPolicy: true/);
@@ -192,6 +196,9 @@ test('guided setup writes a tailored config that passes check', async () => {
     const answers = Readable.from(['Mentor Kitchen Supply\n', 'https://kitchen.example\n', 'Book kayaks by the hour\n', 'n\n', 'echo\n', 'y\n']);
     const out = { text: '', write(chunk: string) { this.text += chunk; return true; } };
     const code = await guidedInit(dir, answers, out as unknown as NodeJS.WritableStream);
+    assert.ok(out.text.includes('from ' + dir));
+    assert.match(out.text, /npx @bdbrown4\/agentgate check/);
+    assert.doesNotMatch(out.text, /npx agentgate /);
     assert.equal(code, 0);
     assert.match(out.text, /Created .*agentgate\.config\.ts/);
 

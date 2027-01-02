@@ -1,5 +1,6 @@
 import { isRecord, objectValue, type JsonObject } from './json-object.ts';
 import { MCP_LEGACY_VERSION, MCP_MODERN_VERSION } from './mcp-versions.ts';
+import type { ResolvedOptions } from './types.ts';
 import { VERSION } from './version.ts';
 
 interface Reply {
@@ -28,8 +29,22 @@ async function rpc(url: string, body: JsonObject, headers: Record<string, string
           .find((line) => line.startsWith('data: '))
           ?.slice(6) ?? '{}')
       : text;
-  const data = objectValue(JSON.parse(payload));
-  return { status: response.status, result: objectValue(data?.result), error: objectValue(data?.error) };
+  const status = response.status;
+  if (status !== 200) return { status, error: { message: 'HTTP ' + status } };
+  let data: JsonObject | undefined;
+  try {
+    data = objectValue(JSON.parse(payload));
+  } catch {
+    return { status, error: { message: 'Invalid JSON response' } };
+  }
+  if (data?.jsonrpc !== '2.0' || data.id !== body.id || 'method' in data) {
+    return { status, error: { message: 'Invalid JSON-RPC reply' } };
+  }
+  if ('error' in data) {
+    return { status, error: objectValue(data.error) ?? { message: 'Invalid JSON-RPC error' } };
+  }
+  if (!isRecord(data.result)) return { status, error: { message: 'Missing JSON-RPC result' } };
+  return { status, result: data.result };
 }
 
 function sampleArguments(schema: unknown) {
@@ -39,8 +54,11 @@ function sampleArguments(schema: unknown) {
   if (!Array.isArray(input?.required)) return args;
   for (const key of input.required) {
     if (typeof key !== 'string') continue;
-    const type = objectValue(properties?.[key])?.type;
-    args[key] = type === 'number' || type === 'integer' ? 1 : type === 'boolean' ? true : 'example';
+    const property = objectValue(properties?.[key]);
+    if (property && 'const' in property) args[key] = property.const;
+    else if (Array.isArray(property?.enum) && property.enum.length) args[key] = property.enum[0];
+    else if (property?.type === 'number' || property?.type === 'integer') args[key] = 1;
+    else args[key] = property?.type === 'boolean' ? true : 'example';
   }
   return args;
 }
@@ -78,15 +96,9 @@ function toolStep({ status, result, error }: Reply): Step {
   return { status: 'warn', detail: 'tool rejected sample input' + (text ? ': ' + text : '') };
 }
 
-export async function runSimulation(base: string, output: NodeJS.WritableStream): Promise<number> {
-  const write = (line: string) => output.write(line + '\n');
-  let failures = 0;
-  function step(ok: boolean, label: string, detail: unknown = '') {
-    write((ok ? 'ok   ' : 'FAIL ') + label + (detail ? ' - ' + detail : ''));
-    if (!ok) failures++;
-  }
+type RecordStep = (ok: boolean | 'warn', label: string, detail?: unknown) => void;
 
-  write('simulating ' + base);
+async function simulateMcp(base: string, step: RecordStep) {
   const endpoint = base + '/mcp';
   const init = await rpc(endpoint, {
     jsonrpc: '2.0',
@@ -99,7 +111,7 @@ export async function runSimulation(base: string, output: NodeJS.WritableStream)
     },
   });
   step(
-    init.status === 200 && !init.error,
+    typeof objectValue(init.result?.serverInfo)?.name === 'string' && typeof init.result?.protocolVersion === 'string',
     'MCP initialize',
     objectValue(init.result?.serverInfo)?.name ?? init.error?.message,
   );
@@ -119,16 +131,8 @@ export async function runSimulation(base: string, output: NodeJS.WritableStream)
     const label =
       'MCP tools/call ' + tool.name + (Object.keys(args).length ? ' ' + JSON.stringify(args) : '');
     const { status, detail } = toolStep(call);
-    if (status === 'warn') write('warn ' + label + ' - ' + detail);
-    else step(status === 'ok', label, detail);
+    step(status === 'warn' ? 'warn' : status === 'ok', label, detail);
   }
-
-  const card = objectValue(await (await fetch(base + '/.well-known/agent-card.json')).json());
-  const first = Array.isArray(card?.supportedInterfaces)
-    ? objectValue(card.supportedInterfaces[0])
-    : undefined;
-  const version = card?.protocolVersion ?? first?.protocolVersion;
-  step(Boolean(card?.name && version), 'A2A agent card', card?.name + ' (' + version + ')');
 
   const modern = await rpc(
     endpoint,
@@ -147,9 +151,23 @@ export async function runSimulation(base: string, output: NodeJS.WritableStream)
   );
   const versions = modern.result?.supportedVersions;
   step(
-    modern.status === 200 && !modern.error,
+    Array.isArray(versions) && versions.includes(MCP_MODERN_VERSION),
     'MCP ' + MCP_MODERN_VERSION + ' server/discover',
     (Array.isArray(versions) && versions.join(', ')) || modern.error?.message,
+  );
+}
+
+async function simulateA2a(base: string, step: RecordStep) {
+  const response = await fetch(base + '/.well-known/agent-card.json');
+  const card = objectValue(await response.json().catch(() => undefined));
+  const first = Array.isArray(card?.supportedInterfaces)
+    ? objectValue(card.supportedInterfaces[0])
+    : undefined;
+  const version = card?.protocolVersion ?? first?.protocolVersion;
+  step(
+    response.status === 200 && typeof card?.name === 'string' && typeof version === 'string',
+    'A2A agent card',
+    card?.name ? card.name + ' (' + version + ')' : 'HTTP ' + response.status,
   );
 
   const message = {
@@ -165,10 +183,34 @@ export async function runSimulation(base: string, output: NodeJS.WritableStream)
     params: { message },
   });
   step(
-    !a2a.error,
+    a2a.result?.kind === 'message' || a2a.result?.kind === 'task',
     'A2A message/send',
-    String(a2a.error?.message ?? a2a.result?.kind ?? 'answered').slice(0, 90),
+    String(a2a.error?.message ?? a2a.result?.kind ?? 'Invalid A2A result').slice(0, 90),
   );
+}
+
+export async function runSimulation(
+  base: string,
+  output: NodeJS.WritableStream,
+  surfaces: ResolvedOptions['surfaces'],
+): Promise<number> {
+  const write = (line: string) => output.write(line + '\n');
+  let failures = 0;
+  const step: RecordStep = (ok, label, detail) => {
+    const mark = ok === 'warn' ? 'warn ' : ok ? 'ok   ' : 'FAIL ';
+    write(mark + label + (detail ? ' - ' + detail : ''));
+    if (!ok) failures++;
+  };
+
+  write('simulating ' + base);
+  if (surfaces.mcp) await simulateMcp(base, step);
+  else write('skip MCP (disabled)');
+  if (surfaces.a2a) await simulateA2a(base, step);
+  else write('skip A2A (disabled)');
+  if (!surfaces.mcp && !surfaces.a2a) {
+    write('No enabled MCP or A2A routes to simulate.');
+    return 1;
+  }
 
   write(
     failures

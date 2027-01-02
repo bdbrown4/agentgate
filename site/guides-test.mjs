@@ -1,9 +1,10 @@
-// Exercise the published guide snippets against this checkout, without ports,
-// real credentials, a deployed site or a separate package installation.
+// The quickstart simulation uses an ephemeral loopback port. No example
+// needs real credentials, a deployed site or a separate package installation.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { guidePages } from './guides.mjs';
+import { simulateGateway } from '../sdks/typescript/src/cli.ts';
 
 const pages = guidePages(fileURLToPath(new URL('../', import.meta.url)));
 const sources = new Map();
@@ -57,6 +58,11 @@ const rpc = (server, method, params = {}, headers) =>
 const get = (server, path) => server.handle(new Request(origin + path));
 const hours = await rpc(gateway, 'tools/call', { name: 'get_hours', arguments: { day: 'Saturday' } });
 assert.deepEqual(hours, guide('quickstart').json[0]);
+const simulation = [];
+assert.equal(await simulateGateway(gateway, { write: line => simulation.push(line) }), 0);
+assert.match(simulation.join(''), /ok +MCP tools\/call get_hours .*Saturday 09:00/);
+assert.match(simulation.join(''), /skip +A2A/);
+assert.doesNotMatch(simulation.join(''), /FAIL|warn |A2A message\/send/);
 assert.equal((await rpc(gateway, 'tools/list')).result.tools[0].name, 'get_hours');
 assert.equal((await get(gateway, '/.well-known/ai-catalog.json')).status, 200);
 assert.equal((await get(gateway, '/a2a')).status, 404);

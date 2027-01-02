@@ -24,9 +24,9 @@
 //
 // Shipped in the package as `agentgate operations-migrate` (dry run unless
 // --apply is given):
-//   npx agentgate operations-migrate --store sqlite --file operations.db --to op
-//   npx agentgate operations-migrate --store redis --url redis://127.0.0.1:6379 --to op
-//   npx agentgate operations-migrate --store postgres --url-env DATABASE_URL --to op
+//   npx @bdbrown4/agentgate operations-migrate --store sqlite --file operations.db --to op
+//   npx @bdbrown4/agentgate operations-migrate --store redis --url redis://127.0.0.1:6379 --to op
+//   npx @bdbrown4/agentgate operations-migrate --store postgres --url-env DATABASE_URL --to op
 //   ... --to legacy   # rollback direction (refused once scoped payments exist)
 //   ... --apply       # actually write
 

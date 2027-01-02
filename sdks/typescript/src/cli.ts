@@ -235,6 +235,16 @@ export const gateway = createAgentGateway({
 `;
 }
 
+function setupInstructions(target: string) {
+  return [
+    'Run these commands from ' + target,
+    '  npm install @bdbrown4/agentgate',
+    '  npx @bdbrown4/agentgate check',
+    '  npx @bdbrown4/agentgate serve      # http://127.0.0.1:3000',
+    '',
+  ].join('\n');
+}
+
 /**
  * Guided setup: ask a handful of questions (works interactively or from a
  * piped stdin) and write a config tailored to the answers.
@@ -276,7 +286,7 @@ export async function guidedInit(target: string, input: NodeJS.ReadableStream = 
       }
       throw error;
     }
-    output.write(`\nCreated ${configPath}\n  site        ${name} (${url})\n  starter     ${starterTool}${a2aSkill ? ' + A2A skill' : ''}\n  auth        ${requireKey ? 'Set AGENT_API_KEY in your environment before running check.' : 'public tools only'}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
+    output.write(`\nCreated ${configPath}\n  site        ${name} (${url})\n  starter     ${starterTool}${a2aSkill ? ' + A2A skill' : ''}\n  auth        ${requireKey ? 'Set AGENT_API_KEY in your environment before running check.' : 'public tools only'}\n\n${setupInstructions(target)}`);
     return 0;
   } finally {
     rl.close();
@@ -381,7 +391,7 @@ export async function simulate(target: string, output: NodeJS.WritableStream = p
 export async function simulateGateway(gateway: AgentGateway, output: NodeJS.WritableStream = process.stdout): Promise<number> {
   const { server, url } = await startServer(gateway, { port: 0 });
   try {
-    return await runSimulation(url + gateway.options.basePath, output);
+    return await runSimulation(url + gateway.options.basePath, output, gateway.options.surfaces);
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
   }
@@ -500,7 +510,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       process.stderr.write(`agentgate: ${configPath} already exists, not overwriting.\n`);
       return 1;
     }
-    process.stdout.write(`Created ${configPath}\n\nNext:\n  npm install @bdbrown4/agentgate\n  npx agentgate check\n  npx agentgate serve      # http://127.0.0.1:3000\n`);
+    process.stdout.write(`Created ${configPath}\n\n${setupInstructions(target)}`);
     return 0;
   }
   if (command === 'simulate') {
