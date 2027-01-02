@@ -115,7 +115,11 @@ export async function migrateOperations(store: StateStore, options: MigrateOptio
       const id = idOf(key);
       if (!id.startsWith(SCOPED_PAYMENT_ID_PREFIX)) continue;
       const value = await store.get(key);
-      if (isRecord(value, id)) blocked.push({ key, id, status: value.status, state: blockedState(value) });
+      // The scoped key is evidence of an attempt even when the journal
+      // cannot tell us its outcome. A legacy reader could charge it again.
+      blocked.push(isRecord(value, id)
+        ? { key, id, status: value.status, state: blockedState(value) }
+        : { key, id, status: 'unknown', state: 'unresolved' });
     }
     if (blocked.length > 0) {
       const count = (state: BlockedState) => blocked.filter((entry) => entry.state === state).length;

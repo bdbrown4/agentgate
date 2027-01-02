@@ -409,12 +409,17 @@ func (j *OperationJournal) MigrateOperations(ctx context.Context, to string, app
 		}
 		r, _ := v.(Object)
 		status, ok := r["status"].(string)
+		scopedPayment := to == "legacy" && strings.HasPrefix(id, "pay2:")
 		if !ok || r["id"] != id {
+			// A damaged record cannot establish that the provider was never called.
+			if scopedPayment {
+				blocked = append(blocked, Object{"key": k, "id": id, "status": "unknown", "state": "unresolved"})
+			}
 			skipped++
 			continue
 		}
 		rows = append(rows, r)
-		if to == "legacy" && strings.HasPrefix(id, "pay2:") {
+		if scopedPayment {
 			state := "failed"
 			switch {
 			case status == "pending" || status == "running":

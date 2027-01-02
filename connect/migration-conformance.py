@@ -41,13 +41,13 @@ async def database(peer, backend):
 async def check(peer, backend):
     prefix = "test_" + secrets.token_hex(8) + "_:"
     async with database(peer, backend) as (db, options):
-        def run(to, *flags, status=0):
+        def run(to, *flags, status=0, counts=b"1 settled, 1 unresolved, 1 in flight, 1 failed"):
             p = peer.command_line("operations-migrate", "--store", backend, *options,
                                   "--prefix", prefix, "--to", to, *flags)
             assert p.returncode == status, (peer.language, backend, to, p.returncode, p.stderr[-500:])
             if status == 3:
                 assert not p.stdout and b"REFUSED" in p.stderr and b"Nothing was written" in p.stderr
-                assert b"1 settled, 1 unresolved, 1 in flight, 1 failed" in p.stderr
+                assert counts in p.stderr, (peer.language, backend, p.stderr[-500:])
             return p.stdout
 
         def record(key, status="succeeded", **other):
@@ -72,6 +72,16 @@ async def check(peer, backend):
         assert await db.get(prefix + "other") == {"tool": "agentgate:downgrade-fence"}
 
         await db.set(prefix + "op:a-pending", record("a-pending", "pending"))
+        # A damaged row still identifies a scoped payment by its key. It may
+        # already have reached the provider. Refuse before copying a-pending.
+        damaged = prefix + "op:pay2:owner:damaged"
+        await db.set(damaged, {"id": 3, "secret": "do-not-log-this"})
+        snapshot = {key: await db.get(key) for key in await db.list(prefix)}
+        for flags in ([], ["--apply"]):
+            run("legacy", *flags, status=3, counts=b"0 settled, 1 unresolved, 0 in flight, 0 failed")
+            assert snapshot == {key: await db.get(key) for key in await db.list(prefix)}
+        await db.delete(damaged)
+
         for status in ["pending", "unknown", "succeeded", "failed"]:
             key = "pay2:owner:" + status
             await db.set(prefix + "op:" + key, record(key, status))
