@@ -18,7 +18,7 @@ NOW = 1_700_000_000_000
 
 
 def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-17",
-            raw=None, check=200, code=None, state=None, captures=0, replay=None, **kw):
+            raw=None, check=200, code=None, state=None, captures=0, replay=None, dispatches=None, **kw):
     headers = {"content-type": "application/json", "request-id": "shop"}
     if key is not None:
         headers["idempotency-key"] = key
@@ -39,6 +39,8 @@ def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-
     assert not state or got["status"] == state, (c.name,state,got)
     assert not code or got["code"] == code, (c.name,code,got)
     assert captures is None or res["captures"] == captures, (c.name,tail,res)
+    if dispatches is not None:
+        assert res["dispatches"] == dispatches, (c.name, tail, key, res["dispatches"])
     if replay is not None:
         assert ("idempotent-replayed" in hdr) == replay, (c.name,hdr,got)
     if status == 201:
@@ -58,6 +60,35 @@ def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-
 
 def start(c, key, **kw):
     return request(c,data=CART,key=key,check=201,state="ready_for_payment",**kw)
+
+
+def check_recovery_terms(c):
+    """Reject conflicting credentials and preserve the buyer during recovery."""
+    path = "/" + start(c, "recovery-terms")["id"]
+    endpoint = path + "/complete"
+    buyer = {"first_name": "Test", "last_name": "Buyer"}
+    payment = dict(PAY, buyer=buyer)
+    conflicting = dict(PAY["payment_data"], token="DIFFERENT")
+    rejected = request(c, endpoint, {"payment_data": conflicting}, check=400, dispatches=0)
+    # Rust distinguishes conflicting tokens from missing ones. Keep its
+    # published error code while requiring rejection before dispatch in all SDKs.
+    assert rejected["code"] == ("invalid_payment_token" if c.name == "rust" else "missing_payment_data")
+    for instrument in ({}, None, {"credential": {}}):
+        incomplete = dict(LEGACY_PAY["payment_data"], instrument=instrument)
+        request(c, endpoint, {"payment_data": incomplete}, check=400,
+                code="missing_payment_data", dispatches=0)
+
+    # Lose the receipt after the processor acts. A changed buyer must not
+    # claim the pending operation. Reordered fields still name the same buyer.
+    request(c, endpoint, payment, behaviors=["commit-then-drop"], check=409,
+            captures=1, dispatches=1)
+    request(c, endpoint, dict(PAY, buyer={"first_name": "Other"}), key="changed",
+            check=400, code="invalid_buyer", dispatches=0)
+    pending = request(c, path, state="complete_in_progress")
+    assert pending["buyer"] == buyer and "order" not in pending
+    reordered = dict(reversed(list(buyer.items())))
+    request(c, endpoint, dict(PAY, buyer=reordered), key="reordered",
+            check=409, state="complete_in_progress", dispatches=0)
 
 
 def checks(c):
@@ -144,6 +175,7 @@ def checks(c):
             request(c,sub+"/complete",PAY,key="retry-lost",check=409,captures=0)
             request(c,sub+"/cancel",{},check=409,code="payment_in_progress")
             request(c,sub,{},check=409,code="payment_in_progress")
+    check_recovery_terms(c)
     c("clear")
     return request.count
 

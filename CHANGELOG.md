@@ -13,6 +13,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   before allowing a retry. In Python and Go, recheck the approval
   policy before consuming a grant. In TypeScript, retain uncertain provider
   outcomes for reconciliation. See [recovery](docs/transactions.md).
+- Reject an incomplete ACP payment instrument in Rust even if a legacy
+  token is also present. Legacy requests that omit the instrument still work.
 - Preserve storage failures during budget cleanup in Python, .NET and Rust,
   even when the backend uses the same message as a closed reservation.
 - Keep request-specific MCP fields out of cached approval notices in Go

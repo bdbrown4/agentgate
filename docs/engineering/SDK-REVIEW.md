@@ -163,6 +163,13 @@ if !value["_meta"].is_object() {
 value["_meta"]["io.github.bdbrown4.agentgate/errorData"] = details;
 ```
 
+The [shared checkout cases](../../connect/acp-conformance.py) found a
+second difference. When a request supplied an incomplete instrument and a
+legacy token, Rust silently used the token and completed the sandbox
+order. The legacy token is now selected only when the instrument is absent.
+All five SDKs reject an incomplete instrument before dispatch. The tests
+still exercise the supported legacy form.
+
 The active-call guard removes registrations when a future exits. The
 [payment claim](../../sdks/rust/src/payments/engine/claim.rs) tracks which
 resources an interrupted attempt still owns. Its recovery state distinguishes

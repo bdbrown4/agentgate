@@ -546,21 +546,27 @@ impl AcpSurface {
         }
         let pd = &body["payment_data"];
         let handler_id = field(pd, "handler_id");
-        let instrument = pd.pointer("/instrument/credential/token");
         let alias = pd.get("token");
-        if instrument.is_some() && alias.is_some() && instrument != alias {
-            return Ok(error(
-                400,
-                "invalid_payment_token",
-                "Conflicting payment credentials",
-            )
-            .param("$.payment_data"));
+        // The legacy credential is valid only when no instrument was sent.
+        // An incomplete instrument must never silently select another token.
+        let token = match pd.get("instrument") {
+            None => alias,
+            Some(instrument) => {
+                let token = instrument.pointer("/credential/token");
+                if token.is_some() && alias.is_some() && token != alias {
+                    return Ok(error(
+                        400,
+                        "invalid_payment_token",
+                        "Conflicting payment credentials",
+                    )
+                    .param("$.payment_data"));
+                }
+                token
+            }
         }
-        let token = instrument
-            .or(alias)
-            .and_then(Value::as_str)
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or("");
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or("");
         if handler_id.is_empty() || token.is_empty() {
             return Ok(error(
                 400,
