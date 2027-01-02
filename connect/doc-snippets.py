@@ -2,23 +2,24 @@
 import argparse
 import json
 import os
-from contextlib import closing
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
+from pathlib import Path
 from zipfile import ZipFile
 
-from guide_server import verify_server
 from guide_options import binding_check
+from guide_reference import check_go_symbols, reference_check
+from guide_server import verify_server
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "connect/artifacts"
 LANGUAGES = ("python", "go", "csharp", "rust")
 SERVERS = {"native-python": "python", "native-dotnet": "csharp", "native-go": "go", "native-rust": "rust"}
-GUIDES = ("search-quality", "transactions", "mcp-analytics", "native-configuration", "native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
+GUIDES = ("language-reference", "search-quality", "transactions", "mcp-analytics", "native-configuration", "native-identity", "native-discovery", "native-openapi", "native-federation", "native-ucp", "native-payments", "native-checkout", "native-mpp", "native-tools", "native-operations", "native-oauth", "native-plugins")
 
 
 def prepare_fixture(guide, folder):
@@ -54,7 +55,7 @@ def check_dotnet_assembly(folder):
         )
 
 
-def run(lang, code, folder, packed, request=None, *, sandbox=False):
+def run(lang, code, folder, packed, request=None, *, sandbox=False, reference=False):
     # The examples opt in just for their child process. Keep every other
     # snippet on the normal defaults, even on a developer's test machine.
     env = os.environ.copy()
@@ -98,6 +99,9 @@ def run(lang, code, folder, packed, request=None, *, sandbox=False):
                         raise ValueError("Go archive entry outside the module")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(package.read(item))
+        if reference:
+            check_go_symbols(module, code)
+            return
         write("go.mod", template("go", "go.mod").replace("=> " + (ROOT / "sdks/go").as_posix(),
               '=> "' + module.as_posix() + '"'))
         write("go.sum", template("go", "go.sum"))
@@ -106,7 +110,7 @@ def run(lang, code, folder, packed, request=None, *, sandbox=False):
             exe = folder / ("quote.exe" if os.name == "nt" else "quote")
             check(folder, "go", "build", "-mod=readonly", "-o", str(exe), "snippet.go")
             launch(str(exe))
-        elif re.search(r"^func main\(\)", code, re.M):
+        elif re.search(r"^func main\(\)", code, re.MULTILINE):
             check(folder, "go", "run", "-mod=readonly", "snippet.go")
         else:
             check(folder, "go", "test", "-mod=readonly", "./...")
@@ -127,6 +131,10 @@ def run(lang, code, folder, packed, request=None, *, sandbox=False):
             manifest = manifest.replace((ROOT / "sdks/rust").as_posix(), crate.as_posix())
         write("Cargo.toml", manifest)
         write("Cargo.lock", template("rust", "Cargo.lock"))
+        if reference:
+            write("src/lib.rs", code)
+            check(folder, "cargo", "doc", "--lib", "--no-deps", "--locked", "--offline", "--quiet")
+            return
         if request:
             write("src/bin/guide_quote.rs", code)
             output = subprocess.check_output([
@@ -137,7 +145,7 @@ def run(lang, code, folder, packed, request=None, *, sandbox=False):
             assert len(binaries) == 1, binaries
             launch(binaries[0])
             return
-        executable = re.search(r"^(?:async )?fn main\(\) -> ", code, re.M)
+        executable = re.search(r"^(?:async )?fn main\(\) -> ", code, re.MULTILINE)
         if executable:
             code += "\n#[test]\nfn documented_example() { main().unwrap(); }\n"
         write("src/lib.rs", "#![allow(dead_code)]\n" + code)
@@ -157,7 +165,7 @@ if __name__ == "__main__":
         if sandbox:
             assert "AGENTGATE_ALLOW_SANDBOX=1" in source, (name, "missing sandbox instructions")
         if name in {"search-quality", "transactions", "native-plugins", "mcp-analytics"} and not args.languages:
-            [script] = re.findall(r"^```js\n(.*?)^```$", source, re.S | re.M)
+            [script] = re.findall(r"^```js\n(.*?)^```$", source, re.DOTALL | re.MULTILINE)
             installed = Path(os.environ.get("AGENTGATE_TEST_INSTALL", ARTIFACTS / "installed"))
             # Resolve imports from the chosen installation and keep the fixture
             # out of the repository root and any existing consumer project.
@@ -168,14 +176,16 @@ if __name__ == "__main__":
             print("PASS", name, "typescript", flush=True)
         request = "oauth" if name == "native-oauth" else None
         if name in SERVERS:
-            [request] = re.findall(r"^```json\n(.*?)^```$", source, re.S | re.M)
+            [request] = re.findall(r"^```json\n(.*?)^```$", source, re.DOTALL | re.MULTILINE)
         for lang in args.languages or LANGUAGES:
             assert lang in LANGUAGES
             if name in SERVERS and lang != SERVERS[name]:
                 if args.guide and args.languages:
                     parser.error(f"{name} expects {SERVERS[name]}, got {lang}")
                 continue
-            snippets = re.findall("^```" + lang + r"\n(.*?)^```$", source, re.S | re.M)
+            snippets = re.findall("^```" + lang + r"\n(.*?)^```$", source, re.DOTALL | re.MULTILINE)
+            if name == "language-reference":
+                snippets.append(reference_check(source, lang))
             if name == "native-configuration":
                 snippets.append(binding_check(source, lang))
             assert snippets, (name, lang)
@@ -183,7 +193,8 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory(prefix="snippet-", dir=ARTIFACTS) as folder:
                     path = Path(folder)
                     prepare_fixture(name, path)
-                    run(lang, example, path, args.packed, request, sandbox=sandbox)
+                    run(lang, example, path, args.packed, request, sandbox=sandbox,
+                        reference=name == "language-reference")
                     if name == "native-operations":
                         original = receipt(path)
                         run(lang, example, path, args.packed, request)

@@ -44,8 +44,10 @@ Open http://127.0.0.1:4173/agentgate/. The prefix matters because this is a proj
 
 The [Connect workflow](../.github/workflows/connect.yml) builds the
 other SDKs and runs [their documented examples](../connect/doc-snippets.py)
-against local packages. CLI transcripts and application-specific fragments
-also need a manual review. Document where a reader gets any missing inputs.
+against local packages. The [reference checks](../connect/RELEASING.md#repeat-the-checks-locally)
+verify the names in the cross-language tables. CLI transcripts and
+application-specific fragments also need a manual review. Document
+where a reader gets any missing inputs.
 
 ## Verify the interactive site
 
