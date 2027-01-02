@@ -37,6 +37,23 @@ def receipt(folder):
     return row
 
 
+def check_dotnet_assembly(folder):
+    # Different builds can share a version while a pull request is under review.
+    # NuGet can satisfy a package reference from its cache or a fallback folder.
+    assets = json.loads((folder / "obj/project.assets.json").read_text(encoding="utf-8-sig"))
+    [version] = [
+        name.split("/", 1)[1] for name, library in assets["libraries"].items()
+        if name.startswith("AgentGate.Connect/") and library["type"] == "package"
+    ]
+    with ZipFile(ARTIFACTS / f"AgentGate.Connect.{version}.nupkg") as package:
+        expected = package.read("lib/net10.0/AgentGate.Connect.dll")
+    if (folder / "bin/Release/net10.0/AgentGate.Connect.dll").read_bytes() != expected:
+        raise ValueError(
+            "Guide loaded a different AgentGate.Connect assembly. Use a fresh NUGET_PACKAGES "
+            "folder and exclude earlier builds from NUGET_FALLBACK_PACKAGES."
+        )
+
+
 def run(lang, code, folder, packed, request=None, *, sandbox=False):
     # The examples opt in just for their child process. Keep every other
     # snippet on the normal defaults, even on a developer's test machine.
@@ -98,6 +115,8 @@ def run(lang, code, folder, packed, request=None, *, sandbox=False):
         write("Program.cs", code)
         extra = ["-p:UsePackedConnect=true", "-p:RestoreAdditionalProjectSources=" + str(ARTIFACTS)] if packed else []
         check(folder, "dotnet", "build", "-c", "Release", "-warnaserror", "--nologo", *extra)
+        if packed:
+            check_dotnet_assembly(folder)
         launch("dotnet", "bin/Release/net10.0/Snippet.dll")
     if lang == "rust":
         manifest = template("rust", "Cargo.toml")
