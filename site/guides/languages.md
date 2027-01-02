@@ -27,7 +27,7 @@ Install only the SDK you need. The TypeScript and Python installs include the Do
 
 | SDK | Add the library to an application | Install or run Doctor |
 | --- | --- | --- |
-| [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) | `npm install @bdbrown4/agentgate@4.4.0` | `npx agentgate doctor --help` |
+| [npm](https://www.npmjs.com/package/@bdbrown4/agentgate) | `npm install @bdbrown4/agentgate@4.4.0` | `npx @bdbrown4/agentgate doctor --help` |
 | [PyPI](https://pypi.org/project/agentgate-connect/) | `python -m pip install agentgate-connect==1.4.0` | `agentgate-doctor-py --help` |
 | [NuGet](https://www.nuget.org/packages/AgentGate.Connect) | `dotnet add package AgentGate.Connect --version 1.4.0` | `dotnet tool install --global AgentGate.Connect.Doctor --version 1.4.0` |
 | [Go modules](https://pkg.go.dev/github.com/bdbrown4/agentgate/sdks/go) | `go get github.com/bdbrown4/agentgate/sdks/go/gateway@v1.4.0` | `go install github.com/bdbrown4/agentgate/sdks/go/cmd/agentgate-doctor-go@v1.4.0` |

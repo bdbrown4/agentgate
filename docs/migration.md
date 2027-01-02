@@ -137,7 +137,7 @@ using this registration rule.
 
 ```sh
 npm install @bdbrown4/agentgate@3.0.0
-npx agentgate check
+npx @bdbrown4/agentgate check
 npm test
 ```
 

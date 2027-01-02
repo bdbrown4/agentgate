@@ -143,7 +143,7 @@ export function content(){
   const pages=guidePages(root);
   for(const [group,...items] of list) for(const [slug,title,description] of items){
     const source='docs/'+slug+'.md';
-    pages.push({path:paths(slug),title,group,description,source,markdown:read(source).replaceAll('npx agentgate ','npx @bdbrown4/agentgate ')});
+    pages.push({path:paths(slug),title,group,description,source,markdown:read(source)});
   }
   pages.push({path:'changelog/',title:'Changelog',group:'Releases',description:'Features, fixes and breaking changes by release.',source:'CHANGELOG.md',markdown:read('CHANGELOG.md')});
   pages.sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group));

@@ -170,8 +170,8 @@ The package follows semver. To upgrade:
 
 ```bash
 npm install @bdbrown4/agentgate@latest
-npx agentgate check        # loads your config and reports problems
-npx agentgate doctor <site-url>   # checks the deployed site end to end
+npx @bdbrown4/agentgate check        # loads your config and reports problems
+npx @bdbrown4/agentgate doctor <site-url>   # checks the deployed site end to end
 npm test                   # your own suite, against the new version
 ```
 

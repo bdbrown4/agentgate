@@ -29,16 +29,17 @@ from npm](https://www.npmjs.com/package/@bdbrown4/agentgate) and create a starte
 
 ```sh
 npm install @bdbrown4/agentgate@4.4.0
-npx agentgate init
+npx @bdbrown4/agentgate init
 ```
 
 In `agentgate.config.ts`, replace the placeholder `site.name` with a name
 such as `Example Shop` and set `site.url` to `http://127.0.0.1:3000`.
-Older Node 22 builds need `--experimental-strip-types` to load TypeScript files.
+If your Node 22 release needs `--experimental-strip-types`, use the
+[explicit Node commands](https://bdbrown4.github.io/agentgate/docs/quickstart/#check-and-serve).
 
 ```sh
-npx agentgate check
-npx agentgate serve
+npx @bdbrown4/agentgate check
+npx @bdbrown4/agentgate serve
 ```
 
 Open `http://127.0.0.1:3000/llms.txt` to see the discovery links. Connect
@@ -79,7 +80,7 @@ covers restricted tools, prompts and resources.
 ## Verify discovery and connection
 
 ```sh
-npx agentgate doctor https://your-site.example --front-door
+npx @bdbrown4/agentgate doctor https://your-site.example --front-door
 ```
 
 Doctor reports what a machine can discover, what survives a text-only fetch
@@ -90,7 +91,7 @@ select or connect to your gateway.
 For a local stdio server that you trust, supply its startup command after `--`.
 
 ```sh
-npx agentgate doctor --stdio --expect-tools lookup -- node ./server.mjs
+npx @bdbrown4/agentgate doctor --stdio --expect-tools lookup -- node ./server.mjs
 ```
 
 ## Choose the integration

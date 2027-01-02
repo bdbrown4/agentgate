@@ -175,7 +175,7 @@ The gateway exposes `bakery__quote_cart` and the restricted
 
 | Start here | Public gateway source | Doctor command |
 | --- | --- | --- |
-| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [Node HTTP and Fetch](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs) | `npx agentgate doctor` |
+| [TypeScript](https://bdbrown4.github.io/agentgate/docs/quickstart/) | [Node HTTP and Fetch](https://github.com/bdbrown4/agentgate/blob/main/connect/gateway-reference.mjs) | `npx @bdbrown4/agentgate doctor` |
 | [Python](https://bdbrown4.github.io/agentgate/docs/native-python/) | [ASGI](https://github.com/bdbrown4/agentgate/blob/main/sdks/python/examples/gateway.py) | `agentgate-doctor-py` |
 | [.NET](https://bdbrown4.github.io/agentgate/docs/native-dotnet/) | [ASP.NET Core](https://github.com/bdbrown4/agentgate/blob/main/sdks/dotnet/PublicBakery/Program.cs) | `agentgate-doctor-dotnet` |
 | [Go](https://bdbrown4.github.io/agentgate/docs/native-go/) | [net/http](https://github.com/bdbrown4/agentgate/blob/main/sdks/go/examples/gateway/main.go) | `agentgate-doctor-go` |
@@ -326,17 +326,18 @@ below with `init --guided`. Both commands preserve an existing config file.
 
 ```sh
 npm install @bdbrown4/agentgate@4.4.0
-npx agentgate init
+npx @bdbrown4/agentgate init
 ```
 
 `init` creates `agentgate.config.ts` with a sample catalog and a
 `search_products` tool. Set `site.name` and `site.url` in the file. For the
-local server, use `http://127.0.0.1:3000`. Node versions that require a flag
-to load TypeScript configs need `--experimental-strip-types`.
+local server, use `http://127.0.0.1:3000`. These commands use Node's built-in
+TypeScript support. If your Node 22 release requires a flag, use the
+[explicit Node commands](https://bdbrown4.github.io/agentgate/docs/quickstart/#check-and-serve).
 
 ```sh
-npx agentgate check
-npx agentgate serve
+npx @bdbrown4/agentgate check
+npx @bdbrown4/agentgate serve
 ```
 
 Connect an MCP client to `http://127.0.0.1:3000/mcp` and list tools to
@@ -381,6 +382,8 @@ the matching adapter below.
 
 ### Express or Connect
 
+Mount the middleware on your existing `app` before body parsers consume the request.
+
 ```ts
 import { expressMiddleware } from '@bdbrown4/agentgate';
 import { gateway } from './agentgate.config.ts';
@@ -390,18 +393,15 @@ app.use(expressMiddleware(gateway));
 
 ### Next.js App Router
 
-Set `basePath: '/agent'` on the gateway and put this handler in
-`app/agent/[...path]/route.ts`. The MCP endpoint becomes `/agent/mcp`.
+Set `basePath: '/agent'` on the gateway. Place `agentgate.config.ts` next to
+`app/` and put this handler in `app/agent/[...path]/route.ts`. The MCP
+endpoint becomes `/agent/mcp`.
 
 ```ts
 import { nextHandlers } from '@bdbrown4/agentgate';
-import { gateway } from '@/agentgate.config';
+import { gateway } from '../../../agentgate.config';
 
-const handlers = nextHandlers(gateway);
-export const GET = handlers.GET;
-export const POST = handlers.POST;
-export const DELETE = handlers.DELETE;
-export const OPTIONS = handlers.OPTIONS;
+export const { GET, HEAD, POST, DELETE, OPTIONS } = nextHandlers(gateway);
 ```
 
 ### Node HTTP
@@ -449,7 +449,7 @@ afterward. For a site offering negotiated Markdown and cross-origin public
 documents, add the optional checks below.
 
 ```sh
-npx agentgate doctor https://shop.example/ --front-door --origin https://reader.example --json
+npx @bdbrown4/agentgate doctor https://shop.example/ --front-door --origin https://reader.example --json
 ```
 
 `--front-door` checks the initial HTML, GET and HEAD headers, Markdown responses
@@ -462,7 +462,7 @@ and `2` means the run was incomplete or the command was invalid.
 same six checks you can run against your own shop.
 
 ```sh
-npx agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides
+npx @bdbrown4/agentgate doctor https://bdbrown4.github.io/agentgate/demo/ --storefront --disable mcp,a2a,guides
 ```
 
 `--storefront` looks for products and offers in JSON-LD, compares sampled
@@ -479,10 +479,10 @@ the public AI Catalog and follow its connection card. A directory can
 index the same server through the official MCP Registry.
 
 ```sh
-npx agentgate doctor https://shop.example.com --domain-root
+npx @bdbrown4/agentgate doctor https://shop.example.com --domain-root
 curl -fsS https://shop.example.com/mcp/server-card -o card.json
-npx agentgate registry export card.json > server.json
-npx agentgate registry validate server.json
+npx @bdbrown4/agentgate registry export card.json > server.json
+npx @bdbrown4/agentgate registry validate server.json
 ```
 
 Replace the sample host with your deployment. Export and validation are

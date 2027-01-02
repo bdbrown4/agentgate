@@ -275,6 +275,8 @@ test('repository guides link to tracked files, Markdown headings and built Pages
   let count = 0;
   for (const file of guides) {
     const source = readFileSync(join(root, file), 'utf8');
+    // A reader may copy one command into a directory without a local installation.
+    assert.doesNotMatch(source, /\bnpx\s+agentgate\b/, file + ' must name the scoped npm package');
     const links = linksOf(source);
     if (file === 'README.md') {
       // The demo and its reduced-motion poster live in an HTML picture element.

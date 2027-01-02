@@ -237,8 +237,8 @@ still works. What changed is what some documents *say*, and one new surface:
 
 ```bash
 npm install @bdbrown4/agentgate@2.1.0
-npx agentgate check              # your config still loads
-npx agentgate doctor <site-url>   # after deploy: discovery, cards, MCP
+npx @bdbrown4/agentgate check              # your config still loads
+npx @bdbrown4/agentgate doctor <site-url>   # after deploy: discovery, cards, MCP
 npm test                         # your own suite
 ```
 
@@ -257,7 +257,7 @@ version.
 
 ```bash
 npm install @bdbrown4/agentgate@2.0.3
-npx agentgate check
+npx @bdbrown4/agentgate check
 npm test
 ```
 

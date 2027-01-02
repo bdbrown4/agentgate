@@ -32,7 +32,7 @@ Pin the CLI in your review job. Replace the example site with its canonical URL 
 
 ```sh
 npm install --save-dev --save-exact @bdbrown4/agentgate@4.4.0
-npx agentgate baseline capture https://shop.example/ --profile public --out candidate.json
+npx @bdbrown4/agentgate baseline capture https://shop.example/ --profile public --out candidate.json
 ```
 
 Capture performs discovery, negotiates MCP and reads the complete tool listing. It creates a new file and refuses to replace an existing one. On Windows, restrict access to the containing directory. Capture grants no approval.
@@ -43,7 +43,7 @@ Capture performs discovery, negotiates MCP and reads the complete tool listing. 
 4. Compare the same target and profile. Promote a replacement only after review.
 
 ```sh
-npx agentgate baseline compare https://shop.example/ --profile public --against approved.json --json
+npx @bdbrown4/agentgate baseline compare https://shop.example/ --profile public --against approved.json --json
 ```
 
 | Status | Exit | Release decision |
@@ -58,8 +58,8 @@ Require a successful command **and** JSON with `kind: "agentgate-baseline-compar
 For an authenticated view, ask your CI secret manager to populate `SHOP_AUTH` with one complete `Authorization: Bearer …` or `X-API-Key: …` header. Pin the exact endpoint **before** capture. Comparison reads the pin from the approved file.
 
 ```sh
-npx agentgate baseline capture https://shop.example/ --profile staff --endpoint https://shop.example/mcp --header-env SHOP_AUTH --out staff-candidate.json
-npx agentgate baseline compare https://shop.example/ --profile staff --header-env SHOP_AUTH --against staff-approved.json --json
+npx @bdbrown4/agentgate baseline capture https://shop.example/ --profile staff --endpoint https://shop.example/mcp --header-env SHOP_AUTH --out staff-candidate.json
+npx @bdbrown4/agentgate baseline compare https://shop.example/ --profile staff --header-env SHOP_AUTH --against staff-approved.json --json
 ```
 
 Use same-origin HTTPS or loopback HTTP with fixed paths and no redirects, query strings, credentials or fragments in the URL. Credential forwarding is limited to the fixed tool card and pinned MCP endpoint. Keep the profile label bound to a controlled identity in CI. The label and header type alone cannot prove which user signed in.
@@ -101,8 +101,8 @@ The private report records registration owners, [scope policies](permissions.md)
 Review JSON offline without importing the application configuration.
 
 ```sh
-npx agentgate governance summary policy-r42.json
-npx agentgate governance diff policy-r41.json policy-r42.json
+npx @bdbrown4/agentgate governance summary policy-r42.json
+npx @bdbrown4/agentgate governance diff policy-r41.json policy-r42.json
 ```
 
 The commands accept local JSON reports up to 4 MiB and return redacted counts. Exit 0 means consistent evidence with no detected policy difference for a diff. Exit 1 flags changes or inconsistent registrations. Exit 2 indicates invalid inputs, including a deployment mismatch. Inspect private originals to identify the specific affected tools. The SDK offers `summarizeGovernanceReport` and `compareGovernanceReports` from the same entry point. Comparisons ignore timestamps, release labels and activity.
