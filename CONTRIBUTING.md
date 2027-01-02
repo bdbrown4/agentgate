@@ -28,7 +28,7 @@ without setting up all five toolchains.
 | --- | --- | --- | --- |
 | TypeScript | repository root | Node.js 22.6+ and `npm ci` | `npm run typecheck`, `npm test`, `npm run build` |
 | Python | [sdks/python](sdks/python/) | Python 3.11+ and `python -m pip install -e ".[example,test,storage]"` | `python -m pytest -q` |
-| .NET | [sdks/dotnet](sdks/dotnet/) | .NET 10 SDK | `dotnet build Checks -c Release -warnaserror`, `dotnet run --project Checks -c Release --no-build` |
+| .NET | [sdks/dotnet](sdks/dotnet/) | .NET 10 SDK | `dotnet build Checks -c Release -warnaserror`, `dotnet format AgentGate.Connect --verify-no-changes --no-restore`, `dotnet run --project Checks -c Release --no-build` |
 | Go | [sdks/go](sdks/go/) | Go 1.26+ | `gofmt -l .`, `go vet ./...`, `go test ./...` |
 | Rust | [sdks/rust](sdks/rust/) | Stable Rust, rustfmt, Clippy and a C toolchain | `cargo fmt --check`, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --all-features` |
 | [Documentation site](site/README.md) | repository root with release tags | Node.js 22, `npm ci`, `npm ci --prefix site` | `npm run pages:build`, `npm run pages:test` |
@@ -39,8 +39,8 @@ Doctor launches and cleans up local servers differently on Windows and Unix.
 
 ```sh
 python -m pip install -r requirements-quality.txt
-python -m ruff format --check src
-python -m ruff check src
+python -m ruff format --check src tests/test_public_api.py
+python -m ruff check src tests/test_public_api.py
 python -m mypy --check-untyped-defs --platform linux src tests/test_public_api.py
 python -m mypy --check-untyped-defs --platform win32 src tests/test_public_api.py
 ```
