@@ -24,7 +24,9 @@
 // Checkout and Payment Mandates bound to the session's own signed
 // checkout. An ordinary ACP request never silently bypasses that.
 
-import { json } from '../types.ts';
+import { json, type Principal } from '../types.ts';
+import { isRecord } from '../json-object.ts';
+import { checkoutFormat, initialStatus, InvalidCheckout, priceCheckout, signTerms, totalOf } from './acp-pricing.ts';
 import { hashArguments, stableStringify } from '../approval.ts';
 import { parseJsonObject } from '../strict-json.ts';
 import { randomUUID } from 'node:crypto';
@@ -251,44 +253,6 @@ export interface AcpSurfaceOptions {
   idempotencyTtlSeconds?: number;
 }
 
-class InvalidCheckout extends Error {}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function selections(raw: unknown, offered: unknown[], items: AcpItem[]): AcpFulfillmentSelection[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > offered.length) throw new InvalidCheckout('Invalid fulfillment options');
-  const seen = new Set<string>(), assigned = new Set<string>(), known = new Set(items.map(i => i.id));
-  return raw.map(choice => {
-    const legacy = typeof choice === 'string';
-    const kind = object(choice) && typeof choice.type === 'string' ? choice.type : undefined;
-    const details = kind && object(choice) && Object.hasOwn(choice, kind) ? choice[kind] : undefined;
-    const id = legacy ? choice : object(details) && details.option_id;
-    if (typeof id !== 'string' || !id || seen.has(id)) throw new InvalidCheckout('Invalid fulfillment selection');
-    seen.add(id);
-    const matches = offered.filter(o => object(o) && o.id === id);
-    const option = matches[0];
-    if (matches.length !== 1 || !object(option) || typeof option.type !== 'string' || (!legacy && kind !== option.type)) {
-      throw new InvalidCheckout('Unknown fulfillment option');
-    }
-    const itemIds: string[] = [];
-    if (object(details) && 'item_ids' in details) {
-      const ids = details.item_ids;
-      if (!Array.isArray(ids) || !ids.length) throw new InvalidCheckout('Expected item IDs for fulfillment');
-      for (const key of ids) {
-        if (typeof key !== 'string' || !known.has(key) || assigned.has(key)) {
-          throw new InvalidCheckout('An item must exist and may only be assigned once');
-        }
-        assigned.add(key);
-        itemIds.push(key);
-      }
-    }
-    return { type: option.type, optionId: id, itemIds };
-  });
-}
-
 function report(stage: string, error: unknown, sessionId?: string, operationId?: string, secret?: string): void {
   let detail = error instanceof Error ? error.message : 'Merchant callback failed';
   if (secret) detail = detail.replaceAll(secret, '[credential]');
@@ -315,17 +279,10 @@ export class AcpSurface {
     this.options = options;
     this.store = options.store;
     if (!this.store.add || !this.store.compareAndSet) throw new Error('ACP requires atomic add and compareAndSet');
-    this.format();
+    checkoutFormat(options.merchant);
     if (options.requireAp2 && !options.engine.requiresAp2) {
       throw new Error('requireAp2 needs an AP2 verifier on the engine - ACP never verifies mandates itself');
     }
-  }
-
-  private now(): number { return this.options.now?.() ?? Date.now(); }
-  private iso(ms: number): string { return new Date(ms).toISOString(); }
-  private format(): ReturnType<typeof moneyFormat> {
-    const code = this.options.merchant.currency;
-    return moneyFormat(code, minorDigits(code));
   }
 
   private sessionKey(id: string): string { return `acp:session:${id}`; }
@@ -345,84 +302,6 @@ export class AcpSurface {
     if (!await this.store.compareAndSet!(key, expected, value, ttl)) throw new CheckoutLeaseLost();
   }
 
-  /** Price and total from the host; validates that the totals add up. */
-  private async price(items: AcpItem[], offered: unknown[], selected: unknown): Promise<{ lineItems: AcpLineItem[]; totals: AcpTotal[] }> {
-    if (!Array.isArray(items) || items.length === 0 || items.length > 500) throw new InvalidCheckout('line_items must have between 1 and 500 items');
-    for (const item of items) {
-      if (!item || typeof item.id !== 'string' || !item.id) throw new InvalidCheckout('each line item needs an id');
-      if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 1000) throw new InvalidCheckout('each line item needs an integer quantity 1-1000');
-    }
-    const selectedOptions = selections(selected, offered, items);
-    const lineItems = await this.options.merchant.lineItems(items.map(({ id, quantity }) => ({ id, quantity })));
-    if (!Array.isArray(lineItems) || lineItems.length === 0) throw new Error('the merchant priced no line items');
-    const basket = (lines: AcpItem[]) => lines.map(({ id, quantity }) => JSON.stringify([id, quantity])).sort();
-    if (JSON.stringify(basket(items)) !== JSON.stringify(basket(lineItems))) {
-      throw new Error('the merchant priced different line items');
-    }
-    for (const line of lineItems) {
-      if (!Number.isSafeInteger(line.unit_amount) || line.unit_amount < 0) throw new Error('unit_amount must be a non-negative integer in minor units');
-    }
-    const totals = await this.options.merchant.totals(structuredClone(lineItems), selectedOptions);
-    assertMoney(money(totals.total, moneyFormat(totals.currency, minorDigits(totals.currency))));
-    for (const amount of [totals.subtotal, totals.tax ?? 0, totals.shipping ?? 0, totals.discount ?? 0]) {
-      if (!Number.isSafeInteger(amount) || amount < 0) throw new Error('invalid total component');
-    }
-    const subtotalOf = (line: AcpPricedItem) => line.unit_amount * line.quantity;
-    const subtotal = lineItems.reduce((sum, line) => sum + subtotalOf(line), 0);
-    if (totals.subtotal !== subtotal) throw new Error('totals.subtotal does not equal the sum of the line items');
-    const expected = subtotal + (totals.tax ?? 0) + (totals.shipping ?? 0) - (totals.discount ?? 0);
-    if (totals.total !== expected) throw new Error(`totals.total ${totals.total} is not subtotal + tax + shipping - discount (${expected})`);
-    if (totals.currency !== this.options.merchant.currency) throw new Error(`totals currency '${totals.currency}' is not the merchant currency`);
-    // The wire shape is the official schema's Total[] (not an object), and
-    // every line item carries its own totals - both are required fields.
-    const priced = lineItems.map((line) => ({
-      id: line.id,
-      item: { id: line.id },
-      ...(line.name !== undefined ? { name: line.name } : {}),
-      quantity: line.quantity,
-      unit_amount: line.unit_amount,
-      totals: [
-        { type: 'items_base_amount' as const, display_text: 'Item(s) total', amount: subtotalOf(line) },
-        { type: 'total' as const, display_text: 'Total', amount: subtotalOf(line) },
-      ],
-    }));
-    const totalsLines: AcpTotal[] = [
-      { type: 'items_base_amount', display_text: 'Item(s) total', amount: subtotal },
-      ...(totals.discount ? [{ type: 'discount' as const, display_text: 'Discount', amount: -totals.discount }] : []),
-      { type: 'subtotal', display_text: 'Subtotal', amount: subtotal - (totals.discount ?? 0) },
-      ...(totals.shipping ? [{ type: 'fulfillment' as const, display_text: 'Fulfillment', amount: totals.shipping }] : []),
-      ...(totals.tax ? [{ type: 'tax' as const, display_text: 'Tax', amount: totals.tax }] : []),
-      { type: 'total', display_text: 'Total', amount: totals.total },
-    ];
-    return { lineItems: priced, totals: totalsLines };
-  }
-
-  /** The 'total' line of a session's totals, in minor units. */
-  private totalOf(session: AcpSession): number {
-    return session.totals.find((line) => line.type === 'total')?.amount ?? 0;
-  }
-
-  private initialStatus(record: { session: AcpSession }): AcpStatus {
-    if (record.session.line_items.length === 0) return 'incomplete';
-    if (this.options.merchant.handlers().length === 0) return 'not_ready_for_payment';
-    return 'ready_for_payment';
-  }
-
-  private async signTerms(record: AcpSessionRecord): Promise<string | undefined> {
-    if (!this.options.merchant.signCheckout) return undefined;
-    return this.options.merchant.signCheckout({
-      id: record.session.id,
-      merchant: this.options.merchant.name,
-      currency: record.session.currency,
-      line_items: record.session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit_amount: line.unit_amount, subtotal: line.unit_amount * line.quantity })),
-      total: this.totalOf(record.session),
-      revision: record.revision,
-    });
-  }
-
-  private newId(prefix: string): string {
-    return `${prefix}_${randomUUID()}`;
-  }
 }
 
 // ── mounting on the gateway ────────────────────────────────────────
@@ -433,13 +312,13 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   const store = options.store;
   const merchant = options.merchant;
   const engine = options.engine;
-  const now = () => surface['now']();
-  const iso = (ms: number) => surface['iso'](ms);
-  const format = () => surface['format']();
+  const now = () => options.now?.() ?? Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const format = () => checkoutFormat(merchant);
 
   // ── request plumbing ──
   type AcpContext = {
-    principal: { id: string; name: string; scopes: string[] }; body: Record<string, unknown>; idem: string;
+    principal: Principal; body: Record<string, unknown>; idem: string;
   } & ({ replay: Response; lease?: never } | { replay?: never; lease: CheckoutLease });
 
   const sessionTail = (req: Request) => {
@@ -518,7 +397,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       const bytes = new Uint8Array(await req.arrayBuffer());
       if (bytes.length > 1_048_576) return acpError(400, 'invalid_request', 'invalid_checkout', 'Checkout exceeds the size limit');
       body = parseJsonObject(bytes);
-      if (body.buyer !== undefined && !object(body.buyer)) return acpError(400, 'invalid_request', 'invalid_buyer', 'Expected a buyer object');
+      if (body.buyer !== undefined && !isRecord(body.buyer)) return acpError(400, 'invalid_request', 'invalid_buyer', 'Expected a buyer object');
       hashBody(body);
     } catch {
       return acpError(400, 'invalid_request', 'invalid_json', 'Expected a JSON body');
@@ -527,7 +406,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     if (denied) return denied;
     const begun = await beginIdempotent(auth.principal.id, endpoint, idem, body, id);
     if (begun instanceof Response) return begun;
-    const principal = auth.principal as AcpContext['principal'];
+    const { principal } = auth;
     if ('replay' in begun) return { principal, body, idem, replay: replayOf(begun.replay) };
     return { principal, body, idem, lease: begun.lease };
   };
@@ -563,9 +442,9 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       const rawItems = body.line_items;
       if (!Array.isArray(rawItems)) return acpError(400, 'invalid_request', 'missing_line_items', 'line_items is required', '$.line_items');
       const offered = merchant.fulfillmentOptions?.() ?? [];
-      const { lineItems, totals } = await surface['price'](rawItems as AcpItem[], offered, body.selected_fulfillment_options);
+      const { lineItems, totals } = await priceCheckout(merchant, rawItems, offered, body.selected_fulfillment_options);
       const ts = now();
-      const id = surface['newId']('cs');
+      const id = `cs_${randomUUID()}`;
       const session: AcpSession = {
         id,
         protocol: { version: ACP_SNAPSHOT },
@@ -586,8 +465,8 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         metadata: (body.metadata as Record<string, string>) ?? undefined,
       };
       const record: AcpSessionRecord = { session, principalId: ctx.principal.id, revision: 1, createdAt: ts };
-      session.status = surface['initialStatus'](record);
-      record.checkoutJwt = await surface['signTerms'](record);
+      session.status = initialStatus(merchant, session);
+      record.checkoutJwt = await signTerms(merchant, session, record.revision);
       await createKey.check();
       await surface.save(record);
       await finishIdempotent(createKey, hashBody(body), 201, sessionResponse(record), { 'Idempotency-Key': ctx.idem, 'Request-Id': req.headers.get('request-id') ?? '' });
@@ -696,7 +575,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       const rawItems = body.line_items === undefined ? session.line_items.map(({ id, quantity }) => ({ id, quantity })) : body.line_items;
       try {
         const selected = body.selected_fulfillment_options === undefined ? session.selected_fulfillment_options : body.selected_fulfillment_options;
-        const { lineItems, totals } = await surface['price'](rawItems as AcpItem[], session.fulfillment_options, selected);
+        const { lineItems, totals } = await priceCheckout(merchant, rawItems, session.fulfillment_options, selected);
         const changed = stableStringify(totals) !== stableStringify(session.totals) || stableStringify(lineItems) !== stableStringify(session.line_items) ||
           stableStringify(selected ?? []) !== stableStringify(session.selected_fulfillment_options ?? []);
         session.line_items = lineItems;
@@ -711,9 +590,9 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
         session.links = [];
           session.messages = [{ type: 'warning', code: 'price_change', content_type: 'plain', content: 'The total changed: a previous approval or payment attempt no longer applies to these terms.' }];
         }
-        session.status = surface['initialStatus'](record);
+        session.status = initialStatus(merchant, session);
         session.updated_at = iso(now());
-        record.checkoutJwt = await surface['signTerms'](record);
+        record.checkoutJwt = await signTerms(merchant, session, record.revision);
         await save();
         const responseBody = sessionResponse(record);
         await finishIdempotent(idemStoreKey, hashBody(body), 200, responseBody, {}, record.revision);
@@ -733,10 +612,10 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
 
 
     const paymentData = body.payment_data;
-    const credential = object(paymentData) && object(paymentData.instrument) ? paymentData.instrument.credential : undefined;
-    const token = object(paymentData) && 'instrument' in paymentData
-      ? (object(credential) ? credential.token : undefined) : object(paymentData) && paymentData.token;
-    if (!object(paymentData) || typeof paymentData.handler_id !== 'string' || !paymentData.handler_id ||
+    const credential = isRecord(paymentData) && isRecord(paymentData.instrument) ? paymentData.instrument.credential : undefined;
+    const token = isRecord(paymentData) && 'instrument' in paymentData
+      ? (isRecord(credential) ? credential.token : undefined) : isRecord(paymentData) && paymentData.token;
+    if (!isRecord(paymentData) || typeof paymentData.handler_id !== 'string' || !paymentData.handler_id ||
         typeof token !== 'string' || !token.trim() || ('token' in paymentData && token !== paymentData.token)) {
       return acpError(400, 'invalid_request', 'missing_payment_data', 'payment_data with handler_id and token is required', '$.payment_data');
     }
@@ -745,7 +624,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     const method = options.method ? options.method(handler) : handler.id;
     if (typeof method !== 'string' || !method.trim()) return acpError(400, 'invalid_request', 'unsupported_handler', 'The payment handler is not mapped');
     const recovering = session.status === 'complete_in_progress';
-    if (object(body.buyer)) {
+    if (isRecord(body.buyer)) {
       if (recovering && stableStringify(body.buyer) !== stableStringify(session.buyer ?? null)) {
         return acpError(400, 'invalid_request', 'invalid_buyer', 'The buyer cannot change during payment recovery');
       }
@@ -774,13 +653,13 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       };
     }
 
-    const total = money(surface['totalOf'](session), format());
+    const total = money(totalOf(session), format());
     // Side-effect-free validation first: a bad token is refused before any
     // consent, budget or policy work - and long before anything is redeemed.
     if (!record.redemption && merchant.validateToken) {
       try {
         await merchant.validateToken({ handlerId: handler.id, token, principalId: ctx.principal.id, amount: total, session: structuredClone(session) });
-      } catch (error) {
+      } catch {
         return acpError(400, 'invalid_request', 'invalid_payment_token', 'The payment token is invalid for this checkout');
       }
     }
@@ -788,7 +667,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     const before = session.status;
     const attempt = record.paymentAttempt ?? 0;
     const input: PayInput = {
-      principal: ctx.principal as PayInput['principal'],
+      principal: ctx.principal,
       action: 'checkout:complete',
       merchant: merchant.name,
       items: session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit: money(line.unit_amount, format()) })),

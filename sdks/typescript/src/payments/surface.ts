@@ -48,6 +48,16 @@ function visibleReceipt({ principalId: _owner, ...visible }: PaymentReceipt) {
   return visible;
 }
 
+/** Map an action to a scope check against the authenticated principal. */
+function checkPaymentScope(principal: { scopes: string[] }, action: PaymentAction): Response | undefined {
+  try {
+    requirePaymentScope(principal.scopes, action);
+    return undefined;
+  } catch (error) {
+    return forbidden(error instanceof Error ? error.message : 'Payment access denied');
+  }
+}
+
 export class PaymentsSurface {
   readonly engine: PaymentsEngine;
   readonly options: PaymentsSurfaceOptions;
@@ -55,16 +65,6 @@ export class PaymentsSurface {
   constructor(options: PaymentsSurfaceOptions) {
     this.engine = options.engine;
     this.options = options;
-  }
-
-  /** Map an action to a scope check against the authenticated principal. */
-  private allow(principal: { scopes: string[] }, action: PaymentAction): Response | undefined {
-    try {
-      requirePaymentScope(principal.scopes, action);
-      return undefined;
-    } catch (error) {
-      return forbidden((error as Error).message);
-    }
   }
 
   async quote(itemId: string, quantity: number): Promise<{ unit: import('./money.ts').Money; total: import('./money.ts').Money; revision: string }> {
@@ -86,7 +86,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
   gateway.authRoute('GET', gateway.path('/payments/quote'), async (req, resolveAuth) => {
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
-    const denied = surface['allow'](auth.principal, 'quote');
+    const denied = checkPaymentScope(auth.principal, 'quote');
     if (denied) return denied;
     const url = new URL(req.url);
     const item = url.searchParams.get('item');
@@ -104,7 +104,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
   gateway.authRoute('POST', gateway.path('/payments/pay'), async (req, resolveAuth) => {
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
-    const denied = surface['allow'](auth.principal, 'pay');
+    const denied = checkPaymentScope(auth.principal, 'pay');
     if (denied) return denied;
     let body: { item?: string; quantity?: number; idempotencyKey?: string; method?: string };
     try {
@@ -150,7 +150,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
   gateway.authRoute('GET', gateway.path('/payments/receipts/*'), async (req, resolveAuth) => {
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
-    const denied = surface['allow'](auth.principal, 'read');
+    const denied = checkPaymentScope(auth.principal, 'read');
     if (denied) return denied;
     const prefix = gateway.path('/payments/receipts/');
     const pathname = new URL(req.url).pathname;
@@ -175,7 +175,7 @@ export function mountPayments(gateway: AgentGateway, options: PaymentsSurfaceOpt
   gateway.authRoute('POST', gateway.path('/payments/reconcile'), async (req, resolveAuth) => {
     const auth = await resolveAuth();
     if ('response' in auth) return auth.response;
-    const denied = surface['allow'](auth.principal, 'read');
+    const denied = checkPaymentScope(auth.principal, 'read');
     if (denied) return denied;
     let body: { operationId?: string };
     try {
