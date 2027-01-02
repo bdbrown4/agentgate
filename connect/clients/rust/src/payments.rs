@@ -2,6 +2,19 @@ use super::*;
 use agentgate_connect::state::StateStore;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+struct ReceiptSnapshot(Value);
+
+#[async_trait::async_trait]
+impl agentgate_connect::payments::ReceiptStore for ReceiptSnapshot {
+    async fn save(&self, _: &Value) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn get(&self, id: &str) -> StoreResult<Option<Value>> {
+        Ok((self.0["operationId"] == id).then(|| self.0.clone()))
+    }
+}
+
 struct FaultStore {
     inner: SharedStore,
     point: String,
@@ -127,6 +140,9 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     ));
     let mut pay = PaymentsEngine::new(state, vec![method.clone()]);
     pay.budget = Some(budget.clone());
+    if let Some(receipt) = c.get("archive") {
+        pay.receipts = Some(Arc::new(ReceiptSnapshot(receipt.clone())));
+    }
     if let Some(rule) = c.get("rule") {
         pay.policy = Some(Arc::new(ToolPolicy::new([serde_json::from_value::<
             PolicyRule,

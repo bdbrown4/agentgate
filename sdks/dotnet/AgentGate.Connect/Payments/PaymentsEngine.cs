@@ -136,8 +136,16 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
     /// <summary>Trusted lookup. Verify the owner and remove principalId before returning to a caller.</summary>
     public async ValueTask<JsonObject?> ReceiptAsync(string id, CancellationToken token = default)
     {
-        if ((await store.GetAsync(Outcome(id), token))?["receipt"] is JsonObject receipt) return receipt.DeepClone().AsObject();
-        return Receipts == null ? null : (await Receipts.GetAsync(id, token))?.DeepClone().AsObject();
+        // Either store can learn about a reversal first. Prefer the durable
+        // outcome when both stores still permit fulfillment.
+        static bool BlocksFulfillment(JsonObject? receipt) =>
+            receipt != null && (string?)receipt["status"] is not ("authorized" or "captured");
+
+        var recorded = (await store.GetAsync(Outcome(id), token))?["receipt"] as JsonObject;
+        if (Receipts == null || BlocksFulfillment(recorded)) return recorded?.DeepClone().AsObject();
+        var archived = await Receipts.GetAsync(id, token);
+        var chosen = BlocksFulfillment(archived) ? archived : recorded ?? archived;
+        return chosen?.DeepClone().AsObject();
     }
     private JsonObject Evidence(JsonObject row, PaymentEvidence status, string merchant, Money amount, string? reference)
     {
@@ -195,7 +203,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             try { receipt = await Recover(row, merchant, total, method, token); }
             catch (Exception) when (!token.IsCancellationRequested) { receipt = null; }
         }
-        if (receipt == null || Txt(receipt, "status") == "unknown")
+        if (receipt == null || Txt(receipt, "status") is not ("authorized" or "captured" or "refunded" or "failed"))
             return Uncertain(id, "This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again");
         if (Txt(receipt, "status") == "failed") return Failed("The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key.");
         return new JsonObject { ["result"] = "already-paid", ["receipt"] = receipt };

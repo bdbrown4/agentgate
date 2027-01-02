@@ -4,6 +4,17 @@ from agentgate_connect.policy import ToolPolicy,PolicyRule
 from fixture_approval import exchange, SITE
 
 
+class ReceiptSnapshot:
+    def __init__(self, receipt):
+        self.receipt = receipt
+
+    async def get(self, operation_id):
+        return self.receipt if self.receipt["operationId"] == operation_id else None
+
+    async def save(self, receipt):
+        pass
+
+
 class FaultStore:
     def __init__(self, store, options):
         self.store = store
@@ -48,7 +59,8 @@ async def run(store,c):
     gate=ApprovalGate(store,url=lambda i:SITE+"/consent/"+i) if c.get("approvals") else None
     state = FaultStore(store,c) if c.get("fault") else store
     budget=p.SpendBudget(state,c["limits"])
-    engine=p.PaymentsEngine(state,[sandbox],budget=budget,policy=policy,approvals=gate)
+    archive = ReceiptSnapshot(c["archive"]) if "archive" in c else None
+    engine=p.PaymentsEngine(state,[sandbox],budget=budget,policy=policy,approvals=gate,receipts=archive)
     g=AgentGateway(name="Merchant",url=SITE,base_path="/api",state=store,
                    verify=lambda k,_:user(k) if k in ("viewer","buyer","alice","bob") else None)
     p.mount_payments(g,engine=engine,merchant="Café 🥐",price=p.catalog_price({"茶":p.money(125,p.money_format("USD",2))},"v7"))

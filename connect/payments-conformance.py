@@ -202,6 +202,27 @@ def engine(c):
     assert r[0]["receipt"]["providerReference"]=="sbx_1"
     assert c("get",key="payments:engine:terms:"+ident)["method"]=="sandbox"
     assert c("get",key="payments:engine:outcome:"+ident)["providerKey"]==ident
+    # A reconciled refund or failure must survive an archive that missed
+    # the last write. A merchant can also record a refund before the gateway.
+    outcome_key = "payments:engine:outcome:" + ident
+    outcome = c("get", key=outcome_key)
+    for durable, archived, expected in (
+        ("refunded", "captured", "refunded"),
+        ("failed", "captured", "failed"),
+        ("captured", "refunded", "refunded"),
+        ("captured", "failed", "failed"),
+        ("captured", "unknown", "needs-reconcile"),
+        ("captured", "unrecognized", "needs-reconcile"),
+        ("authorized", "captured", "authorized"),
+        ("captured", "authorized", "captured"),
+    ):
+        c("set", key=outcome_key, value=dict(outcome, receipt=dict(outcome["receipt"], status=durable)))
+        replay = run(c, [p], archive=dict(outcome["receipt"], status=archived))
+        step = replay["steps"][0]
+        status = step.get("receipt", {}).get("status", step["result"])
+        assert status == expected and not replay["dispatches"], (c.name, durable, archived, replay)
+        count += 1
+
     # Exercise failed writes and lost acknowledgements on both sides of the
     # provider boundary. The same key must never dispatch twice, including
     # when the sandbox has committed but the engine is missing its receipt.

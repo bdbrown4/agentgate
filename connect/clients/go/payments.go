@@ -14,6 +14,17 @@ import (
 
 var recordFailure = errors.New("injected record failure")
 
+type receiptSnapshot map[string]any
+
+func (r receiptSnapshot) Get(_ context.Context, id string) (map[string]any, error) {
+	if r["operationId"] != id {
+		return nil, nil
+	}
+	return r, nil
+}
+
+func (receiptSnapshot) Save(context.Context, map[string]any) error { return nil }
+
 type faultStore struct {
 	state.Store
 	point          string
@@ -77,6 +88,9 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 		store = &faultStore{store, point, r["afterWrite"] == true, r["persistFault"] == true}
 	}
 	engine := p.NewPaymentsEngine(store, sandbox)
+	if receipt, ok := r["archive"].(obj); ok {
+		engine.Receipts = receiptSnapshot(receipt)
+	}
 	engine.Budget = &p.SpendBudget{Store: store}
 	if e := parseAs(r["limits"], &engine.Budget.Limits); e != nil {
 		return nil, e

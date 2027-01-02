@@ -219,14 +219,15 @@ export class PaymentsEngine {
   }
 
   /**
-   * The receipt of an operation: the host's receipt store first, then the
-   * outcome the engine recorded itself. Undefined when neither has one -
-   * never a synthesized receipt.
+   * Prefer the recorded provider outcome. Either store may have learned
+   * about a refund or failure first, so a stale success cannot override it.
    */
   async receipt(operationId: string): Promise<PaymentReceipt | undefined> {
-    const hosted = await this.host.receipts?.get(operationId);
-    if (hosted) return hosted;
-    return (await this.store.get<StoredOutcome>(this.outcomeKey(operationId)))?.receipt;
+    const recorded = (await this.store.get<StoredOutcome>(this.outcomeKey(operationId)))?.receipt;
+    if (recorded && recorded.status !== 'authorized' && recorded.status !== 'captured') return recorded;
+    const archived = await this.host.receipts?.get(operationId);
+    if (archived && archived.status !== 'authorized' && archived.status !== 'captured') return archived;
+    return recorded ?? archived;
   }
 
   /**
@@ -351,7 +352,7 @@ export class PaymentsEngine {
       if (!receipt) {
         receipt = await this.recoverOutcome(record, { payee: input.merchant, total, method: input.method }).catch(() => undefined);
       }
-      if (!receipt || receipt.status === 'unknown') {
+      if (!receipt || !['authorized', 'captured', 'refunded', 'failed'].includes(receipt.status)) {
         return { result: 'needs-reconcile', operationId, note: 'This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again' };
       }
       if (receipt.status === 'failed') {

@@ -254,9 +254,15 @@ class PaymentsEngine:
 
     async def receipt(self, operation_id: str):
         """Private lookup for trusted hosts. Check ownership before returning any fields."""
-        if self.receipts and (receipt := await invoke(self.receipts.get, operation_id)):
-            return receipt
-        return (await self.store.get(self._outcome(operation_id)) or {}).get("receipt")
+        # The provider outcome wins unless the merchant has already recorded
+        # a reversal. A stale capture in either store cannot permit fulfillment.
+        recorded = (await self.store.get(self._outcome(operation_id)) or {}).get("receipt")
+        if recorded and recorded.get("status") not in ("authorized", "captured"):
+            return recorded
+        archived = await invoke(self.receipts.get, operation_id) if self.receipts else None
+        if archived and archived.get("status") not in ("authorized", "captured"):
+            return archived
+        return recorded or archived
 
     async def _close(self, row, status):
         if self.budget:
@@ -408,7 +414,9 @@ class PaymentsEngine:
                 receipt = await self._recover(
                     row, {"payee": merchant, "total": total, "method": method}
                 )
-        if not receipt or receipt.get("status") == "unknown":
+        if not receipt or receipt.get("status") not in (
+            "authorized", "captured", "refunded", "failed"
+        ):
             return _uncertain(
                 ident,
                 "This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again",

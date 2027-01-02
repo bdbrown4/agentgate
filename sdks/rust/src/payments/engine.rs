@@ -333,15 +333,22 @@ impl PaymentsEngine {
 
     /// Trusted host lookup. Check ownership and remove principalId before any disclosure.
     pub async fn receipt(&self, id: &str) -> StoreResult<Option<Value>> {
-        // Reconciliation can supersede a prior captured receipt (e.g. a
-        // refund). Prefer the durable gateway record over a lagging mirror.
-        if let Some(r) = self.load(&outcome(id)).await?.get("receipt").cloned() {
-            return Ok(Some(r));
+        // Either store can learn about a reversal first. Prefer the durable
+        // outcome when both stores still permit fulfillment.
+        let blocks_fulfillment =
+            |r: &Value| !matches!(r["status"].as_str(), Some("authorized" | "captured"));
+        let recorded = self.load(&outcome(id)).await?.get("receipt").cloned();
+        let Some(host) = &self.receipts else {
+            return Ok(recorded);
+        };
+        if recorded.as_ref().is_some_and(blocks_fulfillment) {
+            return Ok(recorded);
         }
-        match &self.receipts {
-            Some(host) => host.get(id).await,
-            None => Ok(None),
+        let archived = host.get(id).await?;
+        if archived.as_ref().is_some_and(blocks_fulfillment) {
+            return Ok(archived);
         }
+        Ok(recorded.or(archived))
     }
     async fn resolve(&self, p: &Principal, raw: &str) -> StoreResult<(String, String, bool)> {
         let tenant = self.ap2.as_ref().map(|a| a.merchant_id());
@@ -483,7 +490,10 @@ impl PaymentsEngine {
                 .flatten()
                 .unwrap_or_default(),
         };
-        if receipt.is_null() || receipt["status"] == "unknown" {
+        if !matches!(
+            receipt["status"].as_str(),
+            Some("authorized" | "captured" | "refunded" | "failed")
+        ) {
             return Ok(uncertain(
                 id,
                 "This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again",

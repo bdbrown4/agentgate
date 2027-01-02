@@ -4,6 +4,13 @@ using AgentGate.Connect.Payments;
 using System.Text.Json;
 sealed partial class Consumer
 {
+    private sealed class ReceiptSnapshot(JsonObject receipt) : IReceiptStore
+    {
+        public ValueTask SaveAsync(JsonObject value, CancellationToken token) => ValueTask.CompletedTask;
+        public ValueTask<JsonObject?> GetAsync(string id, CancellationToken token) =>
+            ValueTask.FromResult((string?)receipt["operationId"] == id ? receipt : null);
+    }
+
     private sealed class FaultStore(IStateStore inner, string point, bool after, bool persistent) : IStateStore
     {
         private bool fired;
@@ -57,7 +64,11 @@ sealed partial class Consumer
         IStateStore state = (string?)c["fault"] is string point
             ? new FaultStore(store, point, (bool?)c["afterWrite"] == true, (bool?)c["persistFault"] == true) : store;
         var budget=new SpendBudget(state,limits);
-        var engine=new PaymentsEngine(state,[method]){Budget=budget,Approvals=gate,Policy=policy};
+        var engine = new PaymentsEngine(state, [method])
+        {
+            Budget = budget, Approvals = gate, Policy = policy,
+            Receipts = c["archive"] is JsonObject receipt ? new ReceiptSnapshot(receipt) : null,
+        };
         var g=new AgentGateway(new("Merchant",Site,BasePath:"/api",Verify:(k,_)=>ValueTask.FromResult(k is "alice" or "bob" or "buyer" or "viewer"?PaymentUser(k):null)));
         new PaymentsSurface(engine,"Café 🥐",new CatalogPrice(new Dictionary<string,Money>{{"茶",new Money(125,new MoneyFormat("USD",2))}},"v7")).Mount(g);
         string? approval=null,id=null;

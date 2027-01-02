@@ -159,14 +159,25 @@ func (p *PaymentsEngine) save(ctx context.Context, receipt object, key, method s
 
 // Receipt is a trusted host lookup. Check ownership and remove principalId before disclosure.
 func (p *PaymentsEngine) Receipt(ctx context.Context, id string) (map[string]any, error) {
-	if p.Receipts != nil {
-		r, e := p.Receipts.Get(ctx, id)
-		if e != nil || r != nil {
-			return r, e
-		}
+	v, err := p.load(ctx, outcomeKey(id))
+	if err != nil {
+		return nil, err
 	}
-	v, e := p.load(ctx, outcomeKey(id))
-	return asObject(v["receipt"]), e
+	// Either store may learn of a reversal first. A stale capture in the
+	// other one cannot revive it. Prefer the provider outcome otherwise.
+	recorded := asObject(v["receipt"])
+	if p.Receipts == nil || blocksFulfillment(recorded) {
+		return recorded, nil
+	}
+	archived, err := p.Receipts.Get(ctx, id)
+	if err != nil || recorded == nil || blocksFulfillment(archived) {
+		return archived, err
+	}
+	return recorded, nil
+}
+
+func blocksFulfillment(receipt object) bool {
+	return receipt != nil && receipt["status"] != "authorized" && receipt["status"] != "captured"
 }
 func uncertain(id, note string) object {
 	return object{"result": "needs-reconcile", "operationId": id, "note": note}
@@ -260,13 +271,15 @@ func (p *PaymentsEngine) replay(ctx context.Context, row object, in PayInput) (o
 	if receipt == nil {
 		receipt, e = p.recover(ctx, row, in.Merchant, in.Total, in.Method)
 	}
-	if e != nil || receipt == nil || receipt["status"] == "unknown" {
-		return uncertain(id, "This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again"), nil
+	if e == nil {
+		switch receipt["status"] {
+		case "authorized", "captured", "refunded":
+			return object{"result": "already-paid", "receipt": receipt}, nil
+		case "failed":
+			return failed("The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key."), nil
+		}
 	}
-	if receipt["status"] == "failed" {
-		return failed("The provider reports that this payment failed after it was accepted. Start a new operation with a new idempotency key."), nil
-	}
-	return object{"result": "already-paid", "receipt": receipt}, nil
+	return uncertain(id, "This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again"), nil
 }
 func reservationID(row object) string { return fmt.Sprintf("%s:%v", row["id"], row["attempt"]) }
 func (p *PaymentsEngine) close(ctx context.Context, row object, status string) error {
