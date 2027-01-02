@@ -1,6 +1,6 @@
 import { isRecord } from '../json-object.ts';
 import type { PaymentMethod } from './contracts.ts';
-import { assertMoney } from './money.ts';
+import { assertMoney, type Money } from './money.ts';
 
 type DispatchResult = Awaited<ReturnType<PaymentMethod['dispatch']>>;
 export type ConfirmedDispatch = Extract<DispatchResult, { ok: true }>;
@@ -26,15 +26,26 @@ export function readDispatchResult(value: unknown): DispatchResult {
   return { ok: false, definitive: false, reason: 'Unverified dispatch' };
 }
 
-export function readPaymentStatus(value: unknown): PaymentStatus {
+// A status lookup can report less than the authorized ceiling. A different
+// currency, scale or network is never evidence about this payment.
+export function readPaymentStatus(value: unknown, expected: Money): PaymentStatus {
   if (!isRecord(value)) return { state: 'unknown' };
-  const { state, amount, detail } = value;
-  if (state === 'failed') return { state, detail: typeof detail === 'string' ? detail : undefined };
-  if (state !== 'authorized' && state !== 'captured' && state !== 'refunded') return { state: 'unknown' };
-  if (amount === undefined) return { state };
-  try {
-    return { state, amount: assertMoney(amount, { allowZero: true }) };
-  } catch {
+  const { state, detail } = value;
+  if (state !== 'failed' && state !== 'authorized' && state !== 'captured' && state !== 'refunded') {
     return { state: 'unknown' };
   }
+  let amount: Money | undefined;
+  if (value.amount !== undefined) {
+    try {
+      amount = assertMoney(value.amount, { allowZero: state === 'failed', maxMinor: expected.minor });
+    } catch {
+      return { state: 'unknown' };
+    }
+    const { code, decimals, network } = amount.format;
+    if (code !== expected.format.code || decimals !== expected.format.decimals || network !== expected.format.network) {
+      return { state: 'unknown' };
+    }
+  }
+  if (state === 'failed') return { state, detail: typeof detail === 'string' ? detail : undefined };
+  return amount ? { state, amount } : { state };
 }

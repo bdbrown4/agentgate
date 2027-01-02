@@ -389,7 +389,7 @@ class _Completion:
             return _err(502, "payment_engine_error", "The payment could not be processed")
         await self.lease.check()
         self.session["links"] = []
-        response = await self._apply_outcome(outcome)
+        response = await self._apply_outcome(outcome, payment.total)
         if response is not None:
             return response
         return await self._fulfill(gateway, payment, outcome["receipt"]["operationId"])
@@ -504,7 +504,7 @@ class _Completion:
             description=f"ACP checkout {self.session['id']} revision {self.record['revision']}",
         )
 
-    async def _apply_outcome(self, out: dict) -> JSONResponse | None:
+    async def _apply_outcome(self, out: dict, total: Money) -> JSONResponse | None:
         if out["result"] == "needs-approval":
             url = out["approvalUrl"]
             await self._mark(
@@ -536,6 +536,13 @@ class _Completion:
                 "payment_declined", "The payment was refunded. No order was created.", "canceled"
             )
             return _err(409, "payment_refunded", "The payment was refunded. No order was created.")
+        if out["receipt"].get("total") != total:
+            await self._mark(
+                "intervention_required",
+                "The payment amount does not match the checkout total. "
+                "Reconcile before fulfilling this order. Do not pay again.",
+            )
+            return JSONResponse(_body(self.record), 409)
         return None
 
     async def _fulfill(

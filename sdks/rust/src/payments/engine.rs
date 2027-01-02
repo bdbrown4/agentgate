@@ -379,6 +379,15 @@ impl PaymentsEngine {
         }
         Ok(row)
     }
+    fn matches_payment(proof: &Value, expected: &Value) -> StoreResult<bool> {
+        let Some(value) = proof.get("amount") else {
+            return Ok(true);
+        };
+        let total = assert_money(expected, false, None)?;
+        let amount = assert_money(value, proof["state"] == "failed", Some(total.minor));
+        Ok(amount.is_ok_and(|m| m.format == total.format))
+    }
+
     fn evidence(
         &self,
         row: &Value,
@@ -387,7 +396,12 @@ impl PaymentsEngine {
         amount: &Value,
         reference: Option<&str>,
     ) -> StoreResult<Value> {
-        let total = assert_money(proof.get("amount").unwrap_or(amount), false, None)?;
+        let reported = if proof["state"] == "failed" {
+            amount
+        } else {
+            proof.get("amount").unwrap_or(amount)
+        };
+        let total = assert_money(reported, false, None)?;
         let mut r = json!({"operationId":row["id"],"principalId":row["principalId"],"status":proof["state"],"payee":merchant,"total":total,
  "at":stamp((self.now)())?,"supportReference":row["id"],"nextAction":"Reconciled from provider evidence."});
         if let Some(v) = reference {
@@ -424,11 +438,15 @@ impl PaymentsEngine {
         ) {
             return Ok(None);
         }
+        let expected = stored.get("total").unwrap_or(amount);
+        if !Self::matches_payment(&proof, expected)? {
+            return Ok(None);
+        }
         let receipt = self.evidence(
             row,
             &proof,
             stored["merchant"].as_str().unwrap_or(payee),
-            stored.get("total").unwrap_or(amount),
+            expected,
             reference,
         )?;
         self.save(&receipt, key, name).await?;
@@ -878,6 +896,9 @@ impl PaymentsEngine {
             let name = stored["method"].as_str();
             let reference = stored["providerReference"].as_str();
             let proof = self.method(name)?.status(key, reference).await?;
+            if !Self::matches_payment(&proof, &stored["total"])? {
+                return Ok(unknown("The provider does not know yet; try again later"));
+            }
             match field(&proof, "state") {
                 "failed" => {
                     let detail = proof["detail"].as_str();

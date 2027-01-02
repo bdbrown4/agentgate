@@ -32,6 +32,18 @@ type Evidence struct {
 	Amount        *Money
 }
 
+func (proof Evidence) matchesPayment(amount any) bool {
+	if proof.Amount == nil {
+		return true
+	}
+	total, err := AssertMoney(amount, false, nil)
+	if err != nil || proof.Amount.Format != total.Format {
+		return false
+	}
+	_, err = AssertMoney(*proof.Amount, proof.State == "failed", &total.Minor)
+	return err == nil
+}
+
 // PaymentMethod keeps the instrument and processor credentials with the host.
 type PaymentMethod interface {
 	Capabilities() Capabilities
@@ -186,7 +198,7 @@ func declined(note string) object { return object{"result": "declined", "note": 
 func unknown(note string) object  { return object{"result": "still-unknown", "note": note} }
 func failed(note string) object   { return object{"result": "failed", "note": note, "definitive": true} }
 func (p *PaymentsEngine) fromEvidence(row object, proof Evidence, payee string, amount any, ref string) (object, error) {
-	if proof.Amount != nil {
+	if proof.Amount != nil && proof.State != "failed" {
 		amount = *proof.Amount
 	}
 	total, err := AssertMoney(amount, false, nil)
@@ -228,6 +240,9 @@ func (p *PaymentsEngine) recover(ctx context.Context, row object, payee string, 
 	}
 	if v := stored["total"]; v != nil {
 		total = v
+	}
+	if !proof.matchesPayment(total) {
+		return nil, nil
 	}
 	r, e := p.fromEvidence(row, proof, first(asString(stored["merchant"]), payee), total, ref)
 	if e != nil {
@@ -501,6 +516,9 @@ func (p *PaymentsEngine) Reconcile(ctx context.Context, id string) (map[string]a
 		proof, e := method.Status(ctx, key, ref)
 		if e != nil {
 			return nil, e
+		}
+		if !proof.matchesPayment(terms["total"]) {
+			return unknown("The provider does not know yet; try again later"), nil
 		}
 		switch proof.State {
 		case "failed":

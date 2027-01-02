@@ -223,6 +223,31 @@ def engine(c):
         assert status == expected and not replay["dispatches"], (c.name, durable, archived, replay)
         count += 1
 
+    # Never construct a settled receipt or release the hold from evidence
+    # for a different denomination, asset network or purchase amount.
+    for state, amount in (
+        ("captured", money(1, dict(code="JPY", decimals=0))),
+        ("authorized", money(250, dict(USD, decimals=3))),
+        ("captured", money(250, dict(USD, network="eip155:1"))),
+        ("captured", money(251)),
+        ("authorized", money(0)),
+        ("failed", money(250, dict(USD, code="EUR"))),
+        ("refunded", money(250, dict(USD, code="EUR"))),
+    ):
+        proof = dict(state=state, amount=amount)
+        r = case([p, recover, p], ["needs-reconcile", "still-unknown", "needs-reconcile"],
+                 1, 250, behaviors=["commit-then-drop"], evidence=proof)
+        assert c("get", key=outcome_key) is None and "receipt" not in r[1]
+        r = case([p, recover, p], ["paid", "still-unknown", "already-paid"], 1, 250, evidence=proof)
+        assert r[0]["receipt"] == r[2]["receipt"]
+    for proof in (dict(state="captured"), dict(state="captured", amount=money())):
+        case([p, recover, p], ["needs-reconcile", "succeeded", "already-paid"],
+             1, 250, behaviors=["commit-then-drop"], evidence=proof)
+
+    partial = case([p, recover, p], ["needs-reconcile", "succeeded", "already-paid"],
+                   1, 250, behaviors=["commit-then-drop"], evidence=dict(state="captured", amount=money(1)))
+    assert partial[1]["receipt"]["total"] == partial[2]["receipt"]["total"] == money(1)
+
     # Exercise failed writes and lost acknowledgements on both sides of the
     # provider boundary. The same key must never dispatch twice, including
     # when the sandbox has committed but the engine is missing its receipt.

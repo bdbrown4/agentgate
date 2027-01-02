@@ -241,7 +241,8 @@ export class PaymentsEngine {
     const providerKey = prior?.providerKey ?? stored?.providerKey ?? this.derivedProviderKey(record.id);
     const methodName = prior?.method ?? stored?.method ?? basis.method ?? undefined;
     const providerReference = stored?.providerReference ?? prior?.receipt.providerReference ?? record.resultRef;
-    const state = readPaymentStatus(await this.method(methodName ?? undefined).status({ idempotencyKey: providerKey, providerReference }));
+    const proof = await this.method(methodName ?? undefined).status({ idempotencyKey: providerKey, providerReference });
+    const state = readPaymentStatus(proof, stored?.total ?? basis.total);
     if (state.state === 'unknown') return undefined;
     const receipt: PaymentReceipt = {
       operationId: record.id,
@@ -752,7 +753,8 @@ export class PaymentsEngine {
     // The original provider route, not today's default: a changed default
     // method must never make us ask the wrong provider about an old payment.
     const method = this.method(stored.method ?? undefined);
-    const state = readPaymentStatus(await method.status({ idempotencyKey, providerReference: stored.providerReference }));
+    const proof = await method.status({ idempotencyKey, providerReference: stored.providerReference });
+    const state = readPaymentStatus(proof, stored.total);
     if (state.state === 'unknown') return { result: 'still-unknown', note: 'The provider does not know yet; try again later' };
     if (state.state === 'failed') {
       await this.persist(operationId, 'reconciled', () => this.journal.reconcile(operationId, { status: 'failed', note: state.detail }), 'failed');

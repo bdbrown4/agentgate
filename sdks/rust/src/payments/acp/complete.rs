@@ -482,6 +482,15 @@ impl AcpSurface {
                 "The payment was refunded. No order was created.",
             ));
         }
+        if out["receipt"]["total"] != json!(attempt.amount) {
+            self.mark(
+                rec,
+                "complete_in_progress",
+                "intervention_required",
+                "The payment amount does not match the checkout total. Reconcile before fulfilling this order. Do not pay again.",
+            ).await?;
+            return Ok(Reply::new(409, view(rec)));
+        }
         let op = out["receipt"]["operationId"]
             .as_str()
             .ok_or("missing operation")?;

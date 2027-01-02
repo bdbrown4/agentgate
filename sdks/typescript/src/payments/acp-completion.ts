@@ -278,6 +278,17 @@ async function payForCheckout(
     );
   }
 
+  // A partial capture is valid evidence, but cannot fulfill this basket.
+  if (stableStringify(outcome.receipt.total) !== stableStringify(input.total)) {
+    session.status = 'complete_in_progress';
+    session.messages = [{
+      type: 'error', code: 'intervention_required', content_type: 'plain',
+      content: 'The payment amount does not match the checkout total. Reconcile before fulfilling this order. Do not pay again.',
+    }];
+    session.updated_at = new Date(now()).toISOString();
+    await save();
+    return json(sessionResponse(record), 409);
+  }
   return outcome.receipt;
 }
 

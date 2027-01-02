@@ -54,6 +54,10 @@ def user(name):
 
 async def run(store,c):
     sandbox=p.SandboxMethod(c.get("behaviors",[]))
+    if "evidence" in c:
+        async def status(request):
+            return c["evidence"]
+        sandbox.status = status
     rule=c.get("rule")
     policy=ToolPolicy([PolicyRule(rule["effect"],rule["tool"],max_uses=rule.get("maxUses"))]) if rule else None
     gate=ApprovalGate(store,url=lambda i:SITE+"/consent/"+i) if c.get("approvals") else None

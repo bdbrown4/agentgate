@@ -354,6 +354,12 @@ func (p *acpPayment) fulfill(ctx context.Context, g *ag.Gateway, receipt object)
 	if op == "" || (receipt["status"] != "captured" && receipt["status"] != "authorized") {
 		return acpInternal()
 	}
+	paid, err := AssertMoney(receipt["total"], false, nil)
+	if err != nil || paid != p.input.Total {
+		return p.mark(ctx, "complete_in_progress", "intervention_required",
+			"The payment amount does not match the checkout total. Reconcile before fulfilling this order. Do not pay again.",
+			acpReply{status: 409})
+	}
 	if rec.Redemption == nil {
 		if ownsACP(ctx) != nil {
 			return acpInternal()

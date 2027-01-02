@@ -234,6 +234,12 @@ public sealed partial class AcpSurface
             await MarkAsync(attempt, "canceled", "payment_declined", "The payment was refunded. No order will be created.");
             return Error(409, "payment_refunded", "The payment was refunded. No order was created.");
         }
+        if (!JsonNode.DeepEquals(outcome["receipt"]?["total"], attempt.Total.ToJson()))
+        {
+            await MarkAsync(attempt, "complete_in_progress", "intervention_required",
+                "The payment amount does not match the checkout total. Reconcile before fulfilling this order. Do not pay again.");
+            return new(409, View(rec));
+        }
         return null;
     }
 

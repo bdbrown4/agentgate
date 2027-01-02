@@ -140,6 +140,20 @@ def check_restart(c):
         request(c, path, state="complete_in_progress")
     request(c, path + "/cancel", {}, check=409, code="payment_in_progress")
 
+    # A processor can report a partial capture. That is useful accounting
+    # evidence, but does not cover the entire basket. Never redeem the token.
+    ident = operation["id"]
+    terms = c("get", key="payments:engine:terms:" + ident)
+    receipt = dict(operationId=ident, principalId=operation["principalId"],
+                   status="captured", total=dict(terms["total"], minor=1))
+    c("set", key=key, value=dict(operation, status="succeeded"))
+    c("set", key="payments:engine:outcome:" + ident, value=dict(receipt=receipt, providerKey=ident))
+    incomplete = request(c, path + "/complete", PAY, key="short", check=409,
+                         state="complete_in_progress", dispatches=0)
+    assert incomplete["messages"][0]["code"] == "intervention_required"
+    stored = c("get", key="acp:session:" + path[1:])
+    assert not stored.get("redemption") and "order" not in stored["session"]
+
 
 def checks(c):
     request.count=0

@@ -14,6 +14,15 @@ import (
 
 var recordFailure = errors.New("injected record failure")
 
+type statusFixture struct {
+	p.PaymentMethod
+	evidence p.Evidence
+}
+
+func (m statusFixture) Status(context.Context, string, string) (p.Evidence, error) {
+	return m.evidence, nil
+}
+
 type receiptSnapshot map[string]any
 
 func (r receiptSnapshot) Get(_ context.Context, id string) (map[string]any, error) {
@@ -87,7 +96,15 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 	if point := str(r["fault"]); point != "" {
 		store = &faultStore{store, point, r["afterWrite"] == true, r["persistFault"] == true}
 	}
-	engine := p.NewPaymentsEngine(store, sandbox)
+	var provider p.PaymentMethod = sandbox
+	if input, ok := r["evidence"]; ok {
+		var evidence p.Evidence
+		if err := parseAs(input, &evidence); err != nil {
+			return nil, err
+		}
+		provider = statusFixture{sandbox, evidence}
+	}
+	engine := p.NewPaymentsEngine(store, provider)
 	if receipt, ok := r["archive"].(obj); ok {
 		engine.Receipts = receiptSnapshot(receipt)
 	}

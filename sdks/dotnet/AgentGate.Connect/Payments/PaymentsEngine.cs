@@ -147,6 +147,10 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         var chosen = BlocksFulfillment(archived) ? archived : recorded ?? archived;
         return chosen?.DeepClone().AsObject();
     }
+    private static bool MatchesPayment(PaymentEvidence status, Money total) =>
+        status.Amount is not { } amount ||
+        (amount.Format == total.Format && amount.Minor <= total.Minor && (amount.Minor > 0 || status.State == "failed"));
+
     private JsonObject Evidence(JsonObject row, PaymentEvidence status, string merchant, Money amount, string? reference)
     {
         var receipt = new JsonObject
@@ -155,7 +159,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             ["principalId"] = Txt(row, "principalId"),
             ["status"] = status.State,
             ["payee"] = merchant,
-            ["total"] = (status.Amount ?? amount).ToJson(),
+            ["total"] = (status.State == "failed" ? amount : status.Amount ?? amount).ToJson(),
             ["at"] = Now(),
             ["nextAction"] = "Reconciled from provider evidence.",
             ["supportReference"] = Txt(row, "id")
@@ -173,7 +177,9 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         var reference = (string?)saved?["providerReference"] ?? (string?)prior?["receipt"]?["providerReference"] ?? (string?)row["resultRef"];
         var status = await Method(name).StatusAsync(key, reference, token);
         if (status.State is not ("authorized" or "captured" or "failed" or "refunded")) return null;
-        var receipt = Evidence(row, status, (string?)saved?["merchant"] ?? payee, saved?["total"] is { } m ? Money.Read(m) : total, reference);
+        var expected = saved?["total"] is { } m ? Money.Read(m) : total;
+        if (!MatchesPayment(status, expected)) return null;
+        var receipt = Evidence(row, status, (string?)saved?["merchant"] ?? payee, expected, reference);
         await Save(receipt, key, name, token);
         return receipt;
     }
@@ -627,6 +633,8 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             var method = (string?)terms["method"];
             var reference = (string?)terms["providerReference"];
             var proof = await Method(method).StatusAsync(key, reference, token);
+            var expected = Money.Read(terms["total"]);
+            if (!MatchesPayment(proof, expected)) return Unknown("The provider does not know yet; try again later");
             if (proof.State == "failed")
             {
                 await ReleaseHold(row);
@@ -635,9 +643,9 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
                 return new JsonObject { ["result"] = "failed", ["note"] = proof.Detail ?? "The provider reports failure" };
             }
             if (proof.State is not ("authorized" or "captured" or "refunded")) return Unknown("The provider does not know yet; try again later");
-            receipt = Evidence(row, proof, Txt(terms, "merchant"), Money.Read(terms["total"]), reference);
+            receipt = Evidence(row, proof, Txt(terms, "merchant"), expected, reference);
             await Save(receipt, key, method, token);
-            await Confirm(row, Money.Read(terms["total"]));
+            await Confirm(row, expected);
             await FinalizeAsync(id, "succeeded", reference);
             await ExpireSettledTermsAsync(id, terms);
         }

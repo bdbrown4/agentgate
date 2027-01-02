@@ -553,6 +553,7 @@ async function paymentTest(c) {
     },
   });
   const sandbox=new pm.SandboxMethod({behaviors:c.behaviors});
+  if(c.evidence)sandbox.status=async()=>c.evidence;
   const policy=c.rule?new sdk.ToolPolicy([c.rule]):undefined;
   const gate=c.approvals?new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/consent/'+id}):undefined;
   const budget=new pm.SpendBudget({store:state,limits:c.limits});

@@ -4,6 +4,18 @@ using AgentGate.Connect.Payments;
 using System.Text.Json;
 sealed partial class Consumer
 {
+    private sealed class StatusFixture(IPaymentMethod provider, JsonObject status) : IPaymentMethod
+    {
+        public string HandlerId => provider.HandlerId;
+        public bool Idempotent => provider.Idempotent;
+        public AdapterCapabilities Capabilities => provider.Capabilities;
+        public ValueTask<DispatchResult> DispatchAsync(DispatchInput input, CancellationToken token) =>
+            provider.DispatchAsync(input, token);
+        public ValueTask<PaymentEvidence> StatusAsync(string key, string? reference, CancellationToken token) =>
+            ValueTask.FromResult(new PaymentEvidence((string)status["state"]!,
+                status["amount"] is { } amount ? Money.Read(amount, allowZero: true) : null));
+    }
+
     private sealed class ReceiptSnapshot(JsonObject receipt) : IReceiptStore
     {
         public ValueTask SaveAsync(JsonObject value, CancellationToken token) => ValueTask.CompletedTask;
@@ -64,7 +76,8 @@ sealed partial class Consumer
         IStateStore state = (string?)c["fault"] is string point
             ? new FaultStore(store, point, (bool?)c["afterWrite"] == true, (bool?)c["persistFault"] == true) : store;
         var budget=new SpendBudget(state,limits);
-        var engine = new PaymentsEngine(state, [method])
+        IPaymentMethod provider = c["evidence"] is JsonObject status ? new StatusFixture(method, status) : method;
+        var engine = new PaymentsEngine(state, [provider])
         {
             Budget = budget, Approvals = gate, Policy = policy,
             Receipts = c["archive"] is JsonObject receipt ? new ReceiptSnapshot(receipt) : null,

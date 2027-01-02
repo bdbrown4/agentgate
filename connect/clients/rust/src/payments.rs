@@ -1,6 +1,28 @@
 use super::*;
+use agentgate_connect::payments::{AdapterCapabilities, PaymentMethod};
 use agentgate_connect::state::StateStore;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+struct StatusFixture(Arc<SandboxMethod>, Value);
+
+#[async_trait::async_trait]
+impl PaymentMethod for StatusFixture {
+    fn capabilities(&self) -> AdapterCapabilities {
+        self.0.capabilities()
+    }
+    fn handler_id(&self) -> &str {
+        self.0.handler_id()
+    }
+    fn idempotent(&self) -> bool {
+        self.0.idempotent()
+    }
+    async fn dispatch(&self, request: Value) -> StoreResult<Value> {
+        self.0.dispatch(request).await
+    }
+    async fn status(&self, _: &str, _: Option<&str>) -> StoreResult<Value> {
+        Ok(self.1.clone())
+    }
+}
 
 struct ReceiptSnapshot(Value);
 
@@ -138,7 +160,11 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
         state.clone(),
         serde_json::from_value(c["limits"].clone())?,
     ));
-    let mut pay = PaymentsEngine::new(state, vec![method.clone()]);
+    let provider: Arc<dyn PaymentMethod> = match c.get("evidence") {
+        Some(status) => Arc::new(StatusFixture(method.clone(), status.clone())),
+        None => method.clone(),
+    };
+    let mut pay = PaymentsEngine::new(state, vec![provider]);
     pay.budget = Some(budget.clone());
     if let Some(receipt) = c.get("archive") {
         pay.receipts = Some(Arc::new(ReceiptSnapshot(receipt.clone())));

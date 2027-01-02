@@ -335,6 +335,23 @@ class PaymentsEngine:
                 if delay == 1 or isinstance(exc, OperationTransitionError):
                     raise
 
+    @staticmethod
+    def _matches_payment(status: object, total: dict) -> bool:
+        """A mismatched status must neither close the hold nor overwrite a receipt."""
+        if not isinstance(status, dict) or status.get("state") not in (
+            "failed", "refunded", "authorized", "captured"
+        ):
+            return False
+        if "amount" not in status:
+            return True
+        try:
+            amount = assert_money(
+                status["amount"], allow_zero=status["state"] == "failed", max_minor=total["minor"]
+            )
+        except (TypeError, ValueError):
+            return False
+        return amount["format"] == total["format"]
+
     async def _recover(self, record, basis):
         ident = record["id"]
         stored = await self.store.get(self._terms(ident)) or {}
@@ -349,7 +366,7 @@ class PaymentsEngine:
         resp = await invoke(
             self.method(method).status, {"idempotencyKey": key, "providerReference": ref}
         )
-        if resp["state"] not in ("failed", "refunded", "authorized", "captured"):
+        if not self._matches_payment(resp, stored.get("total", basis["total"])):
             return None
         receipt = self._evidence(
             record,
@@ -367,7 +384,7 @@ class PaymentsEngine:
             "principalId": row["principalId"],
             "status": response["state"],
             "payee": merchant,
-            "total": assert_money(response.get("amount") or total),
+            "total": assert_money(total if response["state"] == "failed" else response.get("amount", total)),
             "at": stamp(self.now()),
             "nextAction": "Reconciled from provider evidence.",
             "supportReference": row["id"],
@@ -840,6 +857,8 @@ class PaymentsEngine:
                 self.method(terms.get("method")).status,
                 {"idempotencyKey": key, "providerReference": ref},
             )
+            if not self._matches_payment(status, terms["total"]):
+                return _unknown("The provider does not know yet; try again later")
             if status["state"] == "failed":
                 await self._persist(
                     ident,
@@ -853,8 +872,6 @@ class PaymentsEngine:
                     "result": "failed",
                     "note": status.get("detail") or "The provider reports failure",
                 }
-            if status["state"] not in ("authorized", "captured", "refunded"):
-                return _unknown("The provider does not know yet; try again later")
             receipt = self._evidence(row, status, terms["merchant"], terms["total"], ref)
             await self._save(receipt, key, terms.get("method"))
             await self._settle(row, terms["total"])
