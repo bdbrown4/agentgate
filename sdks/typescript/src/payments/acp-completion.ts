@@ -4,29 +4,11 @@ import { isRecord, objectValue, type JsonObject } from '../json-object.ts';
 import { json } from '../types.ts';
 import { CheckoutLeaseLost } from './acp-lease.ts';
 import { checkoutFormat, totalOf } from './acp-pricing.ts';
-import { acpError, report, sessionResponse, type CheckoutPost } from './acp-request.ts';
-import type { AcpSessionRecord, AcpStatus, AcpSurfaceOptions } from './acp.ts';
+import { acpError, report, sessionResponse, type CheckoutServices, type Mutation } from './acp-request.ts';
+import type { AcpStatus } from './acp.ts';
 import type { PaymentReceipt } from './contracts.ts';
 import type { PayInput, PaymentOutcome } from './engine.ts';
 import { money } from './money.ts';
-
-/** The merchant and engine stay bound to the configured surface. */
-interface CheckoutServices {
-  merchant: AcpSurfaceOptions['merchant'];
-  engine: AcpSurfaceOptions['engine'];
-  options: AcpSurfaceOptions;
-  now(): number;
-}
-
-/** Owned by the route until both checkout leases have been released. */
-interface Mutation {
-  id: string;
-  record: AcpSessionRecord;
-  ctx: CheckoutPost;
-  expiresAt?: number;
-  check(): Promise<void>;
-  save(): Promise<void>;
-}
 
 interface PreparedPayment {
   handlerId: string;

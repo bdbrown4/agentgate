@@ -28,7 +28,18 @@ import { json } from '../types.ts';
 import { completeCheckout } from './acp-completion.ts';
 import { checkoutFormat, initialStatus, InvalidCheckout, priceCheckout, signTerms } from './acp-pricing.ts';
 import { stableStringify } from '../approval.ts';
-import { acpError, busy, preparePost, report, requireScope, sessionResponse, versionCheck } from './acp-request.ts';
+import {
+  acpError,
+  busy,
+  preparePost,
+  report,
+  requireScope,
+  sessionResponse,
+  versionCheck,
+  type CheckoutServices,
+  type CheckoutPost,
+  type Mutation,
+} from './acp-request.ts';
 import { randomUUID } from 'node:crypto';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
@@ -43,7 +54,10 @@ export { ACP_SUPPORTED_VERSIONS } from './acp-request.ts';
 
 // ── wire types ───────────────────────────────────────────────────────
 
-export interface AcpItem { id: string; quantity: number }
+export interface AcpItem {
+  id: string;
+  quantity: number;
+}
 
 export interface AcpLineItem {
   id: string;
@@ -56,7 +70,19 @@ export interface AcpLineItem {
 
 /** One cost-breakdown line, per the official schema's Total. */
 export interface AcpTotal {
-  type: 'items_base_amount' | 'items_discount' | 'subtotal' | 'discount' | 'fulfillment' | 'tax' | 'fee' | 'gift_wrap' | 'tip' | 'store_credit' | 'total' | 'amount_refunded';
+  type:
+    | 'items_base_amount'
+    | 'items_discount'
+    | 'subtotal'
+    | 'discount'
+    | 'fulfillment'
+    | 'tax'
+    | 'fee'
+    | 'gift_wrap'
+    | 'tip'
+    | 'store_credit'
+    | 'total'
+    | 'amount_refunded';
   display_text: string;
   amount: number;
   description?: string;
@@ -81,9 +107,17 @@ export interface AcpMessage {
 }
 
 export type AcpStatus =
-  | 'incomplete' | 'not_ready_for_payment' | 'requires_escalation'
-  | 'authentication_required' | 'ready_for_payment' | 'pending_approval'
-  | 'complete_in_progress' | 'completed' | 'canceled' | 'in_progress' | 'expired';
+  | 'incomplete'
+  | 'not_ready_for_payment'
+  | 'requires_escalation'
+  | 'authentication_required'
+  | 'ready_for_payment'
+  | 'pending_approval'
+  | 'complete_in_progress'
+  | 'completed'
+  | 'canceled'
+  | 'in_progress'
+  | 'expired';
 
 export interface AcpSession {
   id: string;
@@ -119,7 +153,11 @@ export interface AcpOrder {
   permalink_url: string;
   order_number?: string;
   status: string;
-  line_items: { id: string; title: string; quantity: { ordered: number; current: number; fulfilled?: number } }[];
+  line_items: {
+    id: string;
+    title: string;
+    quantity: { ordered: number; current: number; fulfilled?: number };
+  }[];
   totals: AcpTotal[];
 }
 
@@ -167,7 +205,11 @@ export interface AcpPricedItem {
 }
 
 /** A validated choice of an advertised option. An empty itemIds list applies to the cart. */
-export interface AcpFulfillmentSelection { optionId: string; type: string; itemIds: string[] }
+export interface AcpFulfillmentSelection {
+  optionId: string;
+  type: string;
+  itemIds: string[];
+}
 
 export interface AcpMerchantHost {
   /** Merchant name bound into payment terms and AP2 checkouts. */
@@ -187,15 +229,30 @@ export interface AcpMerchantHost {
    * when present it runs before consent, budget and policy; redemption is the
    * only state change and runs only after the payment is authorized.
    */
-  validateToken?(input: { handlerId: string; token: string; principalId: string; amount: Money; session: AcpSession }): Promise<void> | void;
+  validateToken?(input: {
+    handlerId: string;
+    token: string;
+    principalId: string;
+    amount: Money;
+    session: AcpSession;
+  }): Promise<void> | void;
   /**
    * Redeem a tokenized handler credential. The raw token must never be
    * stored or returned: only a safe reference leaves this call.
    */
-  redeemToken(input: { handlerId: string; token: string; principalId: string; amount: Money; session: AcpSession }): Promise<{ reference: string }>;
+  redeemToken(input: {
+    handlerId: string;
+    token: string;
+    principalId: string;
+    amount: Money;
+    session: AcpSession;
+  }): Promise<{ reference: string }>;
   /** Sign the checkout terms as the merchant (for AP2 mandate binding). */
   signCheckout?(terms: AcpCheckoutTerms): Promise<string> | string;
-  createOrder(input: { session: AcpSession; payment: { reference: string; operationId: string } }): Promise<AcpOrder> | AcpOrder;
+  createOrder(input: {
+    session: AcpSession;
+    payment: { reference: string; operationId: string };
+  }): Promise<AcpOrder> | AcpOrder;
   getOrder?(orderId: string): Promise<AcpOrder | undefined> | AcpOrder | undefined;
 }
 
@@ -242,10 +299,17 @@ export interface AcpSurfaceOptions {
 }
 
 function checkoutFailure(error: unknown, id?: string): Response {
-  if (error instanceof CheckoutLeaseLost) return acpError(409, 'invalid_request', 'payment_in_progress', 'A checkout request is still in progress');
-  if (error instanceof InvalidCheckout) return acpError(400, 'invalid_request', 'invalid_checkout', error.message);
+  if (error instanceof CheckoutLeaseLost)
+    return acpError(409, 'invalid_request', 'payment_in_progress', 'A checkout request is still in progress');
+  if (error instanceof InvalidCheckout)
+    return acpError(400, 'invalid_request', 'invalid_checkout', error.message);
   report('prepare', error, id);
-  return acpError(400, 'invalid_request', 'invalid_checkout', 'The merchant could not price or sign the requested checkout');
+  return acpError(
+    400,
+    'invalid_request',
+    'invalid_checkout',
+    'The merchant could not price or sign the requested checkout',
+  );
 }
 
 export class AcpSurface {
@@ -255,14 +319,17 @@ export class AcpSurface {
   constructor(options: AcpSurfaceOptions) {
     this.options = options;
     this.store = options.store;
-    if (!this.store.add || !this.store.compareAndSet) throw new Error('ACP requires atomic add and compareAndSet');
+    if (!this.store.add || !this.store.compareAndSet)
+      throw new Error('ACP requires atomic add and compareAndSet');
     checkoutFormat(options.merchant);
     if (options.requireAp2 && !options.engine.requiresAp2) {
       throw new Error('requireAp2 needs an AP2 verifier on the engine - ACP never verifies mandates itself');
     }
   }
 
-  private sessionKey(id: string): string { return `acp:session:${id}`; }
+  private sessionKey(id: string): string {
+    return `acp:session:${id}`;
+  }
 
   async load(id: string): Promise<AcpSessionRecord | undefined> {
     return this.store.get<AcpSessionRecord>(this.sessionKey(id));
@@ -273,15 +340,174 @@ export class AcpSurface {
     const normal = this.options.sessionTtlSeconds ?? 86400;
     const ttl = record.session.status === 'complete_in_progress' ? Math.max(normal, 86400) : normal;
     const bytes = JSON.stringify(record);
-    if (Buffer.byteLength(bytes) > 1_048_576) throw new InvalidCheckout('Checkout exceeds the session size limit');
+    if (Buffer.byteLength(bytes) > 1_048_576)
+      throw new InvalidCheckout('Checkout exceeds the session size limit');
     const value = JSON.parse(bytes) as AcpSessionRecord;
     if (!expected) return this.store.set(key, value, ttl);
-    if (!await this.store.compareAndSet!(key, expected, value, ttl)) throw new CheckoutLeaseLost();
+    if (!(await this.store.compareAndSet!(key, expected, value, ttl))) throw new CheckoutLeaseLost();
   }
-
 }
 
 // ── mounting on the gateway ────────────────────────────────────────
+
+function timestamp(ms: number) {
+  return new Date(ms).toISOString();
+}
+
+async function createSession(
+  surface: AcpSurface,
+  services: CheckoutServices,
+  req: Request,
+  ctx: CheckoutPost,
+) {
+  const { merchant, now, options } = services;
+  const { body } = ctx;
+  const rawItems = body.line_items;
+  if (!Array.isArray(rawItems))
+    return acpError(400, 'invalid_request', 'missing_line_items', 'line_items is required', '$.line_items');
+  const offered = merchant.fulfillmentOptions?.() ?? [];
+  const { lineItems, totals } = await priceCheckout(
+    merchant,
+    rawItems,
+    offered,
+    body.selected_fulfillment_options,
+  );
+  const ts = now();
+  const id = `cs_${randomUUID()}`;
+  const session: AcpSession = {
+    id,
+    protocol: { version: ACP_SNAPSHOT },
+    status: 'incomplete',
+    currency: merchant.currency,
+    line_items: lineItems,
+    totals,
+    fulfillment_options: offered,
+    selected_fulfillment_options: body.selected_fulfillment_options as unknown[] | undefined,
+    messages: [],
+    links: [],
+    capabilities: { payment: { handlers: merchant.handlers() } },
+    buyer: (body.buyer as Record<string, unknown>) ?? undefined,
+    fulfillment_details: (body.fulfillment_details as Record<string, unknown>) ?? undefined,
+    created_at: timestamp(ts),
+    updated_at: timestamp(ts),
+    expires_at: timestamp(ts + (options.sessionTtlSeconds ?? 24 * 3600) * 1000),
+    metadata: (body.metadata as Record<string, string>) ?? undefined,
+  };
+  const record: AcpSessionRecord = { session, principalId: ctx.principal.id, revision: 1, createdAt: ts };
+  session.status = initialStatus(merchant, session);
+  record.checkoutJwt = await signTerms(merchant, session, record.revision);
+  await ctx.lease.check();
+  await surface.save(record);
+  const responseBody = sessionResponse(record);
+  const requestId = req.headers.get('request-id');
+  const headers = { 'Idempotency-Key': ctx.idem };
+  await ctx.finish(201, responseBody, { ...headers, 'Request-Id': requestId ?? '' });
+  return json(responseBody, 201, requestId ? { ...headers, 'Request-Id': requestId } : headers);
+}
+
+async function cancelSession({ ctx, record, save }: Mutation, now: () => number) {
+  const { session } = record;
+  if (session.status === 'completed') {
+    // Cancelling a completed checkout reverses nothing.
+    return acpError(
+      409,
+      'invalid_request',
+      'session_completed',
+      'The checkout already completed; a refund is a separate operation',
+    );
+  }
+  if (session.status === 'complete_in_progress') {
+    // A payment is in flight or unresolved: cancelling now would strand it.
+    return acpError(
+      409,
+      'invalid_request',
+      'payment_in_progress',
+      'A payment for this checkout is in progress or awaiting reconciliation; wait for it to finish before cancelling',
+    );
+  }
+  if (session.status !== 'canceled') {
+    session.status = 'canceled';
+    session.updated_at = timestamp(now());
+    await save();
+  }
+  const responseBody = sessionResponse(record);
+  await ctx.finish(200, responseBody, {}, record.revision);
+  return json(responseBody, 200);
+}
+
+async function updateSession({ merchant, now }: CheckoutServices, { ctx, id, record, save }: Mutation) {
+  const { body } = ctx;
+  const { session } = record;
+  // Update: new items mean new terms; an earlier approval no longer applies.
+  if (session.status === 'completed' || session.status === 'canceled') {
+    return acpError(
+      409,
+      'invalid_request',
+      'session_closed',
+      `The checkout is ${session.status} and cannot be updated`,
+    );
+  }
+  if (session.status === 'complete_in_progress') {
+    // Never move the terms under an in-flight or unresolved payment.
+    return acpError(
+      409,
+      'invalid_request',
+      'payment_in_progress',
+      'A payment for this checkout is in progress or awaiting reconciliation; update after it finishes',
+    );
+  }
+  const rawItems =
+    body.line_items === undefined
+      ? session.line_items.map(({ id, quantity }) => ({ id, quantity }))
+      : body.line_items;
+  try {
+    const selected =
+      body.selected_fulfillment_options === undefined
+        ? session.selected_fulfillment_options
+        : body.selected_fulfillment_options;
+    const { lineItems, totals } = await priceCheckout(
+      merchant,
+      rawItems,
+      session.fulfillment_options,
+      selected,
+    );
+    const changed =
+      stableStringify(totals) !== stableStringify(session.totals) ||
+      stableStringify(lineItems) !== stableStringify(session.line_items) ||
+      stableStringify(selected ?? []) !== stableStringify(session.selected_fulfillment_options ?? []);
+    session.line_items = lineItems;
+    session.totals = totals;
+    if (body.buyer !== undefined) session.buyer = body.buyer as Record<string, unknown>;
+    if (body.fulfillment_details !== undefined)
+      session.fulfillment_details = body.fulfillment_details as Record<string, unknown>;
+    if (Array.isArray(body.selected_fulfillment_options))
+      session.selected_fulfillment_options = body.selected_fulfillment_options;
+    if (changed) {
+      record.revision += 1;
+      delete record.paymentAttempt;
+      record.order = undefined;
+      session.links = [];
+      session.messages = [
+        {
+          type: 'warning',
+          code: 'price_change',
+          content_type: 'plain',
+          content:
+            'The total changed: a previous approval or payment attempt no longer applies to these terms.',
+        },
+      ];
+    }
+    session.status = initialStatus(merchant, session);
+    session.updated_at = timestamp(now());
+    record.checkoutJwt = await signTerms(merchant, session, record.revision);
+    await save();
+    const responseBody = sessionResponse(record);
+    await ctx.finish(200, responseBody, {}, record.revision);
+    return json(responseBody, 200);
+  } catch (error) {
+    return checkoutFailure(error, id);
+  }
+}
 
 export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): AcpSurface {
   const surface = new AcpSurface(options);
@@ -292,59 +518,27 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   const merchant = options.merchant;
   const engine = options.engine;
   const now = () => options.now?.() ?? Date.now();
-  const iso = (ms: number) => new Date(ms).toISOString();
   const services = { merchant, engine, options, now };
 
   const sessionTail = (req: Request) => {
     const raw = new URL(req.url).pathname.slice(gateway.path(prefix).length).replace(/^\/+/, '');
     if (/%2f/i.test(raw)) return undefined;
-    try { return decodeURIComponent(raw); } catch { return undefined; }
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return undefined;
+    }
   };
   // ── POST /checkout_sessions ──
   gateway.authRoute('POST', gateway.path(prefix), async (req, resolveAuth) => {
     const ctx = await preparePost(state, req, 'create', resolveAuth);
     if (ctx instanceof Response) return ctx;
-    const createKey = ctx.lease;
     try {
-    const body = ctx.body;
-    try {
-      const rawItems = body.line_items;
-      if (!Array.isArray(rawItems)) return acpError(400, 'invalid_request', 'missing_line_items', 'line_items is required', '$.line_items');
-      const offered = merchant.fulfillmentOptions?.() ?? [];
-      const { lineItems, totals } = await priceCheckout(merchant, rawItems, offered, body.selected_fulfillment_options);
-      const ts = now();
-      const id = `cs_${randomUUID()}`;
-      const session: AcpSession = {
-        id,
-        protocol: { version: ACP_SNAPSHOT },
-        status: 'incomplete',
-        currency: merchant.currency,
-        line_items: lineItems,
-        totals,
-        fulfillment_options: offered,
-        selected_fulfillment_options: body.selected_fulfillment_options as unknown[] | undefined,
-        messages: [],
-        links: [],
-        capabilities: { payment: { handlers: merchant.handlers() } },
-        buyer: (body.buyer as Record<string, unknown>) ?? undefined,
-        fulfillment_details: (body.fulfillment_details as Record<string, unknown>) ?? undefined,
-        created_at: iso(ts),
-        updated_at: iso(ts),
-        expires_at: iso(ts + (options.sessionTtlSeconds ?? 24 * 3600) * 1000),
-        metadata: (body.metadata as Record<string, string>) ?? undefined,
-      };
-      const record: AcpSessionRecord = { session, principalId: ctx.principal.id, revision: 1, createdAt: ts };
-      session.status = initialStatus(merchant, session);
-      record.checkoutJwt = await signTerms(merchant, session, record.revision);
-      await createKey.check();
-      await surface.save(record);
-      await ctx.finish(201, sessionResponse(record), { 'Idempotency-Key': ctx.idem, 'Request-Id': req.headers.get('request-id') ?? '' });
-      return json(sessionResponse(record), 201, { 'Idempotency-Key': ctx.idem, ...(req.headers.get('request-id') ? { 'Request-Id': req.headers.get('request-id')! } : {}) });
+      return await createSession(surface, services, req, ctx);
     } catch (error) {
       return checkoutFailure(error);
-    }
     } finally {
-      await createKey.release();
+      await ctx.lease.release();
     }
   });
 
@@ -357,128 +551,108 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
     const denied = requireScope(auth.principal, 'read');
     if (denied) return denied;
     const id = sessionTail(req);
-    if (!id || id.includes('/')) return acpError(400, 'invalid_request', 'invalid_session_id', 'A single checkout session id is required');
+    if (!id || id.includes('/'))
+      return acpError(
+        400,
+        'invalid_request',
+        'invalid_session_id',
+        'A single checkout session id is required',
+      );
     const record = await surface.load(id);
     // Another principal's session does not exist for us.
-    if (!record || record.principalId !== auth.principal.id) return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
+    if (!record || record.principalId !== auth.principal.id)
+      return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
     return json(sessionResponse(record), 200);
   });
 
   // ── POST /checkout_sessions/{id}[ /complete | /cancel ] ──
   gateway.authRoute('POST', gateway.path(`${prefix}/*`), async (req, resolveAuth) => {
     const tail = sessionTail(req);
-    if (tail === undefined) return acpError(400, 'invalid_request', 'invalid_session_id', 'Malformed session id');
-    const [id, action, extra] = tail.split('/');
-    if (!id || extra !== undefined || (action !== undefined && action !== 'complete' && action !== 'cancel')) {
-      return acpError(404, 'invalid_request', 'unknown_endpoint', `Unknown checkout session endpoint '${tail}'`);
+    if (tail === undefined)
+      return acpError(400, 'invalid_request', 'invalid_session_id', 'Malformed session id');
+    const parts = tail.split('/');
+    const id = parts[0];
+    const action = parts.at(1);
+    if (!id || parts.length > 2 || (action !== undefined && action !== 'complete' && action !== 'cancel')) {
+      return acpError(
+        404,
+        'invalid_request',
+        'unknown_endpoint',
+        `Unknown checkout session endpoint '${tail}'`,
+      );
     }
     const endpoint = action ?? 'update';
     const ctx = await preparePost(state, req, endpoint, resolveAuth, id);
     if (ctx instanceof Response) return ctx;
-    const idemStoreKey = ctx.lease;
-    // A single checkout can receive concurrent DELETE-like cancels, edits
-    // and completions with unrelated request keys. Serialize by session.
+    const requestLease = ctx.lease;
+    // Edits, cancellations and completions can use different request keys.
+    // Hold a second lease on the session itself until the operation finishes.
     const mutationKey = `acp:mutation:${id}`;
     let lease: CheckoutLease | undefined;
     try {
-    const initial = await surface.load(id);
-    if (initial?.principalId !== ctx.principal.id) return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
-    lease = await CheckoutLease.acquire(store, mutationKey, { active: true });
-    if (!lease) return acpError(409, 'invalid_request', 'payment_in_progress', 'Another operation on this checkout is in progress');
-    const record = await surface.load(id);
-    if (!record || record.principalId !== ctx.principal.id) {
-      return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
-    }
-    const mutation = lease;
-    let previous = structuredClone(record);
-    const check = async () => {
-      await idemStoreKey.check();
-      await mutation.check();
-    };
-    const save = async () => {
-      await check();
-      await surface.save(record, previous);
-      previous = JSON.parse(JSON.stringify(record)) as AcpSessionRecord;
-    };
-    const session = record.session;
-    const body = ctx.body;
-
-    // Expiry is real: an expired session accepts no update, complete or cancel.
-    const expiresAt = session.expires_at ? Date.parse(session.expires_at) : undefined;
-    if (expiresAt !== undefined && now() >= expiresAt && !['completed','canceled','complete_in_progress'].includes(session.status)) {
-      session.status = 'expired';
-      await save();
-      await ctx.finish(409, acpErrorBody('session_expired', `Checkout session '${id}' expired`), {}, record.revision);
-      return acpError(409, 'invalid_request', 'session_expired', `Checkout session '${id}' expired`);
-    }
-
-    if (action === 'cancel') {
-      if (session.status === 'completed') {
-        // Cancelling a completed checkout reverses nothing.
-        return acpError(409, 'invalid_request', 'session_completed', 'The checkout already completed; a refund is a separate operation');
+      const initial = await surface.load(id);
+      if (initial?.principalId !== ctx.principal.id)
+        return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
+      lease = await CheckoutLease.acquire(store, mutationKey, { active: true });
+      if (!lease)
+        return acpError(
+          409,
+          'invalid_request',
+          'payment_in_progress',
+          'Another operation on this checkout is in progress',
+        );
+      const record = await surface.load(id);
+      if (!record || record.principalId !== ctx.principal.id) {
+        return acpError(404, 'invalid_request', 'checkout_session_not_found', `No checkout session '${id}'`);
       }
-      if (session.status === 'complete_in_progress') {
-        // A payment is in flight or unresolved: cancelling now would strand it.
-        return acpError(409, 'invalid_request', 'payment_in_progress', 'A payment for this checkout is in progress or awaiting reconciliation; wait for it to finish before cancelling');
-      }
-      if (session.status !== 'canceled') {
-        session.status = 'canceled';
-        session.updated_at = iso(now());
+      const mutation = lease;
+      let previous = structuredClone(record);
+      const check = async () => {
+        await requestLease.check();
+        await mutation.check();
+      };
+      const save = async () => {
+        await check();
+        await surface.save(record, previous);
+        previous = JSON.parse(JSON.stringify(record)) as AcpSessionRecord;
+      };
+      const session = record.session;
+
+      // A payment with an uncertain outcome must still be recoverable after expiry.
+      const expiresAt = session.expires_at ? Date.parse(session.expires_at) : undefined;
+      if (
+        expiresAt !== undefined &&
+        now() >= expiresAt &&
+        !['completed', 'canceled', 'complete_in_progress'].includes(session.status)
+      ) {
+        session.status = 'expired';
         await save();
+        await ctx.finish(
+          409,
+          acpErrorBody('session_expired', `Checkout session '${id}' expired`),
+          {},
+          record.revision,
+        );
+        return acpError(409, 'invalid_request', 'session_expired', `Checkout session '${id}' expired`);
       }
-      const responseBody = sessionResponse(record);
-      await ctx.finish(200, responseBody, {}, record.revision);
-      return json(responseBody, 200);
-    }
 
-    if (action === undefined) {
-      // Update: new items mean new terms; an earlier approval no longer applies.
-      if (session.status === 'completed' || session.status === 'canceled') {
-        return acpError(409, 'invalid_request', 'session_closed', `The checkout is ${session.status} and cannot be updated`);
+      const change = { id, record, ctx, check, save, expiresAt };
+      // Await each branch so finally cannot release either lease during a write.
+      switch (endpoint) {
+        case 'cancel':
+          return await cancelSession(change, now);
+        case 'update':
+          return await updateSession(services, change);
+        case 'complete':
+          return await completeCheckout(gateway, services, change);
       }
-      if (session.status === 'complete_in_progress') {
-        // Never move the terms under an in-flight or unresolved payment.
-        return acpError(409, 'invalid_request', 'payment_in_progress', 'A payment for this checkout is in progress or awaiting reconciliation; update after it finishes');
-      }
-      const rawItems = body.line_items === undefined ? session.line_items.map(({ id, quantity }) => ({ id, quantity })) : body.line_items;
-      try {
-        const selected = body.selected_fulfillment_options === undefined ? session.selected_fulfillment_options : body.selected_fulfillment_options;
-        const { lineItems, totals } = await priceCheckout(merchant, rawItems, session.fulfillment_options, selected);
-        const changed = stableStringify(totals) !== stableStringify(session.totals) || stableStringify(lineItems) !== stableStringify(session.line_items) ||
-          stableStringify(selected ?? []) !== stableStringify(session.selected_fulfillment_options ?? []);
-        session.line_items = lineItems;
-        session.totals = totals;
-        if (body.buyer !== undefined) session.buyer = body.buyer as Record<string, unknown>;
-        if (body.fulfillment_details !== undefined) session.fulfillment_details = body.fulfillment_details as Record<string, unknown>;
-        if (Array.isArray(body.selected_fulfillment_options)) session.selected_fulfillment_options = body.selected_fulfillment_options;
-        if (changed) {
-          record.revision += 1;
-          delete record.paymentAttempt;
-          record.order = undefined;
-        session.links = [];
-          session.messages = [{ type: 'warning', code: 'price_change', content_type: 'plain', content: 'The total changed: a previous approval or payment attempt no longer applies to these terms.' }];
-        }
-        session.status = initialStatus(merchant, session);
-        session.updated_at = iso(now());
-        record.checkoutJwt = await signTerms(merchant, session, record.revision);
-        await save();
-        const responseBody = sessionResponse(record);
-        await ctx.finish(200, responseBody, {}, record.revision);
-        return json(responseBody, 200);
-      } catch (error) {
-        return checkoutFailure(error, id);
-      }
-    }
-
-    // Await completion before the finally block releases the session and request leases.
-    return await completeCheckout(gateway, services, { id, record, ctx, check, save, expiresAt });
     } catch (error) {
       if (error instanceof CheckoutLeaseLost) return busy();
       if (error instanceof InvalidCheckout) return checkoutFailure(error, id);
       throw error;
     } finally {
       await lease?.release();
-      await idemStoreKey.release();
+      await requestLease.release();
     }
   });
 
@@ -511,7 +685,11 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
   const format = moneyFormat(currency, minorDigits(currency));
   const checkPrice = (price: Money) => {
     assertMoney(price, { allowZero: true });
-    if (price.format.code !== format.code || price.format.decimals !== format.decimals || price.format.network !== undefined) {
+    if (
+      price.format.code !== format.code ||
+      price.format.decimals !== format.decimals ||
+      price.format.network !== undefined
+    ) {
       throw new Error('Sandbox checkout needs one currency at its ISO 4217 precision');
     }
   };
@@ -541,22 +719,31 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       return { currency, subtotal, tax: 0, shipping, discount: 0, total: subtotal + shipping };
     },
     handlers() {
-      return [{
-        id: 'sandbox_token',
-        name: 'dev.agentgate.sandbox.token',
-        version: '2026-04-17',
-        spec: 'https://agentgate.dev/specs/sandbox-token',
-        requires_delegate_payment: false,
-        requires_pci_compliance: false,
-        psp: 'agentgate-sandbox',
-        config_schema: 'https://agentgate.dev/schemas/sandbox-config.json',
-        instrument_schemas: ['https://agentgate.dev/schemas/sandbox-instrument.json'],
-        config: { mode: 'test' },
-      }];
+      return [
+        {
+          id: 'sandbox_token',
+          name: 'dev.agentgate.sandbox.token',
+          version: '2026-04-17',
+          spec: 'https://agentgate.dev/specs/sandbox-token',
+          requires_delegate_payment: false,
+          requires_pci_compliance: false,
+          psp: 'agentgate-sandbox',
+          config_schema: 'https://agentgate.dev/schemas/sandbox-config.json',
+          instrument_schemas: ['https://agentgate.dev/schemas/sandbox-instrument.json'],
+          config: { mode: 'test' },
+        },
+      ];
     },
     fulfillmentOptions() {
       // Official FulfillmentOptionDigital shape: type, id, title and totals are required.
-      return [{ type: 'digital', id: 'digital', title: 'Digital delivery', totals: [{ type: 'fulfillment', display_text: 'Digital delivery', amount: 0 }] }];
+      return [
+        {
+          type: 'digital',
+          id: 'digital',
+          title: 'Digital delivery',
+          totals: [{ type: 'fulfillment', display_text: 'Digital delivery', amount: 0 }],
+        },
+      ];
     },
     issueToken(principalId: string, sessionId?: string) {
       tokenCounter += 1;
@@ -568,13 +755,23 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
       if (handlerId !== 'sandbox_token') throw new Error(`Unsupported handler '${handlerId}'`);
       const entry = tokens.get(token);
       // A token is scoped to the principal it was issued to. Check only - never burn it here.
-      if (!entry || entry.principalId !== principalId || (entry.sessionId !== undefined && entry.sessionId !== session.id)) throw new Error('The payment token is invalid for this user');
+      if (
+        !entry ||
+        entry.principalId !== principalId ||
+        (entry.sessionId !== undefined && entry.sessionId !== session.id)
+      )
+        throw new Error('The payment token is invalid for this user');
     },
     async redeemToken({ token, principalId, amount, handlerId, session }) {
       if (handlerId !== 'sandbox_token') throw new Error(`Unsupported handler '${handlerId}'`);
       const entry = tokens.get(token);
       // A token is scoped to the principal it was issued to and is single-use.
-      if (!entry || entry.principalId !== principalId || (entry.sessionId !== undefined && entry.sessionId !== session.id)) throw new Error('The payment token is invalid for this user');
+      if (
+        !entry ||
+        entry.principalId !== principalId ||
+        (entry.sessionId !== undefined && entry.sessionId !== session.id)
+      )
+        throw new Error('The payment token is invalid for this user');
       tokens.delete(token);
       assertMoney(amount);
       return { reference: `tok_ref_${createTokenDigest(secret, token).slice(0, 24)}` };
@@ -588,14 +785,20 @@ export function sandboxAcpMerchant(options: SandboxAcpOptions) {
         permalink_url: `https://sandbox.example/orders/ord_${orderCounter}`,
         order_number: String(1000 + orderCounter),
         status: 'confirmed',
-        line_items: session.line_items.map((line) => ({ id: line.id, title: line.name ?? line.id, quantity: { ordered: line.quantity, current: line.quantity } })),
+        line_items: session.line_items.map((line) => ({
+          id: line.id,
+          title: line.name ?? line.id,
+          quantity: { ordered: line.quantity, current: line.quantity },
+        })),
         totals: session.totals,
       };
       orders.set(order.id, order);
       void payment;
       return order;
     },
-    getOrder(orderId) { return orders.get(orderId); },
+    getOrder(orderId) {
+      return orders.get(orderId);
+    },
   };
   return merchant;
 }
@@ -611,4 +814,3 @@ function createTokenDigest(secret: string, value: string): string {
   }
   return `${h1.toString(36)}${h2.toString(36)}`.padStart(16, '0').slice(0, 24);
 }
-

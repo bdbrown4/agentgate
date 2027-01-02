@@ -4,7 +4,14 @@ import { isRecord, type JsonObject } from '../json-object.ts';
 import type { StateStore } from '../state.ts';
 import { parseJsonObject } from '../strict-json.ts';
 import { json, type Principal } from '../types.ts';
-import type { AcpErrorBody, AcpOrder, AcpSession, AcpSessionRecord, AcpSurface } from './acp.ts';
+import type {
+  AcpErrorBody,
+  AcpOrder,
+  AcpSession,
+  AcpSessionRecord,
+  AcpSurface,
+  AcpSurfaceOptions,
+} from './acp.ts';
 import { CheckoutLease } from './acp-lease.ts';
 import { sha256b64 } from './jose.ts';
 
@@ -142,6 +149,24 @@ async function beginIdempotent(
   if (lease) return { lease };
   const raced = await store.get<IdempotencyRecord | Marker | Released>(key);
   return available(raced) ? read(raced) : busy();
+}
+
+/** The merchant and engine stay bound to the configured surface. */
+export interface CheckoutServices {
+  merchant: AcpSurfaceOptions['merchant'];
+  engine: AcpSurfaceOptions['engine'];
+  options: AcpSurfaceOptions;
+  now(): number;
+}
+
+/** Owned by the route until both checkout leases have been released. */
+export interface Mutation {
+  id: string;
+  record: AcpSessionRecord;
+  ctx: CheckoutPost;
+  expiresAt?: number;
+  check(): Promise<void>;
+  save(): Promise<void>;
 }
 
 /** A POST that owns an idempotency lease. Replays never reach the handler. */

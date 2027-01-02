@@ -289,7 +289,12 @@ precisely:
 
 ## Token validation and redemption (ACP)
 
-Complete with `payment_data.handler_id` and `payment_data.instrument.credential.token`. The older `payment_data.token` field remains an alias. Preserve item IDs, quantities and duplicate lines when pricing. The merchant’s `totals(lines, selections)` receives the validated fulfillment selections. See [a completion body and the pricing contract](native-checkout.md#let-the-buyer-finish-or-walk-away).
+Complete with `payment_data.handler_id` and `payment_data.instrument.credential.token`.
+Legacy clients may send `payment_data.token` alone. When a request includes
+an instrument, its credential must be complete. If both tokens are present,
+they must agree. A malformed or conflicting credential fails before dispatch.
+
+Preserve item IDs, quantities and duplicate lines when pricing. The merchant’s `totals(lines, selections)` receives the validated fulfillment selections. See [a completion body and the pricing contract](native-checkout.md#let-the-buyer-finish-or-walk-away).
 
 An AP2 merchant configures `trustedMerchantKeys` for the signed checkout, `trustedCheckoutKeys` for the checkout mandate issuer and `trustedPaymentKeys` for the payment mandate issuer. Refuse a payment unless the signature, exact basket, amount and current revision all match. The [flat AP2 profile](native-checkout.md#require-ap2-consent) documents delegation limits.
 
