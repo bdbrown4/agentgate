@@ -237,6 +237,11 @@ class PaymentsEngine:
     def _terms(ident):
         return "payments:engine:terms:" + ident
 
+    async def _expire_settled_terms(self, ident: str, terms: dict) -> None:
+        # After durable success, failed cleanup can only retain evidence longer.
+        with suppress(Exception):
+            await self.store.compare_and_set(self._terms(ident), terms, terms, 86_400)
+
     @staticmethod
     def _outcome(ident):
         return "payments:engine:outcome:" + ident
@@ -360,6 +365,11 @@ class PaymentsEngine:
                 "A previous attempt has an unknown outcome; reconcile against the provider before paying again",
             )
         if state == "cancelled":
+            if row.get("cancelledFrom") == "running":
+                return _uncertain(
+                    ident,
+                    "This payment was cancelled in flight. Check the provider before paying again.",
+                )
             return _declined("This payment was cancelled")
         if state == "failed" or (state == "reconciled" and row.get("reconciledAs") == "failed"):
             reason = (
@@ -736,7 +746,7 @@ class PaymentsEngine:
             else "The payment is authorized; capture completes it.",
         }
         try:
-            await self._record_evidence(lambda: self.store.set(self._terms(ident), terms, 86400))
+            await self._record_evidence(lambda: self.store.set(self._terms(ident), terms))
             await self._record_evidence(
                 lambda: self._save(receipt, terms["providerKey"], terms["method"])
             )
@@ -753,6 +763,7 @@ class PaymentsEngine:
                 ident,
                 "Payment evidence could not be saved. Check the provider before paying again.",
             )
+        await self._expire_settled_terms(ident, terms)
         if self.receipts:
             await invoke(self.receipts.save, deepcopy(receipt))
         return {"result": "paid", "receipt": receipt}
@@ -761,7 +772,14 @@ class PaymentsEngine:
         """Ask the selected provider for evidence without dispatching again."""
         ident = operation_id
         row = await self.journal.get(ident)
-        if row and row["status"] == "running" and row["updatedAt"] <= stamp(self.now() - 900_000):
+        if (
+            row
+            and (
+                row["status"] == "running"
+                or (row["status"] == "cancelled" and row.get("cancelledFrom") == "running")
+            )
+            and row["updatedAt"] <= stamp(self.now() - 900_000)
+        ):
             await self.journal._interrupt_payment(row, True)
             row = await self.journal.get(ident)
         if not row:
@@ -818,6 +836,7 @@ class PaymentsEngine:
                 lambda: self.journal.reconcile(ident, "succeeded", result_ref=ref),
                 "succeeded",
             )
+            await self._expire_settled_terms(ident, terms)
         else:
             return _unknown(f"Operation is {row['status']}, nothing to reconcile")
         if self.receipts:

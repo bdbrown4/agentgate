@@ -135,7 +135,8 @@ def check_restart(c):
     ]
     c("set", key=key, value=dict(operation, status="cancelled", cancelledFrom="running"))
     for retry in ("check", "check-again"):
-        request(c, path + "/complete", PAY, key=retry, check=(402, 409), dispatches=0)
+        request(c, path + "/complete", PAY, key=retry, check=409,
+                state="complete_in_progress", dispatches=0)
         request(c, path, state="complete_in_progress")
     request(c, path + "/cancel", {}, check=409, code="payment_in_progress")
 

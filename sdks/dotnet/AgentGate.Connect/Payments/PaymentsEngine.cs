@@ -534,7 +534,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         };
         try
         {
-            await Persist(() => store.SetAsync(Terms(id), terms, TimeSpan.FromDays(1)));
+            await Persist(() => store.SetAsync(Terms(id), terms));
             await Persist(() => Save(receipt, request.IdempotencyKey, attempt.Method, CancellationToken.None));
             await Confirm(claim, request.Amount);
             if (!await Journal.FinishPaymentAsync(claim, "succeeded", reference))
@@ -545,8 +545,21 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             await Journal.InterruptPaymentAsync(claim, dispatched: true);
             return Uncertain(id, "Payment evidence could not be saved. Check the provider before paying again.");
         }
+        await ExpireSettledTermsAsync(id, terms);
         if (Receipts != null) await Receipts.SaveAsync(receipt.DeepClone().AsObject(), CancellationToken.None);
         return new JsonObject { ["result"] = "paid", ["receipt"] = receipt };
+    }
+
+    private async ValueTask ExpireSettledTermsAsync(string id, JsonNode terms)
+    {
+        try
+        {
+            await store.CompareAndSetAsync(Terms(id), terms, terms, TimeSpan.FromDays(1));
+        }
+        catch (Exception)
+        {
+            // A failed cleanup after success may only retain the evidence longer.
+        }
     }
 
     private async ValueTask FinalizeAsync(string id, string result, string? reference = null, string? detail = null)
@@ -608,6 +621,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             await Save(receipt, key, method, token);
             await Confirm(row, Money.Read(terms["total"]));
             await FinalizeAsync(id, "succeeded", reference);
+            await ExpireSettledTermsAsync(id, terms);
         }
         else return Unknown($"Operation is {row["status"]}, nothing to reconcile");
         if (Receipts != null) await Receipts.SaveAsync(receipt.DeepClone().AsObject(), token);

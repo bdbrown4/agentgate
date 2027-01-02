@@ -312,10 +312,16 @@ class OperationJournal:
 
     async def _interrupt_payment(self, claim: dict, dispatched: bool) -> bool:
         """Only the winner may return an undispatched claim to pending."""
-        if claim["status"] != "running":
+        interrupted = (
+            dispatched
+            and claim["status"] == "cancelled"
+            and claim.get("cancelledFrom") == "running"
+        )
+        if claim["status"] != "running" and not interrupted:
             return False
         row = dict(claim, status="unknown" if dispatched else "pending", updatedAt=self._stamp())
         row.pop("claimToken", None)
+        row.pop("cancelledFrom", None)
         if dispatched:
             row["error"] = "Interrupted while recording the provider outcome"
         return await self.store.compare_and_set(self._key(claim["id"]), claim, row)

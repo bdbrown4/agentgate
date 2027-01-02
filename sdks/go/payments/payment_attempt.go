@@ -168,7 +168,7 @@ func (p *PaymentsEngine) saveProviderEvidence(ctx context.Context, a *paymentAtt
 	stored := a.terms()
 	stored["providerReference"] = ref
 	if err := retryRecord(ctx, func() error {
-		return p.Store.Set(ctx, termsKey(a.id), stored, 24*time.Hour)
+		return p.Store.Set(ctx, termsKey(a.id), stored, 0)
 	}); err != nil {
 		return err
 	}
@@ -180,5 +180,15 @@ func (p *PaymentsEngine) saveProviderEvidence(ctx context.Context, a *paymentAtt
 	if err := p.confirm(ctx, a.claim, a.input.Total); err != nil {
 		return err
 	}
-	return p.finish(ctx, a.claim, "succeeded", ref, "")
+	if err := p.finish(ctx, a.claim, "succeeded", ref, ""); err != nil {
+		return err
+	}
+	p.expireSettledTerms(ctx, a.id, stored)
+	return nil
+}
+
+func (p *PaymentsEngine) expireSettledTerms(ctx context.Context, id string, terms object) {
+	// Cleanup only applies to the settled snapshot. A storage error here
+	// can retain evidence longer but cannot undo the recorded success.
+	_, _ = p.Store.CompareAndSet(ctx, termsKey(id), terms, terms, 24*time.Hour)
 }

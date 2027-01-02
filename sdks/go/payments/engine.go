@@ -234,6 +234,9 @@ func (p *PaymentsEngine) replay(ctx context.Context, row object, in PayInput) (o
 	case "unknown":
 		return uncertain(id, "A previous attempt has an unknown outcome; reconcile against the provider before paying again"), nil
 	case "cancelled":
+		if row["cancelledFrom"] == "running" {
+			return uncertain(id, "This payment was cancelled in flight. Check the provider before paying again."), nil
+		}
 		return declined("This payment was cancelled"), nil
 	case "failed", "reconciled":
 		if row["status"] == "failed" || row["reconciledAs"] == "failed" {
@@ -506,6 +509,7 @@ func (p *PaymentsEngine) Reconcile(ctx context.Context, id string) (map[string]a
 			if e = p.finish(ctx, row, "succeeded", ref, ""); e != nil {
 				return nil, e
 			}
+			p.expireSettledTerms(ctx, id, terms)
 		default:
 			return unknown("The provider does not know yet; try again later"), nil
 		}

@@ -190,6 +190,16 @@ export class PaymentsEngine {
     return this.store.get<StoredTerms>(this.termsKey(operationId));
   }
 
+  private async expireSettledTerms(id: string, terms: StoredTerms): Promise<void> {
+    // Expiry is housekeeping after a durable success. A lost write may
+    // retain evidence for longer but cannot turn a paid order into a retry.
+    try {
+      await this.store.compareAndSet?.(this.termsKey(id), terms, terms, 86_400);
+    } catch {
+      // Leave the original record intact if the store cannot set the TTL.
+    }
+  }
+
   private outcomeKey(operationId: string): string {
     return `payments:engine:outcome:${operationId}`;
   }
@@ -350,6 +360,9 @@ export class PaymentsEngine {
       return { result: 'needs-reconcile', operationId, note: 'A previous attempt has an unknown outcome; reconcile against the provider before paying again' };
     }
     if (record.status === 'cancelled') {
+      if (record.cancelledFrom === 'running') {
+        return { result: 'needs-reconcile', operationId, note: 'This payment was cancelled in flight. Check the provider before paying again.' };
+      }
       return { result: 'declined', note: 'This payment was cancelled' };
     }
     if (record.status === 'failed') {
@@ -686,7 +699,7 @@ export class PaymentsEngine {
     // The outcome is durable before the journal says 'succeeded', so a
     // settled record always has the exact status the provider reported.
     try {
-      await this.recordEvidence(() => this.store.set(this.termsKey(operationId), stored, 86400));
+      await this.recordEvidence(() => this.store.set(this.termsKey(operationId), stored));
       await this.recordEvidence(() => this.saveOutcome(receipt, providerKey, methodName));
       if (reservation) await this.settle(claim, total);
       await this.persist(operationId, 'succeeded', () => this.journal.succeed(operationId, dispatched.providerReference));
@@ -694,6 +707,7 @@ export class PaymentsEngine {
       await this.journal[interruptPayment](claim, true);
       return { result: 'needs-reconcile', operationId, note: 'Payment evidence could not be saved. Check the provider before paying again.' };
     }
+    await this.expireSettledTerms(operationId, stored);
     await this.host.receipts?.save(receipt);
     return { result: 'paid', receipt };
   }
@@ -711,7 +725,8 @@ export class PaymentsEngine {
     let record = await this.journal.get(operationId);
     // Only inspect a stale claim, never redispatch it. CAS protects a newer
     // attempt if the journal changed while this worker was reading.
-    if (record?.status === 'running' && this.now() - Date.parse(record.updatedAt) >= 900_000) {
+    if (record && (record.status === 'running' || (record.status === 'cancelled' && record.cancelledFrom === 'running'))
+        && this.now() - Date.parse(record.updatedAt) >= 900_000) {
       await this.journal[interruptPayment](record, true);
       record = await this.journal.get(operationId);
     }
@@ -750,6 +765,7 @@ export class PaymentsEngine {
     await this.saveOutcome(receipt, idempotencyKey, stored.method);
     await this.settle(record, stored.total);
     await this.persist(operationId, 'reconciled', () => this.journal.reconcile(operationId, { status: 'succeeded', resultRef: stored.providerReference }), 'succeeded');
+    await this.expireSettledTerms(operationId, stored);
     await this.host.receipts?.save(receipt);
     return { result: 'succeeded', note: `Provider reports ${state.state}`, receipt };
   }

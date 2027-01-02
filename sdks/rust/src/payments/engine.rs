@@ -318,6 +318,19 @@ impl PaymentsEngine {
             )
             .await
     }
+    async fn expire_settled_terms(&self, id: &str, record: &Value) {
+        // Retain evidence longer if cleanup fails after durable success.
+        let _ = self
+            .store
+            .compare_and_set(
+                &terms(id),
+                record,
+                record.clone(),
+                Some(Duration::from_secs(86_400)),
+            )
+            .await;
+    }
+
     /// Trusted host lookup. Check ownership and remove principalId before any disclosure.
     pub async fn receipt(&self, id: &str) -> StoreResult<Option<Value>> {
         // Reconciliation can supersede a prior captured receipt (e.g. a
@@ -418,6 +431,12 @@ impl PaymentsEngine {
         let id = field(row, "id");
         match field(row, "status") {
             "running" => return Ok(uncertain(id, "Another worker is processing this payment")),
+            "cancelled" if row["cancelledFrom"] == "running" => {
+                return Ok(uncertain(
+                    id,
+                    "This payment was cancelled in flight. Check the provider before paying again.",
+                ));
+            }
             "cancelled" => return Ok(declined("This payment was cancelled")),
             "unknown" => {
                 return Ok(uncertain(
@@ -755,11 +774,7 @@ impl PaymentsEngine {
         let receipt = json!({"operationId":id,"principalId":row["principalId"],"status":r["status"],"payee":record["merchant"],"total":total,"at":stamp((self.now)())?,"nextAction":next,"supportReference":id,"providerReference":reference});
         let durable: StoreResult<()> = async {
             let key_terms = terms(id);
-            persist(|| {
-                self.store
-                    .set(&key_terms, record.clone(), Some(Duration::from_secs(86400)))
-            })
-            .await?;
+            persist(|| self.store.set(&key_terms, record.clone(), None)).await?;
             persist(|| self.save(&receipt, &key, Some(&name))).await?;
             self.settle(&row, &total).await?;
             claim.finish("succeeded", Some(reference)).await?;
@@ -773,6 +788,7 @@ impl PaymentsEngine {
                 "Payment evidence could not be saved. Check the provider before paying again.",
             ));
         }
+        self.expire_settled_terms(id, &record).await;
         if let Some(host) = &self.receipts {
             persist(|| host.save(&receipt)).await?;
         }
@@ -809,7 +825,9 @@ impl PaymentsEngine {
         };
         // This exceeds the dispatch timeout by a full minute. A dead worker
         // cannot block status-only recovery of a known processor operation.
-        if row["status"] == "running"
+        let in_flight = row["status"] == "running"
+            || (row["status"] == "cancelled" && row["cancelledFrom"] == "running");
+        if in_flight
             && chrono::DateTime::parse_from_rfc3339(field(&row, "updatedAt"))
                 .is_ok_and(|at| (self.now)().saturating_sub(at.timestamp_millis()) >= 120_000)
         {
@@ -875,6 +893,7 @@ impl PaymentsEngine {
                 .await?;
             self.resolution(id, "succeeded", r["providerReference"].as_str(), None)
                 .await?;
+            self.expire_settled_terms(id, &stored).await;
             r
         } else {
             return Ok(unknown(&format!(
