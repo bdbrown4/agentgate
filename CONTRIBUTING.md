@@ -41,12 +41,13 @@ Doctor launches and cleans up local servers differently on Windows and Unix.
 python -m pip install -r requirements-quality.txt
 python -m ruff format --check src
 python -m ruff check src
-python -m mypy --check-untyped-defs --platform linux src
-python -m mypy --check-untyped-defs --platform win32 src
+python -m mypy --check-untyped-defs --platform linux src tests/test_public_api.py
+python -m mypy --check-untyped-defs --platform win32 src tests/test_public_api.py
 ```
 
-These last two commands check types. Run the process lifecycle tests on the
-operating system you change.
+The type checks include [small consumer examples](sdks/python/tests/test_public_api.py)
+so a type-only change cannot silently narrow the plugin constructor. Run
+process lifecycle tests on the operating system you change.
 
 The root npm workspace runs the TypeScript and extension tests.
 `npm run typecheck` includes shared examples and scripts. To inspect the npm

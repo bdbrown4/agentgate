@@ -6,14 +6,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from threading import RLock
-from typing import TYPE_CHECKING, Generic, TypeVar
-
-if TYPE_CHECKING:
-    from .gateway import AgentGateway as _PluginGateway
-else:
-    # The gateway imports the registry during initialization. Keep runtime
-    # dataclass introspection independent of that import order.
-    _PluginGateway = object
+from typing import Generic, Literal, TypeVar
 
 T = TypeVar("T")
 
@@ -142,21 +135,28 @@ class GatewayPlugin:
 
 @dataclass(frozen=True)
 class PluginApi:
-    gateway: _PluginGateway
+    gateway: object
     name: str
     namespace: str = ""
 
     def _key(self, key):
         return self.namespace + "__" + key if self.namespace else key
 
+    def _register(
+        self, method: Literal["tool", "resource", "prompt", "skill"], item: str | dict, /, **options
+    ):
+        # A host may implement just the registrations its plugin uses.
+        register = getattr(self.gateway, method)
+        return register(item, _owner=self.name, **options)
+
     def tool(self, name, **options):
-        return self.gateway.tool(self._key(name), _owner=self.name, **options)
+        return self._register("tool", self._key(name), **options)
 
     def resource(self, uri, **options):
-        return self.gateway.resource(uri, _owner=self.name, **options)
+        return self._register("resource", uri, **options)
 
     def prompt(self, name, **options):
-        return self.gateway.prompt(self._key(name), _owner=self.name, **options)
+        return self._register("prompt", self._key(name), **options)
 
     def skill(self, skill):
-        self.gateway.skill({**skill, "id": self._key(skill["id"])}, _owner=self.name)
+        self._register("skill", {**skill, "id": self._key(skill["id"])})
