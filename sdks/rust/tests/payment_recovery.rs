@@ -308,6 +308,40 @@ async fn journal_cancellation_during_reservation_stops_dispatch_and_frees_hold()
 }
 
 #[tokio::test]
+async fn dropped_request_during_reservation_releases_before_requeue() -> StoreResult<()> {
+    let db = Arc::new(Flaky::default());
+    let processor = provider(&[]);
+    let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+    let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+    engine.budget = Some(budget.clone());
+    db.once("pause_after_add", "payments:budget:live:");
+    let request = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.pay(&user(), &input("dropped")).await }
+    });
+    timeout(Duration::from_secs(3), db.paused.notified()).await?;
+    let ids = db.list("operations:op:pay2:").await?;
+    assert_eq!(ids.len(), 1);
+    assert_eq!(budget.window_total("USD").await?, 250);
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    db.resume.notify_one();
+    timeout(Duration::from_secs(3), async {
+        while db.get(&ids[0]).await?.unwrap()["status"] != "pending" {
+            tokio::task::yield_now().await;
+        }
+        StoreResult::Ok(())
+    })
+    .await??;
+    db.checked();
+    assert!(processor.dispatches().is_empty());
+    assert_eq!(budget.window_total("USD").await?, 0);
+    assert_eq!(engine.pay(&user(), &input("next")).await?["result"], "paid");
+    assert_eq!(processor.captures(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_store_error_during_cleanup_is_not_an_inactive_hold() -> StoreResult<()> {
     let db = Arc::new(Flaky::default());
     let processor = provider(&["fail-before"]);

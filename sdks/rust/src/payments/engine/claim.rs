@@ -47,6 +47,11 @@ pub(super) struct PaymentClaim {
     recovery: Recovery,
 }
 
+pub(super) enum Preparation {
+    Ready(PaymentClaim),
+    Reply(Value),
+}
+
 impl PaymentClaim {
     pub(super) async fn acquire(journal: &OperationJournal, id: &str) -> StoreResult<Self> {
         let journal = journal.clone();
@@ -71,14 +76,14 @@ impl PaymentClaim {
     }
 
     /// Stage the evidence and acquire each resource before consuming a grant.
-    /// An early reply ends this request. Only None may proceed to dispatch.
+    /// Only a ready claim can be passed on to dispatch.
     pub(super) async fn prepare(
-        &mut self,
+        mut self,
         engine: &PaymentsEngine,
         id: &str,
         record: &Value,
         total: &Money,
-    ) -> StoreResult<Option<Value>> {
+    ) -> StoreResult<Preparation> {
         if let Err(error) = engine.store.set(&terms(id), record.clone(), None).await {
             self.recover().await?;
             return Err(error);
@@ -97,25 +102,39 @@ impl PaymentClaim {
                 Some("consent already redeemed by another operation"),
             )
             .await?;
-            return Ok(Some(declined(
+            return Ok(Preparation::Reply(declined(
                 "AP2: this signed consent was already redeemed by another payment operation. Present fresh mandates.",
             )));
         }
 
-        if let Some(budget) = &engine.budget {
-            match budget.reserve(&payment_hold(&self.snapshot, total)).await {
-                Ok(row) => {
-                    if row["state"] == "held"
-                        && let Recovery::Requeue { held, .. } = &mut self.recovery
-                    {
-                        *held = Some(budget.clone());
-                    }
+        if let Some(budget) = engine.budget.clone() {
+            // Keep the claim with the write until the store has confirmed or
+            // refused the hold. A dropped waiter then drops the returned claim
+            // with the correct cleanup rights, before the journal can requeue.
+            let hold = payment_hold(&self.snapshot, total);
+            let reserve = async move {
+                let result = budget.reserve(&hold).await;
+                if result.as_ref().is_ok_and(|row| row["state"] == "held")
+                    && let Recovery::Requeue { held, .. } = &mut self.recovery
+                {
+                    *held = Some(budget);
                 }
+                (self, result)
+            };
+            let (claim, result) = match tokio::runtime::Handle::try_current() {
+                Ok(handle) => handle.spawn(reserve).await?,
+                Err(_) => reserve.await,
+            };
+            self = claim;
+            match result {
+                Ok(_) => {}
                 Err(error) if error.is::<BudgetExceededError>() => {
                     self.finish("failed", Some(&format!("budget: {error}")))
                         .await?;
                     engine.release_consents(&self.snapshot, proof).await?;
-                    return Ok(Some(declined(&format!("Spend limit reached: {error}"))));
+                    return Ok(Preparation::Reply(declined(&format!(
+                        "Spend limit reached: {error}"
+                    ))));
                 }
                 Err(error) => {
                     self.recover().await?;
@@ -125,10 +144,10 @@ impl PaymentClaim {
         }
         // A cancellation can land while the store is reserving spend.
         match self.journal.get(id, None).await {
-            Ok(current) if current.as_ref() == Some(&self.snapshot) => Ok(None),
+            Ok(current) if current.as_ref() == Some(&self.snapshot) => Ok(Preparation::Ready(self)),
             Ok(_) => {
                 self.recover().await?;
-                Ok(Some(uncertain(
+                Ok(Preparation::Reply(uncertain(
                     id,
                     "The operation changed before dispatch. Check its status.",
                 )))

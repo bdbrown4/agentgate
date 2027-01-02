@@ -15,7 +15,7 @@ use crate::{
     state::{SharedStore, StoreResult},
 };
 use async_trait::async_trait;
-use claim::PaymentClaim;
+use claim::{PaymentClaim, Preparation};
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
@@ -654,7 +654,7 @@ impl PaymentsEngine {
             }
         }
         let name = method.capabilities().name;
-        let mut claim = match PaymentClaim::acquire(&self.journal, id).await {
+        let claim = match PaymentClaim::acquire(&self.journal, id).await {
             Ok(claim) => claim,
             Err(e) if e.downcast_ref::<OperationError>() == Some(&OperationError::Transition) => {
                 return Ok(uncertain(id, "Another worker is processing this payment"));
@@ -665,9 +665,10 @@ impl PaymentsEngine {
         if let Some(proof) = proof {
             record["ap2"] = proof;
         }
-        if let Some(reply) = claim.prepare(self, id, &record, &total).await? {
-            return Ok(reply);
-        }
+        let mut claim = match claim.prepare(self, id, &record, &total).await? {
+            Preparation::Ready(claim) => claim,
+            Preparation::Reply(reply) => return Ok(reply),
+        };
         // Consume a bounded grant only after the last asynchronous check.
         if let Some(policy) = &self.policy
             && !policy.consume(tool, p, decision.as_ref().and_then(|d| d.rule.as_ref()))
