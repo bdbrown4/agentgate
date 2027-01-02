@@ -99,10 +99,13 @@ async function resolve(ctx: Context, routes: Map<string, Route>, id: string) {
   return { route, binding };
 }
 
+function validParts(parts: unknown): parts is unknown[] {
+  return Array.isArray(parts) && parts.every((part: unknown) => typeof objectValue(part)?.kind === 'string');
+}
+
 function messageReply(value: unknown, taskId?: string, contextId?: string) {
-  if (!isRecord(value) || !Array.isArray(value.parts) || !value.parts.length ||
+  if (!isRecord(value) || !validParts(value.parts) || !value.parts.length ||
       (value.messageId != null && typeof value.messageId !== 'string') ||
-      !value.parts.every((part: unknown) => typeof objectValue(part)?.kind === 'string') ||
       (value.role !== 'agent' && value.role !== 'user')) failed();
   return {
     kind: 'message', role: value.role, messageId: value.messageId ?? crypto.randomUUID(), parts: value.parts,
@@ -145,9 +148,14 @@ function unwrapReply(result: unknown, send: boolean, modern: boolean) {
 
 function artifactReply(artifact: unknown, modern: boolean) {
   if (!isRecord(artifact) || !Array.isArray(artifact.parts)) failed();
+  for (const field of ['artifactId', 'name', 'description']) {
+    if (artifact[field] != null && typeof artifact[field] !== 'string') failed();
+  }
+  const parts = modern ? artifact.parts.map(partFromV1) : artifact.parts;
+  if (!validParts(parts)) failed();
   return {
     artifactId: artifact.artifactId, name: artifact.name, description: artifact.description,
-    parts: modern ? artifact.parts.map(partFromV1) : artifact.parts,
+    parts,
   };
 }
 

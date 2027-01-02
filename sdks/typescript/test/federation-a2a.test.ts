@@ -58,6 +58,8 @@ test('remote display metadata is normalized before publishing the selected A2A s
 for (const version of ['0.3', '1.0'] as const) {
   test('A2A ' + version + ' rejects malformed task artifacts before binding a task or context', async () => {
     const state = new MemoryStore();
+    const valid = { artifactId: 'a1', parts: [version === '1.0' ? { text: 'Done' } : { kind: 'text', text: 'Done' }] };
+    let artifact: unknown;
     const { source } = service({}, {
       version,
       async fetch(url, init) {
@@ -67,16 +69,22 @@ for (const version of ['0.3', '1.0'] as const) {
         const task = {
           id: 'remote', contextId: 'private-context', kind: 'task',
           status: { state: version === '1.0' ? 'TASK_STATE_WORKING' : 'working' },
-          artifacts: [{ artifactId: 'a1', parts: 'private upstream text' }],
+          artifacts: [artifact],
         };
         return Response.json({ jsonrpc: '2.0', id, result: version === '1.0' ? { task } : task });
       },
     });
     const gateway = await createFederatedGateway({ site, state }, { a2a: [source] });
-    const reply = await request(gateway, 'message/send', { message: { ...message, metadata: selector } });
-    assert.equal(reply.error.code, -32603);
-    assert.doesNotMatch(JSON.stringify(reply), /private/);
-    assert.deepEqual(await state.list('federation:a2a:'), []);
+    for (artifact of [
+      { ...valid, parts: 'private upstream text' }, { ...valid, parts: [null, 'bad-part'] },
+      { ...valid, parts: [{ kind: false }] }, { ...valid, artifactId: 42 },
+      { ...valid, name: {} }, { ...valid, description: [] },
+    ]) {
+      const reply = await request(gateway, 'message/send', { message: { ...message, metadata: selector } });
+      assert.equal(reply.error?.code, -32603);
+      assert.doesNotMatch(JSON.stringify(reply), /private/);
+      assert.deepEqual(await state.list('federation:a2a:'), []);
+    }
   });
 
   test('federated A2A ' + version + ' imports selected skills and routes only explicit requests', async () => {
