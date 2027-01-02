@@ -412,7 +412,7 @@ func (s *ACPSurface) mutate(ctx context.Context, g *ag.Gateway, who ag.Principal
 		return res
 	}
 	if action == "complete" {
-		return s.complete(ctx, g, who, rec, body)
+		return s.complete(ctx, g, who, rec, body, expires)
 	}
 	if session["status"] == "complete_in_progress" {
 		return acpError(409, "payment_in_progress", "A payment is in progress or awaiting reconciliation")

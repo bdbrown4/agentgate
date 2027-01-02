@@ -108,6 +108,38 @@ def check_expiration(c):
         request(c, path, state="expired")
 
 
+def check_restart(c):
+    """Simulate worker interruption on either side of provider dispatch."""
+    session = start(c, "restart-before-dispatch")
+    path = "/" + session["id"]
+    session_key = "acp:session:" + session["id"]
+    # The worker persisted the transition but did not start a journal entry.
+    record = c("get", key=session_key)
+    record["session"]["status"] = "complete_in_progress"
+    c("set", key=session_key, value=record)
+    request(c, path + "/complete", PAY, clock=NOW + 86_400_001,
+            check=409, code="session_expired", dispatches=0)
+    request(c, path, state="expired")
+
+    path = "/" + start(c, "restart-during-dispatch")["id"]
+    before = set(c("list", key=""))
+    request(c, path + "/complete", PAY, behaviors=["commit-then-drop"],
+            check=409, dispatches=1, captures=1)
+    # A cancellation recorded while the operation was running does not prove
+    # the processor stopped. Keep the original attempt until reconciliation.
+    rows = [(key, c("get", key=key)) for key in set(c("list", key="")) - before]
+    [(key, operation)] = [
+        (key, row) for key, row in rows
+        if isinstance(row, dict) and row.get("tool") == "acp__checkout_complete"
+        and row.get("status") == "unknown"
+    ]
+    c("set", key=key, value=dict(operation, status="cancelled", cancelledFrom="running"))
+    for retry in ("check", "check-again"):
+        request(c, path + "/complete", PAY, key=retry, check=(402, 409), dispatches=0)
+        request(c, path, state="complete_in_progress")
+    request(c, path + "/cancel", {}, check=409, code="payment_in_progress")
+
+
 def checks(c):
     request.count=0
     for opts,want,code in (
@@ -191,6 +223,7 @@ def checks(c):
             request(c,sub+"/cancel",{},check=409,code="payment_in_progress")
             request(c,sub,{},check=409,code="payment_in_progress")
     check_recovery_terms(c)
+    check_restart(c)
     c("clear")
     return request.count
 

@@ -289,10 +289,13 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         return (string?)legacy?["principalId"] == principal.Id ? (old, raw, legacy, row != null) : (id, id, row, false);
     }
 
-    internal async ValueTask<(bool Dispatched, bool Definitive)> AttemptAsync(Principal principal, string raw)
+    internal async ValueTask<(bool Dispatched, bool Definitive)> AttemptAsync(
+        Principal principal, string raw, string tool, CancellationToken token = default)
     {
-        var (_, _, row, conflict) = await LocateAsync(principal, raw, CancellationToken.None);
-        if (conflict) return (true, false);
+        var (_, _, row, conflict) = await LocateAsync(principal, raw, token);
+        if (conflict || row != null &&
+            (Txt(row, "principalId") != principal.Id || Txt(row, "tool") != tool))
+            return (true, false);
         return (string?)row?["status"] switch
         {
             null or "pending" => (false, false),

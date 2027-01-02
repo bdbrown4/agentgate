@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	ag "github.com/bdbrown4/agentgate/sdks/go/gateway"
 )
@@ -71,7 +72,7 @@ func (s *ACPSurface) checkoutMethod(id string) string {
 	return ""
 }
 
-func (s *ACPSurface) complete(ctx context.Context, g *ag.Gateway, who ag.Principal, rec *ACPRecord, body object) acpReply {
+func (s *ACPSurface) complete(ctx context.Context, g *ag.Gateway, who ag.Principal, rec *ACPRecord, body object, expires time.Time) acpReply {
 	session := rec.Session
 	switch session["status"] {
 	case "completed":
@@ -148,7 +149,7 @@ func (s *ACPSurface) complete(ctx context.Context, g *ag.Gateway, who ag.Princip
 			Description:    fmt.Sprintf("ACP checkout %s revision %d", asString(session["id"]), rec.Revision),
 		},
 	}
-	return payment.dispatch(ctx, g)
+	return payment.dispatch(ctx, g, expires)
 }
 
 func sameBuyer(stored, supplied any) bool {
@@ -173,7 +174,7 @@ func (p *acpPayment) tokenInput() (ACPTokenInput, error) {
 	return input, nil
 }
 
-func (p *acpPayment) dispatch(ctx context.Context, g *ag.Gateway) acpReply {
+func (p *acpPayment) dispatch(ctx context.Context, g *ag.Gateway, expires time.Time) acpReply {
 	s, rec := p.surface, p.record
 	session := rec.Session
 	if rec.Redemption == nil && s.Merchant.ValidateToken != nil {
@@ -197,6 +198,19 @@ func (p *acpPayment) dispatch(ctx context.Context, g *ag.Gateway) acpReply {
 	}
 
 	previous := asString(session["status"])
+	if previous == "complete_in_progress" && !instant(s.Now).Before(expires) {
+		state, err := p.attemptState(ctx)
+		if err != nil {
+			return acpInternal()
+		}
+		if state != attemptMayHaveDispatched {
+			session["status"] = "expired"
+			if err := s.Save(ctx, rec); err != nil {
+				return acpSaveError(err)
+			}
+			return acpError(409, "session_expired", "The checkout expired before payment")
+		}
+	}
 	session["status"], session["updated_at"] = "complete_in_progress", stamp(instant(s.Now))
 	if err := s.Save(ctx, rec); err != nil {
 		return acpSaveError(err)
@@ -227,28 +241,53 @@ func (p *acpPayment) dispatch(ctx context.Context, g *ag.Gateway) acpReply {
 	return p.applyOutcome(finish, g, out)
 }
 
-// Restore editability only with journal evidence. Advance the provider key
-// once for a definitive failure, never on an ambiguous response.
-func (p *acpPayment) restoreEditable(ctx context.Context) bool {
+// A session with an interrupted completion may represent a real payment.
+// Only journal evidence can distinguish a new request from recovery.
+type checkoutAttempt uint8
+
+const (
+	attemptMayHaveDispatched checkoutAttempt = iota
+	attemptUnpaid
+	attemptFailed
+)
+
+func (p *acpPayment) attemptState(ctx context.Context) (checkoutAttempt, error) {
 	engine := p.surface.Engine
 	id, _, ambiguous, err := engine.resolve(ctx, p.input)
 	if err != nil || ambiguous {
-		return false
+		return attemptMayHaveDispatched, err
 	}
 	row, err := engine.Journal.Get(ctx, id, nil)
-	if err != nil || (row != nil && row["principalId"] != p.input.Principal.ID) {
+	if err != nil {
+		return attemptMayHaveDispatched, err
+	}
+	if row == nil {
+		return attemptUnpaid, nil
+	}
+	if row["principalId"] != p.input.Principal.ID || row["tool"] != p.input.Tool {
+		return attemptMayHaveDispatched, nil
+	}
+	switch {
+	case row["status"] == "pending":
+		return attemptUnpaid, nil
+	case row["status"] == "failed",
+		row["status"] == "cancelled" && row["cancelledFrom"] != "running",
+		row["status"] == "reconciled" && row["reconciledAs"] == "failed":
+		return attemptFailed, nil
+	default:
+		return attemptMayHaveDispatched, nil
+	}
+}
+
+func (p *acpPayment) restoreEditable(ctx context.Context) bool {
+	state, err := p.attemptState(ctx)
+	if err != nil || state == attemptMayHaveDispatched {
 		return false
 	}
-	if row == nil || row["status"] == "pending" {
-		return true
-	}
-	failed := row["status"] == "failed" ||
-		(row["status"] == "cancelled" && row["cancelledFrom"] != "running") ||
-		(row["status"] == "reconciled" && row["reconciledAs"] == "failed")
-	if failed {
+	if state == attemptFailed {
 		p.record.PaymentAttempt++
 	}
-	return failed
+	return true
 }
 
 func (p *acpPayment) mark(ctx context.Context, status, code, msg string, res acpReply) acpReply {

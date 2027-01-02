@@ -230,14 +230,16 @@ public sealed partial class AcpSurface(PaymentsEngine engine, AcpMerchantHost me
         return result with { Status = 201, Headers = headers };
     }
 
+    private bool HasExpired(JsonObject session) =>
+        Now >= DateTimeOffset.Parse(Text(session["expires_at"])!, CultureInfo.InvariantCulture);
+
     private async Task<Reply> Change(AgentGateway g, Principal who, string action, JsonObject rec, JsonObject body,
         Mutation mutation, CancellationToken token)
     {
         var s = rec["session"]!.AsObject();
         // Expiry bars new payments. Existing outcomes still need recovery.
         bool closed = Text(s["status"]) is "completed" or "canceled";
-        if (!closed && Text(s["status"]) != "complete_in_progress" &&
-            Now >= DateTimeOffset.Parse(Text(s["expires_at"])!, CultureInfo.InvariantCulture))
+        if (!closed && Text(s["status"]) != "complete_in_progress" && HasExpired(s))
         {
             s["status"] = "expired";
             await mutation.SaveAsync(rec, Retention(rec), token);

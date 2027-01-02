@@ -264,6 +264,31 @@ fn total(session: &Value) -> StoreResult<u64> {
         .and_then(|l| l["amount"].as_u64())
         .ok_or_else(|| "missing checkout total".into())
 }
+#[derive(PartialEq, Eq)]
+enum AttemptState {
+    Unpaid,
+    Failed,
+    PossiblyDispatched,
+}
+
+// Cancelling a running operation cannot undo a provider call. Keep the same
+// attempt key until the provider confirms what happened.
+fn attempt_state(row: Option<&Value>) -> AttemptState {
+    let Some(row) = row else {
+        return AttemptState::Unpaid;
+    };
+    if row["tool"] != "acp__checkout_complete" {
+        return AttemptState::PossiblyDispatched;
+    }
+    match field(row, "status") {
+        "pending" => AttemptState::Unpaid,
+        "failed" => AttemptState::Failed,
+        "cancelled" if row["cancelledFrom"] != "running" => AttemptState::Failed,
+        "reconciled" if row["reconciledAs"] == "failed" => AttemptState::Failed,
+        _ => AttemptState::PossiblyDispatched,
+    }
+}
+
 fn advance_attempt(rec: &mut Value) -> StoreResult<()> {
     rec["paymentAttempt"] = json!(
         rec["paymentAttempt"]
@@ -688,6 +713,18 @@ impl AcpSurface {
         if let Some(m) = mandates {
             input["mandates"] = m
         }
+        if recovery && (self.now)() >= epoch(s)? {
+            let prior = self.engine.attempt(p, &raw).await?;
+            if attempt_state(prior.as_ref()) != AttemptState::PossiblyDispatched {
+                rec["session"]["status"] = json!("expired");
+                self.save(rec).await?;
+                return Ok(error(
+                    409,
+                    "session_expired",
+                    "The checkout expired before payment",
+                ));
+            }
+        }
         renewal(rec, "complete_in_progress", stamp((self.now)())?);
         if serde_json::to_vec(rec)?.len() > MAX_RECORD {
             return Ok(error(
@@ -709,11 +746,9 @@ impl AcpSurface {
                 };
                 log_merchant(rec, &raw, "payment", &message, token);
                 let attempt = self.engine.attempt(p, &raw).await?;
-                if attempt.as_ref().is_none_or(|r| {
-                    matches!(field(r, "status"), "pending" | "failed" | "cancelled")
-                        || r["status"] == "reconciled" && r["reconciledAs"] == "failed"
-                }) {
-                    if attempt.as_ref().is_some_and(|r| r["status"] != "pending") {
+                let state = attempt_state(attempt.as_ref());
+                if state != AttemptState::PossiblyDispatched {
+                    if state == AttemptState::Failed {
                         advance_attempt(rec)?;
                     }
                     renewal(
@@ -749,10 +784,8 @@ impl AcpSurface {
                 return Ok(Reply::new(409, view(rec)));
             }
             "declined" => {
-                let definitive = self.engine.attempt(p, &raw).await?.is_some_and(|r| {
-                    matches!(field(&r, "status"), "failed" | "cancelled")
-                        || r["status"] == "reconciled" && r["reconciledAs"] == "failed"
-                });
+                let attempt = self.engine.attempt(p, &raw).await?;
+                let definitive = attempt_state(attempt.as_ref()) == AttemptState::Failed;
                 if definitive {
                     advance_attempt(rec)?;
                 }

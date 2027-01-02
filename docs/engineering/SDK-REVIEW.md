@@ -18,6 +18,9 @@ It covers five independent gateways and Doctor implementations. See the
    also found that Go, Rust and .NET accepted a new payment at the exact
    expiration instant. All five now use an exclusive deadline. The test
    covers both sides of that instant, an existing order and a lost receipt.
+   It also distinguishes a worker stopping before the first journal entry
+   from a cancellation while the provider may still be acting. The first
+   must expire. The second must keep the attempt key for reconciliation.
 2. **Caller isolation and protocol errors.** A handler can be correct while
    the adapter leaks a mutable notice between requests, drops the request
    ID or invokes a prompt on malformed input. The

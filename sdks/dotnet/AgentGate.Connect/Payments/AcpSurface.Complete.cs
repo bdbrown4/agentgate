@@ -4,6 +4,8 @@ namespace AgentGate.Connect.Payments;
 
 public sealed partial class AcpSurface
 {
+    private const string CompletionTool = "acp__checkout_complete";
+
     private async Task<Reply> Complete(AgentGateway gateway, Principal who, JsonObject rec, JsonObject body,
         Mutation mutation, CancellationToken token)
     {
@@ -68,6 +70,18 @@ public sealed partial class AcpSurface
 
         int attempt = (int?)rec["paymentAttempt"] ?? 0;
         string key = $"acp:{session["id"]}:r{rec["revision"]}" + (attempt == 0 ? "" : $":a{attempt}");
+        if (recovering && HasExpired(session))
+        {
+            // A restart can leave the session locked even if dispatch never began.
+            var prior = await engine.AttemptAsync(who, key, CompletionTool, token);
+            if (!prior.Dispatched)
+            {
+                session["status"] = "expired";
+                await mutation.SaveAsync(rec, Retention(rec), token);
+                return Error(409, "session_expired", "The checkout expired before payment");
+            }
+        }
+
         var items = new JsonArray();
         foreach (var line in session["line_items"]!.AsArray().OfType<JsonObject>())
             items.Add(new JsonObject
@@ -83,7 +97,7 @@ public sealed partial class AcpSurface
             ["items"] = items,
             ["total"] = total.ToJson(),
             ["idempotencyKey"] = key,
-            ["tool"] = "acp__checkout_complete",
+            ["tool"] = CompletionTool,
             ["method"] = method,
             ["description"] = $"ACP checkout {session["id"]} revision {rec["revision"]}"
         };
@@ -115,7 +129,7 @@ public sealed partial class AcpSurface
             mutation.Report("payment", key, credential, ex);
             // Restore editability only with evidence that dispatch never
             // happened or failed definitively. Uncertainty stays locked.
-            var prior = await engine.AttemptAsync(who, key);
+            var prior = await engine.AttemptAsync(who, key, CompletionTool);
             if (!prior.Dispatched)
             {
                 if (prior.Definitive) rec["paymentAttempt"] = checked(attempt + 1);
@@ -140,7 +154,7 @@ public sealed partial class AcpSurface
                     $"The payment outcome is unknown (operation {Text(outcome["operationId"])}). Reconcile before any new payment.");
                 return new(409, View(rec));
             case "declined":
-                var prior = await engine.AttemptAsync(who, key);
+                var prior = await engine.AttemptAsync(who, key, CompletionTool);
                 if (prior.Definitive) rec["paymentAttempt"] = checked(attempt + 1);
                 await Mark(prior.Dispatched ? "complete_in_progress" : "ready_for_payment", "payment_declined", note);
                 return note.StartsWith("AP2:", StringComparison.Ordinal) ? Error(400, "ap2_mandate_rejected", note)
@@ -212,7 +226,7 @@ public sealed partial class AcpSurface
         session["links"] = new JsonArray();
         session["updated_at"] = SpendBudget.Stamp(Now);
         await mutation.SaveAsync(rec, Retention(rec), CancellationToken.None);
-        gateway.Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = "acp__checkout_complete", ["agent"] = who.Name, ["ok"] = true });
+        gateway.Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = CompletionTool, ["agent"] = who.Name, ["ok"] = true });
         return Ok(rec);
     }
 }
