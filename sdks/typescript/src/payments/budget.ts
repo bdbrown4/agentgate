@@ -33,6 +33,11 @@ export interface Reservation {
   settledAt?: string;
 }
 
+export type ReservationTerms = Pick<Reservation, 'id' | 'principalId' | 'operationId' | 'amount'>;
+
+// Engine-only cleanup after reserve() lost the store acknowledgement.
+export const releaseInterruptedHold = Symbol('releaseInterruptedHold');
+
 export interface SpendLimit {
   /** Currency code the cap is expressed in. */
   currency: string;
@@ -224,7 +229,7 @@ export class SpendBudget {
     return live;
   }
 
-  private match(existing: Reservation, terms: Pick<Reservation, 'id' | 'principalId' | 'operationId' | 'amount'>): void {
+  private match(existing: Reservation, terms: ReservationTerms): void {
     const { amount } = terms;
     if (existing.amount.minor !== amount.minor || existing.amount.format.code !== amount.format.code ||
         existing.amount.format.decimals !== amount.format.decimals || existing.amount.format.network !== amount.format.network ||
@@ -326,7 +331,13 @@ export class SpendBudget {
     return live.reduce((sum, item) => sum + item.amount.minor, 0);
   }
 
-  private async transition(id: string, from: ReservationState[], to: ReservationState): Promise<Reservation> {
+  async [releaseInterruptedHold](terms: ReservationTerms): Promise<Reservation> {
+    return this.transition(terms.id, ['held'], 'released', terms);
+  }
+
+  private async transition(
+    id: string, from: ReservationState[], to: ReservationState, expected?: ReservationTerms,
+  ): Promise<Reservation> {
     const key = `${this.prefix}reservation:${id}`;
     // Every transition is compare-and-set: a non-atomic store could let two
     // workers both settle (or settle and release) one hold, so it is refused.
@@ -337,6 +348,7 @@ export class SpendBudget {
       const current = await this.store.get<Reservation>(key);
       if (!current) throw new InactiveReservationError(`Unknown reservation ${id}`);
       if (!from.includes(current.state)) throw new InactiveReservationError(`Reservation ${id} is ${current.state}, not ${from.join('/')}`);
+      if (expected) this.match(current, expected);
       const next: Reservation = { ...current, state: to, ...(to === 'settled' ? { settledAt: new Date(this.now()).toISOString() } : {}) };
       // Settled spend must count for the whole accounting window, not just
       // until the hold's TTL: the record outlives the reservation.

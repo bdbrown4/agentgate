@@ -443,6 +443,9 @@ class SpendBudget:
         )
 
     async def reconcile(self, id: str, outcome: str) -> dict:
+        return await self._transition(id, outcome)
+
+    async def _transition(self, id: str, outcome: str, expected: dict | None = None) -> dict:
         if outcome not in ("released", "settled"):
             raise ValueError("Unknown reservation outcome")
         key = self._key(id)
@@ -450,6 +453,8 @@ class SpendBudget:
             old = await self.store.get(key)
             if not old or old["state"] != "held":
                 raise _InactiveReservationError("Reservation is missing or already closed")
+            if expected is not None:
+                self._match(old, expected)
             item = dict(old, state=outcome)
             ttl = 60
             if outcome == "settled":

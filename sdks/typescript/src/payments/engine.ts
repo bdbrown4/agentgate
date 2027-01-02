@@ -25,7 +25,10 @@ import { hashArguments, stableStringify } from '../approval.ts';
 import type { PolicyRule, ToolPolicy } from '../policy.ts';
 import type { StateStore } from '../state.ts';
 import type { Principal } from '../types.ts';
-import { SpendBudget, BudgetExceededError, InactiveReservationError, type Reservation } from './budget.ts';
+import {
+  SpendBudget, BudgetExceededError, InactiveReservationError, releaseInterruptedHold,
+  type Reservation, type ReservationTerms,
+} from './budget.ts';
 import type { PaymentHost, PaymentMethod, PaymentReceipt, TermsFingerprintInput } from './contracts.ts';
 import { assertMoney, moneyToJSON, type Money } from './money.ts';
 import type { Ap2Verifier } from './ap2.ts';
@@ -402,14 +405,15 @@ export class PaymentsEngine {
     }
   }
 
-  private async releaseHold(id: string | undefined, via: 'release' | 'reconcile' = 'release'): Promise<void> {
+  private async releaseHold(hold: string | ReservationTerms | undefined, via: 'release' | 'reconcile' = 'release'): Promise<void> {
     const budget = this.budget;
-    if (!budget || id === undefined) return;
+    if (!budget || hold === undefined) return;
     try {
       await this.recordEvidence(async () => {
         try {
-          if (via === 'reconcile') await budget.reconcile(id, 'released');
-          else await budget.release(id);
+          if (typeof hold !== 'string') await budget[releaseInterruptedHold](hold);
+          else if (via === 'reconcile') await budget.reconcile(hold, 'released');
+          else await budget.release(hold);
         } catch (error) {
           if (!(error instanceof InactiveReservationError)) throw error;
         }
@@ -590,13 +594,15 @@ export class PaymentsEngine {
     const { claim, terms } = attempt;
     const { id: operationId } = claim;
     const { total, ap2: ap2Evidence } = terms;
+    let requested: ReservationTerms | undefined;
     let reservation: Reservation | undefined;
     try {
       // Keep terms for the lifetime of an unresolved operation. Recovery
       // may need the original provider key long after a client disconnect.
       await this.store.set(this.termsKey(operationId), terms);
       if (this.budget) {
-        reservation = await this.budget.reserve({ id: `${operationId}:${claim.attempt}`, principalId: input.principal.id, operationId, amount: total });
+        requested = { id: `${operationId}:${claim.attempt}`, principalId: input.principal.id, operationId, amount: total };
+        reservation = await this.budget.reserve(requested);
       }
       if (!await this.claimConsents(claim, ap2Evidence)) {
         await this.releaseConsents(claim, ap2Evidence);
@@ -616,11 +622,13 @@ export class PaymentsEngine {
       }
     } catch (error) {
       await this.releaseConsents(claim, ap2Evidence);
-      await this.releaseHold(reservation?.id);
       if (error instanceof BudgetExceededError) {
         await this.persist(operationId, 'failed', () => this.journal.fail(operationId, `budget: ${error.message}`));
         return { result: 'declined', note: `Spend limit reached: ${error.message}` };
       }
+      // reserve() may have saved a hold before the response was lost. Check
+      // its terms inside the release CAS before making the attempt retryable.
+      await this.releaseHold(requested);
       await this.journal[interruptPayment](claim, false);
       throw error;
     }

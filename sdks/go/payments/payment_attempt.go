@@ -35,11 +35,11 @@ func paymentCleanupContext(ctx context.Context) (context.Context, context.Cancel
 
 // A nil outcome and nil error mean that the caller still owns the claim.
 func (p *PaymentsEngine) prepareDispatch(ctx context.Context, a *paymentAttempt) (object, error) {
-	var reserved *Reservation
+	var requested *Hold
 	interrupt := func(cause error) (object, error) {
 		finish, stop := paymentCleanupContext(ctx)
 		defer stop()
-		return nil, errors.Join(cause, p.interrupt(finish, a.claim, a.consent, reserved))
+		return nil, errors.Join(cause, p.interrupt(finish, a.claim, a.consent, requested))
 	}
 	decline := func(reason, note string) (object, error) {
 		finish, stop := paymentCleanupContext(ctx)
@@ -64,11 +64,11 @@ func (p *PaymentsEngine) prepareDispatch(ctx context.Context, a *paymentAttempt)
 		}
 	}
 	if p.Budget != nil {
-		var err error
-		reserved, err = p.Budget.Reserve(ctx, Hold{
+		requested = &Hold{
 			ID: reservationID(a.claim), PrincipalID: a.input.Principal.ID,
 			OperationID: a.id, Amount: a.input.Total,
-		})
+		}
+		_, err := p.Budget.Reserve(ctx, *requested)
 		var limit *BudgetExceededError
 		if errors.As(err, &limit) {
 			return decline("budget: "+limit.Error(), "Spend limit reached: "+limit.Error())

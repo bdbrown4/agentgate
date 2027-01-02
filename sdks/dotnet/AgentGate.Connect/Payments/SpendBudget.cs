@@ -137,10 +137,13 @@ public sealed class SpendBudget
         return (total, last);
     }
 
+    private static bool MatchesTerms(JsonObject row, string id, string principalId, string operationId, Money amount) =>
+        (string?)row["id"] == id && (string?)row["principalId"] == principalId &&
+        (string?)row["operationId"] == operationId && Money.Read(row["amount"]) == amount;
+
     private static void VerifyTerms(JsonObject row, string id, string principalId, string operationId, Money amount)
     {
-        if ((string?)row["id"] != id || (string?)row["principalId"] != principalId ||
-            (string?)row["operationId"] != operationId || Money.Read(row["amount"]) != amount)
+        if (!MatchesTerms(row, id, principalId, operationId, amount))
             throw new BudgetExceededException($"Reservation {id} already exists with different terms");
     }
 
@@ -266,13 +269,16 @@ public sealed class SpendBudget
 
     // No active hold is a normal outcome during recovery. Store failures and
     // competing updates still propagate to the owner of the payment.
-    internal async ValueTask<JsonObject?> TryReconcileAsync(string id, string outcome, CancellationToken token)
+    internal async ValueTask<JsonObject?> TryReconcileAsync(string id, string outcome, CancellationToken token,
+        (string PrincipalId, string OperationId, Money Amount)? expected = null)
     {
         if (outcome is not ("settled" or "released")) throw new ArgumentException("Unknown outcome");
         for (int i = 0; i < 5; i++)
         {
             var key = Key(id);
             if (await store.GetAsync(key, token) is not JsonObject current || (string?)current["state"] != "held")
+                return null;
+            if (expected is { } terms && !MatchesTerms(current, id, terms.PrincipalId, terms.OperationId, terms.Amount))
                 return null;
             var next = current.DeepClone().AsObject();
             next["state"] = outcome;

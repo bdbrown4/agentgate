@@ -26,8 +26,16 @@ sealed partial class Consumer
         public ValueTask<JsonNode?> GetAsync(string key, CancellationToken token) => inner.GetAsync(key, token);
         public ValueTask DeleteAsync(string key, CancellationToken token) => inner.DeleteAsync(key, token);
         public ValueTask<JsonNode?> TakeAsync(string key, CancellationToken token) => inner.TakeAsync(key, token);
-        public ValueTask<bool> AddAsync(string key, JsonNode? value, TimeSpan? ttl, CancellationToken token) =>
-            inner.AddAsync(key, value, ttl, token);
+        public async ValueTask<bool> AddAsync(string key, JsonNode? value, TimeSpan? ttl, CancellationToken token)
+        {
+            var added = await inner.AddAsync(key, value, ttl, token);
+            if (added && !fired && point == "budget-index" && key.StartsWith("payments:budget:live:", StringComparison.Ordinal))
+            {
+                fired = true;
+                throw new IOException("injected record failure");
+            }
+            return added;
+        }
         public ValueTask<bool> CompareAndSetAsync(string key, JsonNode? expected, JsonNode? value,
             TimeSpan? ttl, CancellationToken token) => inner.CompareAndSetAsync(key, expected, value, ttl, token);
         public ValueTask<long> IncrAsync(string key, TimeSpan? ttl, CancellationToken token) => inner.IncrAsync(key, ttl, token);
@@ -43,12 +51,12 @@ sealed partial class Consumer
     {
         var method=new SandboxMethod(c["behaviors"]?.AsArray().Select(s=>(string)s!));
         var limits = c["limits"].Deserialize<SpendLimit[]>() ?? throw new JsonException();
-        var budget=new SpendBudget(store,limits);
         var gate=(bool?)c["approvals"]==true?new ApprovalGate(store,new(Url:id=>Site+"/consent/"+id)):null;
         var policy=c["rule"] is JsonObject rule?
             new ToolPolicy([new PolicyRule(Enum.Parse<PolicyEffect>((string)rule["effect"]!,true),(string?)rule["tool"],MaxUses:(int?)rule["maxUses"])]):null;
         IStateStore state = (string?)c["fault"] is string point
             ? new FaultStore(store, point, (bool?)c["afterWrite"] == true, (bool?)c["persistFault"] == true) : store;
+        var budget=new SpendBudget(state,limits);
         var engine=new PaymentsEngine(state,[method]){Budget=budget,Approvals=gate,Policy=policy};
         var g=new AgentGateway(new("Merchant",Site,BasePath:"/api",Verify:(k,_)=>ValueTask.FromResult(k is "alice" or "bob" or "buyer" or "viewer"?PaymentUser(k):null)));
         new PaymentsSurface(engine,"Café 🥐",new CatalogPrice(new Dictionary<string,Money>{{"茶",new Money(125,new MoneyFormat("USD",2))}},"v7")).Mount(g);

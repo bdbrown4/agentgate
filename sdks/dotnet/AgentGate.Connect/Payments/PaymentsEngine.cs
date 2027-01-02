@@ -416,7 +416,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         var claim = attempt.Claim;
         var proof = attempt.Consent;
         var id = attempt.Request.OperationId;
-        var held = false;
+        var holdRequested = false;
         try
         {
             if (!await ClaimConsent(claim, proof, token))
@@ -427,8 +427,8 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             await store.SetAsync(Terms(id), attempt.Terms, token: token);
             if (Budget != null)
             {
-                var reservation = await Budget.ReserveAsync(Hold(claim), attempt.Principal.Id, id, attempt.Request.Amount, token: token);
-                held = (string?)reservation["state"] == "held";
+                holdRequested = true;
+                await Budget.ReserveAsync(Hold(claim), attempt.Principal.Id, id, attempt.Request.Amount, token: token);
             }
             token.ThrowIfCancellationRequested();
             // The ACP request and session leases may have changed during
@@ -437,7 +437,7 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
             var current = await Journal.GetAsync(id, token: token);
             if (!JsonNode.DeepEquals(claim, current))
             {
-                if (held && Txt(current, "status") == "cancelled" && JsonNode.DeepEquals(current?["attempt"], claim["attempt"]))
+                if (holdRequested && Txt(current, "status") == "cancelled" && JsonNode.DeepEquals(current?["attempt"], claim["attempt"]))
                     await ReleaseHold(claim);
                 await ReleaseConsent(claim, proof);
                 return Uncertain(id, "The operation changed before dispatch. Check its status.");
@@ -461,19 +461,29 @@ public sealed class PaymentsEngine(IStateStore store, IReadOnlyList<IPaymentMeth
         }
         catch
         {
-            await InterruptBeforeDispatchAsync(attempt, held);
+            await InterruptBeforeDispatchAsync(attempt, holdRequested);
             throw;
         }
     }
 
-    private async ValueTask InterruptBeforeDispatchAsync(PaymentAttempt attempt, bool held)
+    private async ValueTask InterruptBeforeDispatchAsync(PaymentAttempt attempt, bool holdRequested)
     {
         // A pending retry can reuse this hold ID. Keep the journal transition
         // last and try each cleanup even if the previous write failed.
         try
         {
             try { await ReleaseConsent(attempt.Claim, attempt.Consent); }
-            finally { if (held) await ReleaseHold(attempt.Claim); }
+            finally
+            {
+                // ReserveAsync may have committed before throwing. Only release
+                // a hold matching the complete request in the CAS snapshot.
+                if (holdRequested && Budget != null)
+                    await Persist(async () =>
+                    {
+                        await Budget.TryReconcileAsync(Hold(attempt.Claim), "released", CancellationToken.None,
+                            (attempt.Principal.Id, attempt.Request.OperationId, attempt.Request.Amount));
+                    });
+            }
         }
         finally { await Journal.InterruptPaymentAsync(attempt.Claim, dispatched: false); }
     }

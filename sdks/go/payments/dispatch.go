@@ -166,15 +166,21 @@ func (p *PaymentsEngine) releaseConsents(ctx context.Context, claim, proof objec
 	return result
 }
 
-func (p *PaymentsEngine) interrupt(ctx context.Context, claim, proof object, reserved *Reservation) error {
+func (p *PaymentsEngine) interrupt(ctx context.Context, claim, proof object, requested *Hold) error {
 	// No provider reached. Unwind partial claims before another attempt.
 	// Even if the store cannot release them, only this same operation and
 	// attempt may resume those consent markers.
 	release := p.releaseConsents(ctx, claim, proof)
 	// A retry can reuse this reservation ID as soon as the claim is pending.
-	// Release a confirmed hold before that transition, never after it.
-	if reserved != nil && reserved.State == "held" {
-		release = errors.Join(release, p.close(ctx, claim, "released"))
+	// Reserve can fail after writing the row. Compare terms inside the CAS.
+	if requested != nil {
+		release = errors.Join(release, retryRecord(ctx, func() error {
+			_, err := p.Budget.transition(ctx, requested.ID, "released", requested)
+			if errors.Is(err, ErrBudgetTransition) {
+				return nil
+			}
+			return err
+		}))
 	}
 	return errors.Join(release, retryRecord(ctx, func() error {
 		_, err := p.Journal.InterruptClaim(ctx, claim, false)

@@ -275,6 +275,23 @@ class PaymentsEngine:
                 if delay == 0.25:
                     raise
 
+    async def _release_interrupted_hold(self, claim: dict, amount: dict) -> None:
+        budget = self.budget
+        if not budget:
+            return
+        # The store may have committed before reserve() raised. Verify the
+        # exact terms on every CAS attempt, including after a lost reply.
+        ident = f"{claim['id']}:{claim['attempt']}"
+        expected = dict(
+            id=ident, principalId=claim["principalId"], operationId=claim["id"], amount=amount
+        )
+
+        async def release():
+            with suppress(_InactiveReservationError, BudgetExceededError):
+                await budget._transition(ident, "released", expected)
+
+        await self._record_evidence(release)
+
     async def _settle(self, row, amount):
         if not self.budget:
             return
@@ -620,9 +637,11 @@ class PaymentsEngine:
         """Before dispatch we can safely release holds and return the claim to pending."""
         ident = claim["id"]
         evidence = terms.get("ap2")
+        requested = False
         try:
             await self.store.set(self._terms(ident), terms)
             if self.budget:
+                requested = True
                 await self.budget.reserve(
                     f"{ident}:{claim['attempt']}", principal.id, ident, terms["total"]
                 )
@@ -653,8 +672,9 @@ class PaymentsEngine:
             return _declined("Spend limit reached: " + str(exc))
         except (Exception, asyncio.CancelledError):
             await asyncio.shield(self._release_consents(claim, evidence))
-            with suppress(Exception):
-                await asyncio.shield(self._close(claim, "released"))
+            if requested:
+                with suppress(Exception):
+                    await asyncio.shield(self._release_interrupted_hold(claim, terms["total"]))
             await asyncio.shield(self.journal._interrupt_payment(claim, False))
             raise
 

@@ -272,7 +272,8 @@ impl SpendBudget {
         Ok((total, last.1))
     }
     fn verify_terms(h: &Hold, row: &Value) -> StoreResult<()> {
-        if row["principalId"] != h.principal_id
+        if row["id"] != h.id
+            || row["principalId"] != h.principal_id
             || row["operationId"] != h.operation_id
             || assert_money(&row["amount"], false, None)? != h.amount
         {
@@ -462,6 +463,23 @@ impl SpendBudget {
         )?))
     }
     pub async fn reconcile(&self, id: &str, outcome: &str) -> StoreResult<Value> {
+        self.transition(id, outcome, None).await
+    }
+
+    pub(super) async fn release_interrupted(&self, hold: &Hold) -> StoreResult<()> {
+        match self.transition(&hold.id, "released", Some(hold)).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.is::<InactiveReservation>() || e.is::<BudgetExceededError>() => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn transition(
+        &self,
+        id: &str,
+        outcome: &str,
+        expected: Option<&Hold>,
+    ) -> StoreResult<Value> {
         if !matches!(outcome, "settled" | "released") {
             return Err("unknown reservation state".into());
         }
@@ -474,6 +492,9 @@ impl SpendBudget {
                 .ok_or(InactiveReservation::Missing)?;
             if old["state"] != "held" {
                 return Err(InactiveReservation::Closed.into());
+            }
+            if let Some(hold) = expected {
+                Self::verify_terms(hold, &old)?;
             }
             let mut next = old.clone();
             next["state"] = outcome.into();

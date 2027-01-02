@@ -20,6 +20,15 @@ type faultStore struct {
 	after, persist bool
 }
 
+func (s *faultStore) Add(ctx context.Context, key string, v any, ttl time.Duration) (bool, error) {
+	added, err := s.Store.Add(ctx, key, v, ttl)
+	if err == nil && added && s.point == "budget-index" && strings.HasPrefix(key, "payments:budget:live:") {
+		s.point = ""
+		return false, recordFailure
+	}
+	return added, err
+}
+
 func (s *faultStore) Set(ctx context.Context, key string, v any, ttl time.Duration) error {
 	point := ""
 	if strings.HasPrefix(key, "payments:engine:outcome:") {
@@ -68,7 +77,7 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 		store = &faultStore{store, point, r["afterWrite"] == true, r["persistFault"] == true}
 	}
 	engine := p.NewPaymentsEngine(store, sandbox)
-	engine.Budget = &p.SpendBudget{Store: c.store}
+	engine.Budget = &p.SpendBudget{Store: store}
 	if e := parseAs(r["limits"], &engine.Budget.Limits); e != nil {
 		return nil, e
 	}

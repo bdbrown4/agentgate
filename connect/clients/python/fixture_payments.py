@@ -14,6 +14,13 @@ class FaultStore:
     def __getattr__(self, member):
         return getattr(self.store, member)
 
+    async def add(self, key, value, ttl=None):
+        added = await self.store.add(key, value, ttl)
+        if added and self.fault == "budget-index" and key.startswith("payments:budget:live:"):
+            self.fault = None
+            raise OSError("injected record failure")
+        return added
+
     async def set(self, key, value, ttl=None):
         point = None
         if key.startswith("payments:engine:outcome:"):
@@ -39,8 +46,8 @@ async def run(store,c):
     rule=c.get("rule")
     policy=ToolPolicy([PolicyRule(rule["effect"],rule["tool"],max_uses=rule.get("maxUses"))]) if rule else None
     gate=ApprovalGate(store,url=lambda i:SITE+"/consent/"+i) if c.get("approvals") else None
-    budget=p.SpendBudget(store,c["limits"])
     state = FaultStore(store,c) if c.get("fault") else store
+    budget=p.SpendBudget(state,c["limits"])
     engine=p.PaymentsEngine(state,[sandbox],budget=budget,policy=policy,approvals=gate)
     g=AgentGateway(name="Merchant",url=SITE,base_path="/api",state=store,
                    verify=lambda k,_:user(k) if k in ("viewer","buyer","alice","bob") else None)

@@ -205,6 +205,18 @@ def engine(c):
     # Exercise failed writes and lost acknowledgements on both sides of the
     # provider boundary. The same key must never dispatch twice, including
     # when the sandbox has committed but the engine is missing its receipt.
+    # A lost acknowledgement of the live index must leave room in the window
+    # for a new purchase as well as a retry of the interrupted one.
+    for retry in (p, pay(key="unrelated")):
+        case([p, retry], ["storage-error", "paid"], 1, 250, fault="budget-index")
+    # A hold with the same ID is not proof this attempt ever reserved funds.
+    c("clear")
+    conflict = dict(hold(ident + ":1", principal="bob"), operationId=ident)
+    existing = c("money", limits=LIMITS, action="reserve", hold=conflict)
+    before = run(c, [p], fault="terms")
+    assert before["steps"] == ["storage-error"] and before["total"] == 250, (c.name, before)
+    assert c("get", key="payments:budget:reservation:" + conflict["id"]) == existing
+    count += 1
     for after in (False, True):
         case([p,p,p], ["storage-error","paid","already-paid"], 1,250, fault="terms",afterWrite=after)
         for point in ("reference", "outcome"):

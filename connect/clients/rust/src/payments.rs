@@ -48,7 +48,15 @@ impl StateStore for FaultStore {
         self.inner.take(k).await
     }
     async fn add(&self, k: &str, v: Value, t: Option<Duration>) -> StoreResult<bool> {
-        self.inner.add(k, v, t).await
+        let added = self.inner.add(k, v, t).await?;
+        if added
+            && self.point == "budget-index"
+            && k.starts_with("payments:budget:live:")
+            && !self.fired.swap(true, Ordering::SeqCst)
+        {
+            return Err("injected record failure".into());
+        }
+        Ok(added)
     }
     async fn compare_and_set(
         &self,
@@ -100,10 +108,6 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
             .transpose()?
             .unwrap_or_default(),
     ));
-    let budget = Arc::new(SpendBudget::new(
-        store.clone(),
-        serde_json::from_value(c["limits"].clone())?,
-    ));
     let reconciled = Arc::new(AtomicBool::new(false));
     let state: SharedStore = if let Some(point) = c["fault"].as_str() {
         Arc::new(FaultStore {
@@ -117,6 +121,10 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     } else {
         store.clone()
     };
+    let budget = Arc::new(SpendBudget::new(
+        state.clone(),
+        serde_json::from_value(c["limits"].clone())?,
+    ));
     let mut pay = PaymentsEngine::new(state, vec![method.clone()]);
     pay.budget = Some(budget.clone());
     if let Some(rule) = c.get("rule") {

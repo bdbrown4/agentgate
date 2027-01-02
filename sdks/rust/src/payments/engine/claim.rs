@@ -1,7 +1,7 @@
 //! Ownership and recovery for a single payment attempt.
 use super::{
-    Money, OperationJournal, PaymentsEngine, SharedStore, SpendBudget, StoreResult,
-    close_reservation, declined, payment_hold, persist, release_markers, terms, uncertain,
+    Hold, Money, OperationJournal, PaymentsEngine, SharedStore, SpendBudget, StoreResult, declined,
+    payment_hold, persist, release_markers, terms, uncertain,
 };
 use crate::payments::BudgetExceededError;
 use serde_json::Value;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 enum Recovery {
     Requeue {
         consents: Option<(SharedStore, Vec<String>)>,
-        held: Option<Arc<SpendBudget>>,
+        requested: Option<(Arc<SpendBudget>, Box<Hold>)>,
     },
     MarkUnknown,
     Finished,
@@ -23,14 +23,17 @@ impl Recovery {
         let dispatched = match self {
             Self::Finished => return Ok(()),
             Self::MarkUnknown => true,
-            Self::Requeue { consents, held } => {
+            Self::Requeue {
+                consents,
+                requested,
+            } => {
                 if let Some((store, keys)) = consents {
                     persist(|| release_markers(store, snapshot, keys)).await?;
                     *consents = None;
                 }
-                if let Some(budget) = held {
-                    persist(|| close_reservation(budget, snapshot, "released")).await?;
-                    *held = None;
+                if let Some((budget, hold)) = requested {
+                    persist(|| budget.release_interrupted(hold)).await?;
+                    *requested = None;
                 }
                 false
             }
@@ -63,7 +66,7 @@ impl PaymentClaim {
                 snapshot,
                 recovery: Recovery::Requeue {
                     consents: None,
-                    held: None,
+                    requested: None,
                 },
             })
         };
@@ -114,10 +117,14 @@ impl PaymentClaim {
             let hold = payment_hold(&self.snapshot, total);
             let reserve = async move {
                 let result = budget.reserve(&hold).await;
-                if result.as_ref().is_ok_and(|row| row["state"] == "held")
-                    && let Recovery::Requeue { held, .. } = &mut self.recovery
-                {
-                    *held = Some(budget);
+                // A store error may arrive after committing the hold. Only
+                // release the exact request, checked inside each CAS attempt.
+                let may_be_held = match &result {
+                    Ok(row) => row["state"] == "held",
+                    Err(error) => !error.is::<BudgetExceededError>(),
+                };
+                if may_be_held && let Recovery::Requeue { requested, .. } = &mut self.recovery {
+                    *requested = Some((budget, Box::new(hold)));
                 }
                 (self, result)
             };
