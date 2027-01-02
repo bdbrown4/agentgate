@@ -25,18 +25,18 @@
 // checkout. An ordinary ACP request never silently bypasses that.
 
 import { json } from '../types.ts';
-import { isRecord } from '../json-object.ts';
-import { checkoutFormat, initialStatus, InvalidCheckout, priceCheckout, signTerms, totalOf } from './acp-pricing.ts';
+import { completeCheckout } from './acp-completion.ts';
+import { checkoutFormat, initialStatus, InvalidCheckout, priceCheckout, signTerms } from './acp-pricing.ts';
 import { stableStringify } from '../approval.ts';
-import { acpError, busy, preparePost, requireScope, sessionResponse, versionCheck } from './acp-request.ts';
+import { acpError, busy, preparePost, report, requireScope, sessionResponse, versionCheck } from './acp-request.ts';
 import { randomUUID } from 'node:crypto';
 import type { AgentGateway } from '../gateway.ts';
 import type { StateStore } from '../state.ts';
-import { assertMoney, money, moneyFormat, type Money } from './money.ts';
+import { assertMoney, moneyFormat, type Money } from './money.ts';
 import { minorDigits } from './iso4217.ts';
 import { CheckoutLease, CheckoutLeaseLost } from './acp-lease.ts';
 import { sandboxTestSecret } from './sandbox.ts';
-import type { PayInput, PaymentOutcome, PaymentsEngine } from './engine.ts';
+import type { PaymentsEngine } from './engine.ts';
 
 export const ACP_SNAPSHOT = '2026-04-17';
 export { ACP_SUPPORTED_VERSIONS } from './acp-request.ts';
@@ -241,12 +241,6 @@ export interface AcpSurfaceOptions {
   idempotencyTtlSeconds?: number;
 }
 
-function report(stage: string, error: unknown, sessionId?: string, operationId?: string, secret?: string): void {
-  let detail = error instanceof Error ? error.message : 'Merchant callback failed';
-  if (secret) detail = detail.replaceAll(secret, '[credential]');
-  console.error('[agentgate] ACP', JSON.stringify({ stage, sessionId, operationId, detail: detail.slice(0, 512) }));
-}
-
 function checkoutFailure(error: unknown, id?: string): Response {
   if (error instanceof CheckoutLeaseLost) return acpError(409, 'invalid_request', 'payment_in_progress', 'A checkout request is still in progress');
   if (error instanceof InvalidCheckout) return acpError(400, 'invalid_request', 'invalid_checkout', error.message);
@@ -299,7 +293,7 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
   const engine = options.engine;
   const now = () => options.now?.() ?? Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
-  const format = () => checkoutFormat(merchant);
+  const services = { merchant, engine, options, now };
 
   const sessionTail = (req: Request) => {
     const raw = new URL(req.url).pathname.slice(gateway.path(prefix).length).replace(/^\/+/, '');
@@ -476,200 +470,8 @@ export function mountAcp(gateway: AgentGateway, options: AcpSurfaceOptions): Acp
       }
     }
 
-    // ── complete ──
-    if (session.status === 'completed') {
-      const responseBody = { ...sessionResponse(record), order: record.order };
-      await ctx.finish(200, responseBody, {}, record.revision);
-      return json(responseBody, 200);
-    }
-    if (session.status === 'canceled') return acpError(409, 'invalid_request', 'session_canceled', 'The checkout was canceled');
-
-
-    const paymentData = body.payment_data;
-    const credential = isRecord(paymentData) && isRecord(paymentData.instrument) ? paymentData.instrument.credential : undefined;
-    const token = isRecord(paymentData) && 'instrument' in paymentData
-      ? (isRecord(credential) ? credential.token : undefined) : isRecord(paymentData) && paymentData.token;
-    if (!isRecord(paymentData) || typeof paymentData.handler_id !== 'string' || !paymentData.handler_id ||
-        typeof token !== 'string' || !token.trim() || ('token' in paymentData && token !== paymentData.token)) {
-      return acpError(400, 'invalid_request', 'missing_payment_data', 'payment_data with handler_id and token is required', '$.payment_data');
-    }
-    const handler = merchant.handlers().find((entry) => entry.id === paymentData.handler_id);
-    if (!handler) return acpError(400, 'invalid_request', 'unsupported_handler', `No payment handler '${paymentData.handler_id}'`);
-    const method = options.method ? options.method(handler) : handler.id;
-    if (typeof method !== 'string' || !method.trim()) return acpError(400, 'invalid_request', 'unsupported_handler', 'The payment handler is not mapped');
-    const recovering = session.status === 'complete_in_progress';
-    if (isRecord(body.buyer)) {
-      if (recovering && stableStringify(body.buyer) !== stableStringify(session.buyer ?? null)) {
-        return acpError(400, 'invalid_request', 'invalid_buyer', 'The buyer cannot change during payment recovery');
-      }
-      session.buyer = body.buyer;
-    }
-
-    // AP2: a configured requirement is never bypassed by an ordinary request.
-    const mandatesRaw = body.mandates as Record<string, unknown> | undefined;
-    const hasMandates = !!mandatesRaw && typeof mandatesRaw.checkout === 'string' && typeof mandatesRaw.payment === 'string';
-    if ((engine.requiresAp2 || options.requireAp2) && !hasMandates) {
-      return acpError(400, 'invalid_request', 'ap2_mandate_required', 'This merchant requires AP2 Checkout and Payment Mandates; payment_data alone does not authorize the payment', '$.mandates');
-    }
-    let mandates: PayInput['mandates'];
-    if (hasMandates) {
-      const signedCheckout = record.checkoutJwt;
-      if (!signedCheckout) return acpError(500, 'processing_error', 'checkout_not_signed', 'The merchant has no signed checkout to bind mandates to');
-      if (mandatesRaw!.checkout_jwt !== undefined && mandatesRaw!.checkout_jwt !== signedCheckout) {
-        return acpError(400, 'invalid_request', 'checkout_mismatch', 'The mandates are bound to a different checkout than this session');
-      }
-      mandates = {
-        checkout: mandatesRaw!.checkout as string,
-        payment: mandatesRaw!.payment as string,
-        checkoutJwt: signedCheckout,
-        openCheckout: Array.isArray(mandatesRaw!.open_checkout) ? mandatesRaw!.open_checkout as string[] : undefined,
-        openPayment: Array.isArray(mandatesRaw!.open_payment) ? mandatesRaw!.open_payment as string[] : undefined,
-      };
-    }
-
-    const total = money(totalOf(session), format());
-    // Side-effect-free validation first: a bad token is refused before any
-    // consent, budget or policy work - and long before anything is redeemed.
-    if (!record.redemption && merchant.validateToken) {
-      try {
-        await merchant.validateToken({ handlerId: handler.id, token, principalId: ctx.principal.id, amount: total, session: structuredClone(session) });
-      } catch {
-        return acpError(400, 'invalid_request', 'invalid_payment_token', 'The payment token is invalid for this checkout');
-      }
-    }
-
-    const before = session.status;
-    const attempt = record.paymentAttempt ?? 0;
-    const input: PayInput = {
-      principal: ctx.principal,
-      action: 'checkout:complete',
-      merchant: merchant.name,
-      items: session.line_items.map((line) => ({ id: line.id, quantity: line.quantity, unit: money(line.unit_amount, format()) })),
-      total,
-      // Request keys can change across clients. Only a price revision or a
-      // journal-confirmed failure can create another provider operation.
-      idempotencyKey: `acp:${id}:r${record.revision}${attempt ? ':a' + attempt : ''}`,
-      tool: 'acp__checkout_complete',
-      method,
-      description: `ACP checkout ${id} revision ${record.revision}`,
-      mandates,
-    };
-    const restore = async (status: AcpStatus) => {
-      const state = await engine.attemptState(input).catch(() => 'in-progress');
-      if (state === 'in-progress') return;
-      if (state === 'failed') record.paymentAttempt = attempt + 1;
-      session.status = status;
-      session.updated_at = iso(now());
-    };
-    if (recovering && expiresAt !== undefined && now() >= expiresAt &&
-        await engine.attemptState(input) !== 'in-progress') {
-      session.status = 'expired';
-      await save();
-      return acpError(409, 'invalid_request', 'session_expired', 'The checkout expired before payment');
-    }
-    session.status = 'complete_in_progress';
-    session.updated_at = iso(now());
-    await save();
-
-    let outcome: PaymentOutcome;
-    try {
-      await check();
-      outcome = await engine.pay(input);
-    } catch (error) {
-      if (error instanceof CheckoutLeaseLost) throw error;
-      report('payment', error, id, input.idempotencyKey, token);
-      await restore(recovering ? 'ready_for_payment' : before);
-      if (session.status !== 'complete_in_progress') await save();
-      return acpError(502, 'processing_error', 'payment_engine_error', 'The payment could not be processed');
-    }
-    await check();
-
-    if (outcome.result === 'needs-approval') {
-      session.status = 'pending_approval';
-      session.links = [];
-      session.messages = [{ type: 'error', code: 'approval_required', resolution: 'requires_buyer_review', content_type: 'plain', content: `A human must approve this payment at ${outcome.approvalUrl} - then retry complete with the same Idempotency-Key.` }];
-      session.updated_at = iso(now());
-      await save();
-      return json(sessionResponse(record), 202, { Location: outcome.approvalUrl });
-    }
-
-    if (outcome.result === 'needs-reconcile') {
-      session.status = 'complete_in_progress';
-      session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `The payment outcome is unknown (operation ${outcome.operationId}). It will be reconciled before any new payment; do not pay again.` }];
-      session.updated_at = iso(now());
-      await save();
-      return json(sessionResponse(record), 409);
-    }
-
-    if (outcome.result === 'declined') {
-      await restore('ready_for_payment');
-      session.messages = [{ type: 'error', code: 'payment_declined', content_type: 'plain', content: outcome.note }];
-      session.updated_at = iso(now());
-      await save();
-      return acpError(outcome.note.startsWith('AP2:') ? 400 : 402, 'invalid_request', outcome.note.startsWith('AP2:') ? 'ap2_mandate_rejected' : 'payment_declined', outcome.note);
-    }
-
-    if (outcome.result === 'failed') {
-      await restore('ready_for_payment');
-      session.messages = [{ type: 'error', code: 'invalid', content_type: 'plain', content: outcome.note }];
-      session.updated_at = iso(now());
-      await save();
-      return acpError(502, 'processing_error', 'payment_failed', outcome.note);
-    }
-    if (outcome.receipt.status === 'refunded') {
-      session.status = 'canceled';
-      session.updated_at = iso(now());
-      session.messages = [{ type: 'error', code: 'payment_declined', content_type: 'plain', content: 'The payment was refunded. No order was created.' }];
-      await save();
-      return acpError(409, 'invalid_request', 'payment_refunded', 'The payment was refunded. No order was created.');
-    }
-
-    // paid or already-paid: exactly one order for this session. Only now, with
-    // the payment authorized, is the single-use token redeemed - a decline, a
-    // pending approval or a budget refusal never burns the buyer's credential.
-    if (!record.redemption) {
-      try {
-        record.redemption = await merchant.redeemToken({ handlerId: handler.id, token, principalId: ctx.principal.id, amount: total, session: structuredClone(session) });
-        if (!record.redemption?.reference) {
-          delete record.redemption;
-          throw new Error('Missing redemption reference');
-        }
-        await save();
-      } catch (error) {
-        if (error instanceof CheckoutLeaseLost) throw error;
-        report('redemption', error, id, outcome.receipt.operationId, token);
-        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the payment token could not be redeemed. Retry complete to recover.` }];
-        session.updated_at = iso(now());
-        await save();
-        return acpError(500, 'processing_error', 'redemption_failed', 'The payment token could not be redeemed');
-      }
-    }
-    if (!record.order) {
-      try {
-        await check();
-        record.order = await merchant.createOrder({ session: structuredClone(session), payment: { reference: record.redemption.reference, operationId: outcome.receipt.operationId } });
-        if (!record.order?.id) {
-          delete record.order;
-          throw new Error('Missing order reference');
-        }
-      } catch (error) {
-        if (error instanceof CheckoutLeaseLost) throw error;
-        report('order', error, id, outcome.receipt.operationId, token);
-        session.messages = [{ type: 'error', code: 'intervention_required', content_type: 'plain', content: `Payment succeeded (${outcome.receipt.operationId}) but the order could not be created. Recover with the same Idempotency-Key.` }];
-        session.updated_at = iso(now());
-        await save();
-        return acpError(500, 'processing_error', 'order_failed', 'The order could not be created');
-      }
-    }
-    session.status = 'completed';
-    session.messages = [];
-    session.links = [];
-    session.updated_at = iso(now());
-    await save();
-    const responseBody = { ...sessionResponse(record), order: record.order };
-    await ctx.finish(200, responseBody, {}, record.revision);
-    gateway.emit({ type: 'tool_call', tool: 'acp__checkout_complete', agent: ctx.principal.name, ok: true });
-    return json(responseBody, 200);
+    // Await completion before the finally block releases the session and request leases.
+    return await completeCheckout(gateway, services, { id, record, ctx, check, save, expiresAt });
     } catch (error) {
       if (error instanceof CheckoutLeaseLost) return busy();
       if (error instanceof InvalidCheckout) return checkoutFailure(error, id);

@@ -26,6 +26,21 @@ interface IdempotencyRecord {
   createdAt: number;
 }
 
+export function report(
+  stage: string,
+  error: unknown,
+  sessionId?: string,
+  operationId?: string,
+  secret?: string,
+): void {
+  let detail = error instanceof Error ? error.message : 'Merchant callback failed';
+  if (secret) detail = detail.replaceAll(secret, '[credential]');
+  console.error(
+    '[agentgate] ACP',
+    JSON.stringify({ stage, sessionId, operationId, detail: detail.slice(0, 512) }),
+  );
+}
+
 export function acpError(
   status: number,
   type: AcpErrorBody['type'],
