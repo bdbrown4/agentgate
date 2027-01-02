@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { nodeHandler } from '../src/index.ts';
+import { MemoryStore, nodeHandler, type OnEvent } from '../src/index.ts';
 import { createAgentGateway } from '../src/gateway.ts';
 import type { McpTool } from '../src/surfaces/mcp.ts';
 
@@ -30,9 +30,10 @@ const echoTool: McpTool = {
   handler: (args: { text?: string }) => ({ content: [{ type: 'text', text: String(args.text) }] }),
 };
 
-const makeGateway = () => {
+const makeGateway = (state?: MemoryStore, onEvent?: OnEvent) => {
   runs = 0;
   return createAgentGateway({
+    state, onEvent,
     site: { name: 'MRTR Co', url: 'https://mrtr.example' },
     auth: { keys: [{ key: 'ben-key', name: 'ben', scopes: ['pay:write'] }] },
     mcp: { tools: [chargeTool, echoTool], serverInfo: { name: 'agentgate', version: '2.0.0' } },
@@ -112,6 +113,57 @@ test('the official v2 client completes the 2026-07-28 wire journey', async () =>
     await app.close();
   }
 });
+
+for (const operation of ['set', 'take']) {
+  for (const stream of [false, true]) {
+    test(`MRTR ${operation} failure preserves the ${stream ? 'SSE' : 'JSON'} call and does not run the tool`, async () => {
+      class Unavailable extends MemoryStore {
+        override async set<T>(key: string, value: T, ttl?: number) {
+          if (key.startsWith('mcp:mrtr:')) throw new Error('private store failure');
+          await super.set(key, value, ttl);
+        }
+        override async take<T>(key: string) {
+          if (key.startsWith('mcp:mrtr:')) throw new Error('private store failure');
+          return super.take<T>(key);
+        }
+      }
+      const outcomes: boolean[] = [];
+      const gateway = makeGateway(new Unavailable(), event => {
+        if (event.type === 'tool_call') outcomes.push(event.ok === true);
+      });
+      const response = await gateway.handle(new Request('https://mrtr.example/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', accept: 'application/json, text/event-stream',
+          authorization: 'Bearer ben-key', 'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'tools/call', 'mcp-name': 'charge_card',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 155, method: 'tools/call',
+          params: {
+            name: 'charge_card', arguments: { amount: 5 },
+            requestState: operation === 'take' ? 'previous-state' : undefined,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientCapabilities': { elicitation: {} },
+              progressToken: stream ? 'test' : undefined,
+            },
+          },
+        }),
+      }));
+      const text = await response.text();
+      assert.equal(response.status, 200);
+      assert.ok(response.headers.get('content-type')?.startsWith(stream ? 'text/event-stream' : 'application/json'));
+      assert.doesNotMatch(text, /private store failure/);
+      const reply = JSON.parse(stream ? text.split('data: ')[1] : text);
+      assert.equal(reply.id, 155);
+      assert.equal(reply.result.isError, true);
+      assert.match(reply.result.content[0].text, /Approval service unavailable/);
+      assert.deepEqual(outcomes, [false]);
+      assert.equal(runs, 0);
+    });
+  }
+}
 
 test('MRTR requestState is single-use and bound to the exact call', async () => {
   const gateway = makeGateway();

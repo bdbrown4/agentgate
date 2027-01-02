@@ -154,7 +154,6 @@ async function checkApproval(
     respond,
     id,
   } = call;
-  let approval: ApprovalOutcome;
   // Modern continuation: requestState is single-use and bound to this
   // principal, tool and argument set. It is only a hint that a prompt
   // happened - the human's decision is re-read from the approval store.
@@ -179,18 +178,7 @@ async function checkApproval(
       isError: true,
     });
   }
-  try {
-    approval = await gate.check(principal, tool.name, args);
-  } catch {
-    // Authorization state is unavailable: fail closed, write nothing.
-    audit(false);
-    return respond({
-      content: [
-        { type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' },
-      ],
-      isError: true,
-    });
-  }
+  const approval = await gate.check(principal, tool.name, args);
   if (approval.kind === 'approved') return;
   const refused = checkCurrent(call);
   if (refused) return refused;
@@ -318,11 +306,25 @@ async function execute(call: ToolCall, args: unknown, startTimer: () => void): P
   if (refused) return refused;
   if (!checked.ok) return error(id, -32602, `Invalid arguments for ${tool.name}: ${checked.message}`);
   const policy = gateway.registeredPolicy(tool);
-  if (gateway.approvals && (policy.requiresApproval || gateway.approvals.isRequired(tool.name, principal))) {
-    const decision = await checkApproval(call, checked.value, gateway.approvals);
-    if (decision) return decision;
-    const changed = checkCurrent(call);
-    if (changed) return changed;
+  const gate = gateway.approvals;
+  try {
+    if (gate && (policy.requiresApproval || gate.isRequired(tool.name, principal))) {
+      const decision = await checkApproval(call, checked.value, gate);
+      if (decision) return decision;
+      const changed = checkCurrent(call);
+      if (changed) return changed;
+    }
+  } catch {
+    // Checking the policy and exchanging single-use request state must
+    // fail closed in the same response envelope, including an open SSE stream.
+    if (signal.aborted) return stopped();
+    audit(false);
+    return call.respond({
+      content: [
+        { type: 'text', text: 'Approval service unavailable; the call was not executed. Try again later.' },
+      ],
+      isError: true,
+    });
   }
   // The execution timeout covers the hooks and handler. Client cancellation
   // also applies during validation and approval, before this timer starts.
