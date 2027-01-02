@@ -16,7 +16,9 @@ or [follow a request](native-protocols.md) from discovery to a $20 quote.
 | Understand the storefront | [Production walkthrough](rustbelt-bakehouse.md) · [Catalogs and forms](storefront.md) |
 | Upgrade safely | [Migration](migration.md) · [Support](support.md) · [Compatibility](compatibility.md) · [Changelog](../CHANGELOG.md) |
 
-Contributing code? [Follow a request through the SDKs](engineering/CONVENTIONS.md) and [choose the local checks](../CONTRIBUTING.md#check-a-change-locally).
+Contributing code? [Follow a request through the SDKs](engineering/CONVENTIONS.md),
+[read the SDK review](engineering/SDK-REVIEW.md) or
+[choose the local checks](../CONTRIBUTING.md#check-a-change-locally).
 
 ## Editing the guides
 

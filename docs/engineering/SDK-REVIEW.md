@@ -1,0 +1,171 @@
+# SDK engineering review
+
+This review starts at commit `b175a44e` (TypeScript 4.4.0 and Connect 1.4.0).
+It covers five independent gateways and Doctor implementations. See the
+[change log](../../CHANGELOG.md) for user-visible changes and the
+[conventions](CONVENTIONS.md) for future contributions.
+
+## What mattered most
+
+1. **Payment and approval state.** A cancellation during a store operation
+   could leave a spend reservation behind or let the next step run. The
+   most important test pauses a payment while saving the hold, cancels the
+   journal entry, then lets the write finish. Check the journal, budget and
+   provider call count together. A cancelled attempt must stay cancelled,
+   hold no funds and send no payment. Once a provider may have acted, the
+   safe outcome changes. Keep uncertain attempts for reconciliation.
+2. **Caller isolation and protocol errors.** A handler can be correct while
+   the adapter leaks a mutable notice between requests, drops the request
+   ID or invokes a prompt on malformed input. The
+   [gateway cases](../../connect/gateway-conformance.py) compare hidden
+   and unknown tools across caller changes. The
+   [tool cases](../../connect/tool-conformance.py) exercise malformed
+   metadata and structured errors. These checks use the actual wire replies.
+3. **Maintainability.** Large route bodies obscured ownership of sessions,
+   timers and writes. Separate the protocol decisions from request I/O,
+   keep the final authority check close to the effect and let the host
+   application decide business rules. Each SDK uses the language's own
+   concurrency and error model.
+4. **Contributor experience.** An example that compiles can still promise
+   the wrong behavior. The tutorials now verify that an approval requires
+   a retry, that a revision change invalidates the example's approval and
+   that a denied charge never reaches the provider.
+
+## Findings by SDK
+
+The following excerpts show the relevant lines before and after the change.
+They omit surrounding guards and unrelated branches. They are implementation
+notes, separate from the [runnable examples](../../site/README.md#verify-the-examples).
+
+### TypeScript
+
+HTTP negotiation, session ownership, progress streaming, listings and tool
+execution shared a closure with eight positional dispatch parameters. The
+[HTTP adapter](../../sdks/typescript/src/surfaces/mcp-http.ts) now constructs
+one typed message. The [tool runner](../../sdks/typescript/src/surfaces/mcp-tools.ts)
+owns its deadline and cancellation. An omitted progress callback no longer
+requires a placeholder between unrelated arguments.
+
+```ts
+// Before
+return reply(await dispatch(body, auth.principal, req, undefined,
+  sessionHeader ?? undefined, undefined, modern, clientCapabilities));
+
+// After
+const message: McpMessage = { body, principal, request, sessionId, modern, clientCapabilities };
+// After negotiation and the batch and progress branches
+return reply(await dispatch(message), streamReply);
+```
+
+Doctor shares handshake and pagination checks across HTTP and stdio. Keep
+endpoint evidence separate from permission to connect. The federation
+adapter now checks task shape before saving a binding. The payment adapter
+[checks provider evidence](../../sdks/typescript/src/payments/evidence.ts)
+even when a JavaScript caller bypasses TypeScript's declared result union.
+An unrecognized success cannot be recorded as a capture.
+
+### Python
+
+The [SQLite store](../../sdks/python/src/agentgate_connect/state.py) checked
+a shared worker, awaited a close and then accessed the worker again. Two
+callers could race. The single worker now drains previously accepted work
+and all callers await one shielded future. A cancelled waiter can leave
+without cancelling shutdown for everyone else.
+
+```py
+# Before
+if self._worker is not None:
+    await asyncio.get_running_loop().run_in_executor(self._worker, close_db)
+    self._worker.shutdown(wait=False)
+    self._worker = None
+
+# After
+with self._submission:
+    if self._closing is None:
+        self._closing = self._worker.submit(self._db.close)
+        self._worker.shutdown(wait=False)
+    closing = self._closing
+await asyncio.shield(asyncio.wrap_future(closing))
+```
+
+The ASGI handler gives each invocation its own cancellation state. Doctor
+separates HTML parsing from endpoint selection and network work. Typed
+journal records make the transition checks visible. The
+[payment tests](../../sdks/python/tests/test_payment_recovery.py) cover
+replacement of the approval policy during a wait and recovery after a
+failed write. Static checks cover code inside unannotated functions too.
+
+### .NET
+
+The [payment engine](../../sdks/dotnet/AgentGate.Connect/Payments/PaymentsEngine.cs)
+used exception text to decide whether cleanup could safely proceed. A
+storage error with that text could disappear. Only a known inactive hold
+now yields a missing result. Storage failures propagate. Public callers of
+`ReconcileAsync` keep the original exception contract.
+
+```csharp
+// Before
+if (Budget == null) return;
+try { await Budget.ReleaseAsync(Hold(row)); }
+catch (InvalidOperationException ex) when (ex.Message == "Reservation is missing or already closed") { }
+
+// After
+if (Budget != null)
+    await Budget.TryReconcileAsync(Hold(row), "released", CancellationToken.None);
+```
+
+Cleanup here must finish even if the client disconnects. Normal request
+work still observes the caller's token. The
+[progress writer](../../sdks/dotnet/AgentGate.Connect/AgentGateway.Mcp.Progress.cs)
+stops accepting new writes and waits for queued writes before the final
+response. The MCP partial class groups routing, dispatch and tool policy
+in separate files. Doctor owns discovery evidence for one run.
+
+### Go
+
+A callback could reuse the same approval map across requests. The
+[wire adapter](../../sdks/go/gateway/mcp_dispatch.go) now owns the two
+maps it changes. It can add modern response fields without affecting a
+later legacy response. Nested payloads that are only read stay shared.
+
+```go
+// Before, a successful call passed the returned maps straight through.
+result.notice, err = m.g.opts.Approvals.Authorize(c, clone(e.info), result.args, params, modern)
+
+// After, in the successful non-nil branch
+result.notice = maps.Clone(result.notice)
+if meta := obj(result.notice["_meta"]); meta != nil {
+    result.notice["_meta"] = maps.Clone(meta)
+}
+```
+
+Validation keeps the work budget on a per-call visitor shared by child
+schemas. Doctor separates destination planning from requests. The
+[payment attempt](../../sdks/go/payments/payment_attempt.go) checks
+`ctx.Err()` after the final store read, including when a store returns
+success after cancellation. Cleanup gets its own bounded context.
+
+### Rust
+
+Indexing into a scalar `_meta` could panic while encoding a tool error.
+The [tool adapter](../../sdks/rust/src/gateway/mcp/tool.rs) preserves
+existing object fields, replaces a malformed container, and returns a
+typed reply that the dispatcher pairs with the request ID.
+
+```rust
+// Before
+value["_meta"]["io.github.bdbrown4.agentgate/errorData"] = data;
+
+// After
+if !value["_meta"].is_object() {
+    value["_meta"] = json!({});
+}
+value["_meta"]["io.github.bdbrown4.agentgate/errorData"] = details;
+```
+
+The active-call guard removes registrations when a future exits. The
+[payment claim](../../sdks/rust/src/payments/engine/claim.rs) tracks which
+resources an interrupted attempt still owns. Its recovery state distinguishes
+a known pre-dispatch interruption from a possible provider effect. Explicit
+cleanup and task cancellation exercise the same ownership rules. A process
+crash still requires [durable recovery](../transactions.md).
