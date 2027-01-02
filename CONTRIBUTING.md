@@ -49,9 +49,19 @@ These last two commands check types. Run the process lifecycle tests on the
 operating system you change.
 
 The root npm workspace runs the TypeScript and extension tests.
-`npm run typecheck` includes shared examples and scripts. To inspect what
-consumers receive, run `npm run pack:typescript` or `npm run pack:examples:check`
-from the root. The latter checks both consumer examples against a fresh pack.
+`npm run typecheck` includes shared examples and scripts. To inspect the npm
+tarball alone, run `npm run pack:typescript` at the root. To test a change
+in the [Express](examples/express/) and [Next.js](examples/next/) examples,
+run these two commands in order from the root after `npm ci`.
+
+```sh
+npm run pack:examples
+npm run pack:examples:check
+```
+
+The first command installs a local build into both examples. The second
+compares their installed files with a fresh pack. Rerun both after SDK
+changes, even when the package version stays the same.
 
 Use disposable databases with synthetic data for storage tests. TypeScript
 skips the relevant cases when `AGENTGATE_TEST_REDIS_URL` and
