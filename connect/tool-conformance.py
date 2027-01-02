@@ -65,6 +65,8 @@ def unpack(result):
 
 
 def tool_cases():
+    for label, meta in [("text", "invalid"), ("array", [1]), ("null", None), ("object", {"public": "ok"})]:
+        yield "error metadata " + label, example({"qty": "02"}, reply=dict(ISSUE, _meta=meta))
     for parser in (True, False):
         for hidden in (False, True):
             for member in (False, True):
@@ -132,6 +134,14 @@ def tool_cases():
 
 
 def check_oracle(data):
+    # Handler metadata is optional. Invalid metadata cannot discard the
+    # request ID or move an error payload into the success schema.
+    for label in ("text", "array", "null", "object"):
+        result = data["error metadata " + label]["body"]["result"]
+        expected = {"io.github.bdbrown4.agentgate/errorData": ISSUE["structuredContent"]}
+        if label == "object":
+            expected["public"] = "ok"
+        assert result == {"isError": True, "content": ISSUE["content"], "_meta": expected}, result
     small = data["parser=True mode='compact' custom=False"]
     assert [name for name, _ in small["trace"]] == ["parse", "before", "run", "after"]
     assert small["trace"][0][1] == {"qty": "02"} and small["trace"][2][1] == {"args": {"count": 2}, "mark": "private-context"}

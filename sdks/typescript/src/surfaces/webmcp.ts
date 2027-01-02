@@ -4,7 +4,7 @@ import { anonymousPrincipal } from '../middleware.ts';
 import { text, type GatewayOptions } from '../types.ts';
 import { webMcpManager, type WebMcpBridge, type WebMcpOptions, type WebMcpToolInfo } from '../webmcp.ts';
 import { readWebMcpResponse } from '../webmcp-response.ts';
-import { toolJsonSchema } from './mcp.ts';
+import { toolJsonSchema } from './mcp-listings.ts';
 
 // Sent as JavaScript. Pass dependencies explicitly so the script works in
 // classic script tags, without a module loader or a browser global registry.

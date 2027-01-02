@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from agentgate_connect import Principal, payments
+from agentgate_connect import OperationJournal, Principal, ToolPolicy, payments
 from agentgate_connect.state import MemoryStore
 
 USER = Principal("alice", "Alice")
@@ -19,6 +19,88 @@ def budget_for(store, now=None):
 async def buy(engine, key="test", merchant="Bakery"):
     return await engine.pay(USER, tool="buy", merchant=merchant, action="checkout:pay",
                             items=[dict(id="loaf", quantity=1, unit=UNIT)], total=UNIT, idempotency_key=key)
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "replaced", "paused"])
+def test_policy_must_still_authorize_dispatch_after_reserving_budget(change):
+    async def run():
+        reserved = asyncio.Event()
+        resume = asyncio.Event()
+
+        class WaitingBudget(payments.SpendBudget):
+            async def reserve(self, *args, **kwargs):
+                hold = await super().reserve(*args, **kwargs)
+                reserved.set()
+                await resume.wait()
+                return hold
+
+        store = MemoryStore()
+        budget = WaitingBudget(store, [{"currency": "USD", "decimals": 2, "perWindow": 300}])
+        provider = payments.SandboxMethod(allow_in_production=True)
+        policy = ToolPolicy(default_effect="allow")
+        engine = payments.PaymentsEngine(
+            store, [provider], budget=budget, policy=None if change == "added" else policy
+        )
+
+        task = asyncio.create_task(buy(engine))
+        await asyncio.wait_for(reserved.wait(), timeout=5)
+        if change == "removed":
+            engine.policy = None
+        elif change == "paused":
+            policy.pause()
+        else:
+            engine.policy = ToolPolicy(default_effect="deny")
+        resume.set()
+
+        assert (await task)["result"] == "declined"
+        assert provider.dispatches == []
+        assert await budget.window_total("USD") == 0
+
+    asyncio.run(run())
+
+
+def test_journal_cancellation_during_reservation_stops_dispatch_and_frees_hold():
+    async def run():
+        store = MemoryStore()
+        journal = OperationJournal(store)
+
+        class CancellingBudget(payments.SpendBudget):
+            async def reserve(self, *args, **kwargs):
+                hold = await super().reserve(*args, **kwargs)
+                await journal.cancel(hold["operationId"], USER)
+                return hold
+
+        budget = CancellingBudget(store, [{"currency": "USD", "decimals": 2, "perWindow": 300}])
+        provider = payments.SandboxMethod(allow_in_production=True)
+        engine = payments.PaymentsEngine(store, [provider], budget=budget, journal=journal)
+        result = await buy(engine)
+        assert provider.dispatches == []
+        assert result["result"] == "needs-reconcile"
+        assert await journal.status(result["operationId"]) == "cancelled"
+        assert await budget.window_total("USD") == 0
+
+    asyncio.run(run())
+
+
+def test_cleanup_keeps_store_failures_distinct_from_an_inactive_hold():
+    class Store(MemoryStore):
+        async def get(self, key):
+            if provider.dispatches and key.startswith("payments:budget:reservation:"):
+                raise ValueError("store could not decode the reservation")
+            return await super().get(key)
+
+    async def run():
+        store = Store()
+        budget = budget_for(store)
+        with pytest.raises(ValueError, match="missing or already closed"):
+            await budget.release("absent")
+        engine = payments.PaymentsEngine(store, [provider], budget=budget)
+        with pytest.raises(ValueError, match="store could not decode"):
+            await buy(engine)
+        assert len(provider.dispatches) == 1
+
+    provider = payments.SandboxMethod(["fail-before"], allow_in_production=True)
+    asyncio.run(run())
 
 
 def test_interrupted_hold_rechecks_cap_and_released_hold_is_not_a_permit():

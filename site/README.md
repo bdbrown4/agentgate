@@ -4,11 +4,15 @@ The [public site](https://bdbrown4.github.io/agentgate/) is a static GitHub Page
 
 ## Release labels
 
-The version selector calls a build a release when the TypeScript package,
-source, compiler options and CLI match its release tag. A development tree
-gets an Unreleased label, a link to the newest tagged guides and source
-links pinned to the build commit. The JSON API records the source reference.
-Tagged guides are read as Markdown. The build never executes their source.
+The version selector compares all five SDKs with the repository tag for
+the TypeScript package version. Runtime sources, CLIs, bundled data and
+package manifests count. Standalone guides, examples and test directories
+are excluded. Tests inside a runtime source tree, such as Rust modules
+under `src/`, count as source changes. A preview lists the SDKs that changed and links
+to the newest tagged guides. The TypeScript API reference and its JSON
+export track TypeScript separately, so a Python change alone keeps the
+published TypeScript source links. The builder reads archived Markdown
+without executing code from old tags. Search and the full-text export cover the current release.
 
 ## Preview a change
 
@@ -23,6 +27,31 @@ npm run pages:serve
 ```
 
 Open http://127.0.0.1:4173/agentgate/. The prefix matters because this is a project site. The local server accepts only GET and HEAD. It serves the existing output. Rebuild after editing sources. For a copy or link check on a single page, use `node site/build.mjs` after a full build has produced the SDK and browser modules.
+
+## Verify the examples
+
+`npm run pages:test` runs three complementary checks.
+
+- [Type-check the examples](guide-types-test.mjs) against the declarations
+  built by `pages:build`. The test reads TypeScript and TSX from the guides
+  and the two TypeScript-facing READMEs. It reconstructs the sample files
+  in memory, checks the Express, React and YAML APIs, and uses bundler
+  resolution for Next.js routes. Node examples must include their relative
+  import extensions. Only two bakery excerpts need private application
+  helpers and receive syntax checks alone. Errors name the Markdown block
+  and the position in the assembled example.
+- [Exercise the quickstart and framework guides](guides-test.mjs) with
+  in-process requests, using the same configuration a reader copies.
+- [Exercise server workflows](tutorials-test.mjs) with synthetic data.
+  A changed quote needs fresh approval. A lost shipment response must
+  never cause a second dispatch. The price-only key cannot pay.
+
+The [Connect workflow](../.github/workflows/connect.yml) builds the
+other SDKs and runs [their documented examples](../connect/doc-snippets.py)
+against local packages. The [reference checks](../connect/RELEASING.md#repeat-the-checks-locally)
+verify the names in the cross-language tables. CLI transcripts and
+application-specific fragments also need a manual review. Document
+where a reader gets any missing inputs.
 
 ## Verify the interactive site
 
@@ -45,6 +74,12 @@ These runs exercise the documentation site's own tools. See [the compatibility m
 To regenerate the social preview after a branding change, run `node site/browser-check.mjs --preview`. This writes `site/assets/share.png` from the local homepage. Review the image before committing it.
 
 ## Add or update a page
+
+Stage new pages and linked files before running `npm run pages:test`. The
+[link check](links-test.mjs) compares paths with Git's case-sensitive file
+list and checks Markdown headings. Links to this project's Pages site are
+checked against the local build. Run a separate manual check for external
+sites and for older documents preserved under `docs/archive/`.
 
 - Author a new guide under `site/guides/` and register its path and section in `site/guides.mjs`. Start with an H1 title. Link to site pages with a project-relative path such as `/docs/quickstart/`. The builder supplies the GitHub Pages prefix.
 - Register each top-level technical guide from `docs/` in `site/content.mjs` with a title, description and sidebar group. `docs/README.md` is the repository index. `npm run pages:test` checks that each guide has HTML, Markdown, search and `llms.txt` entries. Keep the full link label and destination on one line so the builder can resolve the link in both formats. Links to other source files go to GitHub.

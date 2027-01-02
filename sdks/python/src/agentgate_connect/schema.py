@@ -1,13 +1,14 @@
 """The gateway's bounded JSON Schema subset, shared by inputs and outputs."""
+
 from __future__ import annotations
 
 import base64
-from copy import deepcopy
 import datetime as dt
 import ipaddress
 import json
 import math
 import re
+from copy import deepcopy
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -16,14 +17,21 @@ from ._pattern import compile_pattern, units
 _UNSUPPORTED = frozenset(
     "not if then else dependentRequired dependentSchemas dependencies minProperties maxProperties "
     "propertyNames patternProperties unevaluatedProperties additionalItems prefixItems contains "
-    "minContains maxContains unevaluatedItems multipleOf $dynamicRef $recursiveRef".split())
+    "minContains maxContains unevaluatedItems multipleOf $dynamicRef $recursiveRef".split()
+)
 _MARK = "x-agentgate-compact"
-_RESPONSE_MODE = {"type": "string", "enum": ["full", "compact"], "default": "full",
-                  "description": "Choose compact to omit optional detail. Full is the default."}
+_RESPONSE_MODE = {
+    "type": "string",
+    "enum": ["full", "compact"],
+    "default": "full",
+    "description": "Choose compact to omit optional detail. Full is the default.",
+}
 
 
 def dumps(value: Any, *, sort: bool = False) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False, sort_keys=sort)
+    return json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), allow_nan=False, sort_keys=sort
+    )
 
 
 def _is_number(v):
@@ -40,39 +48,65 @@ def _equal(a, b, depth=0, charge=None):
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_equal(a[k], b[k], depth + 1, charge) for k in a)
     if isinstance(a, list):
-        return len(a) == len(b) and all(_equal(x, y, depth + 1, charge) for x, y in zip(a, b))
+        return len(a) == len(b) and all(
+            _equal(x, y, depth + 1, charge) for x, y in zip(a, b, strict=True)
+        )
     return a == b
 
 
 def _format(s: str, fmt: str, strict: bool):
     try:
         if fmt == "date":
-            return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s) and dt.date.fromisoformat("2000" + s[4:] if s.startswith("0000-") else s))
+            return bool(
+                re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s)
+                and dt.date.fromisoformat("2000" + s[4:] if s.startswith("0000-") else s)
+            )
         if fmt == "date-time":
-            return len(s) > 10 and s[10] in "Tt" and _format(s[:10], "date", strict) and _format(s[11:], "time", strict)
+            return (
+                len(s) > 10
+                and s[10] in "Tt"
+                and _format(s[:10], "date", strict)
+                and _format(s[11:], "time", strict)
+            )
         if fmt == "time":
-            return bool(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)", s, re.ASCII))
+            return bool(
+                re.fullmatch(
+                    r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+                    s,
+                    re.ASCII,
+                )
+            )
         if fmt == "hostname":
-            return len(s) <= 253 and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", p)
-                                         for p in s.split("."))
+            return len(s) <= 253 and all(
+                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", p)
+                for p in s.split(".")
+            )
         if fmt == "email":
             local, _, domain = s.partition("@")
-            return (len(s) <= 254 and 0 < len(local) <= 64 and all(
-                re.fullmatch(r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+", part) for part in local.split("."))
-                and _format(domain, "hostname", strict))
+            return (
+                len(s) <= 254
+                and 0 < len(local) <= 64
+                and all(
+                    re.fullmatch(r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+", part)
+                    for part in local.split(".")
+                )
+                and _format(domain, "hostname", strict)
+            )
         if fmt in ("ipv4", "ipv6"):
             return "%" not in s and ipaddress.ip_address(s).version == int(fmt[-1])
         if fmt == "uuid":
-            return bool(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", s, re.I))
+            return bool(
+                re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", s, re.IGNORECASE)
+            )
         if fmt == "byte":
             return base64.b64encode(base64.b64decode(s, validate=True)).decode() == s
         if fmt in ("uri", "uri-reference", "url"):
             if re.search(r"[\s\\\x00-\x1f\x7f\ufeff]|%(?![0-9a-fA-F]{2})", s):
                 return False
-            if fmt == "url" and not re.match(r"^https?://", s, re.ASCII | re.I):
+            if fmt == "url" and not re.match(r"^https?://", s, re.ASCII | re.IGNORECASE):
                 return False
             # Mirror the special-scheme parsing used by URL.canParse. No requests are made.
-            text = re.sub(r"^(https?|wss?|ftp):/*", r"\1://", s, flags=re.ASCII | re.I)
+            text = re.sub(r"^(https?|wss?|ftp):/*", r"\1://", s, flags=re.ASCII | re.IGNORECASE)
             parts = urlsplit(text)
             _ = parts.port
             if fmt == "uri" and not parts.scheme:
@@ -83,14 +117,22 @@ def _format(s: str, fmt: str, strict: bool):
                     return False
                 if ":" not in host and re.fullmatch(r"[0-9]+", host.rstrip(".").split(".")[-1]):
                     labels = host.removesuffix(".").split(".")
-                    if not 1 <= len(labels) <= 4 or any(not re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]*", n) for n in labels):
+                    if not 1 <= len(labels) <= 4 or any(
+                        not re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]*", n) for n in labels
+                    ):
                         return False
-                    octets = [int(n if n.lower() != "0x" else "0",
-                                  16 if n.lower().startswith("0x") else 8 if n.startswith("0") else 10)
-                              for n in labels]
-                    return all(n < 256 for n in octets[:-1]) and octets[-1] < 256 ** (5 - len(octets))
+                    octets = [
+                        int(
+                            n if n.lower() != "0x" else "0",
+                            16 if n.lower().startswith("0x") else 8 if n.startswith("0") else 10,
+                        )
+                        for n in labels
+                    ]
+                    return all(n < 256 for n in octets[:-1]) and octets[-1] < 256 ** (
+                        5 - len(octets)
+                    )
                 return True
-            return fmt == "uri-reference" or fmt == "uri" and bool(parts.scheme)
+            return fmt == "uri-reference" or (fmt == "uri" and bool(parts.scheme))
         if fmt != "password" and strict:
             return None
         return True
@@ -98,8 +140,9 @@ def _format(s: str, fmt: str, strict: bool):
         return False
 
 
-def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
-                         strict_formats: bool = False) -> str | None:
+def validate_json_schema(
+    schema: Any, value: Any, *, output: bool = False, strict_formats: bool = False
+) -> str | None:
     """Return the first error, or None. Remote references never trigger I/O."""
     remaining = 500_000 if output else 50_000
     pattern_budget = 4_000_000
@@ -135,9 +178,15 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
             raise ValueError("invalid schema")
         if "type" in s:
             types = s["type"] if isinstance(s["type"], list) else [s["type"]]
-            kinds = {"null": v is None, "string": isinstance(v, str), "object": isinstance(v, dict),
-                     "array": isinstance(v, list), "boolean": isinstance(v, bool), "number": _is_number(v),
-                     "integer": _is_number(v) and int(v) == v}
+            kinds = {
+                "null": v is None,
+                "string": isinstance(v, str),
+                "object": isinstance(v, dict),
+                "array": isinstance(v, list),
+                "boolean": isinstance(v, bool),
+                "number": _is_number(v),
+                "integer": _is_number(v) and int(v) == v,
+            }
             if not types or any(t not in kinds for t in types):
                 raise ValueError("invalid schema type")
             if not any(kinds[t] for t in types):
@@ -176,7 +225,11 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                     matches += 1
                 elif keyword == "allOf":
                     return path, "allOf"
-            if not matches or (keyword == "oneOf" and matches != 1) or (keyword == "allOf" and matches != len(nodes)):
+            if (
+                not matches
+                or (keyword == "oneOf" and matches != 1)
+                or (keyword == "allOf" and matches != len(nodes))
+            ):
                 return path, keyword
         if "const" in s and not _equal(s["const"], v, depth, charge):
             return path, "unexpected value"
@@ -251,8 +304,12 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
                 x = s[field]
                 if not _is_number(x):
                     raise ValueError("invalid numeric constraint")
-                if {"minimum": v < x, "maximum": v > x, "exclusiveMinimum": v <= x,
-                    "exclusiveMaximum": v >= x}[field]:
+                if {
+                    "minimum": v < x,
+                    "maximum": v > x,
+                    "exclusiveMinimum": v <= x,
+                    "exclusiveMaximum": v >= x,
+                }[field]:
                     return path, field
         return None
 
@@ -266,17 +323,27 @@ def validate_json_schema(schema: Any, value: Any, *, output: bool = False,
             path, component = path
             parts.append(f"[{component}]" if type(component) is int else f".{component}")
         return "$" + "".join(reversed(parts)) + ": " + message
-    except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError, RecursionError) as exc:
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        OverflowError,
+        AttributeError,
+        RecursionError,
+    ) as exc:
         return str(exc) if type(exc) is ValueError else "invalid schema"
 
 
 _COMPACT_INPUT = frozenset(
     "$ref $dynamicRef $recursiveRef allOf anyOf oneOf not if const enum minProperties maxProperties "
-    "patternProperties dependentSchemas dependentRequired dependencies propertyNames".split())
+    "patternProperties dependentSchemas dependentRequired dependencies propertyNames".split()
+)
 _COMPACT_OUTPUT = frozenset(
     "allOf anyOf oneOf prefixItems not if then else const enum dependencies dependentRequired "
     "dependentSchemas minProperties maxProperties patternProperties propertyNames unevaluatedProperties "
-    "contains minContains maxContains additionalItems unevaluatedItems".split())
+    "contains minContains maxContains additionalItems unevaluatedItems".split()
+)
 
 
 def compact_descriptor(tool: dict) -> tuple[dict, Any]:
@@ -289,16 +356,48 @@ def compact_descriptor(tool: dict) -> tuple[dict, Any]:
         nonlocal references
         if not isinstance(node, dict):
             return node, node, None
-        references |= bool(node.keys() & {"$ref", "$dynamicRef", "$id", "$anchor", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor"})
+        references |= bool(
+            node.keys()
+            & {
+                "$ref",
+                "$dynamicRef",
+                "$id",
+                "$anchor",
+                "$dynamicAnchor",
+                "$recursiveRef",
+                "$recursiveAnchor",
+            }
+        )
         if _MARK in node and (not named or node[_MARK] != "omit"):
             raise ValueError("Use x-agentgate-compact: omit only on a property")
-        for key in ("$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"):
+        for key in (
+            "$defs",
+            "definitions",
+            "patternProperties",
+            "dependentSchemas",
+            "dependencies",
+        ):
             for child in node.get(key, {}).values():
                 if walk(child)[2] is not None:
                     raise ValueError("Compact projection through a schema map")
-        for key in ("oneOf", "anyOf", "allOf", "prefixItems", "items", "additionalProperties", "not",
-                    "contains", "if", "then", "else", "unevaluatedProperties", "additionalItems",
-                    "unevaluatedItems", "contentSchema", "propertyNames"):
+        for key in (
+            "oneOf",
+            "anyOf",
+            "allOf",
+            "prefixItems",
+            "items",
+            "additionalProperties",
+            "not",
+            "contains",
+            "if",
+            "then",
+            "else",
+            "unevaluatedProperties",
+            "additionalItems",
+            "unevaluatedItems",
+            "contentSchema",
+            "propertyNames",
+        ):
             children = node.get(key, [])
             if key == "items" and isinstance(children, dict):
                 continue
@@ -327,35 +426,56 @@ def compact_descriptor(tool: dict) -> tuple[dict, Any]:
         kind = "array" if array else "object"
         types = node.get("type", kind)
         types = set(types if isinstance(types, list) else [types])
-        if (kind not in types or types - {kind, "null"} or changes and array or
-                node.keys() & _COMPACT_OUTPUT):
+        if (
+            kind not in types
+            or types - {kind, "null"}
+            or (changes and array)
+            or node.keys() & _COMPACT_OUTPUT
+        ):
             raise ValueError("Ambiguous compact output constraints")
         for key in ("default", "example", "examples"):
             small.pop(key, None)
         if array:
             full["items"], small["items"] = left, right
             small.pop("uniqueItems", None)
-            return full, small, lambda value: [array(item) for item in value] if isinstance(value, list) else value
+            return (
+                full,
+                small,
+                lambda value: [array(item) for item in value] if isinstance(value, list) else value,
+            )
         if "required" in small:
             small["required"] = [k for k in small["required"] if changes.get(k) is not False]
 
         def project(value):
             if not isinstance(value, dict):
                 return value
-            return {k: changes[k](v) if k in changes else v for k, v in value.items() if changes.get(k) is not False}
+            return {
+                k: changes[k](v) if k in changes else v
+                for k, v in value.items()
+                if changes.get(k) is not False
+            }
 
         return full, small, project
 
     full, small, project = walk(root)
-    if project is None:
+    if project is None or not isinstance(root, dict):
         return tool, None
     input_schema = tool["inputSchema"]
-    if (references or root.get("type") != "object" or input_schema.get("type") != "object" or
-            input_schema.keys() & _COMPACT_INPUT or
-            "responseMode" in input_schema.get("required", []) or "responseMode" in input_schema.get("properties", {})):
-        raise ValueError("Automatic compact projection requires plain objects and an unused responseMode")
+    if (
+        references
+        or root.get("type") != "object"
+        or input_schema.get("type") != "object"
+        or input_schema.keys() & _COMPACT_INPUT
+        or "responseMode" in input_schema.get("required", [])
+        or "responseMode" in input_schema.get("properties", {})
+    ):
+        raise ValueError(
+            "Automatic compact projection requires plain objects and an unused responseMode"
+        )
     input_schema.setdefault("properties", {})["responseMode"] = deepcopy(_RESPONSE_MODE)
     tool["outputSchema"] = {"type": "object", "anyOf": [full, small]}
-    tool["description"] = (tool.get("description", "").strip() +
-                           ' Use responseMode: "compact" for a smaller result. Omit it for the full result.').strip()
+    tool["description"] = (
+        tool.get("description", "").strip()
+        + ' Use responseMode: "compact" for a smaller result. Omit it for the full result.'
+    ).strip()
     return tool, project

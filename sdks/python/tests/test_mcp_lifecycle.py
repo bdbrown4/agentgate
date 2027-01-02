@@ -25,6 +25,42 @@ async def initialize(c, key=None):
     return res.headers["mcp-session-id"]
 
 
+def test_error_projection_does_not_mutate_a_cached_approval_notice():
+    notice = {
+        "isError": True,
+        "structuredContent": {"approval": {"status": "pending"}},
+        "_meta": {"host": True},
+    }
+
+    class CachedApproval:
+        def mount(self, gateway):
+            pass
+
+        async def authorize(self, info, args, ctx, params, modern):
+            return notice
+
+    async def run():
+        g = AgentGateway(name="shop", url=SITE, approvals=CachedApproval())
+
+        @g.tool("quote", public=True, output_schema={"type": "object"})
+        async def quote(args, ctx):
+            pytest.fail("A pending approval must stop the handler")
+
+        async with client(g) as c:
+            for rid in (1, 2):
+                res = await c.post("/mcp", json=rpc("tools/call", rid, name="quote"))
+                wire = res.json()["result"]
+                assert "structuredContent" not in wire
+                assert wire["_meta"]["io.github.bdbrown4.agentgate/errorData"] == {
+                    "approval": {"status": "pending"}
+                }
+                assert notice["_meta"] == {"host": True}
+                assert "structuredContent" in notice
+        await g.aclose()
+
+    asyncio.run(run())
+
+
 def test_anonymous_and_authenticated_session_limits_are_isolated():
     async def run():
         g = AgentGateway(name="shop", url=SITE, max_sessions=3, max_sessions_per_principal=2,

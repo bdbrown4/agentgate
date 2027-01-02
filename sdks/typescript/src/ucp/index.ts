@@ -6,7 +6,8 @@ import { bad, bytes, jsonBody } from './wire.ts';
 import { catalogSchemas, runCatalog, UcpCatalogError, type UcpCatalog } from './catalog.ts';
 import { commerceOperations, type UcpCommerce } from './commerce.ts';
 import { UcpError, type Operation, type OperationInput } from './operations.ts';
-import { pinPlatforms, profile, publicHandlers, record, siteOrigin, type UcpPaymentHandlers, UCP_VERSION } from './profiles.ts';
+import { isRecord as record } from '../json-object.ts';
+import { pinPlatforms, profile, publicHandlers, siteOrigin, type UcpPaymentHandlers, UCP_VERSION } from './profiles.ts';
 
 export { UCP_VERSION, ucpCatalogPlatform } from './profiles.ts';
 export type { UcpPaymentHandlers } from './profiles.ts';

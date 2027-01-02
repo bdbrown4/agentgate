@@ -1,3 +1,4 @@
+import { isRecord, objectValue, type JsonObject } from '../json-object.ts';
 import type { GatewayOptions } from '../types.ts';
 import { hasScopes } from '../middleware.ts';
 import { cleanMetadata } from '../metadata.ts';
@@ -43,11 +44,14 @@ function failed(): never {
 async function discover(source: FederatedA2A) {
   const cardUrl = new URL(source.cardUrl ?? '/.well-known/agent-card.json', source.url).href;
   const card = await getCard(source, cardUrl, { 'a2a-version': source.version ?? '0.3' });
-  if (!Array.isArray(card?.skills)) throw new Error('A2A federation requires an agent card with skills.');
+  if (!isRecord(card) || !Array.isArray(card.skills)) {
+    throw new Error('A2A federation requires an agent card with skills.');
+  }
+  const skills: unknown[] = card.skills;
   const selected = source.skills.map(id => {
-    const matches = card.skills.filter((skill: AgentSkill) => skill?.id === id);
-    const item = matches[0];
-    if (matches.length !== 1 || typeof item.name !== 'string' || typeof item.description !== 'string') {
+    const matches = skills.filter(skill => objectValue(skill)?.id === id);
+    const item = objectValue(matches[0]);
+    if (matches.length !== 1 || !item || typeof item.name !== 'string' || typeof item.description !== 'string') {
       throw new Error('A2A federation requires one matching skill on the agent card: ' + id);
     }
     const selector = source.namespace + '__' + id;
@@ -62,9 +66,9 @@ async function discover(source: FederatedA2A) {
     return { skill, route: { selector, source } };
   });
   const advertised = Array.isArray(card.supportedInterfaces) && card.supportedInterfaces.find(
-    (entry: Record<string, unknown>) => entry?.protocolBinding === 'JSONRPC' && entry.url === source.url &&
+    (entry: unknown) => isRecord(entry) && entry.protocolBinding === 'JSONRPC' && entry.url === source.url &&
       entry.protocolVersion === (source.version ?? '0.3'));
-  observeVersion(source, advertised?.protocolVersion ?? card.protocolVersion, card.version);
+  observeVersion(source, objectValue(advertised)?.protocolVersion ?? card.protocolVersion, card.version);
   observeContract(source, selected.map(({ skill }) => skill));
   return selected;
 }
@@ -95,10 +99,13 @@ async function resolve(ctx: Context, routes: Map<string, Route>, id: string) {
   return { route, binding };
 }
 
-function messageReply(value: any, taskId?: string, contextId?: string) {
-  if (!value || !Array.isArray(value.parts) || !value.parts.length ||
+function validParts(parts: unknown): parts is unknown[] {
+  return Array.isArray(parts) && parts.every((part: unknown) => typeof objectValue(part)?.kind === 'string');
+}
+
+function messageReply(value: unknown, taskId?: string, contextId?: string) {
+  if (!isRecord(value) || !validParts(value.parts) || !value.parts.length ||
       (value.messageId != null && typeof value.messageId !== 'string') ||
-      !value.parts.every((part: any) => typeof part?.kind === 'string') ||
       (value.role !== 'agent' && value.role !== 'user')) failed();
   return {
     kind: 'message', role: value.role, messageId: value.messageId ?? crypto.randomUUID(), parts: value.parts,
@@ -106,28 +113,94 @@ function messageReply(value: any, taskId?: string, contextId?: string) {
   };
 }
 
-// A2A 1.0 wraps SendMessage replies and uses enum names. Return the gateway's
-// native 0.3 shapes so the inbound caller can independently choose a revision.
-async function delegate(route: Route, ctx: Context, message?: A2AMessage, binding?: Binding,
-  localTask?: string, cancel = false) {
+type Delegation =
+  | { action: 'send'; message: A2AMessage; binding?: Binding; localTask?: string }
+  | { action: 'get' | 'cancel'; binding: Binding; localTask: string };
+
+function remoteRequest(operation: Delegation, ctx: Context, modern: boolean) {
+  if (operation.action === 'send') {
+    return {
+      method: modern ? 'SendMessage' : 'message/send',
+      params: {
+        message: modern ? messageToV1(operation.message) : operation.message,
+        ...(ctx.acceptedOutputModes && { configuration: { acceptedOutputModes: ctx.acceptedOutputModes } }),
+      },
+    };
+  }
+  if (!operation.binding.taskId) missing();
+  const methods = modern
+    ? { get: 'GetTask', cancel: 'CancelTask' }
+    : { get: 'tasks/get', cancel: 'tasks/cancel' };
+  const method = methods[operation.action];
+  return { method, params: { id: operation.binding.taskId } };
+}
+
+// Only 1.0 SendMessage has a wrapper. Task reads and cancellations return a task directly.
+function unwrapReply(result: unknown, send: boolean, modern: boolean) {
+  if (!isRecord(result)) failed();
+  if (!send) return { raw: result, isMessage: false };
+  if (!modern) return { raw: result, isMessage: result.kind === 'message' };
+  if (result.message && result.task) failed();
+  const raw = result.message || result.task;
+  if (!isRecord(raw)) failed();
+  return { raw, isMessage: !!result.message };
+}
+
+function artifactReply(artifact: unknown, modern: boolean) {
+  if (!isRecord(artifact) || !Array.isArray(artifact.parts)) failed();
+  for (const field of ['artifactId', 'name', 'description']) {
+    if (artifact[field] != null && typeof artifact[field] !== 'string') failed();
+  }
+  const parts = modern ? artifact.parts.map(partFromV1) : artifact.parts;
+  if (!validParts(parts)) failed();
+  return {
+    artifactId: artifact.artifactId, name: artifact.name, description: artifact.description,
+    parts,
+  };
+}
+
+// Reconstruct ownership from the verified local binding. A fresh replica does
+// not have to trust or cache remote metadata.
+function taskReply(raw: JsonObject, id: string, binding: Binding, modern: boolean) {
+  const { owner, tenant, localContext: contextId } = binding;
+  const toMessage = (value: unknown) => messageReply(modern ? messageFromV1(value) : value, id, contextId);
+  const status = objectValue(raw.status);
+  if ((!modern && raw.kind !== 'task') || typeof status?.state !== 'string') failed();
+  const state = modern ? status.state.replace(/^TASK_STATE_/, '').toLowerCase().replaceAll('_', '-') : status.state;
+  if (!states.has(state)) failed();
+  if (raw.history != null && !Array.isArray(raw.history)) failed();
+  if (raw.artifacts != null && !Array.isArray(raw.artifacts)) failed();
+  return {
+    kind: 'task', id, ...(contextId && { contextId }),
+    ...((owner !== null || tenant !== undefined) && {
+      metadata: {
+        ...(owner !== null && { owner }),
+        ...(tenant !== undefined && { tenant }),
+      },
+    }),
+    status: {
+      state,
+      ...(status.timestamp ? { timestamp: status.timestamp } : {}),
+      ...(status.message ? { message: toMessage(status.message) } : {}),
+    },
+    ...(raw.history && { history: raw.history.map(toMessage) }),
+    ...(raw.artifacts && { artifacts: raw.artifacts.map((item: unknown) => artifactReply(item, modern)) }),
+  };
+}
+
+async function delegate(route: Route, ctx: Context, operation: Delegation) {
   const { source, selector } = route;
+  const { binding, localTask } = operation;
   const modern = source.version === '1.0';
-  const method = message ? (modern ? 'SendMessage' : 'message/send') :
-    cancel ? (modern ? 'CancelTask' : 'tasks/cancel') : (modern ? 'GetTask' : 'tasks/get');
-  const params = message ? {
-    message: modern ? messageToV1(message) : message,
-    ...(ctx.acceptedOutputModes && { configuration: { acceptedOutputModes: ctx.acceptedOutputModes } }),
-  } : { id: binding!.taskId };
+  const { method, params } = remoteRequest(operation, ctx, modern);
 
   try {
     const { result } = await rpc(source, method, params, {
       signal: ctx.signal, headers: { 'a2a-version': source.version ?? '0.3' },
     });
-    if (modern && message && result?.message && result?.task) failed();
-    const isMessage = message && (modern ? !!result?.message : result?.kind === 'message');
-    const raw = modern && message ? (isMessage ? result.message : result?.task) : result;
-    if (!raw || (raw.contextId != null && typeof raw.contextId !== 'string') ||
-        (binding?.contextId && raw.contextId && raw.contextId !== binding.contextId)) failed();
+    const { raw, isMessage } = unwrapReply(result, operation.action === 'send', modern);
+    if (raw.contextId != null && typeof raw.contextId !== 'string') failed();
+    if (binding?.contextId && raw.contextId && raw.contextId !== binding.contextId) failed();
     const remoteContext = raw.contextId || binding?.contextId;
     const contextId = binding?.localContext ?? (remoteContext ? contextPrefix + crypto.randomUUID() : undefined);
     const base: Binding = {
@@ -136,41 +209,17 @@ async function delegate(route: Route, ctx: Context, message?: A2AMessage, bindin
       contextId: remoteContext, localContext: contextId,
     };
     const store = ctx.gateway.options.state;
-    const toMessage = (value: unknown, taskId?: string) =>
-      messageReply(modern ? messageFromV1(value) : value, taskId, contextId);
     if (isMessage) {
       if (raw.taskId && raw.taskId !== binding?.taskId) failed();
-      const reply = toMessage(raw, localTask);
+      const reply = messageReply(modern ? messageFromV1(raw) : raw, localTask, contextId);
       if (reply.role !== 'agent') failed();
       if (contextId) await store.set(key(ctx, contextId), base, ttl);
       if (localTask && binding?.taskId) await store.set(key(ctx, localTask), { ...base, taskId: binding.taskId }, ttl);
       return reply;
     }
-    if ((!modern && raw.kind !== 'task') || typeof raw.id !== 'string' || !raw.id ||
-        (binding?.taskId && binding.taskId !== raw.id) || typeof raw.status?.state !== 'string') failed();
+    if (typeof raw.id !== 'string' || !raw.id || (binding?.taskId && binding.taskId !== raw.id)) failed();
     const id = localTask ?? taskPrefix + crypto.randomUUID();
-    const state = modern ? raw.status.state.replace(/^TASK_STATE_/, '').toLowerCase().replaceAll('_', '-') : raw.status.state;
-    if (!states.has(state)) failed();
-    const task = {
-      kind: 'task', id, ...(contextId && { contextId }),
-      // Reconstruct ownership from the verified local binding. A fresh
-      // replica does not have to trust or cache remote metadata.
-      ...((!ctx.principal.anonymous || ctx.principal.tenant !== undefined) && {
-        metadata: {
-          ...(!ctx.principal.anonymous && { owner: ctx.principal.id }),
-          ...(ctx.principal.tenant !== undefined && { tenant: ctx.principal.tenant }),
-        },
-      }),
-      status: {
-        state, ...(raw.status.timestamp && { timestamp: raw.status.timestamp }),
-        ...(raw.status.message && { message: toMessage(raw.status.message, id) }),
-      },
-      ...(raw.history && { history: raw.history.map((entry: unknown) => toMessage(entry, id)) }),
-      ...(raw.artifacts && { artifacts: raw.artifacts.map((artifact: any) => ({
-        artifactId: artifact.artifactId, name: artifact.name, description: artifact.description,
-        parts: modern ? artifact.parts.map(partFromV1) : artifact.parts,
-      })) }),
-    };
+    const task = taskReply(raw, id, base, modern);
     if (contextId) await store.set(key(ctx, contextId), base, ttl);
     await store.set(key(ctx, id), { ...base, taskId: raw.id }, ttl);
     return task;
@@ -202,8 +251,7 @@ export async function federateA2A(local: Local, sources: FederatedA2A[]): Promis
       return fallback ? fallback(id, ctx) : A2A_TASK_FALLTHROUGH;
     }
     const { route, binding } = await resolve(ctx, routes, id);
-    if (!binding.taskId) missing();
-    return delegate(route, ctx, undefined, binding, id, cancel);
+    return delegate(route, ctx, { action: cancel ? 'cancel' : 'get', binding, localTask: id });
   }
 
   return {
@@ -238,7 +286,9 @@ export async function federateA2A(local: Local, sources: FederatedA2A[]): Promis
         ...(prior?.binding.taskId && { taskId: prior.binding.taskId }),
         ...(prior?.binding.contextId && { contextId: prior.binding.contextId }),
       };
-      return delegate(route, ctx, outbound, prior?.binding, message.taskId ?? undefined);
+      return delegate(route, ctx, {
+        action: 'send', message: outbound, binding: prior?.binding, localTask: message.taskId ?? undefined,
+      });
     },
   };
 }

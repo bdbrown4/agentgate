@@ -4,6 +4,17 @@ from agentgate_connect.policy import ToolPolicy,PolicyRule
 from fixture_approval import exchange, SITE
 
 
+class ReceiptSnapshot:
+    def __init__(self, receipt):
+        self.receipt = receipt
+
+    async def get(self, operation_id):
+        return self.receipt if self.receipt["operationId"] == operation_id else None
+
+    async def save(self, receipt):
+        pass
+
+
 class FaultStore:
     def __init__(self, store, options):
         self.store = store
@@ -13,6 +24,13 @@ class FaultStore:
 
     def __getattr__(self, member):
         return getattr(self.store, member)
+
+    async def add(self, key, value, ttl=None):
+        added = await self.store.add(key, value, ttl)
+        if added and self.fault == "budget-index" and key.startswith("payments:budget:live:"):
+            self.fault = None
+            raise OSError("injected record failure")
+        return added
 
     async def set(self, key, value, ttl=None):
         point = None
@@ -36,12 +54,17 @@ def user(name):
 
 async def run(store,c):
     sandbox=p.SandboxMethod(c.get("behaviors",[]))
+    if "evidence" in c:
+        async def status(request):
+            return c["evidence"]
+        sandbox.status = status
     rule=c.get("rule")
     policy=ToolPolicy([PolicyRule(rule["effect"],rule["tool"],max_uses=rule.get("maxUses"))]) if rule else None
     gate=ApprovalGate(store,url=lambda i:SITE+"/consent/"+i) if c.get("approvals") else None
-    budget=p.SpendBudget(store,c["limits"])
     state = FaultStore(store,c) if c.get("fault") else store
-    engine=p.PaymentsEngine(state,[sandbox],budget=budget,policy=policy,approvals=gate)
+    budget=p.SpendBudget(state,c["limits"])
+    archive = ReceiptSnapshot(c["archive"]) if "archive" in c else None
+    engine=p.PaymentsEngine(state,[sandbox],budget=budget,policy=policy,approvals=gate,receipts=archive)
     g=AgentGateway(name="Merchant",url=SITE,base_path="/api",state=store,
                    verify=lambda k,_:user(k) if k in ("viewer","buyer","alice","bob") else None)
     p.mount_payments(g,engine=engine,merchant="Café 🥐",price=p.catalog_price({"茶":p.money(125,p.money_format("USD",2))},"v7"))

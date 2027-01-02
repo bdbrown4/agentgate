@@ -203,19 +203,27 @@ async fn main() -> Result<(), TransactionError> {
 The application supplies 2 to 16 distinct route labels, real adapters, an independent observer and expected state. Choose the routes that can actually perform this effect. Keep a read-only status endpoint out of a capture race. This example uses a host fixture named `shop` and an approved purchase that only the fixture can settle.
 
 ```ts
-import { runTransactionContract } from '@bdbrown4/agentgate/testing';
+import { runTransactionContract, type TransactionContract } from '@bdbrown4/agentgate/testing';
 
-await runTransactionContract({
-  routes: ['checkout', 'mcp'],
-  scenario: 'recovery',
-  reference: 'receipt-42',
-  before:    { attempts: 0, capturedCents: 0, orders: 0 },
-  uncertain: { attempts: 1, capturedCents: 2000, orders: 0 },
-  after:     { attempts: 1, capturedCents: 2000, orders: 1 },
-  invoke: (route, step) => shop.send(route, step),
-  observe: () => shop.readProcessorAndOrderTables(),
-  restart: () => shop.restartWorkersKeepingDatabase(),
-});
+type Shop = {
+  send: TransactionContract['invoke'];
+  readProcessorAndOrderTables: TransactionContract['observe'];
+  restartWorkersKeepingDatabase: NonNullable<TransactionContract['restart']>;
+};
+
+export function checkRecovery(shop: Shop) {
+  return runTransactionContract({
+    routes: ['checkout', 'mcp'],
+    scenario: 'recovery',
+    reference: 'receipt-42',
+    before:    { attempts: 0, capturedCents: 0, orders: 0 },
+    uncertain: { attempts: 1, capturedCents: 2000, orders: 0 },
+    after:     { attempts: 1, capturedCents: 2000, orders: 1 },
+    invoke: (route, step) => shop.send(route, step),
+    observe: () => shop.readProcessorAndOrderTables(),
+    restart: () => shop.restartWorkersKeepingDatabase(),
+  });
+}
 ```
 
 In `shop.send`, build a fresh protocol request for each step. Check the transport, envelope, request ID and response shape before returning a normalized outcome. Reject a broken adapter or timeout. Only report `forbidden` or `conflict` for those explicit application decisions. The lost reply is injected **between the fake provider and the app**. The adapter must see a valid pending business response from the app.

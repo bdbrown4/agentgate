@@ -104,7 +104,7 @@ export function buildPublicDescription(gateway: AgentGateway, options: PublicDes
 // Escape delimiters, HTML, entity references, emphasis and table separators.
 function markdownText(text: string, limit = 2048): string {
   return cleanMetadata(text, limit)
-    .replace(/[\\`*\[\]<>#|~&!]/g, '\\$&')
+    .replace(/[\\`*[\]<>#|~&!]/g, '\\$&')
     .replace(/(^|\W)_(?=\S)|_(?=\W|$)/g, value => value.slice(0, -1) + '\\_');
 }
 

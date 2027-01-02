@@ -338,9 +338,11 @@ export class OperationJournal {
   }
 
   async [interruptPayment](claim: OperationRecord, dispatched: boolean): Promise<boolean> {
-    if (claim.status !== 'running') return false;
+    const interrupted = dispatched && claim.status === 'cancelled' && claim.cancelledFrom === 'running';
+    if (claim.status !== 'running' && !interrupted) return false;
     const next: OperationRecord = { ...claim, status: dispatched ? 'unknown' : 'pending', updatedAt: this.stamp() };
     delete next.claimToken;
+    delete next.cancelledFrom;
     if (dispatched) next.error = 'Interrupted while recording the provider outcome';
     // Preserve the attempt and reservation ID. A decision, cancellation or
     // later retry makes this snapshot stale and must never be overwritten.

@@ -43,6 +43,10 @@ internal static partial class GatewayChecks
     {
         SpendLimitSettings();
         await InterruptedHold();
+        await InterruptedBeforeDispatch();
+        await ReservationErrors();
+        await ValidateBeforeClaim();
+        await CancelDuringReservation();
         await LatePayment();
         await ConcurrentPayments();
         await PaymentAccess();
@@ -143,6 +147,137 @@ internal static partial class GatewayChecks
             try { _ = new SpendBudget(store, [bad]); throw new Exception("Invalid typed budget accepted"); }
             catch (ArgumentException) { }
         }
+    }
+
+    private static async Task InterruptedBeforeDispatch()
+    {
+        foreach (var cancel in new[] { false, true })
+        {
+            using var store = new ProbeStore();
+            using var lifetime = new CancellationTokenSource();
+            var provider = new SandboxMethod(allowInProduction: true);
+            var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+            var engine = new PaymentsEngine(store, [provider])
+            {
+                Budget = budget,
+                Policy = new ToolPolicy([PolicyRule.AllowOnce("buy")])
+            };
+            var purchase = Purchase("last-ownership-read");
+
+            // Interrupt the journal read that follows a successful budget hold.
+            store.After = (operation, key, value) =>
+            {
+                if (operation != "cas" || value is not JsonObject row || (string?)row["status"] != "running") return;
+                store.After = null;
+                store.Before = (verb, requested, _) =>
+                {
+                    if (verb != "get" || requested != key) return;
+                    store.Before = null;
+                    if (cancel) lifetime.Cancel();
+                    else throw new IOException("interrupted ownership read");
+                };
+            };
+            try
+            {
+                await engine.PayAsync(Shopper, purchase, lifetime.Token);
+                throw new Exception("Missing interruption before payment dispatch");
+            }
+            catch (OperationCanceledException) when (cancel && lifetime.IsCancellationRequested) { }
+            catch (IOException) when (!cancel) { }
+
+            Require(provider.Captures == 0, "Interrupted request reached the provider");
+            Require(await budget.WindowTotalAsync("USD") == 0, "An undispatched payment retained a hold");
+            var retry = await engine.PayAsync(Shopper, purchase);
+            var replay = await engine.PayAsync(Shopper, purchase);
+            Require((string?)retry["result"] == "paid" && (string?)replay["result"] == "already-paid" &&
+                provider.Captures == 1 && await budget.WindowTotalAsync("USD") == 250,
+                "Recovery must settle a single capture");
+        }
+    }
+
+    private static async Task CancelDuringReservation()
+    {
+        using var store = new ProbeStore();
+        var provider = new SandboxMethod(allowInProduction: true);
+        var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+        var engine = new PaymentsEngine(store, [provider]) { Budget = budget };
+        store.After = (_, _, value) =>
+        {
+            if (value is not JsonObject hold || (string?)hold["state"] != "held") return;
+            store.After = null;
+            engine.Journal.CancelAsync((string)hold["operationId"]!, Shopper).GetAwaiter().GetResult();
+        };
+        var result = await engine.PayAsync(Shopper, Purchase("cancel-hold"));
+        var id = (string)result["operationId"]!;
+        Require((string?)result["result"] == "needs-reconcile" && provider.Captures == 0,
+            "Cancelled journal entry reached provider");
+        Require(await engine.Journal.StatusAsync(id) == "cancelled" && await budget.WindowTotalAsync("USD") == 0,
+            "Cancellation before dispatch changed the journal or left a live hold");
+    }
+
+    private static async Task ValidateBeforeClaim()
+    {
+        using var store = new ProbeStore();
+        var provider = new SandboxMethod(allowInProduction: true);
+        var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+        var engine = new PaymentsEngine(store, [provider])
+        {
+            Budget = budget,
+            Policy = new ToolPolicy([PolicyRule.AllowOnce("buy")])
+        };
+        var purchase = Purchase("bad-description");
+        purchase["description"] = new JsonObject();
+        try
+        {
+            await engine.PayAsync(Shopper, purchase);
+            throw new Exception("Invalid payment description reached dispatch");
+        }
+        catch (InvalidOperationException) { }
+        Require(provider.Captures == 0 && await budget.WindowTotalAsync("USD") == 0,
+            "Invalid dispatch input left a live hold");
+        purchase["description"] = "One tea";
+        var result = await engine.PayAsync(Shopper, purchase);
+        Require((string?)result["result"] == "paid" && provider.Captures == 1,
+            "Valid retry did not retain its one-time grant");
+    }
+
+    private static async Task ReservationErrors()
+    {
+        using var store = new ProbeStore();
+        var budget = new SpendBudget(store, [new("USD", 2, PerWindow: 250)]);
+        const string message = "Reservation is missing or already closed";
+        try
+        {
+            await budget.ReleaseAsync("missing");
+            throw new Exception("Releasing an absent reservation should fail");
+        }
+        catch (InvalidOperationException ex) when (ex.Message == message) { }
+
+        // A store can report the same text. Idempotent cleanup must propagate
+        // that error because the hold may still be open.
+        var failure = new InvalidOperationException(message);
+        var provider = new TestPayment
+        {
+            Dispatch = (_, _) =>
+            {
+                store.Before = (verb, key, _) =>
+                {
+                    if (verb != "get" || !key.StartsWith("payments:budget:reservation:", StringComparison.Ordinal)) return;
+                    store.Before = null;
+                    throw failure;
+                };
+                return ValueTask.FromResult(new DispatchResult(false, Definitive: true));
+            }
+        };
+        var engine = new PaymentsEngine(store, [provider]) { Budget = budget };
+        try
+        {
+            await engine.PayAsync(Shopper, Purchase("failed-release"));
+            throw new Exception("A failed reservation read was mistaken for a closed hold");
+        }
+        catch (InvalidOperationException ex) when (ex == failure) { }
+        Require(provider.Count == 1 && await budget.WindowTotalAsync("USD") == 250,
+            "A failed cleanup must leave unconfirmed spend accounted for");
     }
 
     private static async Task InterruptedHold()

@@ -86,6 +86,11 @@ type Hold struct {
 	Amount      Money  `json:"amount"`
 	TTLSeconds  int64  `json:"ttlSeconds,omitempty"`
 }
+
+func (h Hold) matches(r *Reservation) bool {
+	return r.ID == h.ID && r.OperationID == h.OperationID && r.PrincipalID == h.PrincipalID && r.Amount == h.Amount
+}
+
 type SpendBudget struct {
 	Store                       state.Store
 	Limits                      []SpendLimit
@@ -361,7 +366,7 @@ func (b *SpendBudget) Reserve(ctx context.Context, h Hold) (reserved *Reservatio
 		return nil, err
 	}
 	if v != nil {
-		if v.Amount != a || v.PrincipalID != h.PrincipalID || v.OperationID != h.OperationID {
+		if !h.matches(v) {
 			return nil, limited("Reservation %s already exists with different terms", h.ID)
 		}
 		if v.State == "settled" {
@@ -457,6 +462,10 @@ func (b *SpendBudget) Remaining(ctx context.Context, code string) (*Money, error
 	return &v, e
 }
 func (b *SpendBudget) Reconcile(ctx context.Context, id, outcome string) (*Reservation, error) {
+	return b.transition(ctx, id, outcome, nil)
+}
+
+func (b *SpendBudget) transition(ctx context.Context, id, outcome string, expected *Hold) (*Reservation, error) {
 	if outcome != "settled" && outcome != "released" {
 		return nil, ErrBudgetTransition
 	}
@@ -465,7 +474,7 @@ func (b *SpendBudget) Reconcile(ctx context.Context, id, outcome string) (*Reser
 		if e != nil {
 			return nil, e
 		}
-		if v == nil || v.State != "held" {
+		if v == nil || v.State != "held" || (expected != nil && !expected.matches(v)) {
 			return nil, ErrBudgetTransition
 		}
 		next := *v
@@ -517,7 +526,7 @@ func (b *SpendBudget) confirm(ctx context.Context, h Hold) error {
 		if err != nil {
 			return err
 		}
-		if old != nil && (old.PrincipalID != h.PrincipalID || old.OperationID != h.OperationID || old.Amount != h.Amount) {
+		if old != nil && !h.matches(old) {
 			return ErrBudgetTransition
 		}
 		if old == nil || old.State != "settled" {

@@ -8,6 +8,7 @@
 // document itself declares as ordinary header parameters, which are
 // skipped for authorization/cookie unless explicitly opted in).
 
+import { isRecord as record } from '../json-object.ts';
 import type { McpTool } from '../surfaces/mcp.ts';
 import { validateJsonSchema, type JsonSchema } from '../validate.ts';
 import { cleanMetadata } from '../metadata.ts';
@@ -98,10 +99,6 @@ const sanitize = (name: string) =>
 
 type Schema = JsonSchema | boolean;
 type ResolvedParameter = Omit<OpenApiParameter, 'schema'> & { schema: Schema };
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** Resolve the URI fragment before decoding JSON pointer segments. */
 function resolvePointer(root: OpenApiDocument, ref: unknown): unknown {

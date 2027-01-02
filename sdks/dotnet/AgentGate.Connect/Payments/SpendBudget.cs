@@ -9,19 +9,19 @@ public sealed class BudgetExceededException(string reason) : InvalidOperationExc
 public sealed class SpendBudget
 {
     private readonly IStateStore store;
-    private readonly Dictionary<string,SpendLimit> limits;
+    private readonly Dictionary<string, SpendLimit> limits;
     private readonly string prefix;
     private readonly bool allowOther;
     private readonly TimeProvider clock;
     /// <summary>Use a dedicated store prefix per policy. Unconfigured assets are refused when limits exist.</summary>
-    public SpendBudget(IStateStore store,IEnumerable<SpendLimit> limits,string prefix="payments:budget:",
-        bool allowUnconfiguredCurrencies=false,TimeProvider? clock=null)
+    public SpendBudget(IStateStore store, IEnumerable<SpendLimit> limits, string prefix = "payments:budget:",
+        bool allowUnconfiguredCurrencies = false, TimeProvider? clock = null)
     {
-        this.store=store;
-        this.prefix=prefix;
-        this.clock=clock??TimeProvider.System;
+        this.store = store;
+        this.prefix = prefix;
+        this.clock = clock ?? TimeProvider.System;
         this.limits = new(StringComparer.Ordinal);
-        allowOther=allowUnconfiguredCurrencies;
+        allowOther = allowUnconfiguredCurrencies;
         ArgumentNullException.ThrowIfNull(limits);
         foreach (var limit in limits)
         {
@@ -33,14 +33,14 @@ public sealed class SpendBudget
     }
     private SpendLimit? Limit(string code)
     {
-        if (limits.TryGetValue(code,out var limit)) return limit;
-        if (limits.Count>0 && !allowOther)
+        if (limits.TryGetValue(code, out var limit)) return limit;
+        if (limits.Count > 0 && !allowOther)
             throw new BudgetExceededException($"No budget is configured for {code}; add a limit or set allowUnconfiguredCurrencies");
         return null;
     }
-    private string Key(string id)=>prefix+"reservation:"+id;
-    private string IndexKey(string code)=>prefix+"live:"+code;
-    internal static string Stamp(DateTimeOffset d)=>d.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ",CultureInfo.InvariantCulture);
+    private string Key(string id) => prefix + "reservation:" + id;
+    private string IndexKey(string code) => prefix + "live:" + code;
+    internal static string Stamp(DateTimeOffset d) => d.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(10);
 
     private async ValueTask<JsonArray> ExistingIds(CancellationToken token)
@@ -137,19 +137,27 @@ public sealed class SpendBudget
         return (total, last);
     }
 
+    private static bool MatchesTerms(JsonObject row, string id, string principalId, string operationId, Money amount) =>
+        (string?)row["id"] == id && (string?)row["principalId"] == principalId &&
+        (string?)row["operationId"] == operationId && Money.Read(row["amount"]) == amount;
+
     private static void VerifyTerms(JsonObject row, string id, string principalId, string operationId, Money amount)
     {
-        if ((string?)row["id"] != id || (string?)row["principalId"] != principalId ||
-            (string?)row["operationId"] != operationId || Money.Read(row["amount"]) != amount)
+        if (!MatchesTerms(row, id, principalId, operationId, amount))
             throw new BudgetExceededException($"Reservation {id} already exists with different terms");
     }
 
     private static JsonObject Record(string id, string principalId, string operationId, Money amount,
         DateTimeOffset now, int ttlSeconds) => new()
-    {
-        ["id"] = id, ["principalId"] = principalId, ["operationId"] = operationId, ["amount"] = amount.ToJson(),
-        ["state"] = "held", ["createdAt"] = Stamp(now), ["expiresAt"] = Stamp(now.AddSeconds(ttlSeconds))
-    };
+        {
+            ["id"] = id,
+            ["principalId"] = principalId,
+            ["operationId"] = operationId,
+            ["amount"] = amount.ToJson(),
+            ["state"] = "held",
+            ["createdAt"] = Stamp(now),
+            ["expiresAt"] = Stamp(now.AddSeconds(ttlSeconds))
+        };
 
     /// <summary>Book a hold exactly once. Release it on definitive failure or settle on success.</summary>
     public async ValueTask<JsonObject> ReserveAsync(string id, string principalId, string operationId, Money amount,
@@ -213,13 +221,13 @@ public sealed class SpendBudget
     }
 
     /// <summary>Include unsettled holds from older windows.</summary>
-    public async ValueTask<long> WindowTotalAsync(string currency,CancellationToken token=default)=>(await Live(currency,token)).Total;
+    public async ValueTask<long> WindowTotalAsync(string currency, CancellationToken token = default) => (await Live(currency, token)).Total;
     /// <summary>Available spend in the current window or null if uncapped.</summary>
-    public async ValueTask<Money?> RemainingAsync(string currency,CancellationToken token=default)
+    public async ValueTask<Money?> RemainingAsync(string currency, CancellationToken token = default)
     {
-        var l=Limit(currency);
-        if(l?.PerWindow is not long cap)return null;
-        return new Money(Math.Max(0,cap-await WindowTotalAsync(currency,token)),new MoneyFormat(currency,l.Decimals));
+        var l = Limit(currency);
+        if (l?.PerWindow is not long cap) return null;
+        return new Money(Math.Max(0, cap - await WindowTotalAsync(currency, token)), new MoneyFormat(currency, l.Decimals));
     }
     private TimeSpan SettlementTtl(string code, DateTimeOffset now)
     {
@@ -255,31 +263,40 @@ public sealed class SpendBudget
     }
 
     /// <summary>Close a held reservation using a provider-confirmed outcome.</summary>
-    public async ValueTask<JsonObject> ReconcileAsync(string id,string outcome,CancellationToken token=default)
+    public async ValueTask<JsonObject> ReconcileAsync(string id, string outcome, CancellationToken token = default) =>
+        await TryReconcileAsync(id, outcome, token) ??
+        throw new InvalidOperationException("Reservation is missing or already closed");
+
+    // No active hold is a normal outcome during recovery. Store failures and
+    // competing updates still propagate to the owner of the payment.
+    internal async ValueTask<JsonObject?> TryReconcileAsync(string id, string outcome, CancellationToken token,
+        (string PrincipalId, string OperationId, Money Amount)? expected = null)
     {
-        if(outcome is not ("settled" or "released"))throw new ArgumentException("Unknown outcome");
-        for(int i=0;i<5;i++)
+        if (outcome is not ("settled" or "released")) throw new ArgumentException("Unknown outcome");
+        for (int i = 0; i < 5; i++)
         {
-            var key=Key(id);
-            if(await store.GetAsync(key,token) is not JsonObject current||(string?)current["state"]!="held")
-                throw new InvalidOperationException("Reservation is missing or already closed");
-            var next=current.DeepClone().AsObject();
-            next["state"]=outcome;
-            TimeSpan? ttl=null;
-            if(outcome=="settled")
+            var key = Key(id);
+            if (await store.GetAsync(key, token) is not JsonObject current || (string?)current["state"] != "held")
+                return null;
+            if (expected is { } terms && !MatchesTerms(current, id, terms.PrincipalId, terms.OperationId, terms.Amount))
+                return null;
+            var next = current.DeepClone().AsObject();
+            next["state"] = outcome;
+            TimeSpan? ttl = null;
+            if (outcome == "settled")
             {
-                var now=clock.GetUtcNow();
-                next["settledAt"]=Stamp(now);
+                var now = clock.GetUtcNow();
+                next["settledAt"] = Stamp(now);
                 ttl = SettlementTtl(Money.Read(next["amount"]).Format.Code, now);
             }
-            if(await store.CompareAndSetAsync(key,current,next,ttl,token))return next;
+            if (await store.CompareAndSetAsync(key, current, next, ttl, token)) return next;
         }
         throw new InvalidOperationException("Reservation changed concurrently");
     }
     /// <summary>Keep the amount in spend until the currency window rolls over.</summary>
-    public ValueTask<JsonObject> SettleAsync(string id,CancellationToken token=default)=>ReconcileAsync(id,"settled",token);
+    public ValueTask<JsonObject> SettleAsync(string id, CancellationToken token = default) => ReconcileAsync(id, "settled", token);
     /// <summary>Release a hold without recording spend.</summary>
-    public ValueTask<JsonObject> ReleaseAsync(string id,CancellationToken token=default)=>ReconcileAsync(id,"released",token);
+    public ValueTask<JsonObject> ReleaseAsync(string id, CancellationToken token = default) => ReconcileAsync(id, "released", token);
     /// <summary>Add matching currencies without conversion.</summary>
-    public static Money? Total(IEnumerable<Money> amounts)=>amounts.Aggregate<Money,Money?>(null,(total,value)=>total==null?value:total+value);
+    public static Money? Total(IEnumerable<Money> amounts) => amounts.Aggregate<Money, Money?>(null, (total, value) => total == null ? value : total + value);
 }

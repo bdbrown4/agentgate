@@ -35,7 +35,7 @@ async function withStdout(fn: () => Promise<number>): Promise<{ code: number; ou
   }
 }
 
-const localIndex = () => pathToFileURL(join(process.cwd(), 'src', 'index.ts')).href;
+const localIndex = new URL('../src/index.ts', import.meta.url).href;
 
 test('agentgate init suggests the published package name and ships a working tool', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agentgate-'));
@@ -43,6 +43,10 @@ test('agentgate init suggests the published package name and ships a working too
     const { code, out } = await withStdout(() => main(['init', dir]));
     assert.equal(code, 0);
     assert.match(out, /npm install @bdbrown4\/agentgate/);
+    assert.ok(out.includes('from ' + dir));
+    assert.match(out, /npx @bdbrown4\/agentgate check/);
+    assert.match(out, /npx @bdbrown4\/agentgate serve/);
+    assert.doesNotMatch(out, /npx agentgate /);
     const config = await readFile(join(dir, 'agentgate.config.ts'), 'utf8');
     assert.match(config, /name: 'search_products'/);
     assert.match(config, /requireExplicitPolicy: true/);
@@ -65,7 +69,7 @@ test('agentgate check refuses a directory with no config', async () => {
 test('agentgate check reports interfaces and tools for a real config', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agentgate-'));
   try {
-    await writeFile(join(dir, 'agentgate.config.ts'), `import { createAgentGateway } from '${localIndex()}';
+    await writeFile(join(dir, 'agentgate.config.ts'), `import { createAgentGateway } from '${localIndex}';
 export const gateway = createAgentGateway({
   site: { name: 'Mentor Kitchen Supply', url: 'https://kitchen.example' },
   auth: { keys: [{ key: 'super-secret-value', name: 'storefront', scopes: ['quotes:write'] }] },
@@ -89,7 +93,7 @@ export const gateway = createAgentGateway({
 test('check reports every undeclared tool under v2 compatibility without failing the migration', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agentgate-'));
   try {
-    await writeFile(join(dir, 'agentgate.config.ts'), `import { createAgentGateway } from '${localIndex()}';
+    await writeFile(join(dir, 'agentgate.config.ts'), `import { createAgentGateway } from '${localIndex}';
 const item = { inputSchema: { type: 'object' }, handler: () => ({ content: [] }) };
 export const gateway = createAgentGateway({
   site: { name: 'Shop', url: 'https://shop.example' },
@@ -152,7 +156,7 @@ test('agentgate check flags the placeholder starter', async () => {
   try {
     await main(['init', dir]);
     const file = join(dir, 'agentgate.config.ts');
-    const config = (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex()}'`);
+    const config = (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex}'`);
     await writeFile(file, config, 'utf8');
     const { code, out } = await withStdout(() => main(['check', dir]));
     assert.equal(code, 1);
@@ -168,7 +172,7 @@ test('agentgate simulate runs a scripted conversation against the config', async
   try {
     await main(['init', dir]);
     const file = join(dir, 'agentgate.config.ts');
-    await writeFile(file, (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex()}'`), 'utf8');
+    await writeFile(file, (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex}'`), 'utf8');
     const chunks: string[] = [];
     const out = { write(chunk: string) { chunks.push(chunk); return true; } };
     const { simulate } = await import('../src/cli.ts');
@@ -192,6 +196,9 @@ test('guided setup writes a tailored config that passes check', async () => {
     const answers = Readable.from(['Mentor Kitchen Supply\n', 'https://kitchen.example\n', 'Book kayaks by the hour\n', 'n\n', 'echo\n', 'y\n']);
     const out = { text: '', write(chunk: string) { this.text += chunk; return true; } };
     const code = await guidedInit(dir, answers, out as unknown as NodeJS.WritableStream);
+    assert.ok(out.text.includes('from ' + dir));
+    assert.match(out.text, /npx @bdbrown4\/agentgate check/);
+    assert.doesNotMatch(out.text, /npx agentgate /);
     assert.equal(code, 0);
     assert.match(out.text, /Created .*agentgate\.config\.ts/);
 
@@ -203,7 +210,7 @@ test('guided setup writes a tailored config that passes check', async () => {
     assert.match(config, /requireExplicitPolicy: true/);
     assert.match(config, /public: true/);
     assert.match(config, /skills: \[\{ id: 'main'/, 'the A2A skill is included when asked for');
-    await writeFile(file, config.replace("'@bdbrown4/agentgate'", `'${localIndex()}'`), 'utf8');
+    await writeFile(file, config.replace("'@bdbrown4/agentgate'", `'${localIndex}'`), 'utf8');
 
     const checked = await withStdout(() => main(['check', dir]));
     assert.equal(checked.code, 0);
@@ -246,7 +253,7 @@ test('a protected guided starter needs AGENT_API_KEY and passes check once confi
     const config = renderGuidedConfig({
       name: 'Shop', url: 'https://shop.example', description: 'Example',
       requireKey: true, starterTool: 'echo', a2aSkill: false,
-    }).replace("'@bdbrown4/agentgate'", `'${localIndex()}'`);
+    }).replace("'@bdbrown4/agentgate'", `'${localIndex}'`);
     const file = join(dir, 'agentgate.config.ts');
     // Exercise both branches without reading or modifying the developer's environment.
     await writeFile(file, config.replace('process.env.AGENT_API_KEY', 'undefined'));
@@ -293,7 +300,7 @@ test('guided setup keeps quotes and backslashes in an answer', async () => {
     const out = { text: '', write(chunk: string) { this.text += chunk; return true; } };
     assert.equal(await guidedInit(dir, answers, out as unknown as NodeJS.WritableStream), 0);
     const file = join(dir, 'agentgate.config.ts');
-    const config = (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex()}'`);
+    const config = (await readFile(file, 'utf8')).replace("'@bdbrown4/agentgate'", `'${localIndex}'`);
     await writeFile(file, config, 'utf8');
     // It must load, and the answer must come back exactly as given.
     const loaded = await import(pathToFileURL(file).href);

@@ -98,17 +98,23 @@ public sealed class OAuthServer : IAuthorizationServer
     /// <summary>Authorization server metadata for this mount.</summary>
     public JsonObject AuthorizationServerMetadata() => new()
     {
-        ["issuer"] = Issuer, ["authorization_endpoint"] = Gateway.Absolute("/oauth/authorize"),
-        ["token_endpoint"] = Gateway.Absolute("/oauth/token"), ["registration_endpoint"] = Gateway.Absolute("/oauth/register"),
-        ["response_types_supported"] = new JsonArray("code"), ["grant_types_supported"] = Grants(),
-        ["code_challenge_methods_supported"] = new JsonArray("S256"), ["token_endpoint_auth_methods_supported"] = new JsonArray("none"),
+        ["issuer"] = Issuer,
+        ["authorization_endpoint"] = Gateway.Absolute("/oauth/authorize"),
+        ["token_endpoint"] = Gateway.Absolute("/oauth/token"),
+        ["registration_endpoint"] = Gateway.Absolute("/oauth/register"),
+        ["response_types_supported"] = new JsonArray("code"),
+        ["grant_types_supported"] = Grants(),
+        ["code_challenge_methods_supported"] = new JsonArray("S256"),
+        ["token_endpoint_auth_methods_supported"] = new JsonArray("none"),
         ["scopes_supported"] = ArrayOf(SupportedScopes())
     };
     /// <summary>Protected resource metadata for this mount.</summary>
     public JsonObject ProtectedResourceMetadata() => new()
     {
-        ["resource"] = audience[0], ["authorization_servers"] = new JsonArray(Issuer),
-        ["bearer_methods_supported"] = new JsonArray("header"), ["scopes_supported"] = ArrayOf(SupportedScopes())
+        ["resource"] = audience[0],
+        ["authorization_servers"] = new JsonArray(Issuer),
+        ["bearer_methods_supported"] = new JsonArray("header"),
+        ["scopes_supported"] = ArrayOf(SupportedScopes())
     };
 
     /// <inheritdoc/>
@@ -132,7 +138,9 @@ public sealed class OAuthServer : IAuthorizationServer
         if (code == "temporarily_unavailable") h.Response.Headers.RetryAfter = "1";
         return AgentGateway.JsonAsync(h, body, code switch
         {
-            "invalid_client" => 401, "temporarily_unavailable" => 503, _ => 400
+            "invalid_client" => 401,
+            "temporarily_unavailable" => 503,
+            _ => 400
         });
     }
 
@@ -157,8 +165,11 @@ public sealed class OAuthServer : IAuthorizationServer
     {
         JsonObject client = new()
         {
-            ["client_id"] = id, ["redirect_uris"] = ArrayOf(uris), ["token_endpoint_auth_method"] = "none",
-            ["grant_types"] = Grants(), ["response_types"] = new JsonArray("code")
+            ["client_id"] = id,
+            ["redirect_uris"] = ArrayOf(uris),
+            ["token_endpoint_auth_method"] = "none",
+            ["grant_types"] = Grants(),
+            ["response_types"] = new JsonArray("code")
         };
         if (doc["client_name"] is JsonValue name && name.TryGetValue<string>(out var text))
             client["client_name"] = text;
@@ -309,7 +320,7 @@ public sealed class OAuthServer : IAuthorizationServer
         JsonObject who;
         if (options.OnAuthorize != null)
         {
-            var decision = await options.OnAuthorize(new(clientId, (string?)client["client_name"], uri, [..scopes], h), ct);
+            var decision = await options.OnAuthorize(new(clientId, (string?)client["client_name"], uri, [.. scopes], h), ct);
             if (decision.Response != null) { await decision.Response(h); return; }
             if (!decision.Allow || decision.Subject != null && string.IsNullOrWhiteSpace(decision.Subject))
             { await Deny("access_denied"); return; }
@@ -335,8 +346,13 @@ public sealed class OAuthServer : IAuthorizationServer
         var code = RandomId("agcode_");
         await store.SetAsync(Key("code", code), new JsonObject
         {
-            ["clientId"] = clientId, ["redirectUri"] = uri, ["approver"] = who, ["codeChallenge"] = challenge,
-            ["scopes"] = ArrayOf(scopes), ["audience"] = ArrayOf(resources), ["expiresAt"] = Now + options.CodeTtlMs
+            ["clientId"] = clientId,
+            ["redirectUri"] = uri,
+            ["approver"] = who,
+            ["codeChallenge"] = challenge,
+            ["scopes"] = ArrayOf(scopes),
+            ["audience"] = ArrayOf(resources),
+            ["expiresAt"] = Now + options.CodeTtlMs
         }, TimeSpan.FromMilliseconds(options.CodeTtlMs), ct);
         var left = (long)client["registeredAt"]! + Day - Now;
         if (left > 0) await store.SetAsync(key + ":used", used, TimeSpan.FromMilliseconds(left), ct);
@@ -424,7 +440,9 @@ public sealed class OAuthServer : IAuthorizationServer
         await store.SetAsync(Key("access", access), Link(ttl), TimeSpan.FromMilliseconds(ttl), ct);
         var result = new JsonObject
         {
-            ["access_token"] = access, ["token_type"] = "Bearer", ["expires_in"] = ttl / 1000,
+            ["access_token"] = access,
+            ["token_type"] = "Bearer",
+            ["expires_in"] = ttl / 1000,
             ["scope"] = string.Join(" ", Strings(grant["scopes"]))
         };
         if (CanRefresh(grant["approver"]))

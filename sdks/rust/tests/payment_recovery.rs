@@ -279,6 +279,149 @@ impl ConsentVerifier for Authority {
     }
 }
 #[tokio::test]
+async fn journal_cancellation_during_reservation_stops_dispatch_and_frees_hold() -> StoreResult<()>
+{
+    let db = Arc::new(Flaky::default());
+    let processor = provider(&[]);
+    let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+    let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+    engine.budget = Some(budget.clone());
+    let journal = engine.journal.clone();
+    db.once("pause_after_add", "payments:budget:live:");
+    let call = tokio::spawn(async move { engine.pay(&user(), &input("cancel")).await });
+    timeout(Duration::from_secs(3), db.paused.notified()).await?;
+    let ids = db.list("operations:op:pay2:").await?;
+    assert_eq!(ids.len(), 1);
+    let row = db.get(&ids[0]).await?.unwrap();
+    let id = row["id"].as_str().unwrap();
+    journal.cancel(id, Some(&user())).await?;
+    db.resume.notify_one();
+    let joined = timeout(Duration::from_secs(3), call).await?;
+    let payment = joined?;
+    let result = payment?;
+    db.checked();
+    assert!(processor.dispatches().is_empty());
+    assert_eq!(result["result"], "needs-reconcile");
+    assert_eq!(journal.get(id, None).await?.unwrap()["status"], "cancelled");
+    assert_eq!(budget.window_total("USD").await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropped_request_during_reservation_releases_before_requeue() -> StoreResult<()> {
+    let db = Arc::new(Flaky::default());
+    let processor = provider(&[]);
+    let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+    let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+    engine.budget = Some(budget.clone());
+    db.once("pause_after_add", "payments:budget:live:");
+    let request = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.pay(&user(), &input("dropped")).await }
+    });
+    timeout(Duration::from_secs(3), db.paused.notified()).await?;
+    let ids = db.list("operations:op:pay2:").await?;
+    assert_eq!(ids.len(), 1);
+    assert_eq!(budget.window_total("USD").await?, 250);
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    db.resume.notify_one();
+    timeout(Duration::from_secs(3), async {
+        while db.get(&ids[0]).await?.unwrap()["status"] != "pending" {
+            tokio::task::yield_now().await;
+        }
+        StoreResult::Ok(())
+    })
+    .await??;
+    db.checked();
+    assert!(processor.dispatches().is_empty());
+    assert_eq!(budget.window_total("USD").await?, 0);
+    assert_eq!(engine.pay(&user(), &input("next")).await?["result"], "paid");
+    assert_eq!(processor.captures(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_store_error_during_cleanup_is_not_an_inactive_hold() -> StoreResult<()> {
+    let db = Arc::new(Flaky::default());
+    let processor = provider(&["fail-before"]);
+    let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+    let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+    engine.budget = Some(budget.clone());
+    let missing = budget.release("absent").await.unwrap_err();
+    assert_eq!(missing.to_string(), "reservation missing");
+
+    // Only arm the read failure after the payment owns a live hold.
+    db.once("pause_read_running", "operations:op:pay2:");
+    let call = tokio::spawn(async move { engine.pay(&user(), &input("release")).await });
+    timeout(Duration::from_secs(3), db.paused.notified()).await?;
+    db.fail_once("get", "payments:budget:reservation:", "reservation missing");
+    db.resume.notify_one();
+    let error = timeout(Duration::from_secs(3), call).await??.unwrap_err();
+    assert_eq!(error.to_string(), "reservation missing");
+    db.checked();
+    assert_eq!(processor.dispatches().len(), 1);
+    assert_eq!(budget.window_total("USD").await?, 250);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_ownership_read_releases_the_hold_before_retry() -> StoreResult<()> {
+    for drop_request in [false, true] {
+        let db = Arc::new(Flaky::default());
+        let processor = provider(&[]);
+        let budget = Arc::new(SpendBudget::new(db.clone(), vec![limit(Some(250))]));
+        let mut engine = PaymentsEngine::new(db.clone(), vec![processor.clone()]);
+        engine.ap2 = Some(Arc::new(Authority(AtomicBool::new(false))));
+        engine.budget = Some(budget.clone());
+        engine.policy = Some(Arc::new(ToolPolicy::new([PolicyRule::allow_once(Some(
+            "pay",
+        ))])));
+        let mut purchase = input("interrupted");
+        purchase["mandates"] = json!({});
+
+        let operations = "operations:op:pay2:";
+        if drop_request {
+            db.once("pause_read_running", operations);
+            let request = tokio::spawn({
+                let (engine, purchase) = (engine.clone(), purchase.clone());
+                async move { engine.pay(&user(), &purchase).await }
+            });
+            timeout(Duration::from_secs(3), db.paused.notified()).await?;
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        } else {
+            db.once("read_running", operations);
+            assert!(engine.pay(&user(), &purchase).await.is_err());
+        }
+        db.checked();
+
+        // Dropping an Axum request schedules asynchronous cleanup. Pending
+        // is the point at which another worker can claim this attempt again.
+        let ids = db.list(operations).await?;
+        assert_eq!(ids.len(), 1);
+        timeout(Duration::from_secs(3), async {
+            while db.get(&ids[0]).await?.unwrap()["status"] != "pending" {
+                tokio::task::yield_now().await;
+            }
+            StoreResult::Ok(())
+        })
+        .await??;
+        assert!(processor.dispatches().is_empty());
+        assert_eq!(budget.window_total("USD").await?, 0);
+        let marker = db.get("payments:ap2:consent:local-consent").await?.unwrap();
+        assert_eq!(marker["status"], "released");
+
+        for expected in ["paid", "already-paid"] {
+            assert_eq!(engine.pay(&user(), &purchase).await?["result"], expected);
+        }
+        assert_eq!(processor.dispatches().len(), 1);
+        assert_eq!(budget.window_total("USD").await?, 250);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn consumed_policy_and_expired_mandate_do_not_hide_paid_result() -> StoreResult<()> {
     for policy in [true, false] {
         let p = provider(&[]);

@@ -1,11 +1,11 @@
 import type { DoctorCheck, DoctorSummary } from './doctor.ts';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { type DoctorCase, matchDoctorCase, readDoctorCases } from './doctor-cases.ts';
 import { validateJsonSchema } from './validate.ts';
 import { checkStdioTools, stdioToolName } from './doctor-stdio-tools.ts';
 import { StdioFailure, StdioTransport } from './doctor-stdio-transport.ts';
-import { MCP_MODERN_VERSION } from './mcp-versions.ts';
-import { handshakeProblem, legacyOffered, listingProblem, MCP_LEGACY_VERSION } from './doctor-protocol.ts';
+import { MCP_LEGACY_VERSION, MCP_MODERN_VERSION } from './mcp-versions.ts';
+import { legacyOffered, readHandshake, readToolPage } from './doctor-protocol.ts';
 import { VERSION } from './version.ts';
 import { newQuality, scoreSearchResult, formatQuality } from './search-quality.ts';
 
@@ -75,13 +75,12 @@ async function negotiate(channel: StdioTransport, legacy: boolean) {
     if (!init || 'code' in init) throw new StdioFailure('The server rejected initialize.');
     result = init.result;
   }
-  const problem = handshakeProblem(result, modern);
-  if (problem) throw new StdioFailure(problem);
-  const protocolVersion = modern ? MCP_MODERN_VERSION : result.protocolVersion as string;
+  const server = readHandshake(result, modern);
+  if ('problem' in server) throw new StdioFailure(server.problem);
   if (!modern) channel.initialized();
   return {
-    handshake: { method: modern ? 'server/discover' : 'initialize', protocolVersion },
-    tools: isRecord(result.capabilities) && result.capabilities.tools !== undefined, modern, instructions: result.instructions,
+    handshake: { method: modern ? 'server/discover' : 'initialize', protocolVersion: server.protocolVersion },
+    tools: server.hasTools, modern, instructions: server.instructions,
   };
 }
 
@@ -92,10 +91,10 @@ async function list(channel: StdioTransport, modern: boolean) {
   for (let page = 0; page < 20; page++) {
     const reply = await channel.request('tools/list', { ...(modern ? modernParams : {}), cursor });
     if (!reply || 'code' in reply) throw new StdioFailure('The server rejected tools/list.');
-    const problem = listingProblem(reply.result, modern, tools.length);
-    if (problem) throw new StdioFailure(problem);
-    const { tools: entries, nextCursor } = reply.result;
-    tools.push(...entries as unknown[]);
+    const listing = readToolPage(reply.result, modern, tools.length);
+    if ('problem' in listing) throw new StdioFailure(listing.problem);
+    const { tools: entries, nextCursor } = listing;
+    tools.push(...entries);
     if (nextCursor === undefined) return tools;
     if (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 4096 || cursors.has(nextCursor)) {
       throw new StdioFailure('Invalid or repeated tools/list cursor.');

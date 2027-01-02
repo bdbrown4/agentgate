@@ -58,6 +58,25 @@ impl fmt::Display for BudgetExceededError {
     }
 }
 impl std::error::Error for BudgetExceededError {}
+
+/// Repeated cleanup can safely skip an inactive reservation. The same text
+/// in a storage error conveys no information about the state of the hold.
+#[derive(Debug)]
+pub(super) enum InactiveReservation {
+    Missing,
+    Closed,
+}
+
+impl fmt::Display for InactiveReservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "reservation missing",
+            Self::Closed => "reservation already closed",
+        })
+    }
+}
+impl std::error::Error for InactiveReservation {}
+
 fn limited<T>(message: String) -> StoreResult<T> {
     Err(BudgetExceededError(message).into())
 }
@@ -252,8 +271,9 @@ impl SpendBudget {
         }
         Ok((total, last.1))
     }
-    fn replay(h: &Hold, row: Value) -> StoreResult<Value> {
-        if row["principalId"] != h.principal_id
+    fn verify_terms(h: &Hold, row: &Value) -> StoreResult<()> {
+        if row["id"] != h.id
+            || row["principalId"] != h.principal_id
             || row["operationId"] != h.operation_id
             || assert_money(&row["amount"], false, None)? != h.amount
         {
@@ -262,8 +282,9 @@ impl SpendBudget {
                 h.id
             ));
         }
-        Ok(row)
+        Ok(())
     }
+
     pub async fn reserve(&self, h: &Hold) -> StoreResult<Value> {
         h.amount.validate(false, None)?;
         let fmt = &h.amount.format;
@@ -301,70 +322,131 @@ impl SpendBudget {
         )
         .await?
         .ok_or("budget reservation is busy, retry this operation")?;
-        let outcome=async{
-            let old=self.store.get(&key).await?;
-            if let Some(row)=old.as_ref() {
-                Self::replay(h,row.clone())?;
-                match row["state"].as_str(){
-                    Some("held"|"released")=>(),
-                    Some("settled")=>return Ok(row.clone()),
-                    _=>return Err("invalid reservation state".into()),
-                }
-            }
-            if !lease.renew().await? {return Err("budget reservation lease lost".into())}
-            let at=(self.now)();
-            let expires=stamp(at.checked_add(ttl*1000).ok_or("invalid expiry")?)?;
-            let entry=if let Some(mut prev)=old.clone().filter(|r|r["state"]=="held"){
-                // Replay an unexpired hold without extending its lifetime. A
-                // prior crash can still require completing the index and cap checks.
-                if prev["expiresAt"].as_str()
-                    .and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .is_none_or(|date|date.timestamp_millis()<=at) {
-                    prev["expiresAt"]=expires.into();
-                }
-                prev
-            }else{
-                json!({"id":h.id,"principalId":h.principal_id,"operationId":h.operation_id,"amount":h.amount,"state":"held",
-                "createdAt":stamp(at)?,"expiresAt":expires})
-            };
-            let duration=Some(Duration::from_secs(ttl as u64+60));
-            let saved=match old{
-                Some(prior) if prior==entry=>true,
-                Some(prior)=>self.store.compare_and_set(&key,&prior,entry.clone(),duration).await?,
-                None=>self.store.add(&key,entry.clone(),duration).await?,
-            };
-            if !saved{return Err("budget reservation changed concurrently".into())}
-            // Neither creating a hold nor seeing an earlier hold proves the
-            // window was checked. Retry the complete admission step.
-            if let Some(cap)=limit.and_then(|l|l.per_window){
-                self.index(&fmt.code,Some(&h.id)).await?;
-                for i in 0..3{
-                    let (n,latest)=self.live(&fmt.code,Some(&h.id)).await?;
-                    if n<=cap{break;}
-                    // Older contenders yield to the latest one, which checks
-                    // again rather than bypassing a genuinely full window.
-                    if i==2||latest!=h.id {
-                        if !lease.renew().await? {return Err("budget reservation lease lost".into())}
-                        let mut released=entry.clone();
-                        released["state"]="released".into();
-                        if !self.store.compare_and_set(&key,&entry,released,Some(Duration::from_secs(60))).await?{
-                            return Err("budget reservation changed concurrently".into())
-                        }
-                        let cap=Money::new(cap,fmt.clone())?;
-                        let held=Money{minor:n,format:fmt.clone()};
-                        return limited(format!("Window cap {cap} would be exceeded ({held} held)"));
-                    }
-                    sleep(Duration::from_millis(10)).await;
-                }
-            }
-            if !lease.renew().await? || self.store.get(&key).await?.as_ref()!=Some(&entry) {
-                return Err("budget reservation lease lost".into())
-            }
-            Ok(entry)
-        }.await;
+        let result = self
+            .reserve_locked(h, &key, &lease, ttl, limit.and_then(|l| l.per_window))
+            .await;
         lease.release().await;
-        outcome
+        result
     }
+
+    async fn reserve_locked(
+        &self,
+        hold: &Hold,
+        key: &str,
+        lease: &Lease,
+        ttl: i64,
+        window_cap: Option<u64>,
+    ) -> StoreResult<Value> {
+        let old = self.store.get(key).await?;
+        if let Some(row) = &old {
+            Self::verify_terms(hold, row)?;
+            match row["state"].as_str() {
+                Some("held" | "released") => {}
+                Some("settled") => return Ok(row.clone()),
+                _ => return Err("invalid reservation state".into()),
+            }
+        }
+        if !lease.renew().await? {
+            return Err("budget reservation lease lost".into());
+        }
+
+        let entry = self.hold_entry(hold, old.as_ref(), ttl)?;
+        let duration = Some(Duration::from_secs(ttl as u64 + 60));
+        let saved = match old {
+            Some(prior) if prior == entry => true,
+            Some(prior) => {
+                self.store
+                    .compare_and_set(key, &prior, entry.clone(), duration)
+                    .await?
+            }
+            None => self.store.add(key, entry.clone(), duration).await?,
+        };
+        if !saved {
+            return Err("budget reservation changed concurrently".into());
+        }
+
+        // A crash can leave a hold recorded before it was indexed. Even an
+        // unchanged replay must finish admission against the whole window.
+        if let Some(cap) = window_cap {
+            self.check_window(hold, key, lease, &entry, cap).await?;
+        }
+        if !lease.renew().await? || self.store.get(key).await?.as_ref() != Some(&entry) {
+            return Err("budget reservation lease lost".into());
+        }
+        Ok(entry)
+    }
+
+    fn hold_entry(&self, hold: &Hold, previous: Option<&Value>, ttl: i64) -> StoreResult<Value> {
+        let now = (self.now)();
+        let expires = stamp(now.checked_add(ttl * 1000).ok_or("invalid expiry")?)?;
+        if let Some(row) = previous.filter(|row| row["state"] == "held") {
+            // A replay never extends the lifetime of an unexpired hold.
+            let mut entry = row.clone();
+            let expired = row["expiresAt"]
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .is_none_or(|date| date.timestamp_millis() <= now);
+            if expired {
+                entry["expiresAt"] = expires.into();
+            }
+            return Ok(entry);
+        }
+        Ok(json!({
+            "id": hold.id,
+            "principalId": hold.principal_id,
+            "operationId": hold.operation_id,
+            "amount": hold.amount,
+            "state": "held",
+            "createdAt": stamp(now)?,
+            "expiresAt": expires,
+        }))
+    }
+
+    async fn check_window(
+        &self,
+        hold: &Hold,
+        key: &str,
+        lease: &Lease,
+        entry: &Value,
+        cap: u64,
+    ) -> StoreResult<()> {
+        let format = &hold.amount.format;
+        self.index(&format.code, Some(&hold.id)).await?;
+        let mut retries_left = 2;
+        loop {
+            let (total, latest) = self.live(&format.code, Some(&hold.id)).await?;
+            if total <= cap {
+                return Ok(());
+            }
+            // Older contenders yield to the latest one. Only that contender
+            // waits for their releases before it decides the window is full.
+            if retries_left > 0 && latest == hold.id {
+                retries_left -= 1;
+                sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            if !lease.renew().await? {
+                return Err("budget reservation lease lost".into());
+            }
+            let mut released = entry.clone();
+            released["state"] = "released".into();
+            let ttl = Some(Duration::from_secs(60));
+            if !self
+                .store
+                .compare_and_set(key, entry, released, ttl)
+                .await?
+            {
+                return Err("budget reservation changed concurrently".into());
+            }
+            let cap = Money::new(cap, format.clone())?;
+            let held = Money {
+                minor: total,
+                format: format.clone(),
+            };
+            return limited(format!("Window cap {cap} would be exceeded ({held} held)"));
+        }
+    }
+
     pub async fn window_total(&self, code: &str) -> StoreResult<u64> {
         Ok(self.live(code, None).await?.0)
     }
@@ -381,14 +463,38 @@ impl SpendBudget {
         )?))
     }
     pub async fn reconcile(&self, id: &str, outcome: &str) -> StoreResult<Value> {
+        self.transition(id, outcome, None).await
+    }
+
+    pub(super) async fn release_interrupted(&self, hold: &Hold) -> StoreResult<()> {
+        match self.transition(&hold.id, "released", Some(hold)).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.is::<InactiveReservation>() || e.is::<BudgetExceededError>() => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn transition(
+        &self,
+        id: &str,
+        outcome: &str,
+        expected: Option<&Hold>,
+    ) -> StoreResult<Value> {
         if !matches!(outcome, "settled" | "released") {
             return Err("unknown reservation state".into());
         }
         let key = self.key(id);
         for _ in 0..5 {
-            let old = self.store.get(&key).await?.ok_or("reservation missing")?;
+            let old = self
+                .store
+                .get(&key)
+                .await?
+                .ok_or(InactiveReservation::Missing)?;
             if old["state"] != "held" {
-                return Err("reservation already closed".into());
+                return Err(InactiveReservation::Closed.into());
+            }
+            if let Some(hold) = expected {
+                Self::verify_terms(hold, &old)?;
             }
             let mut next = old.clone();
             next["state"] = outcome.into();
@@ -420,7 +526,7 @@ impl SpendBudget {
         for _ in 0..8 {
             let old = self.store.get(&key).await?;
             if let Some(r) = old.as_ref() {
-                Self::replay(h, r.clone())?;
+                Self::verify_terms(h, r)?;
                 if r["state"] == "settled" {
                     if self.limit(code)?.is_some_and(|l| l.per_window.is_some()) {
                         self.index(code, Some(&h.id)).await?;

@@ -2,6 +2,10 @@
 
 <!-- One paragraph. Link the issue when there is one. -->
 
+## SDKs
+
+<!-- List the affected SDKs or tooling. Mention intentional differences between languages. -->
+
 ## Surface
 
 - [ ] MCP
@@ -13,17 +17,14 @@
 
 ## How I verified it
 
-<!-- Paste the commands you ran and their result. "npm test" alone is not enough for a protocol change - say which client or service exercised it. -->
-
-```bash
-npm test
-npm run typecheck
-```
+<!-- Include commands and results for the affected SDKs. For protocol changes, name the
+     client or conformance fixture and the other languages tested. Mention skipped tests
+     or toolchains that were unavailable. See CONTRIBUTING.md for local commands. -->
 
 ## Checklist
 
 - [ ] Tests added or updated for the behavior change
-- [ ] `CHANGELOG.md` updated under Unreleased
+- [ ] Public changes documented under Unreleased in `CHANGELOG.md` where applicable
 - [ ] Docs updated when the public surface changed
 - [ ] No new runtime dependency
 - [ ] No secrets, tokens or personal data in the diff or logs

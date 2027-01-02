@@ -1,5 +1,7 @@
 """Compare real budget state, exact totals, replay, recovery and consent. Sandbox adapters only."""
 import argparse
+from contextlib import closing
+import sqlite3
 import hashlib
 import json
 import secrets
@@ -200,9 +202,67 @@ def engine(c):
     assert r[0]["receipt"]["providerReference"]=="sbx_1"
     assert c("get",key="payments:engine:terms:"+ident)["method"]=="sandbox"
     assert c("get",key="payments:engine:outcome:"+ident)["providerKey"]==ident
+    # A reconciled refund or failure must survive an archive that missed
+    # the last write. A merchant can also record a refund before the gateway.
+    outcome_key = "payments:engine:outcome:" + ident
+    outcome = c("get", key=outcome_key)
+    for durable, archived, expected in (
+        ("refunded", "captured", "refunded"),
+        ("failed", "captured", "failed"),
+        ("captured", "refunded", "refunded"),
+        ("captured", "failed", "failed"),
+        ("captured", "unknown", "needs-reconcile"),
+        ("captured", "unrecognized", "needs-reconcile"),
+        ("authorized", "captured", "authorized"),
+        ("captured", "authorized", "captured"),
+    ):
+        c("set", key=outcome_key, value=dict(outcome, receipt=dict(outcome["receipt"], status=durable)))
+        replay = run(c, [p], archive=dict(outcome["receipt"], status=archived))
+        step = replay["steps"][0]
+        status = step.get("receipt", {}).get("status", step["result"])
+        assert status == expected and not replay["dispatches"], (c.name, durable, archived, replay)
+        count += 1
+
+    # Never construct a settled receipt or release the hold from evidence
+    # for a different denomination, asset network or purchase amount.
+    for state, amount in (
+        ("captured", money(1, dict(code="JPY", decimals=0))),
+        ("authorized", money(250, dict(USD, decimals=3))),
+        ("captured", money(250, dict(USD, network="eip155:1"))),
+        ("captured", money(251)),
+        ("authorized", money(0)),
+        ("failed", money(250, dict(USD, code="EUR"))),
+        ("refunded", money(250, dict(USD, code="EUR"))),
+    ):
+        proof = dict(state=state, amount=amount)
+        r = case([p, recover, p], ["needs-reconcile", "still-unknown", "needs-reconcile"],
+                 1, 250, behaviors=["commit-then-drop"], evidence=proof)
+        assert c("get", key=outcome_key) is None and "receipt" not in r[1]
+        r = case([p, recover, p], ["paid", "still-unknown", "already-paid"], 1, 250, evidence=proof)
+        assert r[0]["receipt"] == r[2]["receipt"]
+    for proof in (dict(state="captured"), dict(state="captured", amount=money())):
+        case([p, recover, p], ["needs-reconcile", "succeeded", "already-paid"],
+             1, 250, behaviors=["commit-then-drop"], evidence=proof)
+
+    partial = case([p, recover, p], ["needs-reconcile", "succeeded", "already-paid"],
+                   1, 250, behaviors=["commit-then-drop"], evidence=dict(state="captured", amount=money(1)))
+    assert partial[1]["receipt"]["total"] == partial[2]["receipt"]["total"] == money(1)
+
     # Exercise failed writes and lost acknowledgements on both sides of the
     # provider boundary. The same key must never dispatch twice, including
     # when the sandbox has committed but the engine is missing its receipt.
+    # A lost acknowledgement of the live index must leave room in the window
+    # for a new purchase as well as a retry of the interrupted one.
+    for retry in (p, pay(key="unrelated")):
+        case([p, retry], ["storage-error", "paid"], 1, 250, fault="budget-index")
+    # A hold with the same ID is not proof this attempt ever reserved funds.
+    c("clear")
+    conflict = dict(hold(ident + ":1", principal="bob"), operationId=ident)
+    existing = c("money", limits=LIMITS, action="reserve", hold=conflict)
+    before = run(c, [p], fault="terms")
+    assert before["steps"] == ["storage-error"] and before["total"] == 250, (c.name, before)
+    assert c("get", key="payments:budget:reservation:" + conflict["id"]) == existing
+    count += 1
     for after in (False, True):
         case([p,p,p], ["storage-error","paid","already-paid"], 1,250, fault="terms",afterWrite=after)
         for point in ("reference", "outcome"):
@@ -281,6 +341,51 @@ def engine(c):
     return count+3
 
 
+def recovery(c):
+    """Check the actual journal and TTL persisted by each package after a lost write."""
+    c("open", store="sqlite", namespace="payment_recovery")
+    c("clear")
+    purchase = pay()
+    ident = operation("alice", purchase["input"]["idempotencyKey"])
+    journal = "operations:op:" + ident
+    terms = "payments:engine:terms:" + ident
+
+    def expiry():
+        with closing(sqlite3.connect(c.folder / "test.sqlite3")) as db:
+            [(deadline,)] = db.execute("SELECT expires_at FROM payment_recovery WHERE key = ?", (terms,))
+        return deadline
+
+    out = run(c, [purchase], fault="outcome", persistFault=True)
+    assert out["captures"] == 1 and out["steps"][0]["result"] == "needs-reconcile", (c.name, out)
+    assert expiry() is None, (c.name, "unresolved terms must not expire")
+    original = c("get", key=journal)
+    assert original["status"] == "unknown" and c("get", key=terms)["providerReference"]
+
+    # A new process has no provider history. It must continue to use the
+    # original operation and hold even if the caller cancelled in flight.
+    stale = dict(original, status="cancelled", updatedAt="2020-05-01T00:00:00.000Z")
+    reconcile = dict(action="reconcile", id=ident)
+    for dispatched in (False, True):
+        row = dict(stale, cancelledFrom="running") if dispatched else stale
+        c("set", key=journal, value=row)
+        observed = run(c, [purchase, reconcile])
+        expected = "needs-reconcile" if dispatched else "declined"
+        assert [s["result"] for s in observed["steps"]] == [expected, "still-unknown"], (c.name, observed)
+        assert not observed["dispatches"] and not observed["captures"]
+        saved = c("get", key=journal)
+        assert saved["status"] == ("unknown" if dispatched else "cancelled"), (c.name, saved)
+        assert saved["attempt"] == original["attempt"] and "cancelledFrom" not in saved
+        assert expiry() is None
+
+    # Confident success starts the terms retention period, even on recovery.
+    for steps, options in (([purchase], {}), ([purchase, reconcile], {"behaviors": ["commit-then-drop"]})):
+        c("clear")
+        out = run(c, steps, **options)
+        assert out["captures"] == 1 and out["steps"][-1]["result"] in ("paid", "succeeded")
+        assert expiry() is not None, (c.name, "settled terms should expire")
+    c("clear")
+
+
 def interop(clients):
     p=pay()
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
@@ -335,6 +440,8 @@ if __name__ == "__main__":
             budget([c])
             print("PASS", c.name, engine(c), "dispatch and surface checks",flush=True)
             print("PASS",c.name,n,"money, identity and terms vectors, budget transitions",flush=True)
+            recovery(c)
+            print("PASS", c.name, "payment recovery and evidence retention", flush=True)
         for backend in ["sqlite"] + (["postgres","redis"] if opts.external else []):
             name="sandbox_"+secrets.token_hex(6)
             for c in clients:

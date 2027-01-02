@@ -235,7 +235,8 @@ The price callback receives only the requested item IDs and quantities. Preserve
 - If a worker is still processing the key, observe `409 idempotency_in_flight` and `Retry-After`. Concurrent changes to one session also require a retry. Always reread the session before applying an edit after a conflict.
 - An approval response can return `202` and a `Location` link. A person must approve the exact terms. Repeat completion with the same key. A price change requires another decision. A session in `complete_in_progress` may already represent a real charge.
 - If a result is ambiguous, reconcile the operation using provider evidence. Preserve its key across workers. An order-writing hook must be idempotent too. Keep a recovery record if payment succeeds and order creation fails.
-- Sessions and replay entries default to 24 hours. Store order history separately. Before upgrading, drain workers that write the legacy key format. Use the same atomic store and namespace on all workers. See [operation recovery](https://bdbrown4.github.io/agentgate/docs/payments/) for the payment engine's separate recovery lifecycle.
+- Treat `expires_at` as the first instant an open session is expired. Submit a new payment request before that deadline. If a payment may already have reached the processor, look up the existing attempt. Expiry alone tells you nothing about whether it succeeded.
+- Sessions and replay entries default to 24 hours. Preserve unresolved payment evidence and store order history separately. See the [shared payment rollout](migration.md#typescript-441-and-connect-141). Before upgrading, drain workers that write the legacy key format. Use the same atomic store and namespace on all workers. See [operation recovery](https://bdbrown4.github.io/agentgate/docs/payments/) for the payment engine's separate recovery lifecycle.
 
 ## Require AP2 consent
 

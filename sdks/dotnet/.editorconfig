@@ -1,0 +1,5 @@
+# Keep dotnet format consistent with the repository's .gitattributes on Windows.
+[*.cs]
+end_of_line = lf
+indent_style = space
+indent_size = 4

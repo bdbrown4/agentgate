@@ -5,9 +5,13 @@
   "devDependencies": {
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.3",
     "highlight.js": "11.13.0",
     "lucide-static": "0.545.0",
     "marked": "16.4.2",
-    "playwright": "1.56.1"
+    "playwright": "1.56.1",
+    "yaml": "2.9.1"
   }
 }

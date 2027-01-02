@@ -1,4 +1,5 @@
 """Project only host-selected public fields into menu and form markup."""
+
 from __future__ import annotations
 
 import re
@@ -58,23 +59,38 @@ def _url(raw, base=None):
     if "\\" in raw or any(ord(c) < 0x20 for c in raw):
         raise ValueError("Invalid catalog URL")
     u = urlsplit(urljoin(base or "", raw.strip()))
-    if (u.scheme not in ("http", "https") or not u.hostname or u.username is not None or
-            u.port == 0 or any(c.isspace() for c in u.netloc)):
+    if (
+        u.scheme not in ("http", "https")
+        or not u.hostname
+        or u.username is not None
+        or u.port == 0
+        or any(c.isspace() for c in u.netloc)
+    ):
         raise ValueError("Expected a public HTTP(S) catalog URL")
     host = u.hostname.encode("idna").decode()
     if ":" in host:
         host = f"[{host}]"
     if u.port and u.port != {"https": 443, "http": 80}[u.scheme]:
         host += ":" + str(u.port)
-    return urlunsplit((u.scheme, host, quote(u.path or "/", safe="/%:@!$&'()*+,;=-._~"),
-                       quote(u.query, safe="/%:@!$&()*+,;=-._~?"), quote(u.fragment, safe="/%:@!$&'()*+,;=-._~?")))
+    return urlunsplit(
+        (
+            u.scheme,
+            host,
+            quote(u.path or "/", safe="/%:@!$&'()*+,;=-._~"),
+            quote(u.query, safe="/%:@!$&()*+,;=-._~?"),
+            quote(u.fragment, safe="/%:@!$&'()*+,;=-._~?"),
+        )
+    )
 
 
 def _seller(business):
     if not re.fullmatch("[A-Z]{3}", business.get("currency", "")):
         raise ValueError("Expected an uppercase currency code")
-    return {"@id": _url(business.get("id", "#business"), _url(business.get("url"))),
-            "@type": _label(business.get("type", "LocalBusiness")), "name": _label(business.get("name"))}
+    return {
+        "@id": _url(business.get("id", "#business"), _url(business.get("url"))),
+        "@type": _label(business.get("type", "LocalBusiness")),
+        "name": _label(business.get("name")),
+    }
 
 
 def _property(name, value):
@@ -83,7 +99,7 @@ def _property(name, value):
 
 def _product(business, item, vendor):
     inventory, price = item.get("inventory"), item.get("price")
-    if type(inventory) is not int or not 0 <= inventory <= 2**53-1:
+    if type(inventory) is not int or not 0 <= inventory <= 2**53 - 1:
         raise ValueError("Expected nonnegative whole inventory")
     if not isinstance(price, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", price):
         raise ValueError("Expected a nonnegative decimal price")
@@ -96,7 +112,13 @@ def _product(business, item, vendor):
         if slot.get("publicLocation"):
             fields.append(_label(slot["publicLocation"]))
         values.append(_property(title, " · ".join(fields)))
-    offer = {"@type": "Offer", "url": url, "priceCurrency": business["currency"], "price": price, "seller": vendor}
+    offer = {
+        "@type": "Offer",
+        "url": url,
+        "priceCurrency": business["currency"],
+        "price": price,
+        "seller": vendor,
+    }
     if not item.get("hideInventoryLevel"):
         offer["inventoryLevel"] = {"@type": "QuantitativeValue", "value": inventory}
     if not inventory:
@@ -105,7 +127,13 @@ def _product(business, item, vendor):
         offer["availability"] = SCHEMA + "/InStock"
     if slots:
         offer["availableDeliveryMethod"] = SCHEMA + "/OnSitePickup"
-    out = {"@id": _url("#product", url), "name": _label(item["name"]), "sku": _label(item["sku"]), "url": url, "offers": offer}
+    out = {
+        "@id": _url("#product", url),
+        "name": _label(item["name"]),
+        "sku": _label(item["sku"]),
+        "url": url,
+        "offers": offer,
+    }
     if "description" in item:
         out["description"] = _label(item["description"])
     if item.get("image"):
@@ -119,10 +147,17 @@ def catalog_product_json_ld(business: CatalogBusiness, item: CatalogProduct) -> 
     return {"@context": SCHEMA, "@type": "Product", **_product(business, item, _seller(business))}
 
 
-def catalog_menu_json_ld(business: CatalogBusiness, items: list[CatalogProduct] | None = None, menu_name="Menu") -> dict:
+def catalog_menu_json_ld(
+    business: CatalogBusiness, items: list[CatalogProduct] | None = None, menu_name="Menu"
+) -> dict:
     """None means unavailable menu data. An empty list means a known empty menu."""
     vendor = _seller(business)
-    out = {"@context": SCHEMA, **vendor, "url": _url(business["url"]), "currenciesAccepted": business["currency"]}
+    out = {
+        "@context": SCHEMA,
+        **vendor,
+        "url": _url(business["url"]),
+        "currenciesAccepted": business["currency"],
+    }
     if business.get("description"):
         out["description"] = _label(business["description"])
     if business.get("logo"):
@@ -130,9 +165,15 @@ def catalog_menu_json_ld(business: CatalogBusiness, items: list[CatalogProduct] 
     if business.get("city"):
         out["areaServed"] = {"@type": "City", "name": _label(business["city"])}
     if items is not None:
-        out["hasMenu"] = {"@id": _url("#menu", business["url"]), "@type": "Menu", "name": _label(menu_name),
-                          "hasMenuItem": [{"@type": ["MenuItem", "Product"],
-                                           **_product(business, v, {"@id": vendor["@id"]})} for v in items]}
+        out["hasMenu"] = {
+            "@id": _url("#menu", business["url"]),
+            "@type": "Menu",
+            "name": _label(menu_name),
+            "hasMenuItem": [
+                {"@type": ["MenuItem", "Product"], **_product(business, v, {"@id": vendor["@id"]})}
+                for v in items
+            ],
+        }
     return out
 
 
@@ -141,7 +182,12 @@ class WebMcpForm:
 
     def __init__(self, name, description, *, enabled=True, reserved_names=()):
         names = (reserved_names,) if isinstance(reserved_names, str) else reserved_names
-        self._active = bool(enabled and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name) and description.strip() and name not in names)
+        self._active = bool(
+            enabled
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
+            and description.strip()
+            and name not in names
+        )
         self.form = {"toolname": name, "tooldescription": description} if self._active else {}
 
     def field(self, name, description, title=None):

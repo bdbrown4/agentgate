@@ -21,6 +21,48 @@ internal static partial class GatewayChecks
         }
     }
 
+    private sealed class BlockedFrame : MemoryStream
+    {
+        public readonly TaskCompletionSource Started = Signal();
+        public readonly TaskCompletionSource Release = Signal();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            await base.WriteAsync(buffer, cancellationToken);
+        }
+    }
+
+    private static async Task DrainProgressBeforeFinalFrame()
+    {
+        var gateway = new AgentGateway(new("Progress", Site));
+        var stream = new BlockedFrame();
+        var reported = Signal();
+        Task[]? writes = null;
+        gateway.Tool(new("report", "Test", Obj, (_, call) =>
+        {
+            writes = [call.ProgressAsync(1), call.ProgressAsync(2)];
+            reported.TrySetResult();
+            return ValueTask.FromResult(new JsonObject { ["done"] = true });
+        }, Public: true));
+        var request = Tool("report", true);
+        request.Response.Body = stream;
+        var handling = gateway.HandleAsync(request);
+        try
+        {
+            await Task.WhenAll(reported.Task, stream.Started.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Require(!handling.IsCompleted, "request finished with a pending progress frame");
+        }
+        finally { stream.Release.TrySetResult(); }
+
+        await Task.WhenAll(handling, Task.WhenAll(writes!)).WaitAsync(TimeSpan.FromSeconds(5));
+        var frames = Raw(request).Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        Require(frames.Length == 3 && frames[0].Contains("\"progress\":1")
+            && frames[1].Contains("\"progress\":2") && frames[2].Contains("\"result\""),
+            "the final response must follow both admitted progress frames in order");
+    }
+
     private sealed class SharedNotice : IApprovalService
     {
         readonly JsonObject pending = new() { ["isError"] = true };
@@ -31,6 +73,7 @@ internal static partial class GatewayChecks
 
     internal static async Task Mcp()
     {
+        await DrainProgressBeforeFinalFrame();
         var events = new ConcurrentQueue<JsonObject>();
         var gateway = new AgentGateway(new("Checks", Site, OnEvent: events.Enqueue));
         CallContext? saved = null;
@@ -73,6 +116,11 @@ internal static partial class GatewayChecks
         }, Public: true));
         gateway.Prompt("plan", (_, _) => throw new Exception("missing day reached prompt"),
             arguments: new JsonArray(new JsonObject { ["name"] = "day", ["required"] = true }));
+
+        gateway.Prompt("optional", (_, _) => throw new Exception("invalid arguments reached the prompt"));
+        var malformed = Context(body: """{"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"optional","arguments":[]}}""");
+        await gateway.HandleAsync(malformed);
+        Require((int?)Json(malformed)["error"]?["code"] == -32602, "invalid optional prompt arguments");
 
         var menu = Tool("menu");
         await gateway.HandleAsync(menu);

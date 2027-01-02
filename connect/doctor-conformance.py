@@ -77,6 +77,23 @@ class Peer(BaseHTTPRequestHandler):
         self.server.events.append((self.command, self.path))
         self.server.requests.append((self.command, self.path, "Authorization" in self.headers,
                                      self.headers.get("Origin"), self.headers.get("Accept")))
+        if mode.startswith("conventional-"):
+            if self.path in ("/", "/shop/"):
+                self.respond("<html><body>Bakery</body></html>", "text/html")
+            elif self.path == "/shop/mcp" and mode == "conventional-nested-denied":
+                self.respond("", "text/plain", 405, Allow="OPTIONS")
+            elif self.path == "/mcp":
+                if mode == "conventional-nested-denied":
+                    self.respond("", "text/plain", 405, Allow="POST")
+                elif mode == "conventional-other":
+                    self.respond("", "text/plain", 405, Allow="OPTIONS, XPOST")
+                elif mode == "conventional-no-allow":
+                    self.respond("", "text/plain", 405)
+                else:
+                    self.respond("", "text/plain", int(mode[-3:]), Allow="OPTIONS, POST")
+            else:
+                self.respond("", "text/plain", 404)
+            return
         if self.path == "/":
             if mode == "redirect-loop":
                 self.respond("", "text/plain", 302, Location="/")
@@ -214,7 +231,7 @@ class Peer(BaseHTTPRequestHandler):
         body = json.loads(raw)
         method = body["method"]
         self.server.events.append(("POST", method))
-        if self.path != "/rpc/custom":
+        if self.path != ("/mcp" if self.server.mode.startswith("conventional-") else "/rpc/custom"):
             self.respond("", "text/plain", 404)
             return
         if self.server.mode == "denied" or (self.server.mode == "scoped" and

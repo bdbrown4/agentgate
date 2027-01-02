@@ -48,6 +48,29 @@ const authorize = (gateway: ReturnType<typeof makeGateway>['gateway'], clientId:
     { headers: { authorization: 'Bearer secret-key' } },
   ));
 
+test('registration and metadata documents apply the same redirect rules and response headers', async () => {
+  for (const redirectUris of [
+    [], ['relative/path'], ['http://client.example/callback'], [REDIRECT + '#fragment'],
+    [REDIRECT, 'http://client.example/other'], [REDIRECT + 'x'.repeat(2048)], Array(6).fill(REDIRECT),
+  ]) {
+    const { gateway, metadata } = makeGateway();
+    metadata.redirect_uris = redirectUris;
+    const registration = await gateway.handle(new Request('https://test.example/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(metadata),
+    }));
+    const document = await authorize(gateway, META);
+    for (const response of [registration, document]) {
+      assert.equal(response.status, 400);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+    const error = await registration.json();
+    assert.equal(error.error, 'invalid_redirect_uri');
+    assert.deepEqual(await document.json(), error);
+  }
+});
+
 test('a client_id URL is resolved from its metadata document', async () => {
   const calls: FetchCall[] = [];
   const { gateway } = makeGateway({}, calls);

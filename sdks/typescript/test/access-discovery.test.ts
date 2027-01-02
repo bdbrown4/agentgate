@@ -10,6 +10,12 @@ function makeGateway() {
     site,
     auth: { keys: [{ key: 'customer-key', scopes: ['quotes:read'] }] },
     mcp: {
+      resources: [
+        { name: 'invoice', uri: 'orders://invoice', scopes: ['quotes:read'], read: () => ({ contents: [] }) },
+      ],
+      prompts: [
+        { name: 'summarize', scopes: ['quotes:read'], get: () => ({ messages: [] }) },
+      ],
       tools: [
         { name: 'search', description: 'public search', inputSchema: { type: 'object' }, public: true, handler: ok },
         { name: 'my_quotes', description: 'private quotes', inputSchema: { type: 'object' }, scopes: ['quotes:read'], handler: ok },
@@ -47,6 +53,21 @@ test('tools/list with the right scope shows the protected operation', async () =
   const gw = makeGateway();
   const body = await listTools(gw, { authorization: 'Bearer customer-key' });
   assert.deepEqual(body.result.tools.map((t: any) => t.name).sort(), ['my_quotes', 'search']);
+});
+
+test('the caller-specific card matches every list response for both anonymous and scoped callers', async () => {
+  const gateway = makeGateway();
+  for (const signedIn of [false, true]) {
+    const headers: Record<string, string> = signedIn ? { authorization: 'Bearer customer-key' } : {};
+    const card = await gateway.handle(new Request(site.url + '/.well-known/mcp-server-card.json', { headers }));
+    const catalog = await card.json();
+    for (const section of ['tools', 'resources', 'prompts']) {
+      const response = await rpc(gateway, { jsonrpc: '2.0', id: 1, method: section + '/list' }, headers);
+      assert.deepEqual(catalog[section], response.result[section]);
+    }
+    assert.deepEqual(catalog.resources, signedIn ? [{ name: 'invoice', uri: 'orders://invoice' }] : []);
+    assert.deepEqual(catalog.prompts, signedIn ? [{ name: 'summarize' }] : []);
+  }
 });
 
 test('webmcp.js registers only tools an anonymous browser could call', async () => {

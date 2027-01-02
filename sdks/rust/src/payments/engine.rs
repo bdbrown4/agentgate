@@ -1,6 +1,8 @@
+mod claim;
+
 use super::{
-    BudgetExceededError, Hold, Money, SpendBudget, assert_money,
-    budget::{now_ms, stamp},
+    Hold, Money, SpendBudget, assert_money,
+    budget::{InactiveReservation, now_ms, stamp},
     terms_fingerprint,
 };
 use crate::{
@@ -13,8 +15,15 @@ use crate::{
     state::{SharedStore, StoreResult},
 };
 use async_trait::async_trait;
+use claim::{PaymentClaim, Preparation};
 use futures_util::FutureExt;
-use std::panic::AssertUnwindSafe;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::time::{sleep, timeout};
 
 // Retry only idempotent evidence writes. A processor call is never retried here.
@@ -31,13 +40,6 @@ where
     }
     write().await
 }
-use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AdapterCapabilities {
     pub name: String,
@@ -194,6 +196,16 @@ fn outcome(id: &str) -> String {
 fn hold(row: &Value) -> String {
     format!("{}:{}", field(row, "id"), row["attempt"])
 }
+fn payment_hold(row: &Value, total: &Money) -> Hold {
+    Hold {
+        id: hold(row),
+        principal_id: field(row, "principalId").to_owned(),
+        operation_id: field(row, "id").to_owned(),
+        amount: total.clone(),
+        ttl_seconds: None,
+    }
+}
+
 fn legacy_key(id: &str) -> &str {
     id.strip_prefix("pay:").unwrap_or(id)
 }
@@ -212,63 +224,29 @@ pub(super) fn component(key: &str) -> String {
     utf8_percent_encode(key, SET).to_string()
 }
 
-// An Axum request can be dropped at any await. Only the exact running
-// snapshot is eligible for cleanup. Once dispatch starts, recovery can
-// only ask for provider evidence and must never requeue the operation.
-struct PaymentClaim {
-    journal: OperationJournal,
-    snapshot: Value,
-    dispatched: bool,
-    armed: bool,
-}
-impl PaymentClaim {
-    async fn acquire(journal: &OperationJournal, id: &str) -> StoreResult<Self> {
-        let journal = journal.clone();
-        let id = id.to_owned();
-        let acquire = async move {
-            let snapshot = journal.start(&id).await?;
-            Ok(Self {
-                journal,
-                snapshot,
-                dispatched: false,
-                armed: true,
-            })
-        };
-        // Shield the claiming CAS itself. A cancelled waiter drops the
-        // returned guard even if the DB committed just before cancellation.
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => handle.spawn(acquire).await?,
-            Err(_) => acquire.await,
-        }
-    }
-    async fn finish(&mut self, status: &str, detail: Option<&str>) -> StoreResult<()> {
-        persist(|| self.journal.finish_payment(&self.snapshot, status, detail)).await?;
-        self.armed = false;
-        Ok(())
-    }
-    async fn recover(&mut self) -> StoreResult<()> {
-        persist(|| {
-            self.journal
-                .interrupt_payment(&self.snapshot, self.dispatched)
-        })
-        .await?;
-        self.armed = false;
-        Ok(())
+async fn close_reservation(budget: &SpendBudget, row: &Value, status: &str) -> StoreResult<()> {
+    match budget.reconcile(&hold(row), status).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.is::<InactiveReservation>() => Ok(()),
+        Err(error) => Err(error),
     }
 }
-impl Drop for PaymentClaim {
-    fn drop(&mut self) {
-        if self.armed
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
+
+async fn release_markers(store: &SharedStore, row: &Value, keys: &[String]) -> StoreResult<()> {
+    let id = field(row, "id");
+    let attempt = row["attempt"].as_u64().ok_or("missing payment attempt")?;
+    for key in keys {
+        if let Some(current) = store.get(key).await?
+            && current["operationId"] == id
+            && current["attempt"] == attempt
         {
-            let journal = self.journal.clone();
-            let snapshot = self.snapshot.take();
-            let dispatched = self.dispatched;
-            handle.spawn(async move {
-                let _ = persist(|| journal.interrupt_payment(&snapshot, dispatched)).await;
-            });
+            // Claims have no expiry. Preserve that property on reuse,
+            // and fence a stale release with the full original marker.
+            let released = json!({"status":"released","owner":uuid::Uuid::new_v4().to_string()});
+            persist(|| store.compare_and_set(key, &current, released.clone(), None)).await?;
         }
     }
+    Ok(())
 }
 
 /// Shared engine for scoped host-priced operations. Never re-dispatch an uncertain result.
@@ -340,17 +318,37 @@ impl PaymentsEngine {
             )
             .await
     }
+    async fn expire_settled_terms(&self, id: &str, record: &Value) {
+        // Retain evidence longer if cleanup fails after durable success.
+        let _ = self
+            .store
+            .compare_and_set(
+                &terms(id),
+                record,
+                record.clone(),
+                Some(Duration::from_secs(86_400)),
+            )
+            .await;
+    }
+
     /// Trusted host lookup. Check ownership and remove principalId before any disclosure.
     pub async fn receipt(&self, id: &str) -> StoreResult<Option<Value>> {
-        // Reconciliation can supersede a prior captured receipt (e.g. a
-        // refund). Prefer the durable gateway record over a lagging mirror.
-        if let Some(r) = self.load(&outcome(id)).await?.get("receipt").cloned() {
-            return Ok(Some(r));
+        // Either store can learn about a reversal first. Prefer the durable
+        // outcome when both stores still permit fulfillment.
+        let blocks_fulfillment =
+            |r: &Value| !matches!(r["status"].as_str(), Some("authorized" | "captured"));
+        let recorded = self.load(&outcome(id)).await?.get("receipt").cloned();
+        let Some(host) = &self.receipts else {
+            return Ok(recorded);
+        };
+        if recorded.as_ref().is_some_and(blocks_fulfillment) {
+            return Ok(recorded);
         }
-        match &self.receipts {
-            Some(host) => host.get(id).await,
-            None => Ok(None),
+        let archived = host.get(id).await?;
+        if archived.as_ref().is_some_and(blocks_fulfillment) {
+            return Ok(archived);
         }
+        Ok(recorded.or(archived))
     }
     async fn resolve(&self, p: &Principal, raw: &str) -> StoreResult<(String, String, bool)> {
         let tenant = self.ap2.as_ref().map(|a| a.merchant_id());
@@ -381,6 +379,15 @@ impl PaymentsEngine {
         }
         Ok(row)
     }
+    fn matches_payment(proof: &Value, expected: &Value) -> StoreResult<bool> {
+        let Some(value) = proof.get("amount") else {
+            return Ok(true);
+        };
+        let total = assert_money(expected, false, None)?;
+        let amount = assert_money(value, proof["state"] == "failed", Some(total.minor));
+        Ok(amount.is_ok_and(|m| m.format == total.format))
+    }
+
     fn evidence(
         &self,
         row: &Value,
@@ -389,7 +396,12 @@ impl PaymentsEngine {
         amount: &Value,
         reference: Option<&str>,
     ) -> StoreResult<Value> {
-        let total = assert_money(proof.get("amount").unwrap_or(amount), false, None)?;
+        let reported = if proof["state"] == "failed" {
+            amount
+        } else {
+            proof.get("amount").unwrap_or(amount)
+        };
+        let total = assert_money(reported, false, None)?;
         let mut r = json!({"operationId":row["id"],"principalId":row["principalId"],"status":proof["state"],"payee":merchant,"total":total,
  "at":stamp((self.now)())?,"supportReference":row["id"],"nextAction":"Reconciled from provider evidence."});
         if let Some(v) = reference {
@@ -426,11 +438,15 @@ impl PaymentsEngine {
         ) {
             return Ok(None);
         }
+        let expected = stored.get("total").unwrap_or(amount);
+        if !Self::matches_payment(&proof, expected)? {
+            return Ok(None);
+        }
         let receipt = self.evidence(
             row,
             &proof,
             stored["merchant"].as_str().unwrap_or(payee),
-            stored.get("total").unwrap_or(amount),
+            expected,
             reference,
         )?;
         self.save(&receipt, key, name).await?;
@@ -440,6 +456,12 @@ impl PaymentsEngine {
         let id = field(row, "id");
         match field(row, "status") {
             "running" => return Ok(uncertain(id, "Another worker is processing this payment")),
+            "cancelled" if row["cancelledFrom"] == "running" => {
+                return Ok(uncertain(
+                    id,
+                    "This payment was cancelled in flight. Check the provider before paying again.",
+                ));
+            }
             "cancelled" => return Ok(declined("This payment was cancelled")),
             "unknown" => {
                 return Ok(uncertain(
@@ -486,7 +508,10 @@ impl PaymentsEngine {
                 .flatten()
                 .unwrap_or_default(),
         };
-        if receipt.is_null() || receipt["status"] == "unknown" {
+        if !matches!(
+            receipt["status"].as_str(),
+            Some("authorized" | "captured" | "refunded" | "failed")
+        ) {
             return Ok(uncertain(
                 id,
                 "This payment completed, but its receipt is unavailable and the provider could not confirm the outcome; reconcile against the provider before paying again",
@@ -501,26 +526,14 @@ impl PaymentsEngine {
     }
     async fn settle(&self, row: &Value, total: &Money) -> StoreResult<()> {
         if let Some(budget) = &self.budget {
-            let hold = Hold {
-                id: hold(row),
-                principal_id: field(row, "principalId").to_owned(),
-                operation_id: field(row, "id").to_owned(),
-                amount: total.clone(),
-                ttl_seconds: None,
-            };
+            let hold = payment_hold(row, total);
             persist(|| budget.settle_known(&hold)).await?;
         }
         Ok(())
     }
     async fn close(&self, row: &Value, status: &str) -> StoreResult<()> {
-        if let Some(budget) = &self.budget
-            && let Err(e) = budget.reconcile(&hold(row), status).await
-            && !matches!(
-                e.to_string().as_str(),
-                "reservation missing" | "reservation already closed"
-            )
-        {
-            return Err(e);
+        if let Some(budget) = &self.budget {
+            close_reservation(budget, row, status).await?;
         }
         Ok(())
     }
@@ -550,7 +563,9 @@ impl PaymentsEngine {
             let won = match self.store.get(&key).await? {
                 None => self.store.add(&key, marker, None).await?,
                 Some(v) if owned(&v) => true,
-                Some(v) if v["status"] == "released" => {
+                // Untagged legacy releases expire. A CAS would preserve
+                // that expiry on what must be a durable single-use claim.
+                Some(v) if v["status"] == "released" && !field(&v, "owner").is_empty() => {
                     self.store.compare_and_set(&key, &v, marker, None).await?
                 }
                 _ => false,
@@ -563,28 +578,21 @@ impl PaymentsEngine {
         Ok(true)
     }
     async fn release_consents(&self, row: &Value, proof: &Value) -> StoreResult<()> {
-        let id = field(row, "id");
-        let attempt = row["attempt"].as_u64().ok_or("missing payment attempt")?;
-        for key in Self::consent_keys(proof)? {
-            if let Some(current) = self.store.get(&key).await?
-                && current["operationId"] == id
-                && current["attempt"] == attempt
-            {
-                // Claims have no expiry. Preserve that property on reuse,
-                // and fence a stale release with the full original marker.
-                let released =
-                    json!({"status":"released","owner":uuid::Uuid::new_v4().to_string()});
-                persist(|| {
-                    self.store
-                        .compare_and_set(&key, &current, released.clone(), None)
-                })
-                .await?;
-            }
-        }
-        Ok(())
+        release_markers(&self.store, row, &Self::consent_keys(proof)?).await
     }
     /// Dispatch only after merchant pricing and scope checks. Unknown outcomes are never retried here.
     pub async fn pay(&self, p: &Principal, input: &Value) -> StoreResult<Value> {
+        self.pay_checked(p, input, std::future::ready(Ok(()))).await
+    }
+
+    // A transport may need to confirm its own request is still current
+    // after consent and budget writes. No provider work has started here.
+    pub(super) async fn pay_checked(
+        &self,
+        p: &Principal,
+        input: &Value,
+        before_dispatch: impl std::future::Future<Output = StoreResult<()>>,
+    ) -> StoreResult<Value> {
         let raw = field(input, "idempotencyKey");
         if raw.chars().count() > 255 {
             return Err("idempotencyKey cannot exceed 255 characters".into());
@@ -706,7 +714,7 @@ impl PaymentsEngine {
             }
         }
         let name = method.capabilities().name;
-        let mut claim = match PaymentClaim::acquire(&self.journal, id).await {
+        let claim = match PaymentClaim::acquire(&self.journal, id).await {
             Ok(claim) => claim,
             Err(e) if e.downcast_ref::<OperationError>() == Some(&OperationError::Transition) => {
                 return Ok(uncertain(id, "Another worker is processing this payment"));
@@ -717,43 +725,15 @@ impl PaymentsEngine {
         if let Some(proof) = proof {
             record["ap2"] = proof;
         }
-        if let Err(e) = self.store.set(&terms(id), record.clone(), None).await {
+        let mut claim = match claim.prepare(self, id, &record, &total).await? {
+            Preparation::Ready(claim) => claim,
+            Preparation::Reply(reply) => return Ok(reply),
+        };
+        if let Err(error) = before_dispatch.await {
             claim.recover().await?;
-            return Err(e);
+            return Err(error);
         }
-        if !self.claim_consents(&claim.snapshot, &record["ap2"]).await? {
-            claim
-                .finish(
-                    "failed",
-                    Some("consent already redeemed by another operation"),
-                )
-                .await?;
-            return Ok(declined(
-                "AP2: this signed consent was already redeemed by another payment operation. Present fresh mandates.",
-            ));
-        }
-        if let Some(b) = &self.budget
-            && let Err(e) = b
-                .reserve(&Hold {
-                    id: hold(&claim.snapshot),
-                    principal_id: p.id.clone(),
-                    operation_id: ident.clone(),
-                    amount: total.clone(),
-                    ttl_seconds: None,
-                })
-                .await
-        {
-            if !e.is::<BudgetExceededError>() {
-                claim.recover().await?;
-                return Err(e);
-            }
-            claim
-                .finish("failed", Some(&format!("budget: {e}")))
-                .await?;
-            self.release_consents(&claim.snapshot, &record["ap2"])
-                .await?;
-            return Ok(declined(&format!("Spend limit reached: {e}")));
-        }
+        // Consume a bounded grant only after the last asynchronous check.
         if let Some(policy) = &self.policy
             && !policy.consume(tool, p, decision.as_ref().and_then(|d| d.rule.as_ref()))
         {
@@ -768,13 +748,6 @@ impl PaymentsEngine {
                 .await?;
             return Ok(declined(
                 "Policy: the permitted use was exhausted by a concurrent call; nothing was dispatched",
-            ));
-        }
-        if self.journal.get(id, None).await?.as_ref() != Some(&claim.snapshot) {
-            self.close(&row, "released").await?;
-            return Ok(uncertain(
-                id,
-                "The operation changed before dispatch. Check its status.",
             ));
         }
         let engine = self.clone();
@@ -806,7 +779,7 @@ impl PaymentsEngine {
         let key = field(&record, "providerKey").to_owned();
         let name = field(&record, "method").to_owned();
         let request = json!({"operationId":id,"idempotencyKey":key,"amount":total,"payee":record["merchant"],"handlerId":method.handler_id(),"description":description});
-        claim.dispatched = true;
+        claim.mark_dispatched();
         let result = timeout(
             Duration::from_secs(60),
             AssertUnwindSafe(async { method.dispatch(request).await }).catch_unwind(),
@@ -846,11 +819,7 @@ impl PaymentsEngine {
         let receipt = json!({"operationId":id,"principalId":row["principalId"],"status":r["status"],"payee":record["merchant"],"total":total,"at":stamp((self.now)())?,"nextAction":next,"supportReference":id,"providerReference":reference});
         let durable: StoreResult<()> = async {
             let key_terms = terms(id);
-            persist(|| {
-                self.store
-                    .set(&key_terms, record.clone(), Some(Duration::from_secs(86400)))
-            })
-            .await?;
+            persist(|| self.store.set(&key_terms, record.clone(), None)).await?;
             persist(|| self.save(&receipt, &key, Some(&name))).await?;
             self.settle(&row, &total).await?;
             claim.finish("succeeded", Some(reference)).await?;
@@ -864,6 +833,7 @@ impl PaymentsEngine {
                 "Payment evidence could not be saved. Check the provider before paying again.",
             ));
         }
+        self.expire_settled_terms(id, &record).await;
         if let Some(host) = &self.receipts {
             persist(|| host.save(&receipt)).await?;
         }
@@ -900,7 +870,9 @@ impl PaymentsEngine {
         };
         // This exceeds the dispatch timeout by a full minute. A dead worker
         // cannot block status-only recovery of a known processor operation.
-        if row["status"] == "running"
+        let in_flight = row["status"] == "running"
+            || (row["status"] == "cancelled" && row["cancelledFrom"] == "running");
+        if in_flight
             && chrono::DateTime::parse_from_rfc3339(field(&row, "updatedAt"))
                 .is_ok_and(|at| (self.now)().saturating_sub(at.timestamp_millis()) >= 120_000)
         {
@@ -941,6 +913,9 @@ impl PaymentsEngine {
             let name = stored["method"].as_str();
             let reference = stored["providerReference"].as_str();
             let proof = self.method(name)?.status(key, reference).await?;
+            if !Self::matches_payment(&proof, &stored["total"])? {
+                return Ok(unknown("The provider does not know yet; try again later"));
+            }
             match field(&proof, "state") {
                 "failed" => {
                     let detail = proof["detail"].as_str();
@@ -966,6 +941,7 @@ impl PaymentsEngine {
                 .await?;
             self.resolution(id, "succeeded", r["providerReference"].as_str(), None)
                 .await?;
+            self.expire_settled_terms(id, &stored).await;
             r
         } else {
             return Ok(unknown(&format!(
@@ -988,111 +964,4 @@ impl PaymentsEngine {
 }
 
 #[cfg(test)]
-mod interruption_tests {
-    use super::*;
-    use crate::state::MemoryStore;
-    use tokio::sync::Notify;
-
-    #[derive(Default)]
-    struct Delayed {
-        provider: SandboxMethod,
-        committed: Notify,
-        lost: Notify,
-    }
-    #[async_trait]
-    impl PaymentMethod for Delayed {
-        fn capabilities(&self) -> AdapterCapabilities {
-            self.provider.capabilities()
-        }
-        fn handler_id(&self) -> &str {
-            self.provider.handler_id()
-        }
-        fn idempotent(&self) -> bool {
-            true
-        }
-        async fn dispatch(&self, request: Value) -> StoreResult<Value> {
-            self.provider.dispatch(request).await?;
-            self.committed.notify_one();
-            self.lost.notified().await;
-            Err("lost reply".into())
-        }
-        async fn status(&self, key: &str, reference: Option<&str>) -> StoreResult<Value> {
-            self.provider.status(key, reference).await
-        }
-    }
-
-    #[tokio::test]
-    async fn stale_cleanup_cannot_release_a_newer_grant() -> StoreResult<()> {
-        let engine = PaymentsEngine::new(Arc::new(MemoryStore::new()), vec![]);
-        let first = json!({"id":"basket","attempt":1});
-        let second = json!({"id":"basket","attempt":2});
-        let other = json!({"id":"other","attempt":1});
-        let proof = json!({"checkoutHash":"one","openClaimHashes":["two"]});
-        assert!(engine.claim_consents(&first, &proof).await?);
-        assert!(!engine.claim_consents(&second, &proof).await?);
-        engine.release_consents(&first, &proof).await?;
-        assert!(engine.claim_consents(&second, &proof).await?);
-        engine.release_consents(&first, &proof).await?;
-        assert!(!engine.claim_consents(&other, &proof).await?);
-        for key in PaymentsEngine::consent_keys(&proof)? {
-            let row = engine.load(&key).await?;
-            assert_eq!(row["operationId"], "basket");
-            assert_eq!(row["attempt"], 2);
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn dropped_dispatch_is_recovered_by_status_only() -> StoreResult<()> {
-        let mut delayed = Delayed::default();
-        delayed.provider.allow_in_production = true;
-        let method = Arc::new(delayed);
-        let engine = Arc::new(PaymentsEngine::new(
-            Arc::new(MemoryStore::new()),
-            vec![method.clone()],
-        ));
-        let user = Principal {
-            id: "alice".into(),
-            name: "Alice".into(),
-            scopes: vec![],
-            anonymous: false,
-            tenant: None,
-        };
-        let unit = json!({"minor":1000,"format":{"code":"USD","decimals":2}});
-        let input = json!({"action":"checkout:pay","merchant":"Bakery","tool":"buy","idempotencyKey":"one",
-                         "total":unit, "items":[{"id":"loaf","quantity":1,"unit":unit}]});
-        let request = tokio::spawn({
-            let (engine, user, input) = (engine.clone(), user.clone(), input.clone());
-            async move { engine.pay(&user, &input).await }
-        });
-        tokio::time::timeout(Duration::from_secs(3), method.committed.notified()).await?;
-        request.abort();
-        assert!(request.await.unwrap_err().is_cancelled());
-        method.lost.notify_one();
-        let (id, _, _) = engine.resolve(&user, "one").await?;
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if engine
-                    .journal
-                    .get(&id, None)
-                    .await?
-                    .is_some_and(|v| v["status"] == "unknown")
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-            StoreResult::Ok(())
-        })
-        .await??;
-        assert_eq!(
-            engine.pay(&user, &input).await?["result"],
-            "needs-reconcile"
-        );
-        assert_eq!(engine.reconcile(&id).await?["result"], "succeeded");
-        assert_eq!(engine.pay(&user, &input).await?["result"], "already-paid");
-        assert_eq!(method.provider.dispatches().len(), 1);
-        assert_eq!(method.provider.captures(), 1);
-        Ok(())
-    }
-}
+mod interruption_tests;

@@ -13,7 +13,7 @@ mkdir library-gateway
 cd library-gateway
 npm init -y
 npm pkg set type=module
-npm install @bdbrown4/agentgate@4.4.0
+npm install @bdbrown4/agentgate@4.4.1
 ```
 
 ## Define the operation
@@ -62,8 +62,11 @@ export const gateway = createAgentGateway(library);
 
 Run these commands from the project root. The CLI imports your configuration, so use a trusted project directory.
 
+`check` inspects the loaded configuration. For an end-to-end rehearsal, `simulate` calls the tools returned by the anonymous MCP listing and sends an A2A message when A2A is enabled. Here it uses the first allowed day, Saturday, and skips A2A. **Use fixture handlers and isolated data for simulation.** The server runs on loopback, but the handlers can still write to a database or contact an external service.
+
 ```sh
 node --experimental-strip-types node_modules/@bdbrown4/agentgate/bin/agentgate.js check
+node --experimental-strip-types node_modules/@bdbrown4/agentgate/bin/agentgate.js simulate
 node --experimental-strip-types node_modules/@bdbrown4/agentgate/bin/agentgate.js serve
 ```
 

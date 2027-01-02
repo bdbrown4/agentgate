@@ -1,3 +1,4 @@
+import { objectValue, type JsonObject } from './json-object.ts';
 import { readCapped } from './auth/read-body.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { AgentGateway } from './gateway.ts';
@@ -65,6 +66,36 @@ function oauthError(error: string, description?: string): Response {
     return json(body, 401, { 'www-authenticate': 'Basic realm="agentgate"', 'cache-control': 'no-store' });
   }
   return json(body, 400, { 'cache-control': 'no-store' });
+}
+
+// Both entry points accept the same redirects. Preserve the supplied strings
+// for the exact match at authorization, even when URL parsing normalizes them.
+function clientRedirects(value: unknown, max: number): string[] | Response {
+  const redirectUris = Array.isArray(value)
+    ? value.filter((uri: unknown): uri is string => typeof uri === 'string')
+    : [];
+  if (!redirectUris.length) return oauthError('invalid_redirect_uri', 'redirect_uris is required');
+  if (redirectUris.length > max || redirectUris.some(uri => uri.length > 2048)) {
+    return oauthError('invalid_redirect_uri', `At most ${max} redirect_uris of 2048 chars each`);
+  }
+  for (const uri of redirectUris) {
+    let parsed: URL;
+    try {
+      parsed = new URL(uri);
+    } catch {
+      return oauthError('invalid_redirect_uri', `Not an absolute URL: ${uri}`);
+    }
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    if (parsed.hash) return oauthError('invalid_redirect_uri', `redirect_uri must not have a fragment: ${uri}`);
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+      return oauthError('invalid_redirect_uri', `redirect_uri must be https (or http on loopback): ${uri}`);
+    }
+  }
+  return redirectUris;
+}
+
+function validClientName(name: unknown): name is string | undefined {
+  return name === undefined || (typeof name === 'string' && [...name].length <= 200);
 }
 
 export class OAuthServer {
@@ -256,7 +287,7 @@ export class OAuthServer {
       ? json({ error:'temporarily_unavailable' }, 503, {'retry-after':'5', 'cache-control':'no-store'})
       : oauthError('invalid_client', 'Could not fetch client metadata');
     const doFetch = this.options.fetch;
-    let doc: any;
+    let doc: JsonObject | undefined;
     try {
       const signal = AbortSignal.timeout(CIMD_TIMEOUT_MS);
       // A host-supplied fetch is the transport: it is trusted to enforce the
@@ -272,7 +303,7 @@ export class OAuthServer {
       // Bounded read: a metadata document is small; an endless body is not one.
       const text = await readCapped(res, CIMD_MAX_BYTES);
       if (text === undefined) return oauthError('invalid_client', 'Could not fetch client metadata');
-      doc = JSON.parse(text);
+      doc = objectValue(JSON.parse(text));
     } catch {
       // One generic error: the caller learns nothing about why the fetch failed.
       return offline();
@@ -280,32 +311,14 @@ export class OAuthServer {
     if (doc?.client_id !== clientId) {
       return oauthError('invalid_client', 'The metadata document must name itself as client_id');
     }
-    const redirectUris = Array.isArray(doc.redirect_uris)
-      ? doc.redirect_uris.filter((uri: unknown): uri is string => typeof uri === 'string')
-      : [];
-    if (!redirectUris.length) return oauthError('invalid_redirect_uri', 'redirect_uris is required');
-    if (redirectUris.length > OAuthServer.MAX_REDIRECT_URIS || redirectUris.some((uri: string) => uri.length > 2048)) {
-      return oauthError('invalid_redirect_uri', `At most ${OAuthServer.MAX_REDIRECT_URIS} redirect_uris of 2048 chars each`);
-    }
-    for (const uri of redirectUris) {
-      let parsed: URL;
-      try {
-        parsed = new URL(uri);
-      } catch {
-        return oauthError('invalid_redirect_uri', `Not an absolute URL: ${uri}`);
-      }
-      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-      if (parsed.hash) return oauthError('invalid_redirect_uri', `redirect_uri must not have a fragment: ${uri}`);
-      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
-        return oauthError('invalid_redirect_uri', `redirect_uri must be https (or http on loopback): ${uri}`);
-      }
-    }
-    if (doc.client_name !== undefined && (typeof doc.client_name !== 'string' || [...doc.client_name].length > 200)) {
+    const redirectUris = clientRedirects(doc.redirect_uris, OAuthServer.MAX_REDIRECT_URIS);
+    if (redirectUris instanceof Response) return redirectUris;
+    if (!validClientName(doc.client_name)) {
       return oauthError('invalid_client_metadata', 'client_name must be a string of at most 200 characters');
     }
     const client: StoredClient = {
       client_id: clientId,
-      client_name: typeof doc.client_name === 'string' ? doc.client_name : undefined,
+      client_name: doc.client_name,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: 'none',
       grant_types: this.grantTypes(),
@@ -317,43 +330,24 @@ export class OAuthServer {
   }
 
   async register(req: Request): Promise<Response> {
-    let body: any;
+    let body: JsonObject;
     try {
       const text = await readCapped(req, CIMD_MAX_BYTES);
       if (!text) return oauthError('invalid_client_metadata', 'Provide up to 64 KiB of JSON');
-      body = JSON.parse(text);
-      if (body?.client_name !== undefined && (typeof body.client_name !== 'string' || [...body.client_name].length > 200)) {
+      body = objectValue(JSON.parse(text)) ?? {};
+      if (!validClientName(body.client_name)) {
         return oauthError('invalid_client_metadata', 'client_name must be a string of at most 200 characters');
       }
     } catch {
       return oauthError('invalid_client_metadata', 'Body must be JSON');
     }
-    const redirectUris = Array.isArray(body?.redirect_uris)
-      ? body.redirect_uris.filter((uri: unknown): uri is string => typeof uri === 'string')
-      : [];
-    if (!redirectUris.length) return oauthError('invalid_redirect_uri', 'redirect_uris is required');
-    if (redirectUris.length > OAuthServer.MAX_REDIRECT_URIS || redirectUris.some((uri: string) => uri.length > 2048)) {
-      return oauthError('invalid_redirect_uri', `At most ${OAuthServer.MAX_REDIRECT_URIS} redirect_uris of 2048 chars each`);
-    }
-    // OAuth 2.1: https, or http only for loopback. No fragments.
-    for (const uri of redirectUris) {
-      let parsed: URL;
-      try {
-        parsed = new URL(uri);
-      } catch {
-        return oauthError('invalid_redirect_uri', `Not an absolute URL: ${uri}`);
-      }
-      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-      if (parsed.hash) return oauthError('invalid_redirect_uri', `redirect_uri must not have a fragment: ${uri}`);
-      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
-        return oauthError('invalid_redirect_uri', `redirect_uri must be https (or http on loopback): ${uri}`);
-      }
-    }
+    const redirectUris = clientRedirects(body.redirect_uris, OAuthServer.MAX_REDIRECT_URIS);
+    if (redirectUris instanceof Response) return redirectUris;
 
     const slot = (await this.store.incr(this.prefix + 'registrations')) % OAuthServer.MAX_CLIENTS;
     const client: RegisteredClient = {
       client_id: random(`agc_${slot}_`),
-      client_name: typeof body.client_name === 'string' ? body.client_name : undefined,
+      client_name: body.client_name,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: 'none',
       grant_types: this.grantTypes(),

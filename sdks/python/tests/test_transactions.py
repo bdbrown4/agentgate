@@ -37,6 +37,31 @@ def test_cancellation_does_not_reopen_the_provider_call():
     asyncio.run(scenario())
 
 
+def test_cancellation_during_claim_acknowledgement_stays_pending_on_retry():
+    class Interrupted(MemoryStore):
+        async def add(self, key, value, ttl_seconds=None):
+            if await super().add(key, value, ttl_seconds):
+                raise asyncio.CancelledError
+            return False
+
+    async def scenario():
+        store = Interrupted()
+        journal = TransactionJournal(store)
+
+        def unexpected_dispatch(_):
+            pytest.fail("an unconfirmed claim cannot dispatch")
+
+        with pytest.raises(asyncio.CancelledError):
+            await journal.execute(INTENT, "store", lambda: True, unexpected_dispatch)
+
+        retry = await TransactionJournal(store).execute(
+            INTENT, "mcp", lambda: True, unexpected_dispatch
+        )
+        assert (retry["route"], retry["status"]) == ("store", "running")
+
+    asyncio.run(scenario())
+
+
 def test_conflicting_evidence_does_not_overwrite_the_winning_receipt():
     async def scenario():
         journal = TransactionJournal(MemoryStore())

@@ -69,7 +69,7 @@ export function createRedisStore(client: RedisLike, options: RedisStoreOptions =
   async function* scanPages(prefix: string): AsyncGenerator<string[]> {
     if (!client.scan) throw new TypeError('Redis list() and clear() require a client with SCAN support.');
     // StateStore prefixes are literal strings. MATCH uses Redis glob syntax.
-    const pattern = prefix.replace(/[\\*?\[\]]/g, '\\$&') + '*';
+    const pattern = prefix.replace(/[\\*?[\]]/g, '\\$&') + '*';
     let cursor = '0';
     do {
       const page = isNodeRedis

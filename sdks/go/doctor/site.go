@@ -458,22 +458,7 @@ func (s *site) domain(r *Report, alias page) {
 }
 
 func (s *site) inspect(r *Report) {
-	defer func() {
-		hasCheck := func(name string) bool {
-			return slices.ContainsFunc(r.Checks, func(c Finding) bool { return c.ID == name })
-		}
-		if s.options.DomainRoot && !hasCheck("domain-root.mcp") {
-			r.add("domain-root.mcp", "skip", "")
-			r.add("domain-root.alias", "skip", "")
-		}
-		if s.options.Registry != "" && !hasCheck("registry.mcp") {
-			r.add("registry.mcp", "skip", "")
-		}
-		r.add("doctor.never-calls-tools", "pass", "No business tools called")
-		if s.originViolation {
-			r.add("network.origin-bound", "fail", "Redirect left the allowed origin")
-		}
-	}()
+	defer s.finishInspection(r)
 	home, e := s.fetch(s.base, "GET", http.Header{"Accept": {"text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"}}, false, false, nil, 0)
 	if e != nil || home.status >= 300 && home.status < 400 && home.headers.Get("Location") != "" {
 		r.Incomplete = true
@@ -486,35 +471,10 @@ func (s *site) inspect(r *Report) {
 	d := parse(home)
 	llms, guide := s.guides(r, d)
 	markdown := s.front(r, d, home)
-	var catalog object
-	var catalogBase string
-	var cards map[string]page
-	var advertisedProfile bool
-	catalogItem := d.find("ai-catalog", catalogPath, "")
-	catalogLink := catalogItem.href
-	if s.disabled("aiCatalog") {
-		r.add("discovery.ai-catalog", "skip", "Surface disabled")
-	} else {
-		path := catalogLink
-		missing := "fail"
-		if path == "" {
-			path = catalogPath
-			missing = "warn"
-		}
-		doc := s.get(path, false)
-		r.discovery("ai-catalog", catalogItem.source, doc, "")
-		catalog = doc.document()
-		s.inspectDocument(r, doc, "ai-catalog", missing == "fail")
-		if doc.status == 200 || catalogLink != "" {
-			s.cors(r, path, "ai-catalog")
-			r.add("catalog.entries", result(len(arr(catalog["entries"])) > 0, "fail"), "")
-		}
-		catalogBase = doc.address
-		cards, advertisedProfile = s.checkEntries(r, catalog, catalogBase)
-	}
-	if s.options.FrontDoor && !s.disabled("ucp") && slices.ContainsFunc([]string{"llmsTxt", "guides", "aiCatalog", "mcp", "a2a"}, func(k string) bool { return !s.disabled(k) }) {
+	catalog := s.readCatalog(r, d)
+	if s.options.FrontDoor && !s.disabled("ucp") && s.hasDiscoverySurface() {
 		target := resolve(s.base, ucpPath)
-		advertised := advertisedProfile || d.find("ucp", ucpPath, "").href != ""
+		advertised := catalog.advertisesUCP || d.find("ucp", ucpPath, "").href != ""
 		profile, _ := s.fetch(target, "GET", http.Header{"Accept": {"application/json"}}, true, false, nil, 0)
 		state, detail := checkProfile(profile, advertised, s.base)
 		r.add("front-door.ucp", state, detail)
@@ -526,30 +486,131 @@ func (s *site) inspect(r *Report) {
 		r.assess("disabled", nil, "", "", "", false)
 		return
 	}
-	direct := d.find("mcp", "/mcp", "")
-	var cardRef, address string
-	var versions []any
-	preferred := resolve(home.address, direct.href)
+
+	evidence := s.discoverMCP(r, home, d, catalog)
+	missing := s.probeEndpoint(r, evidence)
+	if s.options.DomainRoot {
+		s.domain(r, evidence.alias)
+	}
+	outcome := s.checkConnection(r, evidence, missing, guide)
+	html, md := view(d.text, s.endpoint, evidence.bodyLink, false), "skip"
+	if home.status != 200 {
+		evidence.signals = []string{}
+	}
+	if home.status != 200 || !strings.Contains(home.media, "html") {
+		html = "unavailable"
+	}
+	if s.options.FrontDoor {
+		md = view(markdown, s.endpoint, false, true)
+	}
+	llmsView := view(llms, s.endpoint, false, true)
+	if s.disabled("llmsTxt") {
+		llmsView = "skip"
+	}
+	r.assess(outcome, evidence.signals, html, md, llmsView, len(s.options.ExpectTools) > 0)
+}
+
+func (s *site) finishInspection(r *Report) {
+	hasCheck := func(name string) bool {
+		return slices.ContainsFunc(r.Checks, func(c Finding) bool { return c.ID == name })
+	}
+	if s.options.DomainRoot && !hasCheck("domain-root.mcp") {
+		r.add("domain-root.mcp", "skip", "")
+		r.add("domain-root.alias", "skip", "")
+	}
+	if s.options.Registry != "" && !hasCheck("registry.mcp") {
+		r.add("registry.mcp", "skip", "")
+	}
+	r.add("doctor.never-calls-tools", "pass", "No business tools called")
+	if s.originViolation {
+		r.add("network.origin-bound", "fail", "Redirect left the allowed origin")
+	}
+}
+
+func (s *site) hasDiscoverySurface() bool {
+	for _, name := range []string{"llmsTxt", "guides", "aiCatalog", "mcp", "a2a"} {
+		if !s.disabled(name) {
+			return true
+		}
+	}
+	return false
+}
+
+type catalogEvidence struct {
+	document      object
+	base          string
+	pages         map[string]page
+	advertised    bool
+	advertisesUCP bool
+}
+
+func (s *site) readCatalog(r *Report, d *document) catalogEvidence {
+	if s.disabled("aiCatalog") {
+		r.add("discovery.ai-catalog", "skip", "Surface disabled")
+		return catalogEvidence{}
+	}
+	link := d.find("ai-catalog", catalogPath, "")
+	path := link.href
+	if path == "" {
+		path = catalogPath
+	}
+	doc := s.get(path, false)
+	r.discovery("ai-catalog", link.source, doc, "")
+	catalog := doc.document()
+	s.inspectDocument(r, doc, "ai-catalog", link.href != "")
+	if doc.status == 200 || link.href != "" {
+		s.cors(r, path, "ai-catalog")
+		r.add("catalog.entries", result(len(arr(catalog["entries"])) > 0, "fail"), "")
+	}
+	pages, advertisedProfile := s.checkEntries(r, catalog, doc.address)
+	return catalogEvidence{
+		document: catalog, base: doc.address, pages: pages,
+		advertised: link.href != "", advertisesUCP: advertisedProfile,
+	}
+}
+
+// A reference to a broken card is still evidence of an advertised server.
+// Keep it separate from an absent card, which permits the well-known alias.
+func (c catalogEvidence) selectRemote(base, home, direct string) (cardRef, address string, versions []any) {
+	preferred := resolve(home, direct)
 	// A local package can precede the HTTP server in a catalog.
-	for _, entry := range catalogCards(catalog) {
+	for _, entry := range catalogCards(c.document) {
 		card := obj(entry["data"])
-		cardBase := catalogBase
+		cardBase := c.base
 		if ref := str(entry["url"]); ref != "" {
 			cardRef = ref
-			card = cards[ref].document()
-			cardBase = cards[ref].address
+			card = c.pages[ref].document()
+			cardBase = c.pages[ref].address
 		}
-		candidate, supported := remote(card, cardBase, direct.href)
+		candidate, supported := remote(card, cardBase, direct)
 		if candidate == "" {
 			continue
 		}
-		if candidate == preferred || address == "" || (origin(address) != origin(s.base) && origin(candidate) == origin(s.base)) {
+		if candidate == preferred || address == "" || (origin(address) != origin(base) && origin(candidate) == origin(base)) {
 			address, versions = candidate, supported
 		}
-		if candidate == preferred || direct.href == "" && origin(address) == origin(s.base) {
+		if candidate == preferred || direct == "" && origin(address) == origin(base) {
 			break
 		}
 	}
+	return cardRef, address, versions
+}
+
+type mcpDiscovery struct {
+	alias                  page
+	direct                 link
+	cardRef, address       string
+	versions               []any
+	toolCard               object
+	toolLink, toolRemote   string
+	via                    string
+	signals                []string
+	conventional, bodyLink bool
+}
+
+func (s *site) discoverMCP(r *Report, home page, d *document, catalog catalogEvidence) mcpDiscovery {
+	direct := d.find("mcp", "/mcp", "")
+	cardRef, address, versions := catalog.selectRemote(s.base, home.address, direct.href)
 	catalogRemote := address
 	aliasPage := s.get(aliasPath, true)
 	alias, aliasVersions := remote(aliasPage.document(), aliasPage.address, direct.href)
@@ -599,7 +660,7 @@ func (s *site) inspect(r *Report) {
 			signals = append(signals, source)
 		}
 	}
-	if catalogRemote != "" && catalogRemote == s.endpoint && catalogLink != "" {
+	if catalogRemote != "" && catalogRemote == s.endpoint && catalog.advertised {
 		signals = append(signals, "ai-catalog")
 	} else if catalogRemote == "" && toolLink != "" && toolRemote != "" && resolve(s.base, toolRemote) == s.endpoint {
 		signals = append(signals, "server-card")
@@ -613,89 +674,122 @@ func (s *site) inspect(r *Report) {
 			via = "conventional-fallback"
 		}
 	}
-	missing := false
-	if s.endpoint != "" && (origin(s.endpoint) == origin(s.base) || s.options.AllowCrossOrigin) {
-		probe := s.get(s.endpoint, false)
-		if conventional && probe.status == 404 && s.endpoint != resolve(s.base, "/mcp") {
-			s.endpoint = resolve(s.base, "/mcp")
-			probe = s.get(s.endpoint, false)
+	return mcpDiscovery{
+		alias: aliasPage, direct: direct, cardRef: cardRef, address: address, versions: versions,
+		toolCard: toolCard, toolLink: toolLink, toolRemote: toolRemote, via: via, signals: signals,
+		conventional: conventional, bodyLink: bodyLink,
+	}
+}
+
+func allowsPost(header http.Header) bool {
+	methods := header.Values("Allow")
+	if len(methods) == 0 {
+		return true // Some POST-only endpoints omit Allow on 405.
+	}
+	for _, value := range methods {
+		for method := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(method), "POST") {
+				return true
+			}
 		}
-		r.discovery("mcp.endpoint", direct.source, probe, via)
-		missing = direct.source == "" && via == "" && (probe.status == 0 || probe.status == 404 || probe.status >= 500)
-	} else {
+	}
+	return false
+}
+
+// Only an unadvertised conventional endpoint may fall back to the domain root.
+func (s *site) probeEndpoint(r *Report, evidence mcpDiscovery) bool {
+	if s.endpoint == "" || origin(s.endpoint) != origin(s.base) && !s.options.AllowCrossOrigin {
 		r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint")
+		return false
 	}
-	if s.options.DomainRoot {
-		s.domain(r, aliasPage)
+	probe := s.get(s.endpoint, false)
+	if evidence.conventional && probe.status == 404 && s.endpoint != resolve(s.base, "/mcp") {
+		s.endpoint = resolve(s.base, "/mcp")
+		probe = s.get(s.endpoint, false)
 	}
-	outcome := "handshake-failed"
+	if evidence.conventional && probe.status == http.StatusMethodNotAllowed {
+		// Do not infer a POST target from a redirected 405.
+		if probe.address == s.endpoint && allowsPost(probe.headers) {
+			evidence.via = "conventional-fallback"
+		}
+	}
+	r.discovery("mcp.endpoint", evidence.direct.source, probe, evidence.via)
+	return evidence.direct.source == "" && evidence.via == "" &&
+		(probe.status == 0 || probe.status == 404 || probe.status == 405 || probe.status >= 500)
+}
+
+func (s *site) checkConnection(r *Report, evidence mcpDiscovery, missing bool, guide page) string {
 	switch {
-	case s.endpoint == "" || direct.href == "" && cardRef != "" && address == "":
+	case s.endpoint == "" || evidence.direct.href == "" && evidence.cardRef != "" && evidence.address == "":
 		r.add("mcp.handshake", "fail", "Invalid or unavailable advertised server card or endpoint")
+		return "handshake-failed"
 	case missing:
 		r.add("mcp.handshake", "skip", "No MCP endpoint advertised or found")
-		outcome = "no-endpoint"
 		if len(s.options.ExpectTools) > 0 {
 			r.add("mcp.expected-tools", "fail", "")
 		}
+		return "no-endpoint"
 	case origin(s.endpoint) != origin(s.base) && !s.options.AllowCrossOrigin:
-		if address != "" || toolRemote != "" {
+		if evidence.address != "" || evidence.toolRemote != "" {
 			r.add("mcp.connection-card", "warn", "Off-origin endpoint")
 		}
 		r.add("mcp.handshake", "skip", "Off-origin endpoint")
-		outcome = "off-origin"
 		if s.options.Registry != "" {
 			r.add("registry.mcp", "fail", "Cannot verify an off-origin endpoint")
 		}
 		if len(s.options.ExpectTools) > 0 {
 			r.add("mcp.expected-tools", "fail", "")
 		}
-	default:
-		tools := inspectMCP(r, &rpc{wire: s}, s.options.ExpectTools, false, nil)
-		listed := slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && (f.Status == "pass" || f.Status == "warn") })
-		switch {
-		case listed:
-			outcome = "ready"
-		case slices.ContainsFunc(r.Checks, func(f Finding) bool { return f.ID == "mcp.tools-list" && f.Status == "skip" }):
-			outcome = "no-tools"
-		case s.denied == 401:
-			outcome = "unauthorized"
-		case s.denied == 403:
-			outcome = "forbidden"
-		case r.Handshake != nil:
-			outcome = "listing-failed"
-		}
-		if cardRef != "" || address != "" {
-			ok := address == s.endpoint && !slices.ContainsFunc(versions, func(v any) bool { return !nonblank(v) }) &&
-				(len(versions) == 0 || slices.Contains(versions, r.Handshake["protocolVersion"]))
-			r.add("mcp.connection-card", result(ok, "fail"), "")
-		}
+		return "off-origin"
+	}
 
-		if listed && guide.status == 200 {
-			r.add("guide.tools-match", result(guideMatches(guide, tools), "fail"), "")
+	tools := inspectMCP(r, &rpc{wire: s}, s.options.ExpectTools, false, nil)
+	outcome := s.listingOutcome(r)
+	if evidence.cardRef != "" || evidence.address != "" {
+		versions := evidence.versions
+		ok := evidence.address == s.endpoint && !slices.ContainsFunc(versions, func(v any) bool { return !nonblank(v) }) &&
+			(len(versions) == 0 || slices.Contains(versions, r.Handshake["protocolVersion"]))
+		r.add("mcp.connection-card", result(ok, "fail"), "")
+	}
+	if outcome == "ready" && guide.status == 200 {
+		r.add("guide.tools-match", result(guideMatches(guide, tools), "fail"), "")
+	}
+	if outcome == "ready" && (evidence.toolCard != nil || evidence.toolLink != "") {
+		match := toolsEqual(arr(evidence.toolCard["tools"]), tools) &&
+			(evidence.toolRemote == "" || resolve(s.base, evidence.toolRemote) == s.endpoint)
+		r.add("mcp.tool-card-matches", result(match, "fail"), "")
+	}
+	if name := s.options.Registry; name != "" {
+		registry := "https://registry.modelcontextprotocol.io/v0.1/servers/" + url.PathEscape(name) + "/versions/latest"
+		reg, _ := s.fetch(registry, "GET", nil, true, true, nil, 0)
+		r.add("registry.mcp", result(activeListing(reg.document(), name, s.endpoint), "fail"), "")
+	}
+	return outcome
+}
+
+func (s *site) listingOutcome(r *Report) string {
+	skipped := false
+	for _, f := range r.Checks {
+		if f.ID != "mcp.tools-list" {
+			continue
 		}
-		if listed && (toolCard != nil || toolLink != "") {
-			match := toolsEqual(arr(toolCard["tools"]), tools) && (toolRemote == "" || resolve(s.base, toolRemote) == s.endpoint)
-			r.add("mcp.tool-card-matches", result(match, "fail"), "")
-		}
-		if name := s.options.Registry; name != "" {
-			reg, _ := s.fetch("https://registry.modelcontextprotocol.io/v0.1/servers/"+url.PathEscape(name)+"/versions/latest", "GET", nil, true, true, nil, 0)
-			r.add("registry.mcp", result(activeListing(reg.document(), name, s.endpoint), "fail"), "")
+		switch f.Status {
+		case "pass", "warn":
+			return "ready"
+		case "skip":
+			skipped = true
 		}
 	}
-	html, md := view(d.text, s.endpoint, bodyLink, false), "skip"
-	if home.status != 200 {
-		signals = []string{}
+	switch {
+	case skipped:
+		return "no-tools"
+	case s.denied == 401:
+		return "unauthorized"
+	case s.denied == 403:
+		return "forbidden"
+	case r.Handshake != nil:
+		return "listing-failed"
+	default:
+		return "handshake-failed"
 	}
-	if home.status != 200 || !strings.Contains(home.media, "html") {
-		html = "unavailable"
-	}
-	if s.options.FrontDoor {
-		md = view(markdown, s.endpoint, false, true)
-	}
-	llmsView := view(llms, s.endpoint, false, true)
-	if s.disabled("llmsTxt") {
-		llmsView = "skip"
-	}
-	r.assess(outcome, signals, html, md, llmsView, len(s.options.ExpectTools) > 0)
 }

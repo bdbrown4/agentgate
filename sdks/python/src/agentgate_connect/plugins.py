@@ -1,29 +1,36 @@
 """Ordered plugin ownership and revisions. Host callbacks are trusted application code."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from threading import RLock
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 T = TypeVar("T")
 
 
 class RegistryConflictError(ValueError):
     """A duplicate key retains the existing registration and owner."""
+
     def __init__(self, key, existing_owner, new_owner):
-        super().__init__(f"{key!r} already belongs to {existing_owner!r}. Cannot register for {new_owner!r}.")
+        super().__init__(
+            f"{key!r} already belongs to {existing_owner!r}. Cannot register for {new_owner!r}."
+        )
         self.key, self.existing_owner, self.new_owner = key, existing_owner, new_owner
 
 
 class Registry(Generic[T]):
     """An insertion-ordered collection with atomic key registration and lookup."""
-    def __init__(self, key_of: Callable[[T],str], validate=None, *, on_registered=None, on_unregistered=None):
+
+    def __init__(
+        self, key_of: Callable[[T], str], validate=None, *, on_registered=None, on_unregistered=None
+    ):
         self._key_of = key_of
         self._validate = validate
         self._on_register, self._on_remove = on_registered, on_unregistered
-        self._items: dict[str,tuple[str,T]] = {}
+        self._items: dict[str, tuple[str, T]] = {}
         self._revision = 0
         self._lock = RLock()
 
@@ -58,7 +65,7 @@ class Registry(Generic[T]):
         with self._lock:
             return list(self._items.items())
 
-    def register(self, item: T, owner: str="gateway") -> T:
+    def register(self, item: T, owner: str = "gateway") -> T:
         if self._validate:
             self._validate(item)
         key = self._key_of(item)
@@ -67,27 +74,28 @@ class Registry(Generic[T]):
         with self._lock:
             if key in self._items:
                 raise RegistryConflictError(key, self._items[key][0], owner)
-            self._items[key] = owner,item
+            self._items[key] = owner, item
             self._revision += 1
         if self._on_register:
-            self._on_register(item,owner)
+            self._on_register(item, owner)
         return item
 
     def unregister(self, key) -> bool:
         with self._lock:
-            row = self._items.pop(key,None)
+            row = self._items.pop(key, None)
             if row is None:
                 return False
             self._revision += 1
         if self._on_remove:
-            self._on_remove(key,row[1])
+            self._on_remove(key, row[1])
         return True
 
 
 class ToolProvider:
     """Read-only host view. Results are detached metadata, including private access declarations."""
+
     def __init__(self, registry, skill=False):
-        self._registry, self._skill=registry,skill
+        self._registry, self._skill = registry, skill
 
     @property
     def revision(self):
@@ -96,13 +104,13 @@ class ToolProvider:
     def __len__(self):
         return len(self._registry)
 
-    def has(self,key):
+    def has(self, key):
         return self._registry.has(key)
 
-    def owner_of(self,key):
+    def owner_of(self, key):
         return self._registry.owner_of(key)
 
-    def _copy(self,item):
+    def _copy(self, item):
         if self._skill:
             return deepcopy(item)
         doc = deepcopy(item.info)
@@ -113,7 +121,7 @@ class ToolProvider:
     def list(self):
         return [self._copy(entry) for entry in self._registry.list()]
 
-    def get(self,key):
+    def get(self, key):
         entry = self._registry.get(key)
         return self._copy(entry) if entry else None
 
@@ -121,7 +129,7 @@ class ToolProvider:
 @dataclass(frozen=True)
 class GatewayPlugin:
     name: str
-    setup: Callable[[PluginApi],None]
+    setup: Callable[[PluginApi], None]
     namespace: str = ""
 
 
@@ -131,17 +139,24 @@ class PluginApi:
     name: str
     namespace: str = ""
 
-    def _key(self,key):
-        return self.namespace+"__"+key if self.namespace else key
+    def _key(self, key):
+        return self.namespace + "__" + key if self.namespace else key
 
-    def tool(self,name,**options):
-        return self.gateway.tool(self._key(name),_owner=self.name,**options)
+    def _register(
+        self, method: Literal["tool", "resource", "prompt", "skill"], item: str | dict, /, **options
+    ):
+        # A host may implement just the registrations its plugin uses.
+        register = getattr(self.gateway, method)
+        return register(item, _owner=self.name, **options)
 
-    def resource(self,uri,**options):
-        return self.gateway.resource(uri,_owner=self.name,**options)
+    def tool(self, name, **options):
+        return self._register("tool", self._key(name), **options)
 
-    def prompt(self,name,**options):
-        return self.gateway.prompt(self._key(name),_owner=self.name,**options)
+    def resource(self, uri, **options):
+        return self._register("resource", uri, **options)
 
-    def skill(self,skill):
-        self.gateway.skill({**skill,"id":self._key(skill["id"])},_owner=self.name)
+    def prompt(self, name, **options):
+        return self._register("prompt", self._key(name), **options)
+
+    def skill(self, skill):
+        self._register("skill", {**skill, "id": self._key(skill["id"])})

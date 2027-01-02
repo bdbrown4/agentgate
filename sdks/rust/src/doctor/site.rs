@@ -1,4 +1,5 @@
 mod documents;
+mod endpoints;
 use super::{
     Fault, Probe, Report, SiteOptions, Value, advisory, contains, inspect,
     markup::{Document, Link, header_links},
@@ -51,60 +52,6 @@ fn guide_matches(p: &Page, tools: &Tools) -> bool {
     pattern
         .captures_iter(&p.body)
         .all(|c| tools.contains_key(&c[1]))
-}
-
-fn remote<'a>(
-    card: &'a Value,
-    http: &Http,
-    preferred: Option<&str>,
-) -> Option<(&'a str, Option<&'a Value>)> {
-    let target = preferred.and_then(|s| http.resolve(s));
-    let mut fallback = None;
-    let mut local = false;
-    let choices = card["remotes"]
-        .as_array()
-        .filter(|a| !a.is_empty())
-        .map_or_else(|| std::slice::from_ref(&card["transport"]), Vec::as_slice);
-    for entry in choices {
-        if entry.get("type").is_none_or(|t| t == "streamable-http")
-            && let Some(url) = entry["url"].as_str().filter(|s| !s.is_empty())
-        {
-            let Some(address) = http.resolve(url) else {
-                continue;
-            };
-            let candidate = Some((
-                url,
-                entry
-                    .get("supportedProtocolVersions")
-                    .or_else(|| card.get("supportedProtocolVersions")),
-            ));
-            if target.as_ref() == Some(&address) {
-                return candidate;
-            }
-            let on_site = address.origin() == http.base.origin();
-            if fallback.is_none() || !local && on_site {
-                fallback = candidate;
-                local = on_site;
-            }
-        }
-    }
-    fallback
-}
-fn catalog_cards(catalog: &Value) -> impl Iterator<Item = &Value> {
-    catalog["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(64)
-        .filter(|e| {
-            e["type"].as_str().is_some_and(|s| {
-                s.split(';').next().is_some_and(|v| {
-                    v.trim()
-                        .eq_ignore_ascii_case("application/mcp-server-card+json")
-                })
-            })
-        })
-        .take(8)
 }
 
 static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)").unwrap());
@@ -527,6 +474,53 @@ pub(super) async fn inspect_site(
     o: &SiteOptions,
     expected: &[String],
 ) -> Probe<()> {
+    let Some((home, doc)) = read_homepage(r, h).await else {
+        return Ok(());
+    };
+    let (llms, guide) = read_guides(r, h, &doc, o).await;
+    let markdown = front(r, h, &doc, o, &home).await;
+    let catalog = read_catalog(r, h, &doc, o).await;
+    if !enabled(o, "mcp") {
+        r.add("discovery.mcp.endpoint", "skip", "Surface disabled");
+        r.add("discovery.mcp.tool-card", "skip", "Surface disabled");
+        r.add("mcp.handshake", "skip", "");
+        r.assess("disabled", &[], "", "", "", false);
+        return Ok(());
+    }
+
+    let mut evidence = endpoints::discover(r, h, &doc, o, &catalog).await;
+    let outcome = inspect_connection(r, h, o, expected, &evidence, guide.as_ref()).await;
+    let endpoint = h.endpoint.as_ref();
+    if home.status != 200 {
+        evidence.signals.clear();
+    }
+    let html = if home.status == 200 && home.media.contains("html") {
+        view(&doc.body, endpoint, evidence.linked_from_body, false)
+    } else {
+        "unavailable"
+    };
+    let markdown_view = if o.front_door {
+        view(&markdown, endpoint, false, true)
+    } else {
+        "skip"
+    };
+    let llms_view = if enabled(o, "llmsTxt") {
+        view(&llms, endpoint, false, true)
+    } else {
+        "skip"
+    };
+    r.assess(
+        outcome,
+        &evidence.signals,
+        html,
+        markdown_view,
+        llms_view,
+        !expected.is_empty(),
+    );
+    Ok(())
+}
+
+async fn read_homepage(r: &mut Report, h: &Http) -> Option<(Page, Document)> {
     let home = h
         .page(
             h.base.as_str(),
@@ -540,7 +534,7 @@ pub(super) async fn inspect_site(
         || ((300..400).contains(&home.status) && !home.header("location").is_empty())
     {
         r.failure("home.reachable", Fault::Transport);
-        return Ok(());
+        return None;
     }
     r.add("home.reachable", "pass", "");
     r.add(
@@ -556,8 +550,17 @@ pub(super) async fn inspect_site(
     let doc = Document::parse(&home);
     if doc.limited {
         r.failure("home.markup", Fault::Protocol);
-        return Ok(());
+        return None;
     }
+    Some((home, doc))
+}
+
+async fn read_guides(
+    r: &mut Report,
+    h: &Http,
+    doc: &Document,
+    o: &SiteOptions,
+) -> (String, Option<Page>) {
     let mut llms = String::new();
     let mut guide = None;
     for (area, path, label) in [
@@ -592,7 +595,15 @@ pub(super) async fn inspect_site(
             compare(r, h, o, link.unwrap_or(path), label).await
         }
     }
-    let md = front(r, h, &doc, o, &home).await;
+    (llms, guide)
+}
+
+async fn read_catalog(
+    r: &mut Report,
+    h: &Http,
+    doc: &Document,
+    o: &SiteOptions,
+) -> endpoints::Catalog {
     let catalog_link = doc.find("ai-catalog", CATALOG);
     let mut catalog = Value::Null;
     let mut catalog_url = None;
@@ -635,246 +646,124 @@ pub(super) async fn inspect_site(
         let (state, detail) = super::ucp::check(&profile, advertised, &h.base);
         r.add("front-door.ucp", state, &detail);
     }
-    if !enabled(o, "mcp") {
-        r.add("discovery.mcp.endpoint", "skip", "Surface disabled");
-        r.add("discovery.mcp.tool-card", "skip", "Surface disabled");
-        r.add("mcp.handshake", "skip", "");
-        r.assess("disabled", &[], "", "", "", false);
-        return Ok(());
+    endpoints::Catalog {
+        linked: catalog_link.is_some(),
+        document: catalog,
+        url: catalog_url,
+        cards,
     }
-    let direct = doc.find("mcp", "/mcp");
-    let declared = direct.filter(|href| doc.declared_mcp(href));
-    let mut card_ref = None;
-    let mut card = Value::Null;
-    let mut local = false;
-    let preferred = declared.and_then(|s| h.resolve(s));
-    // A local package can precede the HTTP server in a catalog.
-    for item in catalog_cards(&catalog) {
-        let candidate = if let Some(path) = item["url"].as_str().filter(|s| !s.is_empty()) {
-            card_ref = Some(path);
-            cards.get(path).cloned().unwrap_or_default()
-        } else {
-            connection_card(item["data"].clone(), catalog_url.as_ref())
-        };
-        let Some(address) = remote(&candidate, h, declared).and_then(|(s, _)| h.resolve(s)) else {
-            continue;
-        };
-        let exact = preferred.as_ref() == Some(&address);
-        let on_site = address.origin() == h.base.origin();
-        if exact || card.is_null() || !local && on_site {
-            card = candidate;
-            local = on_site;
-        }
-        if exact || preferred.is_none() && local {
-            break;
-        }
-    }
-    let mut address = remote(&card, h, declared);
-    let catalog_remote = address.and_then(|(url, _)| h.resolve(url));
-    let alias_page = h.get(ALIAS, true).await;
-    let alias = connection_card(alias_page.document(), alias_page.url.as_ref());
-    let alias_url = remote(&alias, h, declared);
-    if address.is_none() && card_ref.is_none() {
-        address = alias_url
-    }
-    let tool_link = doc.find("", CARD);
-    let tool_page = h.get(tool_link.unwrap_or(CARD), false).await;
-    discovery(r, "mcp.tool-card", doc.source(tool_link), &tool_page, None);
-    documents::record(r, o, &tool_page, "mcp.tool-card", tool_link.is_some());
-    let tool_card = connection_card(tool_page.document(), tool_page.url.as_ref());
-    let tool_url = remote(&tool_card, h, declared.or(address.map(|p| p.0))).map(|p| p.0);
-    // A card or explicit relation identifies a server more precisely than an
-    // untyped link ending in "/mcp". Prefer first-party declarations throughout.
-    let selected = [declared, address.map(|p| p.0), tool_url, direct]
-        .into_iter()
-        .flatten()
-        .filter_map(|s| h.resolve(s))
-        .min_by_key(|u| u.origin() != h.base.origin());
-    let fallback = doc
-        .sibling_endpoint()
-        .filter(|u| u.origin() == h.base.origin());
-    let mut endpoint = selected.or(fallback).or_else(|| h.resolve("/mcp"));
-    let direct = direct.filter(|link| h.resolve(link) == endpoint);
-    let mut signals = vec![];
-    for src in ["head-metadata", "http-header"] {
-        if doc
-            .links
-            .iter()
-            .any(|l| l.rel == "mcp" && l.source == src && h.resolve(&l.href) == endpoint)
-        {
-            signals.push(src)
-        }
-    }
-    if catalog_remote.is_some() && catalog_link.is_some() && catalog_remote == endpoint {
-        signals.push("ai-catalog")
-    } else if catalog_remote.is_none()
-        && tool_link.is_some()
-        && tool_url.is_some_and(|u| h.resolve(u) == endpoint)
-    {
-        signals.push("server-card")
-    }
-    let via = if catalog_remote.is_some() {
-        Some("ai-catalog")
-    } else if address.is_some() || tool_url.is_some() {
-        doc.source(tool_link).or(Some("conventional-fallback"))
-    } else {
-        None
-    };
-    let mut missing = false;
-    if endpoint
-        .as_ref()
-        .is_some_and(|p| p.origin() == h.base.origin() || o.allow_cross_origin)
-    {
-        let mut probe = h.get(endpoint.as_ref().unwrap().as_str(), false).await;
-        let absent = |page: &Page| !matches!(page.status, 200..=403 | 405 | 406 | 415 | 422);
-        if direct.is_none() && via.is_none() && absent(&probe) && endpoint != h.resolve("/mcp") {
-            endpoint = h.resolve("/mcp");
-            probe = h.get("/mcp", false).await;
-        }
-        missing = direct.is_none() && via.is_none() && absent(&probe);
-        discovery(r, "mcp.endpoint", doc.source(direct), &probe, via);
-    } else {
-        r.add("discovery.mcp.endpoint", "skip", "Off-origin endpoint");
-    }
-    h.endpoint = endpoint.clone();
-    if o.domain_root {
-        domain(r, h, &alias_page, enabled(o, "aiCatalog")).await
-    }
-    let outcome = if endpoint.is_none()
-        || direct.is_none() && card_ref.is_some() && address.is_none()
-    {
-        r.add(
-            "mcp.handshake",
-            "fail",
-            "Invalid or unavailable advertised server card or endpoint",
-        );
-        "handshake-failed"
-    } else if missing {
-        r.add(
-            "mcp.handshake",
-            "skip",
-            "No MCP endpoint advertised or found",
-        );
-        if !expected.is_empty() {
-            r.add("mcp.expected-tools", "fail", "")
-        }
-        "no-endpoint"
-    } else if !o.allow_cross_origin
-        && endpoint
-            .as_ref()
-            .is_some_and(|u| u.origin() != h.base.origin())
-    {
-        if address.is_some() || tool_url.is_some() {
-            r.add("mcp.connection-card", "warn", "Off-origin endpoint");
-        }
-        r.add("mcp.handshake", "skip", "Off-origin endpoint");
-        if o.registry.is_some() {
+}
+
+async fn inspect_connection(
+    r: &mut Report,
+    h: &mut Http,
+    o: &SiteOptions,
+    expected: &[String],
+    evidence: &endpoints::Evidence,
+    guide: Option<&Page>,
+) -> &'static str {
+    match evidence.availability {
+        endpoints::Availability::Invalid => {
             r.add(
-                "registry.mcp",
+                "mcp.handshake",
                 "fail",
-                "Cannot verify an off-origin endpoint",
+                "Invalid or unavailable advertised server card or endpoint",
             );
+            return "handshake-failed";
         }
-        if !expected.is_empty() {
-            r.add("mcp.expected-tools", "fail", "")
+        endpoints::Availability::Missing => {
+            r.add(
+                "mcp.handshake",
+                "skip",
+                "No MCP endpoint advertised or found",
+            );
+            if !expected.is_empty() {
+                r.add("mcp.expected-tools", "fail", "");
+            }
+            return "no-endpoint";
         }
-        "off-origin"
-    } else {
-        let tools = inspect(r, h, expected, false, &[]).await;
-        if let Some(c) = &mut h.contract {
-            c.tools = tools.clone();
+        endpoints::Availability::OffOrigin => {
+            if evidence.server.is_some() || evidence.tool_url.is_some() {
+                r.add("mcp.connection-card", "warn", "Off-origin endpoint");
+            }
+            r.add("mcp.handshake", "skip", "Off-origin endpoint");
+            if o.registry.is_some() {
+                r.add(
+                    "registry.mcp",
+                    "fail",
+                    "Cannot verify an off-origin endpoint",
+                );
+            }
+            if !expected.is_empty() {
+                r.add("mcp.expected-tools", "fail", "");
+            }
+            return "off-origin";
         }
-        let listed = r
-            .checks
-            .iter()
-            .any(|c| c.id == "mcp.tools-list" && matches!(c.status, "pass" | "warn"));
-        if card_ref.is_some() || address.is_some() {
-            let ok = address.is_some_and(|(url, vers)| {
-                h.resolve(url) == endpoint
-                    && vers.is_none_or(|a| {
-                        a.as_array().is_some_and(|list| {
-                            list.iter().all(super::nonblank)
-                                && (list.is_empty()
-                                    || contains(
-                                        a,
-                                        r.handshake["protocolVersion"].as_str().unwrap_or_default(),
-                                    ))
-                        })
+        endpoints::Availability::ReadyToProbe => {}
+    }
+
+    let tools = inspect(r, h, expected, false, &[]).await;
+    if let Some(contract) = &mut h.contract {
+        contract.tools = tools.clone();
+    }
+    let listed = r
+        .checks
+        .iter()
+        .any(|c| c.id == "mcp.tools-list" && matches!(c.status, "pass" | "warn"));
+    let endpoint = h.endpoint.as_ref();
+    if evidence.referenced || evidence.server.is_some() {
+        let ok = evidence.server.as_ref().is_some_and(|server| {
+            endpoint == Some(&server.url)
+                && server.versions.as_ref().is_none_or(|versions| {
+                    versions.as_array().is_some_and(|list| {
+                        list.iter().all(super::nonblank)
+                            && (list.is_empty()
+                                || contains(
+                                    versions,
+                                    r.handshake["protocolVersion"].as_str().unwrap_or_default(),
+                                ))
                     })
-            });
-            r.add("mcp.connection-card", status(ok), "")
-        }
-        if listed && let Some(ref guide) = guide {
+                })
+        });
+        r.add("mcp.connection-card", status(ok), "");
+    }
+    if listed {
+        if let Some(guide) = guide {
             r.add(
                 "guide.tools-match",
                 status(guide_matches(guide, &tools)),
                 "",
             );
         }
-        if listed && (tool_card.is_object() || tool_link.is_some()) {
-            r.add(
-                "mcp.tool-card-matches",
-                status(
-                    matches_card(&tool_card, &tools)
-                        && tool_url.is_none_or(|u| h.resolve(u) == endpoint),
-                ),
-                "",
-            )
+        if let Some(card) = &evidence.tool_card {
+            let aligned = matches_card(card, &tools)
+                && evidence
+                    .tool_url
+                    .as_ref()
+                    .is_none_or(|u| Some(u) == endpoint);
+            r.add("mcp.tool-card-matches", status(aligned), "");
         }
-        if let Some(name) = &o.registry {
-            registry(r, name, endpoint.as_ref(), h.registry(name).await);
-        }
-        if listed {
-            "ready"
-        } else if r
-            .checks
-            .iter()
-            .any(|c| c.id == "mcp.tools-list" && c.status == "skip")
-        {
-            "no-tools"
-        } else if h.denied == 401 {
-            "unauthorized"
-        } else if h.denied == 403 {
-            "forbidden"
-        } else if !r.handshake.is_null() {
-            "listing-failed"
-        } else {
-            "handshake-failed"
-        }
-    };
-    let mut html = view(
-        &doc.body,
-        endpoint.as_ref(),
-        doc.links
-            .iter()
-            .any(|l| l.source == "body-link" && Some(l.href.as_str()) == direct),
-        false,
-    );
-    if home.status != 200 {
-        signals.clear()
     }
-    if home.status != 200 || !home.media.contains("html") {
-        html = "unavailable"
+    if let Some(name) = &o.registry {
+        registry(r, name, endpoint, h.registry(name).await);
     }
-    let md_view = if o.front_door {
-        view(&md, endpoint.as_ref(), false, true)
+    if listed {
+        "ready"
+    } else if r
+        .checks
+        .iter()
+        .any(|c| c.id == "mcp.tools-list" && c.status == "skip")
+    {
+        "no-tools"
+    } else if h.denied == 401 {
+        "unauthorized"
+    } else if h.denied == 403 {
+        "forbidden"
+    } else if !r.handshake.is_null() {
+        "listing-failed"
     } else {
-        "skip"
-    };
-    let llms_view = if enabled(o, "llmsTxt") {
-        view(&llms, endpoint.as_ref(), false, true)
-    } else {
-        "skip"
-    };
-    r.assess(
-        outcome,
-        &signals,
-        html,
-        md_view,
-        llms_view,
-        !expected.is_empty(),
-    );
-    Ok(())
+        "handshake-failed"
+    }
 }
 
 #[cfg(test)]

@@ -108,7 +108,7 @@ export class AgentGateway {
     skills: Registry<AgentSkill>;
   };
   private routes: Route[] = [];
-  private readonly formats = new WeakMap<McpTool<any>, NonNullable<ReturnType<typeof compactTool>>>();
+  private readonly formats = new WeakMap<McpTool<InputSchema>, NonNullable<ReturnType<typeof compactTool>>>();
   private limiter?: RateLimiter;
   private readonly mcpHttp?: { path: string; accepts: ReturnType<typeof mcpRequestPolicy> };
   /** The approval/scope policy each tool was validated with at registration. */
@@ -195,7 +195,7 @@ export class AgentGateway {
    * authenticated principal (never client-supplied ids) and for the data-level
    * check that a customer can only see their own rows.
    */
-  decideToolCall(principal: Principal, tool: Pick<McpTool<any>, 'name' | 'scopes'>): ToolCallDecision {
+  decideToolCall(principal: Principal, tool: Pick<McpTool, 'name' | 'scopes'>): ToolCallDecision {
     if (hasScopes(principal, tool.scopes)) return { allowed: true };
     return { allowed: false, reason: 'missing_scopes', requiredScopes: tool.scopes ?? [] };
   }
@@ -239,7 +239,7 @@ export class AgentGateway {
    * - every tool needs public: true or scopes unless v2 compatibility is enabled;
    * - scoped tools always need an identity source.
    */
-  private validateTool(tool: McpTool<any>): void {
+  private validateTool(tool: McpTool<InputSchema>): void {
     if (tool.outputSchema !== undefined && tool.outputSchema?.type !== 'object') {
       throw new ConfigurationError(`Tool "${tool.name}" needs an object at the root of outputSchema.`);
     }
@@ -263,7 +263,7 @@ export class AgentGateway {
     }
   }
 
-  private recordToolPolicy(tool: McpTool<any>): void {
+  private recordToolPolicy(tool: Pick<McpTool, 'name' | 'requiresApproval' | 'scopes'>): void {
     this.toolPolicy.set(tool.name, {
       requiresApproval: tool.requiresApproval === true,
       scopes: Object.freeze([...(tool.scopes ?? [])]),
@@ -277,7 +277,7 @@ export class AgentGateway {
    * the live object against this snapshot and refuses mismatches instead of
    * running a handler under a policy that was never validated.
    */
-  registeredPolicy(tool: Pick<McpTool<any>, 'name' | 'requiresApproval' | 'scopes'>): {
+  registeredPolicy(tool: Pick<McpTool, 'name' | 'requiresApproval' | 'scopes'>): {
     requiresApproval: boolean;
     scopes: readonly string[];
   } {
@@ -295,7 +295,7 @@ export class AgentGateway {
    * registration. The safe path is to unregister the tool and register a
    * corrected version, which re-runs validateTool.
    */
-  assertToolPolicyUnchanged(tool: Pick<McpTool<any>, 'name' | 'requiresApproval' | 'scopes'>): void {
+  assertToolPolicyUnchanged(tool: Pick<McpTool, 'name' | 'requiresApproval' | 'scopes'>): void {
     const recorded = this.registeredPolicy(tool);
     const liveApproval = tool.requiresApproval === true;
     const liveScopes = [...(tool.scopes ?? [])];

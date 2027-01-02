@@ -11,24 +11,27 @@ namespace AgentGate.Connect.Payments;
 
 public sealed partial class Ap2Verifier
 {
-    private static readonly JsonDocumentOptions Strict=new(){AllowDuplicateProperties=false,MaxDepth=48};
-    private static string B64(byte[] data)=>WebEncoders.Base64UrlEncode(data);
+    private static readonly JsonDocumentOptions Strict = new() { AllowDuplicateProperties = false, MaxDepth = 48 };
+    private static string B64(byte[] data) => WebEncoders.Base64UrlEncode(data);
     private static byte[] Decode(string part)
     {
-        var raw=WebEncoders.Base64UrlDecode(part);
-        Require(part.Length!=0&&B64(raw)==part);
+        var raw = WebEncoders.Base64UrlDecode(part);
+        Require(part.Length != 0 && B64(raw) == part);
         return raw;
     }
-    private static string Digest(string text)=>B64(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-    private static string? Algorithm(JsonObject? key,bool sign=false)
+    private static string Digest(string text) => B64(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string? Algorithm(JsonObject? key, bool sign = false)
     {
-        if(key is null)return null;
-        string? alg=(Txt(key["kty"]),Txt(key["crv"])) switch
+        if (key is null) return null;
+        string? alg = (Txt(key["kty"]), Txt(key["crv"])) switch
         {
-            ("EC","P-256")=>"ES256",("OKP","Ed25519")=>"EdDSA",("RSA",_)=>"RS256",_=>null
+            ("EC", "P-256") => "ES256",
+            ("OKP", "Ed25519") => "EdDSA",
+            ("RSA", _) => "RS256",
+            _ => null
         };
-        if(alg is null||key.ContainsKey("alg")&&Txt(key["alg"])!=alg||key.ContainsKey("use")&&Txt(key["use"])!="sig"||
-           key.ContainsKey("key_ops")&&(key["key_ops"] is not JsonArray ops||!ops.Any(v=>Txt(v)==(sign?"sign":"verify"))))return null;
+        if (alg is null || key.ContainsKey("alg") && Txt(key["alg"]) != alg || key.ContainsKey("use") && Txt(key["use"]) != "sig" ||
+           key.ContainsKey("key_ops") && (key["key_ops"] is not JsonArray ops || !ops.Any(v => Txt(v) == (sign ? "sign" : "verify")))) return null;
         return alg;
     }
     // A private RSA JWK encodes integers without leading zero octets.
@@ -71,35 +74,35 @@ public sealed partial class Ap2Verifier
         }
     }
 
-    private static string Sign(JsonObject claims,JsonObject key)
+    private static string Sign(JsonObject claims, JsonObject key)
     {
-        var alg=Algorithm(key,true)??throw Invalid("Key not authorized for receipt signing");
-        var header=new JsonObject{["alg"]=alg,["typ"]="JWT"};
-        if(Txt(key["kid"]) is string kid)header["kid"]=kid;
-        string parts=B64(JsonSerializer.SerializeToUtf8Bytes(header))+"."+B64(JsonSerializer.SerializeToUtf8Bytes(claims));
-        byte[] input=Encoding.ASCII.GetBytes(parts);
+        var alg = Algorithm(key, true) ?? throw Invalid("Key not authorized for receipt signing");
+        var header = new JsonObject { ["alg"] = alg, ["typ"] = "JWT" };
+        if (Txt(key["kid"]) is string kid) header["kid"] = kid;
+        string parts = B64(JsonSerializer.SerializeToUtf8Bytes(header)) + "." + B64(JsonSerializer.SerializeToUtf8Bytes(claims));
+        byte[] input = Encoding.ASCII.GetBytes(parts);
         byte[] signature;
-        if(alg=="EdDSA")
+        if (alg == "EdDSA")
         {
-            var seed=Decode((string)key["d"]!);
+            var seed = Decode((string)key["d"]!);
             try
             {
-                Require(seed.Length==32);
-                var signer=new Ed25519Signer();
-                signer.Init(true,new Ed25519PrivateKeyParameters(seed,0));
-                signer.BlockUpdate(input,0,input.Length);
-                signature=signer.GenerateSignature();
+                Require(seed.Length == 32);
+                var signer = new Ed25519Signer();
+                signer.Init(true, new Ed25519PrivateKeyParameters(seed, 0));
+                signer.BlockUpdate(input, 0, input.Length);
+                signature = signer.GenerateSignature();
             }
-            finally{CryptographicOperations.ZeroMemory(seed);}
+            finally { CryptographicOperations.ZeroMemory(seed); }
         }
         else
         {
-            var factory=CryptoProviderFactory.Default;
-            var provider=factory.CreateForSigning(new JsonWebKey(key.ToJsonString()),alg,false);
-            try{signature=provider.Sign(input);}
-            finally{factory.ReleaseSignatureProvider(provider);}
+            var factory = CryptoProviderFactory.Default;
+            var provider = factory.CreateForSigning(new JsonWebKey(key.ToJsonString()), alg, false);
+            try { signature = provider.Sign(input); }
+            finally { factory.ReleaseSignatureProvider(provider); }
         }
-        return parts+"."+B64(signature);
+        return parts + "." + B64(signature);
     }
     private void VerifyTimes(JsonObject body, bool expiry)
     {
@@ -112,23 +115,23 @@ public sealed partial class Ap2Verifier
             Require(!body.ContainsKey(name) || Integer(body[name]) <= now + ClockSkewSeconds);
     }
 
-    private JsonObject VerifySignature(string text,IEnumerable<JsonObject> keys,bool expiry=true,bool binding=false)
+    private JsonObject VerifySignature(string text, IEnumerable<JsonObject> keys, bool expiry = true, bool binding = false)
     {
-        Require(text.Length<=1048576);
-        var parts=text.Split('.');
-        Require(parts.Length==3);
-        var h=JsonNode.Parse(Decode(parts[0]),documentOptions:Strict)?.AsObject()??throw Invalid();
-        var body=JsonNode.Parse(Decode(parts[1]),documentOptions:Strict)?.AsObject()??throw Invalid();
-        var signature=Decode(parts[2]);
-        var alg=Txt(h["alg"])??throw Invalid();var kid=Txt(h["kid"]);
-        Require(!h.ContainsKey("crit")&&(!h.ContainsKey("b64")||(bool?)h["b64"]==true)&&
-                (!binding||Txt(h["typ"])=="kb+jwt")&&(!h.ContainsKey("kid")||!string.IsNullOrEmpty(kid)));
-        byte[] input=Encoding.ASCII.GetBytes(parts[0]+"."+parts[1]);
-        foreach(var k in keys)
+        Require(text.Length <= 1048576);
+        var parts = text.Split('.');
+        Require(parts.Length == 3);
+        var h = JsonNode.Parse(Decode(parts[0]), documentOptions: Strict)?.AsObject() ?? throw Invalid();
+        var body = JsonNode.Parse(Decode(parts[1]), documentOptions: Strict)?.AsObject() ?? throw Invalid();
+        var signature = Decode(parts[2]);
+        var alg = Txt(h["alg"]) ?? throw Invalid(); var kid = Txt(h["kid"]);
+        Require(!h.ContainsKey("crit") && (!h.ContainsKey("b64") || (bool?)h["b64"] == true) &&
+                (!binding || Txt(h["typ"]) == "kb+jwt") && (!h.ContainsKey("kid") || !string.IsNullOrEmpty(kid)));
+        byte[] input = Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]);
+        foreach (var k in keys)
         {
-            if(Algorithm(k)!=alg||!string.IsNullOrEmpty(kid)&&Txt(k["kid"]) is string id&&kid!=id)continue;
-            try{if(!JwtAuthenticator.VerifySignature(alg,k,input,signature))continue;}
-            catch(Exception e)when(e is not OperationCanceledException){continue;}
+            if (Algorithm(k) != alg || !string.IsNullOrEmpty(kid) && Txt(k["kid"]) is string id && kid != id) continue;
+            try { if (!JwtAuthenticator.VerifySignature(alg, k, input, signature)) continue; }
+            catch (Exception e) when (e is not OperationCanceledException) { continue; }
             VerifyTimes(body, expiry);
             return body;
         }
@@ -148,72 +151,74 @@ public sealed partial class Ap2Verifier
         _ => Slot.Other
     };
 
-    private static (JsonObject Claims,bool Missing,bool HiddenRule) Expand(JsonObject root,IEnumerable<string> entries)
+    private static (JsonObject Claims, bool Missing, bool HiddenRule) Expand(JsonObject root, IEnumerable<string> entries)
     {
-        Require(!root.ContainsKey("_sd_alg")||Txt(root["_sd_alg"])==HashAlgorithm);
-        var available=new Dictionary<string,JsonArray>();
-        var seen=new HashSet<string>();
+        Require(!root.ContainsKey("_sd_alg") || Txt(root["_sd_alg"]) == HashAlgorithm);
+        var available = new Dictionary<string, JsonArray>();
+        var seen = new HashSet<string>();
         bool missing = false, hiddenRule = false;
-        foreach(string encoded in entries)
+        foreach (string encoded in entries)
         {
-            var tuple=JsonNode.Parse(Decode(encoded),documentOptions:Strict)?.AsArray()??throw Invalid();
-            Require(tuple.Count is 2 or 3&&Txt(tuple[0]) is not null&&available.TryAdd(Digest(encoded),tuple));
+            var tuple = JsonNode.Parse(Decode(encoded), documentOptions: Strict)?.AsArray() ?? throw Invalid();
+            Require(tuple.Count is 2 or 3 && Txt(tuple[0]) is not null && available.TryAdd(Digest(encoded), tuple));
         }
         JsonArray? Take(JsonNode? slot, int size, bool alternative = false)
         {
-            string hash=Txt(slot)??throw Invalid();
-            Require(hash.Length==43&&Decode(hash).Length==32&&seen.Add(hash));
+            string hash = Txt(slot) ?? throw Invalid();
+            Require(hash.Length == 43 && Decode(hash).Length == 32 && seen.Add(hash));
             if (!available.Remove(hash, out var tuple))
             {
                 missing = true;
                 hiddenRule |= !alternative;
                 return null;
             }
-            Require(tuple.Count==size);
+            Require(tuple.Count == size);
             return tuple;
         }
         JsonNode? Visit(JsonNode? raw, int depth, Slot position)
         {
-            Require(depth<=48);
-            if(raw is JsonArray list)
+            Require(depth <= 48);
+            if (raw is JsonArray list)
             {
-                var result=new JsonArray();
+                var result = new JsonArray();
                 var child = position switch
                 {
-                    Slot.Constraints => Slot.Constraint, Slot.Items => Slot.Item, _ => Slot.Other
+                    Slot.Constraints => Slot.Constraint,
+                    Slot.Items => Slot.Item,
+                    _ => Slot.Other
                 };
-                foreach(var value in list)
+                foreach (var value in list)
                 {
-                    if(value is JsonObject m&&m.ContainsKey("..."))
+                    if (value is JsonObject m && m.ContainsKey("..."))
                     {
-                        Require(m.Count==1);
+                        Require(m.Count == 1);
                         if (Take(m["..."], 2, position == Slot.Alternatives) is JsonArray pair) result.Add(Visit(pair[1], depth + 1, child));
                     }
                     else result.Add(Visit(value, depth + 1, child));
                 }
                 return result;
             }
-            if(raw is not JsonObject data)return raw?.DeepClone();
-            var obj=new JsonObject();
-            foreach(var (key,value) in data)
+            if (raw is not JsonObject data) return raw?.DeepClone();
+            var obj = new JsonObject();
+            foreach (var (key, value) in data)
             {
-                Require(key!="..."&&(depth==0||key!="_sd_alg"));
-                if(key is not ("_sd" or "_sd_alg"))obj[key] = Visit(value, depth + 1, Field(position, key));
+                Require(key != "..." && (depth == 0 || key != "_sd_alg"));
+                if (key is not ("_sd" or "_sd_alg")) obj[key] = Visit(value, depth + 1, Field(position, key));
             }
-            if(data.ContainsKey("_sd"))
+            if (data.ContainsKey("_sd"))
             {
-                foreach(var d in data["_sd"]?.AsArray()??throw Invalid())
+                foreach (var d in data["_sd"]?.AsArray() ?? throw Invalid())
                 {
-                    if(Take(d,3) is not JsonArray triple)continue;
-                    string k=Txt(triple[1])??throw Invalid();
-                    Require(k is not ("..." or "_sd" or "_sd_alg" or "__proto__")&&!obj.ContainsKey(k));
+                    if (Take(d, 3) is not JsonArray triple) continue;
+                    string k = Txt(triple[1]) ?? throw Invalid();
+                    Require(k is not ("..." or "_sd" or "_sd_alg" or "__proto__") && !obj.ContainsKey(k));
                     obj[k] = Visit(triple[2], depth + 1, Field(position, k));
                 }
             }
             return obj;
         }
         var claims = Visit(root, 0, Slot.Root)!.AsObject();
-        Require(available.Count==0);
+        Require(available.Count == 0);
         return (claims, missing, hiddenRule);
     }
     private sealed record Proof(JsonObject Claims, string Binding, string Hash, string IssuerHash, bool Hidden, bool HiddenRule);

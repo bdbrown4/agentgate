@@ -25,8 +25,6 @@ const REQUESTED_START = '2027-07-25';
 const REQUESTED_END = '2027-07-27';
 const ALTERNATIVE_START = '2027-08-01';
 const ALTERNATIVE_END = '2027-08-03';
-const ORIGINAL_START = '2027-07-18';
-const ORIGINAL_END = '2027-07-20';
 
 // ---------------------------------------------------------------- pricing
 const PEAK_RATE_PER_DAY = 85;
@@ -35,7 +33,6 @@ const KAYAKS = 2;
 const LOYALTY_PERCENT = 10;
 const WAIVER_PERCENT = 12;
 const CHANGE_FEE = 15;
-const GOODWILL_CREDIT = 60;
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;

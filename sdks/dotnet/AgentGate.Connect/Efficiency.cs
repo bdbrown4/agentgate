@@ -30,9 +30,10 @@ public static class Efficiency
     }
 
     /// <summary>Use a compact projection once or pass through the existing result.</summary>
-    public static T SelectResponse<T>(T value, string? mode, Func<T,T> compact) => mode switch
+    public static T SelectResponse<T>(T value, string? mode, Func<T, T> compact) => mode switch
     {
-        null or "full" => value, "compact" => compact(value),
+        null or "full" => value,
+        "compact" => compact(value),
         _ => throw new ArgumentException("Expected a full or compact response mode.")
     };
 

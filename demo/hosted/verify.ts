@@ -5,7 +5,7 @@ import { Client as LegacyClient } from '@modelcontextprotocol/sdk/client/index.j
 import { StreamableHTTPClientTransport as LegacyTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { probeSite } from '../../sdks/typescript/src/doctor.ts';
-import { isRecord } from '../../sdks/typescript/src/doctor-tools.ts';
+import { isRecord } from '../../sdks/typescript/src/json-object.ts';
 import { MCP_SERVER_CARD_TYPE, A2A_AGENT_CARD_TYPE } from '../../sdks/typescript/src/surfaces/media-types.ts';
 
 const target = new URL(process.argv[2] ?? '');

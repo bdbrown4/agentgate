@@ -241,14 +241,8 @@ def authorization(a):
         a.rpc("tools/list", path=path, headers=wrong, status=401)
     h, res = a.rpc("tools/list", headers={"X-API-Key": a.secret})
     a.verify([t["name"] for t in res["tools"]] == ["quote_cart", "stock"], "API key")
-    for method, name, arg, value in [
-        ("tools/call", "tool", "name", "stock"),
-        ("resources/read", "resource", "uri", "bakery://orders"),
-        ("prompts/get", "prompt", "name", "staff"),
-    ]:
-        _, err = a.rpc(method, {arg: value, "arguments": {"wrong": True}}, code=-32602)
-        a.verify(err["message"] == f"Unknown {name}: {value}", "scope precedes validation")
-        a.rpc(method, {arg: value, "arguments": {"day": "Friday"} if name == "prompt" else {}}, auth=True)
+    for modern in (False, True):
+        scoped_entries(a, modern)
     for h in [{"Origin": "https://elsewhere.example"}, {"Origin": "null"}, {"Host": "untrusted.example"}]:
         a.rpc("tools/list", status=403, headers=h)
     origin = {"Origin": "https://reader.example"}
@@ -258,6 +252,26 @@ def authorization(a):
              "access-control-allow-credentials" not in head, "CORS")
     a.request("/mcp", method="OPTIONS", headers={**grant, "Origin": "https://other.example"}, status=403)
     a.rpc("tools/list", headers=origin)
+
+
+def scoped_entries(a, modern):
+    """A successful read must never make that entry visible to the next caller."""
+    for method, kind, field, name in [
+        ("tools/call", "tool", "name", "stock"),
+        ("resources/read", "resource", "uri", "bakery://orders"),
+        ("prompts/get", "prompt", "name", "staff"),
+    ]:
+        arguments = {"day": "Friday"} if kind == "prompt" else {}
+        params = {field: name, "arguments": arguments}
+        a.rpc(method, params, auth=True, modern=modern)
+
+        # Check the entire error, including any attached data. Schema details
+        # would reveal a hidden entry even if its message said "Unknown".
+        for target in (name, name + "-missing"):
+            expected = {"code": -32602, "message": f"Unknown {kind}: {target}"}
+            for supplied in (arguments, {"wrong": True}, []):
+                _, err = a.rpc(method, {field: target, "arguments": supplied}, modern=modern, code=-32602)
+                a.verify(err == expected, (method, "scope precedes validation", err))
 
 
 def body_limits(a):
@@ -353,6 +367,11 @@ def tools(a):
         a.verify(res["contents"][0]["text"] == "Pickup only.", "resource")
         _, res = a.rpc("prompts/get", {"name": "plan", "arguments": {"day": "Friday"}}, modern=modern)
         a.verify(res["messages"][0]["content"]["text"] == "Pickup on Friday", "prompt")
+        for invalid in ([], "Friday", 0, False):
+            _, err = a.rpc("prompts/get", {"name": "plan", "arguments": invalid},
+                           modern=modern, code=-32602)
+            # Verify the shape diagnostic, without prescribing SDK-specific wording.
+            a.verify("object" in err["message"] and "day" not in err["message"], ("prompt shape", err))
     h, raw = a.request("/mcp", method="POST",
                       headers={"content-type": "application/json", "accept": "application/json,text/event-stream"},
                       body=json.dumps({"jsonrpc": "2.0", "method": "tools/call", "id": 23,

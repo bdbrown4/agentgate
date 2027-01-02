@@ -6,13 +6,13 @@ using System.Text.RegularExpressions;
 namespace AgentGate.Connect;
 
 /// <summary>Explicit public rewrites. Supply a page, even an empty one, to distinguish service documentation from a page alternate.</summary>
-public sealed record DiscoveryPage(string? MarkdownUrl = null, IReadOnlyDictionary<string,string>? Links = null);
+public sealed record DiscoveryPage(string? MarkdownUrl = null, IReadOnlyDictionary<string, string>? Links = null);
 
 public sealed partial class AgentGateway
 {
     /// <summary>Escape characters for a quoted HTML attribute or text node.</summary>
-    public static string EscapeHtml(string raw) => raw.Replace("&","&amp;").Replace("<","&lt;").Replace(">","&gt;")
-        .Replace("\"","&quot;").Replace("'","&#39;");
+    public static string EscapeHtml(string raw) => raw.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
+        .Replace("\"", "&quot;").Replace("'", "&#39;");
 
     private static IEnumerable<string> SplitField(string raw, char delimiter, bool angles)
     {
@@ -42,7 +42,7 @@ public sealed partial class AgentGateway
             var item = raw.Trim();
             int end = item.IndexOf('>');
             if (!item.StartsWith('<') || end < 1) continue;
-            var fields = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var pair in SplitField(item[(end + 1)..], ';', true))
             {
                 int pos = pair.IndexOf('=');
@@ -64,7 +64,7 @@ public sealed partial class AgentGateway
                 if (field.Length > 0) fields.TryAdd(name, field);
             }
             if (fields.TryGetValue("rel", out var rel))
-                entries.Add(new(item[1..end], rel, fields.GetValueOrDefault("type",""), fields.GetValueOrDefault("title","")));
+                entries.Add(new(item[1..end], rel, fields.GetValueOrDefault("type", ""), fields.GetValueOrDefault("title", "")));
         }
         return entries;
     }
@@ -74,14 +74,14 @@ public sealed partial class AgentGateway
     {
         var parts = SplitField(existing ?? "", ',', true).Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
         var seen = ParseLinkHeader(existing).Select(l => (l.Rel.ToLowerInvariant(), l.Href)).ToHashSet();
-        static string Quote(string s) => "\"" + s.Replace("\\","\\\\").Replace("\"","\\\"") + "\"";
+        static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         foreach (var item in links)
         {
             if (!seen.Add((item.Rel.ToLowerInvariant(), item.Href))) continue;
             var line = "<" + item.Href + ">; rel=" + Quote(item.Rel);
             if (item.Type.Length > 0) line += "; type=" + Quote(item.Type);
             if (item.Title.Length > 0) line += "; title=" + Quote(item.Title);
-            if (line.IndexOfAny(['\r','\n']) >= 0) throw new ArgumentException("Invalid Link header.");
+            if (line.IndexOfAny(['\r', '\n']) >= 0) throw new ArgumentException("Invalid Link header.");
             parts.Add(line);
         }
         return string.Join(", ", parts);
@@ -90,8 +90,8 @@ public sealed partial class AgentGateway
     private string PageUrl(string raw, bool absolute)
     {
         bool path = raw.StartsWith('/') && !raw.StartsWith("//", StringComparison.Ordinal);
-        if (raw.Any(char.IsControl) || !path && !raw.StartsWith("https://",StringComparison.OrdinalIgnoreCase) &&
-            !raw.StartsWith("http://",StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Invalid discovery URL.");
+        if (raw.Any(char.IsControl) || !path && !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Invalid discovery URL.");
         var u = new Uri(ResolvePublic(raw));
         if (path && u.AbsolutePath.StartsWith("//", StringComparison.Ordinal))
             throw new ArgumentException("Invalid discovery path after URL normalization.");
@@ -99,9 +99,9 @@ public sealed partial class AgentGateway
     }
 
     /// <summary>Resolve the enabled surface names and their public URLs.</summary>
-    public Dictionary<string,string> DiscoveryTargets(bool absolute = false, DiscoveryPage? page = null)
+    public Dictionary<string, string> DiscoveryTargets(bool absolute = false, DiscoveryPage? page = null)
     {
-        var targets = new Dictionary<string,string>();
+        var targets = new Dictionary<string, string>();
         void Add(bool enabled, string key, string path)
         {
             if (enabled) targets[key] = page?.Links?.TryGetValue(key, out var link) == true ? PageUrl(link, absolute)
@@ -131,15 +131,15 @@ public sealed partial class AgentGateway
             if (targets.TryGetValue(key, out var value)) items.Add(new(value, rel, type, title));
         }
         if (legacy) Add("aiCatalog", "ai-catalog", CatalogType);
-        else Add("llmsTxt","llms-txt","text/markdown");
-        Add("agents",guide,"text/html","Agent guide");
-        Add("agentsMarkdown",guide,"text/markdown","Agent guide (Markdown)");
-        if (legacy) Add("llmsTxt","llms-txt","text/markdown");
+        else Add("llmsTxt", "llms-txt", "text/markdown");
+        Add("agents", guide, "text/html", "Agent guide");
+        Add("agentsMarkdown", guide, "text/markdown", "Agent guide (Markdown)");
+        if (legacy) Add("llmsTxt", "llms-txt", "text/markdown");
         else
         {
-            Add("aiCatalog","ai-catalog",CatalogType);
-            Add("mcp","mcp");
-            Add("a2a","a2a");
+            Add("aiCatalog", "ai-catalog", CatalogType);
+            Add("mcp", "mcp");
+            Add("a2a", "a2a");
         }
         if (documentationUrl != null) items.Add(new(PageUrl(documentationUrl, absolute), "service-doc", "text/html"));
         if (page?.MarkdownUrl != null) items.Add(new(PageUrl(page.MarkdownUrl, absolute), "alternate", "text/markdown"));
@@ -148,21 +148,21 @@ public sealed partial class AgentGateway
 
     /// <summary>Escaped head links. No script registration occurs.</summary>
     public string HeadTags(bool absolute = false, string? markdownUrl = null, DiscoveryPage? page = null) =>
-        string.Join("\n", DiscoveryLinks(absolute, markdownUrl, page:page, head:true).Select(l =>
+        string.Join("\n", DiscoveryLinks(absolute, markdownUrl, page: page, head: true).Select(l =>
             $"<link rel=\"{l.Rel}\"" + (l.Type == "" ? "" : $" type=\"{l.Type}\"") +
             (l.Title == "" ? "" : $" title=\"{EscapeHtml(l.Title)}\"") + $" href=\"{EscapeHtml(l.Href)}\">"));
 
     /// <summary>Serialize the HTTP Link header.</summary>
     public string LinkHeader(bool absolute = false, string? markdownUrl = null, DiscoveryPage? page = null) =>
-        MergeLinkHeader(null, DiscoveryLinks(absolute, markdownUrl, page:page));
+        MergeLinkHeader(null, DiscoveryLinks(absolute, markdownUrl, page: page));
 
     /// <summary>Merge links and Vary on an ASP.NET response. Preserve existing metadata.</summary>
     public void DiscoveryHeaders(IHeaderDictionary headers, bool absolute = false, DiscoveryPage? page = null)
     {
-        var entries = DiscoveryLinks(absolute, page:page);
+        var entries = DiscoveryLinks(absolute, page: page);
         if (entries.Count > 0 || headers.Link.Count > 0)
             headers.Link = MergeLinkHeader(headers.Link.ToString(), entries);
-        var vary = MergeVary(headers.Vary.ToString(), entries.Any(x => x is { Rel:"alternate", Type:"text/markdown" }) ? "Accept" : "");
+        var vary = MergeVary(headers.Vary.ToString(), entries.Any(x => x is { Rel: "alternate", Type: "text/markdown" }) ? "Accept" : "");
         if (vary.Length > 0) headers.Vary = vary;
     }
 
@@ -170,31 +170,31 @@ public sealed partial class AgentGateway
     public string AgentNotice(bool absolute = false, DiscoveryPage? page = null, string? heading = null,
         string? className = null, string? siteName = null)
     {
-        var links = DiscoveryTargets(absolute,page);
+        var links = DiscoveryTargets(absolute, page);
         heading ??= "For AI agents";
         var lines = new List<string> { "<aside class=\"" + EscapeHtml(className ?? "agentgate-notice") + "\">" };
         if (heading.Length > 0) lines.Add("<p><strong>" + EscapeHtml(heading) + ":</strong> " +
             EscapeHtml(siteName ?? options.Name) + " publishes machine-readable descriptions of its public tools.</p>");
         var rows = new List<string>();
-        foreach (var (key,label) in new[] { ("agents","Agent guide"), ("agentsMarkdown","Agent guide (Markdown)"),
+        foreach (var (key, label) in new[] { ("agents","Agent guide"), ("agentsMarkdown","Agent guide (Markdown)"),
             ("llmsTxt","llms.txt"), ("aiCatalog","AI Catalog") })
-            if (links.TryGetValue(key,out var href)) rows.Add($"<li><a href=\"{EscapeHtml(href)}\">{label}</a></li>");
+            if (links.TryGetValue(key, out var href)) rows.Add($"<li><a href=\"{EscapeHtml(href)}\">{label}</a></li>");
         if (rows.Count != 0) lines.AddRange(["<ul>", .. rows, "</ul>"]);
         lines.Add("</aside>");
-        return string.Join("\n",lines);
+        return string.Join("\n", lines);
     }
 
     /// <summary>Simple catalog tag for hosts that supply their own discovery HTML.</summary>
     public string CatalogLinkTag() => $"<link rel=\"ai-catalog\" href=\"{Path(CatalogPath)}\">";
 
     /// <summary>Copy the existing headers. Optionally use an exact host tokenizer.</summary>
-    public static IHeaderDictionary MarkdownHeaders(string text, IHeaderDictionary? input = null, Func<string,long>? count = null)
+    public static IHeaderDictionary MarkdownHeaders(string text, IHeaderDictionary? input = null, Func<string, long>? count = null)
     {
         var output = new HeaderDictionary();
         if (input != null) foreach (var pair in input) output[pair.Key] = pair.Value;
         IHeaderDictionary headers = output;
         headers.ContentType = "text/markdown; charset=utf-8";
-        headers.Vary = MergeVary(headers.Vary.ToString(),"Accept");
+        headers.Vary = MergeVary(headers.Vary.ToString(), "Accept");
         if (count != null) SetMarkdownCount(headers, text, count);
         return headers;
     }
@@ -207,14 +207,14 @@ public sealed partial class AgentGateway
     }
 
     /// <summary>Return false to continue with the host's HTML response. HEAD returns only the negotiated headers.</summary>
-    public static async Task<bool> NegotiateMarkdownAsync(HttpContext c, Func<HttpRequest,ValueTask<string?>> render,
-        Func<string,long>? count = null)
+    public static async Task<bool> NegotiateMarkdownAsync(HttpContext c, Func<HttpRequest, ValueTask<string?>> render,
+        Func<string, long>? count = null)
     {
         if (c.Request.Method is not ("GET" or "HEAD") || !PrefersMarkdown(c.Request.Headers.Accept.ToString())) return false;
         var body = await render(c.Request);
         if (body == null) return false;
         foreach (var pair in MarkdownHeaders(body, c.Response.Headers, count)) c.Response.Headers[pair.Key] = pair.Value;
-        if (c.Request.Method == "GET") await c.Response.WriteAsync(body,c.RequestAborted);
+        if (c.Request.Method == "GET") await c.Response.WriteAsync(body, c.RequestAborted);
         return true;
     }
 }

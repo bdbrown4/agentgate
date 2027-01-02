@@ -1,4 +1,5 @@
 """Local JSON response analysis. Results contain only counts and fixed advice."""
+
 from __future__ import annotations
 
 import json
@@ -8,8 +9,10 @@ from .baseline import _canonical
 
 LIMIT = 4 * 1024 * 1024
 _MAX_SAFE = 2**53 - 1
-_IMAGE_FIELD = re.compile(r"^(?:img|image|photo|thumbnail)s?(?:[_-]?(?:url|src)s?)?$", re.I)
-_IMAGE_SUFFIX = re.compile(r"\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$", re.I)
+_IMAGE_FIELD = re.compile(
+    r"^(?:img|image|photo|thumbnail)s?(?:[_-]?(?:url|src)s?)?$", re.IGNORECASE
+)
+_IMAGE_SUFFIX = re.compile(r"\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$", re.IGNORECASE)
 
 
 def pick_fields(value, fields):
@@ -43,16 +46,16 @@ def _measure(value):
         if type(v) in (dict, list):
             if len(v) > remaining:
                 raise ValueError("Too many values")
-            charge(2 + max(0, len(v)-1))
+            charge(2 + max(0, len(v) - 1))
             if type(v) is dict:
                 for k, item in v.items():
                     if type(k) is not str or len(k) > LIMIT:
                         raise ValueError("Expected JSON object keys")
                     charge(1 + len(_canonical(k).encode()))
-                    visit(item, depth+1)
+                    visit(item, depth + 1)
             else:
                 for item in v:
-                    visit(item, depth+1)
+                    visit(item, depth + 1)
         elif v is None or type(v) in (bool, int, float, str):
             if type(v) is str and len(v) > LIMIT:
                 raise ValueError("String too long")
@@ -100,7 +103,9 @@ def analyze_tool_result(value, *, max_bytes=None):
         mirror = _mirror(value.get("content"), value["structuredContent"])
         value = value["structuredContent"]
 
-    ids, images, repeated = {}, set(), 0
+    ids: dict[tuple | str, int] = {}
+    images: set[str] = set()
+    repeated = 0
 
     def visit(v, image=False):
         nonlocal repeated
@@ -108,7 +113,9 @@ def analyze_tool_result(value, *, max_bytes=None):
         if isinstance(v, dict):
             pairs = []
             for k in sorted(v):
-                hint = bool(_IMAGE_FIELD.fullmatch(k)) or (image and k.lower() in {"src", "url", "href"})
+                hint = bool(_IMAGE_FIELD.fullmatch(k)) or (
+                    image and k.lower() in {"src", "url", "href"}
+                )
                 code, nested = visit(v[k], hint)
                 pairs.append((k, code))
                 count += nested
@@ -123,8 +130,11 @@ def analyze_tool_result(value, *, max_bytes=None):
                 count += nested
             key = ("array", tuple(children))
         else:
-            if (isinstance(v, str) and v.lower().startswith(("https://", "http://", "/")) and
-                    (image or _IMAGE_SUFFIX.search(v.split("?", 1)[0].split("#", 1)[0]))):
+            if (
+                isinstance(v, str)
+                and v.lower().startswith(("https://", "http://", "/"))
+                and (image or _IMAGE_SUFFIX.search(v.split("?", 1)[0].split("#", 1)[0]))
+            ):
                 repeated += int(v in images)
                 images.add(v)
             key = _canonical(v)
@@ -134,15 +144,28 @@ def analyze_tool_result(value, *, max_bytes=None):
     over = max_bytes is not None and size > max_bytes
     recommendations = []
     if over:
-        recommendations.append("Consider pagination or an opt-in compact response to meet the byte budget.")
+        recommendations.append(
+            "Consider pagination or an opt-in compact response to meet the byte budget."
+        )
     if objects:
-        recommendations.append("Return each repeated record once and use stable references where clients support them.")
+        recommendations.append(
+            "Return each repeated record once and use stable references where clients support them."
+        )
     if repeated:
         recommendations.append("Consider moving repeated image URLs to a detail view.")
     if mirror:
-        recommendations.append("The JSON text mirrors structured content. Keep compatibility copies in sync when simplifying the data.")
-    report = dict(bytes=size, estimatedTokens=(size+3)//4, repeatedObjects=objects, repeatedImageUrls=repeated,
-                  textMirror=mirror, overBudget=over, recommendations=recommendations)
+        recommendations.append(
+            "The JSON text mirrors structured content. Keep compatibility copies in sync when simplifying the data."
+        )
+    report = {
+        "bytes": size,
+        "estimatedTokens": (size + 3) // 4,
+        "repeatedObjects": objects,
+        "repeatedImageUrls": repeated,
+        "textMirror": mirror,
+        "overBudget": over,
+        "recommendations": recommendations,
+    }
     if max_bytes is not None:
         report["maxBytes"] = max_bytes
     return report

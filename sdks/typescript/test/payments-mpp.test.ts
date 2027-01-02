@@ -1144,7 +1144,6 @@ test('MPP-1: a failed outcome that cannot be persisted is bounded and never rene
   const clock = { now: 1_000_000 };
   const inner = new MemoryStore();
   const { store, stats } = instrumented(inner);
-  const write = store.compareAndSet!.bind(store);
   let refuse = false;
   let refusals = 0;
   const refusing = new Proxy(store, {

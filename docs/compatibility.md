@@ -9,7 +9,7 @@ integrations. This page records the clients and revisions we test. See the
 
 Each SDK can host its own public HTTP gateway and run its own Doctor. The
 [SDK reference](language-reference.md) maps the TypeScript entry points to
-the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.4.0** and TypeScript **4.4.0**.
+the Python, .NET, Go and Rust APIs. This comparison covers Connect **1.4.1** and TypeScript **4.4.1**.
 The language versions, application interfaces and release schedules differ.
 The following comparisons use the same checkout and local fixtures.
 
@@ -237,8 +237,8 @@ still works. What changed is what some documents *say*, and one new surface:
 
 ```bash
 npm install @bdbrown4/agentgate@2.1.0
-npx agentgate check              # your config still loads
-npx agentgate doctor <site-url>   # after deploy: discovery, cards, MCP
+npx @bdbrown4/agentgate check              # your config still loads
+npx @bdbrown4/agentgate doctor <site-url>   # after deploy: discovery, cards, MCP
 npm test                         # your own suite
 ```
 
@@ -257,7 +257,7 @@ version.
 
 ```bash
 npm install @bdbrown4/agentgate@2.0.3
-npx agentgate check
+npx @bdbrown4/agentgate check
 npm test
 ```
 

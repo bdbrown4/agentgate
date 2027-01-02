@@ -293,13 +293,15 @@ impl OperationJournal {
         claim: &Value,
         dispatched: bool,
     ) -> StoreResult<bool> {
-        if claim["status"] != "running" {
+        let interrupted =
+            dispatched && claim["status"] == "cancelled" && claim["cancelledFrom"] == "running";
+        if claim["status"] != "running" && !interrupted {
             return Ok(false);
         }
         let mut next = claim.clone();
-        next.as_object_mut()
-            .ok_or(OperationError::Transition)?
-            .remove("claimToken");
+        let fields = next.as_object_mut().ok_or(OperationError::Transition)?;
+        fields.remove("claimToken");
+        fields.remove("cancelledFrom");
         next["status"] = if dispatched { "unknown" } else { "pending" }.into();
         next["updatedAt"] = self.stamp()?.into();
         if dispatched {

@@ -20,7 +20,7 @@ public sealed partial class DoctorReport
             {
                 var item = Assessments[id];
                 lines.AppendLine($"{item?["status"]?.ToString(),-5} {title} - {item?["summary"]}");
-                if (item?["guidance"] is {} note) lines.AppendLine($"      {note}");
+                if (item?["guidance"] is { } note) lines.AppendLine($"      {note}");
             }
             lines.AppendLine(Assessments["clientNote"]?.ToString()).AppendLine();
         }

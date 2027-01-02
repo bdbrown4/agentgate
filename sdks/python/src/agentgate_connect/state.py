@@ -4,20 +4,22 @@ All implementations have atomic take, add and compare_and_set. TTL arguments
 are seconds. Values cross a JSON boundary even in memory so that mutating
 a result cannot change a pending record behind the caller's back.
 """
+
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from heapq import heappop, heappush
 import json
 import math
-from pathlib import Path
 import re
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
-from typing import Any, Callable, Protocol
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from heapq import heappop, heappush
+from pathlib import Path
+from typing import Any, Protocol
 
 
 class StateStore(Protocol):
@@ -28,7 +30,9 @@ class StateStore(Protocol):
     async def delete(self, key: str) -> None: ...
     async def take(self, key: str) -> Any: ...
     async def add(self, key: str, value: Any, ttl_seconds: float | None = None) -> bool: ...
-    async def compare_and_set(self, key: str, expected: Any, value: Any, ttl_seconds: float | None = None) -> bool: ...
+    async def compare_and_set(
+        self, key: str, expected: Any, value: Any, ttl_seconds: float | None = None
+    ) -> bool: ...
     async def incr(self, key: str, ttl_seconds: float | None = None) -> int: ...
     async def list(self, prefix: str = "") -> list[str]: ...
     async def clear(self) -> None: ...
@@ -45,6 +49,7 @@ def _migration_value(raw):
         if len(result) != len(pairs):
             raise ValueError("Duplicate journal field")
         return result
+
     return json.loads(raw, object_pairs_hook=distinct) if raw is not None else None
 
 
@@ -52,6 +57,7 @@ def _matches(raw: str, expected: Any) -> bool:
     # Other clients may use a different key order or Unicode escaping.
     def canonical(v):
         return json.dumps(v, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
     return canonical(json.loads(raw)) == canonical(expected)
 
 
@@ -75,6 +81,7 @@ class _Entry:
 
 class MemoryStore:
     """Single process store with a deadline queue and optional idle sweep."""
+
     take_is_atomic = True
 
     def __init__(self, *, now: Callable[[], int] = _now, prune_interval_ms: int = 60_000):
@@ -212,33 +219,50 @@ class _SqlStore:
         if not self._ready:
             async with self._gate:
                 if not self._ready:
+
                     async def existing():
-                        return not self._sqlite and (await self._query("SELECT to_regclass($1)", self.table))[0][0]
+                        return (
+                            not self._sqlite
+                            and (await self._query("SELECT to_regclass($1)", self.table))[0][0]
+                        )
+
                     if not await existing():
                         try:
-                            await self._query(f"CREATE TABLE IF NOT EXISTS {self.table} "
-                                              "(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)")
+                            await self._query(
+                                f"CREATE TABLE IF NOT EXISTS {self.table} "
+                                "(key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)"
+                            )
                         except Exception as exc:
-                            if getattr(exc, "sqlstate", None) not in {"23505", "42P07", "42710"} or not await existing():
+                            if (
+                                getattr(exc, "sqlstate", None) not in {"23505", "42P07", "42710"}
+                                or not await existing()
+                            ):
                                 raise
                     self._ready = True
         if sql.startswith("INSERT"):
             self._writes += 1
             if self._writes % 64 == 0:
                 lock = "" if self._sqlite else " FOR UPDATE SKIP LOCKED"
-                await self._query(f"DELETE FROM {self.table} WHERE expires_at <= $1 AND key IN "
-                                  f"(SELECT key FROM {self.table} WHERE expires_at <= $1 LIMIT 128{lock})", _now())
+                await self._query(
+                    f"DELETE FROM {self.table} WHERE expires_at <= $1 AND key IN "
+                    f"(SELECT key FROM {self.table} WHERE expires_at <= $1 LIMIT 128{lock})",
+                    _now(),
+                )
         return await self._query(sql, *values)
 
     async def get_many(self, keys):
-        found = {}
+        found: dict[str, Any] = {}
         now = _now()
         for offset in range(0, len(keys), 256):
-            part = keys[offset:offset+256]
-            marks = ",".join(f"${i+2}" for i in range(len(part)))
-            rows = await self._run(f"SELECT key,value FROM {self.table} WHERE (expires_at IS NULL "
-                                   f"OR expires_at > $1) AND key IN ({marks})", now, *part)
-            found.update((k, json.loads(v)) for k,v in rows)
+            part = keys[offset : offset + 256]
+            marks = ",".join(f"${i + 2}" for i in range(len(part)))
+            rows = await self._run(
+                f"SELECT key,value FROM {self.table} WHERE (expires_at IS NULL "
+                f"OR expires_at > $1) AND key IN ({marks})",
+                now,
+                *part,
+            )
+            found.update((k, json.loads(v)) for k, v in rows)
         return [found.get(key) for key in keys]
 
     async def _raw(self, key):
@@ -248,7 +272,9 @@ class _SqlStore:
         data, expires = rows[0]
         if expires is not None and expires <= _now():
             # A renewal that raced the SELECT must survive this lazy sweep.
-            await self._run(f"DELETE FROM {self.table} WHERE key=$1 AND expires_at=$2", key, expires)
+            await self._run(
+                f"DELETE FROM {self.table} WHERE key=$1 AND expires_at=$2", key, expires
+            )
             return None
         return data
 
@@ -261,26 +287,41 @@ class _SqlStore:
 
     async def set(self, key, value, ttl_seconds=None):
         until = _now() + _millis(ttl_seconds) if ttl_seconds is not None else None
-        await self._run(f"INSERT INTO {self.table} (key,value,expires_at) VALUES ($1,$2,$3) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, expires_at=excluded.expires_at",
-                        key, _encode(value), until)
+        await self._run(
+            f"INSERT INTO {self.table} (key,value,expires_at) VALUES ($1,$2,$3) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, expires_at=excluded.expires_at",
+            key,
+            _encode(value),
+            until,
+        )
 
     async def delete(self, key):
         await self._run(f"DELETE FROM {self.table} WHERE key=$1", key)
 
     async def take(self, key):
-        rows = await self._run(f"DELETE FROM {self.table} WHERE key=$1 "
-                               "AND (expires_at IS NULL OR expires_at>$2) RETURNING value", key, _now())
+        rows = await self._run(
+            f"DELETE FROM {self.table} WHERE key=$1 "
+            "AND (expires_at IS NULL OR expires_at>$2) RETURNING value",
+            key,
+            _now(),
+        )
         return json.loads(rows[0][0]) if rows else None
 
     async def add(self, key, value, ttl_seconds=None):
         now = _now()
         until = now + _millis(ttl_seconds) if ttl_seconds is not None else None
         t = self.table
-        return bool(await self._run(f"INSERT INTO {t} (key,value,expires_at) VALUES ($1,$2,$3) "
-                                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at "
-                                    f"WHERE {t}.expires_at IS NOT NULL AND {t}.expires_at<=$4 RETURNING key",
-                                    key, _encode(value), until, now))
+        return bool(
+            await self._run(
+                f"INSERT INTO {t} (key,value,expires_at) VALUES ($1,$2,$3) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at "
+                f"WHERE {t}.expires_at IS NOT NULL AND {t}.expires_at<=$4 RETURNING key",
+                key,
+                _encode(value),
+                until,
+                now,
+            )
+        )
 
     async def compare_and_set(self, key, expected, value, ttl_seconds=None):
         # Compare the exact stored bytes in the UPDATE. The initial read is
@@ -290,26 +331,42 @@ class _SqlStore:
             return False
         now = _now()
         until = now + _millis(ttl_seconds) if ttl_seconds is not None else None
-        return bool(await self._run(f"UPDATE {self.table} SET value=$3,expires_at=COALESCE($5,expires_at) "
-                                    "WHERE key=$1 AND value=$2 AND (expires_at IS NULL OR expires_at>$4) RETURNING key",
-                                    key, current, _encode(value), now, until))
+        return bool(
+            await self._run(
+                f"UPDATE {self.table} SET value=$3,expires_at=COALESCE($5,expires_at) "
+                "WHERE key=$1 AND value=$2 AND (expires_at IS NULL OR expires_at>$4) RETURNING key",
+                key,
+                current,
+                _encode(value),
+                now,
+                until,
+            )
+        )
 
     async def incr(self, key, ttl_seconds=None):
         now = _now()
         until = now + _millis(ttl_seconds) if ttl_seconds is not None else None
         t = self.table
         expired = f"{t}.expires_at IS NOT NULL AND {t}.expires_at<=$2"
-        rows = await self._run(f"INSERT INTO {t} (key,value,expires_at) VALUES ($1,'1',$3) "
-                               "ON CONFLICT(key) DO UPDATE SET "
-                               f"value=CASE WHEN {expired} THEN '1' ELSE CAST(CAST({t}.value AS BIGINT)+1 AS TEXT) END,"
-                               f"expires_at=CASE WHEN {expired} THEN excluded.expires_at ELSE {t}.expires_at END "
-                               "RETURNING value", key, now, until)
+        rows = await self._run(
+            f"INSERT INTO {t} (key,value,expires_at) VALUES ($1,'1',$3) "
+            "ON CONFLICT(key) DO UPDATE SET "
+            f"value=CASE WHEN {expired} THEN '1' ELSE CAST(CAST({t}.value AS BIGINT)+1 AS TEXT) END,"
+            f"expires_at=CASE WHEN {expired} THEN excluded.expires_at ELSE {t}.expires_at END "
+            "RETURNING value",
+            key,
+            now,
+            until,
+        )
         return int(rows[0][0])
 
     async def list(self, prefix=""):
         match = "substr(key,1,length($1))=$1" if self._sqlite else "starts_with(key,$1)"
-        rows = await self._run(f"SELECT key FROM {self.table} WHERE {match} "
-                               "AND (expires_at IS NULL OR expires_at>$2)", prefix, _now())
+        rows = await self._run(
+            f"SELECT key FROM {self.table} WHERE {match} AND (expires_at IS NULL OR expires_at>$2)",
+            prefix,
+            _now(),
+        )
         return sorted(row[0] for row in rows)
 
     async def clear(self):
@@ -318,6 +375,7 @@ class _SqlStore:
 
 class PostgresStore(_SqlStore):
     """Use an application-owned asyncpg pool with a dedicated table."""
+
     def __init__(self, pool, *, table="agentgate_state"):
         super().__init__(table)
         self.pool = pool
@@ -328,6 +386,7 @@ class PostgresStore(_SqlStore):
 
 class SQLiteStore(_SqlStore):
     """One SQLite connection with autocommit, optionally pointed at a shared file."""
+
     _sqlite = True
 
     def __init__(self, path: str | Path = ":memory:", *, table="agentgate_state"):
@@ -336,27 +395,31 @@ class SQLiteStore(_SqlStore):
             raise RuntimeError("SQLite 3.35 or newer is required for atomic RETURNING")
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agentgate-sqlite")
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
-        self._lock = threading.Lock()
+        self._submission = threading.Lock()
+        self._closing: Future[None] | None = None
 
     def _execute(self, sql, args):
-        with self._lock:
-            return self._db.execute(sql, args).fetchall()
+        return self._db.execute(sql, args).fetchall()
 
     async def _query(self, query, *args):
         # SQLite numbers positional markers with ?N. $N means a named
         # parameter and can bind out of order in UPDATE and UPSERT.
-        if self._worker is None:
-            raise RuntimeError("SQLite store is closed")
-        return await asyncio.get_running_loop().run_in_executor(self._worker, self._execute, query.replace("$", "?"), args)
+        with self._submission:
+            if self._closing is not None:
+                raise RuntimeError("SQLite store is closed")
+            work = self._worker.submit(self._execute, query.replace("$", "?"), args)
+        return await asyncio.wrap_future(work)
 
-    async def close(self):
-        def close_db():
-            with self._lock:
-                self._db.close()
-        if self._worker is not None:
-            await asyncio.get_running_loop().run_in_executor(self._worker, close_db)
-            self._worker.shutdown(wait=False)
-            self._worker = None
+    async def close(self) -> None:
+        # The single worker drains accepted queries before closing. Serialize
+        # submissions only, never block the event loop waiting for SQLite.
+        with self._submission:
+            if self._closing is None:
+                self._closing = self._worker.submit(self._db.close)
+                self._worker.shutdown(wait=False)
+            closing = self._closing
+        # Cancelling one waiter must not cancel the shared close operation.
+        await asyncio.shield(asyncio.wrap_future(closing))
 
     async def __aenter__(self):
         return self
@@ -382,6 +445,7 @@ return 1"""
 
 class RedisStore:
     """An application-owned redis.asyncio client. Every command stays inside prefix."""
+
     take_is_atomic = True
 
     def __init__(self, client, *, prefix: str = "agentgate:"):
@@ -413,14 +477,22 @@ class RedisStore:
         return json.loads(raw) if raw is not None else None
 
     async def add(self, key, value, ttl_seconds=None):
-        return bool(await self.client.set(self.prefix + key, _encode(value), nx=True, px=_millis(ttl_seconds)))
+        return bool(
+            await self.client.set(
+                self.prefix + key, _encode(value), nx=True, px=_millis(ttl_seconds)
+            )
+        )
 
     async def compare_and_set(self, key, expected, value, ttl_seconds=None):
         name = self.prefix + key
         raw = await self.client.get(name)
         if raw is None or not _matches(raw, expected):
             return False
-        return bool(await self.client.eval(_REPLACE, 1, name, raw, _encode(value), _millis(ttl_seconds) or ""))
+        return bool(
+            await self.client.eval(
+                _REPLACE, 1, name, raw, _encode(value), _millis(ttl_seconds) or ""
+            )
+        )
 
     async def incr(self, key, ttl_seconds=None):
         return await self.client.eval(_INCREMENT, 1, self.prefix + key, _millis(ttl_seconds) or "")
@@ -437,7 +509,7 @@ class RedisStore:
                 break
 
     async def list(self, prefix=""):
-        keys = {key[len(self.prefix):] async for batch in self._scan(prefix) for key in batch}
+        keys = {key[len(self.prefix) :] async for batch in self._scan(prefix) for key in batch}
         return sorted(keys)
 
     async def clear(self):

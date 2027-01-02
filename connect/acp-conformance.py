@@ -18,7 +18,7 @@ NOW = 1_700_000_000_000
 
 
 def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-17",
-            raw=None, check=200, code=None, state=None, captures=0, replay=None, **kw):
+            raw=None, check=200, code=None, state=None, captures=0, replay=None, dispatches=None, **kw):
     headers = {"content-type": "application/json", "request-id": "shop"}
     if key is not None:
         headers["idempotency-key"] = key
@@ -39,6 +39,8 @@ def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-
     assert not state or got["status"] == state, (c.name,state,got)
     assert not code or got["code"] == code, (c.name,code,got)
     assert captures is None or res["captures"] == captures, (c.name,tail,res)
+    if dispatches is not None:
+        assert res["dispatches"] == dispatches, (c.name, tail, key, res["dispatches"])
     if replay is not None:
         assert ("idempotent-replayed" in hdr) == replay, (c.name,hdr,got)
     if status == 201:
@@ -58,6 +60,99 @@ def request(c, tail="", data=None, *, key="new", user="alice", version="2026-04-
 
 def start(c, key, **kw):
     return request(c,data=CART,key=key,check=201,state="ready_for_payment",**kw)
+
+
+def check_recovery_terms(c):
+    """Reject conflicting credentials and preserve the buyer during recovery."""
+    path = "/" + start(c, "recovery-terms")["id"]
+    endpoint = path + "/complete"
+    buyer = {"first_name": "Test", "last_name": "Buyer"}
+    payment = dict(PAY, buyer=buyer)
+    conflicting = dict(PAY["payment_data"], token="DIFFERENT")
+    rejected = request(c, endpoint, {"payment_data": conflicting}, check=400, dispatches=0)
+    # Rust distinguishes conflicting tokens from missing ones. Keep its
+    # published error code while requiring rejection before dispatch in all SDKs.
+    assert rejected["code"] == ("invalid_payment_token" if c.name == "rust" else "missing_payment_data")
+    for instrument in ({}, None, {"credential": {}}):
+        incomplete = dict(LEGACY_PAY["payment_data"], instrument=instrument)
+        request(c, endpoint, {"payment_data": incomplete}, check=400,
+                code="missing_payment_data", dispatches=0)
+
+    # Lose the receipt after the processor acts. A changed buyer must not
+    # claim the pending operation. Reordered fields still name the same buyer.
+    request(c, endpoint, payment, behaviors=["commit-then-drop"], check=409,
+            captures=1, dispatches=1)
+    request(c, endpoint, dict(PAY, buyer={"first_name": "Other"}), key="changed",
+            check=400, code="invalid_buyer", dispatches=0)
+    pending = request(c, path, state="complete_in_progress")
+    assert pending["buyer"] == buyer and "order" not in pending
+    reordered = dict(reversed(list(buyer.items())))
+    request(c, endpoint, dict(PAY, buyer=reordered), key="reordered",
+            check=409, state="complete_in_progress", dispatches=0)
+    request(c, endpoint, payment, key="after-expiry", clock=NOW + 86_400_000,
+            check=409, state="complete_in_progress", dispatches=0)
+
+
+def check_expiration(c):
+    """A new payment must start before expiry. Preserve a completed order."""
+    expires_at = NOW + 86_400_000
+    path = "/" + start(c, "just-in-time")["id"] + "/complete"
+    paid = request(c, path, PAY, clock=expires_at - 1, state="completed",
+                   captures=1, dispatches=1)
+    assert request(c, path, {}, key="order", clock=expires_at, dispatches=0) == paid
+
+    for offset in (0, 1):
+        path = "/" + start(c, f"deadline-{offset}")["id"]
+        request(c, path + "/complete", PAY, clock=expires_at + offset,
+                check=409, code="session_expired", dispatches=0, repeat=True)
+        request(c, path, state="expired")
+
+
+def check_restart(c):
+    """Simulate worker interruption on either side of provider dispatch."""
+    session = start(c, "restart-before-dispatch")
+    path = "/" + session["id"]
+    session_key = "acp:session:" + session["id"]
+    # The worker persisted the transition but did not start a journal entry.
+    record = c("get", key=session_key)
+    record["session"]["status"] = "complete_in_progress"
+    c("set", key=session_key, value=record)
+    request(c, path + "/complete", PAY, clock=NOW + 86_400_001,
+            check=409, code="session_expired", dispatches=0)
+    request(c, path, state="expired")
+
+    path = "/" + start(c, "restart-during-dispatch")["id"]
+    before = set(c("list", key=""))
+    request(c, path + "/complete", PAY, behaviors=["commit-then-drop"],
+            check=409, dispatches=1, captures=1)
+    # A cancellation recorded while the operation was running does not prove
+    # the processor stopped. Keep the original attempt until reconciliation.
+    rows = [(key, c("get", key=key)) for key in set(c("list", key="")) - before]
+    [(key, operation)] = [
+        (key, row) for key, row in rows
+        if isinstance(row, dict) and row.get("tool") == "acp__checkout_complete"
+        and row.get("status") == "unknown"
+    ]
+    c("set", key=key, value=dict(operation, status="cancelled", cancelledFrom="running"))
+    for retry in ("check", "check-again"):
+        request(c, path + "/complete", PAY, key=retry, check=409,
+                state="complete_in_progress", dispatches=0)
+        request(c, path, state="complete_in_progress")
+    request(c, path + "/cancel", {}, check=409, code="payment_in_progress")
+
+    # A processor can report a partial capture. That is useful accounting
+    # evidence, but does not cover the entire basket. Never redeem the token.
+    ident = operation["id"]
+    terms = c("get", key="payments:engine:terms:" + ident)
+    receipt = dict(operationId=ident, principalId=operation["principalId"],
+                   status="captured", total=dict(terms["total"], minor=1))
+    c("set", key=key, value=dict(operation, status="succeeded"))
+    c("set", key="payments:engine:outcome:" + ident, value=dict(receipt=receipt, providerKey=ident))
+    incomplete = request(c, path + "/complete", PAY, key="short", check=409,
+                         state="complete_in_progress", dispatches=0)
+    assert incomplete["messages"][0]["code"] == "intervention_required"
+    stored = c("get", key="acp:session:" + path[1:])
+    assert not stored.get("redemption") and "order" not in stored["session"]
 
 
 def checks(c):
@@ -129,9 +224,7 @@ def checks(c):
         assert gone["id"]==sub["id"]
         request(c,target+"/complete",PAY,check=409,code="session_canceled")
         request(c,target,{},check=409,code="session_closed")
-    late="/"+start(c,"old")["id"]
-    request(c,late+"/complete",PAY,clock=NOW+86400_001,check=409,code="session_expired",repeat=True)
-    request(c,late,state="expired")
+    check_expiration(c)
     for b,want,status,n in (("fail-before",502,"ready_for_payment",0),
                               ("fail-ambiguous",409,"complete_in_progress",0),
                               ("commit-then-drop",409,"complete_in_progress",1)):
@@ -144,6 +237,8 @@ def checks(c):
             request(c,sub+"/complete",PAY,key="retry-lost",check=409,captures=0)
             request(c,sub+"/cancel",{},check=409,code="payment_in_progress")
             request(c,sub,{},check=409,code="payment_in_progress")
+    check_recovery_terms(c)
+    check_restart(c)
     c("clear")
     return request.count
 

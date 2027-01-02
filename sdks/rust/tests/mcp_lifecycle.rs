@@ -165,6 +165,35 @@ async fn prompts_validate_arguments_and_panics_keep_the_request_id() {
     }
 }
 #[tokio::test]
+async fn structured_tool_failures_handle_non_object_metadata() {
+    let mut gateway = AgentGateway::new(options()).unwrap();
+    gateway
+        .tool(
+            json!({"name": "quote", "public": true, "outputSchema": {"type": "object"}}),
+            |_, _| async {
+                Ok(json!({
+                    "isError": true,
+                    "structuredContent": {"reason": "unavailable"},
+                    "_meta": "invalid"
+                }))
+            },
+        )
+        .unwrap();
+    let response = Arc::new(gateway)
+        .handle(rpc("tools/call", json!({"name": "quote"})))
+        .await;
+    let reply = data(response).await;
+    assert_eq!(reply["id"], 7);
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true);
+    assert!(result.get("structuredContent").is_none());
+    assert_eq!(
+        result["_meta"]["io.github.bdbrown4.agentgate/errorData"],
+        json!({"reason": "unavailable"})
+    );
+}
+
+#[tokio::test]
 async fn private_failures_reach_the_server_sink_without_exposing_details() {
     for hook in [true, false] {
         let events = Arc::new(Mutex::new(vec![]));

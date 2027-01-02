@@ -1,6 +1,6 @@
 // The operations-journal migration for the exclusive cutover from 2.0.1.
 // The implementation ships in the package (src/operations-migrate.ts) and is
-// what consumers run as `npx agentgate operations-migrate ...`; this is the
+// what consumers run as `npx @bdbrown4/agentgate operations-migrate ...`; this is the
 // same command for a source checkout:
 //
 //   node --experimental-strip-types scripts/operations-migrate.ts --store sqlite --file operations.db --to op

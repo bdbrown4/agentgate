@@ -187,26 +187,49 @@ All paths below are relative to the gateway base path. The authenticated princip
 
 For a sandbox payment, the JSON request is `{"item":"sliced","quantity":2,"idempotencyKey":"order-7"}`. Use a durable key per logical purchase. Keep the key when the connection fails. If a customer changes the basket, calculate new terms and request fresh approval. Never treat an unknown outcome as permission to issue a second payment.
 
+## Keep the payment decision valid until dispatch
+
+Configure the engine before accepting requests. A policy check can precede a
+wait for human approval or shared storage. The engine consumes a permitted
+use just before dispatch. A pause or an exhausted rule can still stop that
+attempt. A retry of an already confirmed payment reads the existing outcome.
+
+Use the policy's pause and resume controls while requests are active. To
+replace the policy, stop new requests and drain the old worker first. In
+Python and Go, if a host callback adds, removes or replaces the policy
+between the initial decision and dispatch, the engine declines the attempt
+and releases its hold. This check does not make concurrent writes to Go
+struct fields safe.
+
 ## Decide what to do after each response
 
 | Pay response | Next action |
 | --- | --- |
-| `200 paid` or `200 already-paid` | Record the receipt and fulfill once using the merchant's own fulfillment key |
+| `200 paid` or `200 already-paid` | Read `receipt.status` first. An authorization may still require capture. Use a separate fulfillment key and fulfill at most once when the merchant’s criteria are met. |
 | `202 needs-approval` | Present the approval through the configured reviewer flow, then retry the original terms and key |
 | `403 declined` | Stop and explain the denial. Recheck policy, the spending limit and consent before any new attempt |
 | `409 needs-reconcile` | Query reconciliation with the original operation ID. Keep the order pending while evidence is missing |
 | `502` with `result: "failed"` and `definitive: true` | Tell the buyer the attempt failed. Correct the payment method and get a fresh decision before creating a new operation with a new key. The original attempt is terminal. |
 | Lost connection, timeout or `502` without a definitive result | Treat the outcome as unknown. Keep the same key and terms. Check the journal and provider before considering any new operation. |
 
+On upgrade, follow the [shared payment rollout](migration.md#typescript-441-and-connect-141).
+An interrupted provider call can still succeed. Look up the original
+payment and check the amount, currency, decimal scale and network.
+A partial capture records the amount received. ACP must still match the
+full checkout total before creating an order.
+
 The journal coordinates workers. The processor must also deduplicate by the supplied idempotency key and support status queries. A store transaction cannot make an external capture atomic with your database. Simulate `commit-then-drop` with the sandbox to rehearse a lost confirmation. Also test a definitive failure and a provider that cannot yet locate the charge.
+
+For example, a provider may authorize $20 and capture it later. Both the first call and a replay can return HTTP 200 while the receipt still says `authorized`. If your bakery requires capture before fulfillment, wait for evidence of `captured`. A later `refunded` receipt calls for review.
 
 ## Recover from an interruption
 
-Follow the last durable state for the original key, including when a client times out.
+Follow the last durable state for the original key, including when a client times out. If storage fails during cleanup, a hold can continue to count against the limit. Check the reservation and provider evidence before changing it.
 
 | Where the interruption happens | What the SDK does | What the caller should do |
 | --- | --- | --- |
 | Saving terms or reserving a budget before the provider call | The winning worker can return its exact running claim to pending. Conditional writes protect another worker’s decision. The attempt keeps its reservation identifier. | Once storage is healthy, retry with the original identity, key and terms. A consumed approval can require a new decision. |
+| Cancellation recorded while reserving spend | The worker checks journal ownership before invoking the provider. If it observes cancellation of its own claim, it stops and attempts to release its hold. | Inspect the original operation. A late cancellation can race with dispatch. A client disconnect alone does not prove cancellation. |
 | During dispatch, or while saving the provider reference or outcome | The engine records an unknown outcome when it can. The budget remains held. A retry requests reconciliation. | Ask the original provider for status using the recorded key. A missing receipt never proves failure. |
 | After the journal has recorded success | A later attempt replays the existing outcome. A late cleanup cannot reopen a completed attempt. | Recover the receipt with the same key. Verify the budget settlement if its write was interrupted. |
 | Process loss or sustained storage outage | A process cannot guarantee a cleanup write during termination. A record may still say `running`. | Stop automatic retries. Confirm the worker has stopped and check the provider using the original reference or key. Escalate to a trusted operator if the outcome remains uncertain. |

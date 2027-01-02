@@ -33,6 +33,31 @@ test('legacy sessions evict only the caller’s own least recently used idle ses
   assert.throws(() => createAgentGateway({ site, mcp: { maxSessionsPerPrincipal: -1 } }));
 });
 
+test('legacy SSE releases the session on a Fetch disconnect even without body cancellation', async () => {
+  for (const early of [false, true]) {
+    const g = createAgentGateway({ site, mcp: { maxSessions: 1 } });
+    const id = await start(g);
+    const abort = new AbortController();
+    if (early) abort.abort();
+    const response = await g.handle(new Request(site.url + '/mcp', {
+      signal: abort.signal, headers: { 'mcp-session-id': id, accept: 'text/event-stream' },
+    }));
+    const reader = response.body!.getReader();
+    try {
+      if (!early) {
+        assert.equal((await reader.read()).done, false);
+        abort.abort();
+      }
+      assert.equal(g.mcpRuntime!.broadcast({ method: 'notifications/tools/list_changed' }), 0);
+      assert.equal((await reader.read()).done, true);
+      assert.notEqual(await start(g), id);
+      await reader.cancel();
+    } finally {
+      g.mcpRuntime!.closeAll();
+    }
+  }
+});
+
 test('live streams keep their slot and close before shutdown waits for sockets', async () => {
   const g = createAgentGateway({ site, mcp: { maxSessions: 1 } });
   const session = await start(g);

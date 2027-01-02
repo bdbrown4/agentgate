@@ -1,3 +1,5 @@
+import { isRecord as record } from './json-object.ts';
+
 /** A recorded ranking with business-owned relevance judgements. Strings are opaque and case sensitive. */
 export interface SearchCase {
   query: string;
@@ -29,10 +31,6 @@ export interface SearchQuality {
   }[];
 }
 
-type Fields = Record<string, unknown>;
-function record(v: unknown): v is Fields {
-  return typeof v === 'object' && !!v && !Array.isArray(v);
-}
 function label(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max &&
     !/^ | $|[\x00-\x1f\x7f\uD800-\uDFFF\ufffd]/u.test(value) && new TextEncoder().encode(value).length <= max;

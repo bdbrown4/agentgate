@@ -59,8 +59,10 @@ public static class ReadOnlyContract
 
     private static ContractRequest Request(string tool, JsonObject input, string id, bool mcp)
     {
-        var headers = new Dictionary<string, string> {
-            ["Content-Type"] = "application/json", ["Accept"] = "application/json"
+        var headers = new Dictionary<string, string>
+        {
+            ["Content-Type"] = "application/json",
+            ["Accept"] = "application/json"
         };
         JsonObject parameters;
         if (mcp)
@@ -71,16 +73,22 @@ public static class ReadOnlyContract
         else
         {
             headers["A2A-Version"] = "1.0";
-            parameters = new() {
-                ["message"] = new JsonObject {
-                    ["role"] = "ROLE_USER", ["messageId"] = Guid.NewGuid().ToString(),
+            parameters = new()
+            {
+                ["message"] = new JsonObject
+                {
+                    ["role"] = "ROLE_USER",
+                    ["messageId"] = Guid.NewGuid().ToString(),
                     ["parts"] = new JsonArray(new JsonObject { ["data"] = input })
                 },
                 ["configuration"] = new JsonObject { ["acceptedOutputModes"] = new JsonArray("application/json") }
             };
         }
-        return new(mcp ? "/mcp" : "/a2a", headers, new JsonObject {
-            ["id"] = id, ["jsonrpc"] = "2.0", ["method"] = mcp ? "tools/call" : "SendMessage",
+        return new(mcp ? "/mcp" : "/a2a", headers, new JsonObject
+        {
+            ["id"] = id,
+            ["jsonrpc"] = "2.0",
+            ["method"] = mcp ? "tools/call" : "SendMessage",
             ["params"] = parameters
         });
     }

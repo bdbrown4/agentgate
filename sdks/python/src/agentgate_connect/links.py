@@ -1,9 +1,10 @@
 """Generate equivalent HTTP and HTML links for host pages and preserve unrelated metadata."""
-from html import escape
-import re
-from urllib.parse import quote, urljoin, urlsplit
-import idna
 
+import re
+from html import escape
+from urllib.parse import quote, urljoin, urlsplit
+
+import idna
 from starlette.responses import Response
 
 CATALOG = "/.well-known/ai-catalog.json"
@@ -36,7 +37,15 @@ def media(accept, candidate):
     score, quality = -1, 0.0
     for part in _split((accept or "*/*").lower(), ","):
         value, *params = (s.strip() for s in _split(part, ";"))
-        level = 2 if value == candidate else 1 if value == candidate.split("/")[0] + "/*" else 0 if value == "*/*" else -1
+        level = (
+            2
+            if value == candidate
+            else 1
+            if value == candidate.split("/")[0] + "/*"
+            else 0
+            if value == "*/*"
+            else -1
+        )
         if level < 0 or level < score:
             continue
         score = level
@@ -50,13 +59,14 @@ def prefers_markdown(accept):
 
 
 def merge_vary(*values):
-    seen = {}
+    seen: dict[str, str] = {}
     for group in values:
         for name in (group or "").split(","):
-            if name.strip() == "*":
+            name = name.strip()
+            if name == "*":
                 return "*"
-            if name.strip():
-                seen.setdefault(name.lower().strip(), name.strip())
+            if name:
+                seen.setdefault(name.lower(), name)
     return ", ".join(seen.values())
 
 
@@ -90,34 +100,50 @@ def markdown_page(text: str, *, tokens=False, headers=None, status=200, head=Fal
 
 async def negotiate_markdown(request, render, **options):
     """Return None to let an ASGI host continue to the HTML page."""
-    if request.method not in ("GET", "HEAD") or not prefers_markdown(",".join(request.headers.getlist("accept"))) or not render:
+    if (
+        request.method not in ("GET", "HEAD")
+        or not prefers_markdown(",".join(request.headers.getlist("accept")))
+        or not render
+    ):
         return None
     from .gateway import invoke
+
     text = await invoke(render, request)
     return None if text is None else markdown_page(text, head=request.method == "HEAD", **options)
 
 
 def _href(g, value, absolute):
     path = value.startswith("/") and not value.startswith("//")
-    if ((not path and not re.match(r"^https?://", value, re.I)) or re.search(r'[\x00-\x20\x7f<>"\\]', value)):
+    if (not path and not re.match(r"^https?://", value, re.IGNORECASE)) or re.search(
+        r'[\x00-\x20\x7f<>"\\]', value
+    ):
         raise ValueError("Invalid discovery URL")
     if path:
         # Match browser URL resolution for encoded dot segments while
         # preserving valid escapes in ordinary names, queries and fragments.
         href = urlsplit(value)
-        value = href._replace(path=re.sub(r"(?<=/)(?:\.|%2[eE]){1,2}(?=/|$)",
-                                          lambda m: re.sub("%2[eE]", ".", m[0]), href.path)).geturl()
+        value = href._replace(
+            path=re.sub(
+                r"(?<=/)(?:\.|%2[eE]){1,2}(?=/|$)", lambda m: re.sub("%2[eE]", ".", m[0]), href.path
+            )
+        ).geturl()
     u = urlsplit(urljoin(g.url, value))
     if path and u.path.startswith("//"):
         raise ValueError("Ambiguous discovery path after resolution")
     if not u.hostname or u.username is not None or u.port == 0 or "%" in u.hostname:
         raise ValueError("Invalid discovery URL")
-    host = f"[{u.hostname}]" if ":" in u.hostname else idna.encode(u.hostname, uts46=True).decode("ascii")
+    host = (
+        f"[{u.hostname}]"
+        if ":" in u.hostname
+        else idna.encode(u.hostname, uts46=True).decode("ascii")
+    )
     safe = "/%:@!$&'()*+,;=~"
-    u = u._replace(netloc=host + (f":{u.port}" if u.port else ""),
-                   path=quote(u.path, safe=safe),
-                   query=quote(u.query, safe=safe + "?"),
-                   fragment=quote(u.fragment, safe=safe + "?"))
+    u = u._replace(
+        netloc=host + (f":{u.port}" if u.port else ""),
+        path=quote(u.path, safe=safe),
+        query=quote(u.query, safe=safe + "?"),
+        fragment=quote(u.fragment, safe=safe + "?"),
+    )
     if path and not absolute:
         return u._replace(scheme="", netloc="").geturl()
     return u._replace(path=u.path or "/").geturl()
@@ -125,8 +151,14 @@ def _href(g, value, absolute):
 
 def discovery_links(g, *, absolute=False, links=None):
     out = {}
-    for key, path in [("llmsTxt", "/llms.txt"), ("aiCatalog", CATALOG), ("agents", "/agents"),
-                      ("agentsMarkdown", "/agents.md"), ("mcp", "/mcp"), ("a2a", "/a2a")]:
+    for key, path in [
+        ("llmsTxt", "/llms.txt"),
+        ("aiCatalog", CATALOG),
+        ("agents", "/agents"),
+        ("agentsMarkdown", "/agents.md"),
+        ("mcp", "/mcp"),
+        ("a2a", "/a2a"),
+    ]:
         if (g.guides if key in ("agents", "agentsMarkdown") else g.surfaces).get(key):
             if links is not None and key in links:
                 out[key] = _href(g, links[key], absolute)
@@ -135,7 +167,9 @@ def discovery_links(g, *, absolute=False, links=None):
     return out
 
 
-def link_entries(g, *, absolute=False, links=None, markdown_url=None, documentation_url=None, head=False):
+def link_entries(
+    g, *, absolute=False, links=None, markdown_url=None, documentation_url=None, head=False
+):
     targets = discovery_links(g, absolute=absolute, links=links)
     page = markdown_url is not None or documentation_url is not None or links is not None
     guide = "service-doc" if page else "alternate"
@@ -164,9 +198,17 @@ def link_entries(g, *, absolute=False, links=None, markdown_url=None, documentat
         add("mcp", "mcp")
         add("a2a", "a2a")
     if documentation_url is not None:
-        entries.append(dict(url=_href(g, documentation_url, absolute), rel="service-doc", type="text/html"))
+        entries.append(
+            {
+                "url": _href(g, documentation_url, absolute),
+                "rel": "service-doc",
+                "type": "text/html",
+            }
+        )
     if markdown_url is not None:
-        entries.append(dict(url=_href(g, markdown_url, absolute), rel="alternate", type="text/markdown"))
+        entries.append(
+            {"url": _href(g, markdown_url, absolute), "rel": "alternate", "type": "text/markdown"}
+        )
     return entries
 
 
@@ -217,7 +259,9 @@ def merge_link_header(existing, entries):
 def agent_head_tags(g, **kwargs):
     tags = []
     for entry in link_entries(g, head=True, **kwargs):
-        attrs = "".join(f' {p}="{escape_html(entry[p])}"' for p in ("rel", "type", "title") if p in entry)
+        attrs = "".join(
+            f' {p}="{escape_html(entry[p])}"' for p in ("rel", "type", "title") if p in entry
+        )
         tags.append(f'<link{attrs} href="{escape_html(entry["url"])}">')
     return "\n".join(tags)
 
@@ -234,15 +278,31 @@ def agent_discovery_headers(g, *, link="", vary="", **kwargs):
     return headers
 
 
-def agent_notice(g, *, absolute=False, links=None, heading="For AI agents", class_name="agentgate-notice", site_name=None):
+def agent_notice(
+    g,
+    *,
+    absolute=False,
+    links=None,
+    heading="For AI agents",
+    class_name="agentgate-notice",
+    site_name=None,
+):
     urls = discovery_links(g, absolute=absolute, links=links)
     lines = [f'<aside class="{escape_html(class_name)}">']
     if heading:
         name = g.name if site_name is None else site_name
-        lines.append(f"<p><strong>{escape_html(heading)}:</strong> {escape_html(name)} publishes machine-readable descriptions of its public tools.</p>")
-    labels = [("agents", "Agent guide"), ("agentsMarkdown", "Agent guide (Markdown)"),
-              ("llmsTxt", "llms.txt"), ("aiCatalog", "AI Catalog")]
-    rows = [f'<li><a href="{escape_html(urls[k])}">{label}</a></li>' for k, label in labels if k in urls]
+        lines.append(
+            f"<p><strong>{escape_html(heading)}:</strong> {escape_html(name)} publishes machine-readable descriptions of its public tools.</p>"
+        )
+    labels = [
+        ("agents", "Agent guide"),
+        ("agentsMarkdown", "Agent guide (Markdown)"),
+        ("llmsTxt", "llms.txt"),
+        ("aiCatalog", "AI Catalog"),
+    ]
+    rows = [
+        f'<li><a href="{escape_html(urls[k])}">{label}</a></li>' for k, label in labels if k in urls
+    ]
     if rows:
         lines.extend(["<ul>", *rows, "</ul>"])
     return "\n".join([*lines, "</aside>"])

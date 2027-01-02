@@ -1,7 +1,7 @@
 import type { DoctorCheck } from './doctor.ts';
 import { readableText, visibleText } from './doctor-text.ts';
 import { webMcpForm } from './forms.ts';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 
 /** Only public, bounded evidence. Neither page contents nor form values go into the report. */
 export interface StorefrontMarkdown { body?: string; problem?: string }

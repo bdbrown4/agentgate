@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -23,7 +22,7 @@ public sealed partial class AgentGateway
         internal readonly List<Channel<string>> Streams = [];
     }
     private readonly Dictionary<string, Session> sessions = [];
-    private readonly Dictionary<(string, string, string), HashSet<CancellationTokenSource>> activeCalls = [];
+    private readonly Dictionary<McpCallKey, HashSet<CancellationTokenSource>> activeCalls = [];
     private readonly object callLock = new();
 
     private static JsonObject RpcError(JsonNode? id, int code, string message, JsonObject? data = null)
@@ -101,7 +100,7 @@ public sealed partial class AgentGateway
                 sessions.Remove(idle.Key);
             }
             sessions[key] = new(p.Anonymous ? Principal.Guest(key).Id : p.Id, group, protocol)
-                { LastUsed = now, Sequence = ++sessionSequence };
+            { LastUsed = now, Sequence = ++sessionSequence };
         }
         return key;
     }
@@ -266,36 +265,6 @@ public sealed partial class AgentGateway
             return;
         }
         var stream = sse.Q > rpc.Q || sse.Q == rpc.Q && sse.Explicit && meta.ContainsKey("progressToken");
-        async Task<JsonObject?> Handle(JsonObject? request, bool negotiated, bool progress)
-        {
-            var analytics = options.McpAnalytics;
-            var outcome = "error";
-            try
-            {
-                var pending = false;
-                var result = await HandleRpcAsync(c, p, sid, request, negotiated, progress,
-                    analytics == null ? null : () => pending = true);
-                if (result != null && Str(request?["method"]) is "tools/call" or "resources/read" or "prompts/get")
-                    _ = result.ToJsonString();
-                if (analytics != null) outcome = McpAnalytics.Outcome(result, pending);
-                return result;
-            }
-            catch (OperationCanceledException) when (c.RequestAborted.IsCancellationRequested)
-            {
-                outcome = "cancelled";
-                throw;
-            }
-            catch (Exception ex) when (!c.Response.HasStarted)
-            {
-                LogFailure(Logger(c), "MCP request", ex);
-                return RpcError(Id(request), -32603, options.ExposeErrors ? ex.Message : "Internal error");
-            }
-            finally
-            {
-                if (analytics != null && CountableId(request) && Str(request?["jsonrpc"]) == "2.0")
-                    analytics.Observe(c.Request, Str(request?["method"]), negotiated, outcome);
-            }
-        }
         JsonNode? response;
         if (raw is JsonArray batch)
         {
@@ -306,304 +275,26 @@ public sealed partial class AgentGateway
             {
                 var replies = new JsonArray();
                 foreach (var item in batch)
-                    if (await Handle(item as JsonObject, false, false) is { } value) replies.Add(value);
+                {
+                    var request = new McpRequest(c, p, sid, item as JsonObject, modern: false, progress: false);
+                    if (await HandleRpcAsync(request) is { } value) replies.Add(value);
+                }
                 response = replies.Count == 0 ? null : replies;
             }
         }
-        else response = await Handle(body, modern, stream && meta.ContainsKey("progressToken"));
+        else
+        {
+            var progress = stream && meta.ContainsKey("progressToken");
+            response = await HandleRpcAsync(new McpRequest(c, p, sid, body, modern, progress));
+        }
         c.RequestAborted.ThrowIfCancellationRequested();
-        if (response == null) { if (!c.Response.HasStarted) c.Response.StatusCode = 202; }
+        if (response == null)
+        {
+            if (!c.Response.HasStarted) c.Response.StatusCode = 202;
+        }
         else if (stream && response is JsonArray list)
             foreach (var reply in list) await FrameAsync(c, reply!);
         else if (stream) await FrameAsync(c, response);
         else await JsonAsync(c, response);
-    }
-
-    private async Task<JsonObject?> HandleRpcAsync(HttpContext c, Principal p, string sid,
-        JsonObject? body, bool modern, bool progress, Action? markPending)
-    {
-        var method = Str(body?["method"]);
-        var id = Id(body);
-        var parameters = body?["params"] as JsonObject ?? new();
-        var meta = parameters["_meta"] as JsonObject ?? new();
-        JsonObject Reply(JsonObject output)
-        {
-            if (modern)
-            {
-                output["resultType"] ??= "complete";
-                output["_meta"] ??= new JsonObject();
-                output["_meta"]![ServerInfoKey] = Copy(info);
-                if (method == "server/discover")
-                {
-                    output["ttlMs"] = 3_600_000;
-                    output["cacheScope"] = "public";
-                }
-                else if (method is "tools/list" or "resources/list" or "prompts/list" or "resources/read")
-                {
-                    output["ttlMs"] = 60_000;
-                    output["cacheScope"] = "private";
-                    var headers = c.Response.Headers;
-                    headers.CacheControl = "private, no-store";
-                    headers.Vary = MergeVary(headers.Vary.ToString(), "Authorization, X-API-Key");
-                }
-            }
-            return Result(id, output);
-        }
-        if (method == "notifications/cancelled")
-        {
-            if (parameters["requestId"] is { } target)
-            {
-                CancellationTokenSource? scope;
-                lock (callLock)
-                    scope = activeCalls.TryGetValue((p.Id, modern ? "" : sid, target.ToJsonString()), out var group)
-                        && group.Count == 1 ? group.First() : null;
-                if (scope != null) try { await scope.CancelAsync(); } catch (ObjectDisposedException) { }
-            }
-            return null;
-        }
-        if (method != null && !body!.ContainsKey("id") || method == null && Str(body?["jsonrpc"]) == "2.0" &&
-            (body!.ContainsKey("result") || body.ContainsKey("error"))) return null;
-        if (method == null || Str(body?["jsonrpc"]) != "2.0") return RpcError(id, -32600, "Invalid Request");
-        switch (method)
-        {
-            case "initialize" when !modern:
-                var requested = Str(parameters["protocolVersion"]);
-                var protocol = requested != null && versions.Contains(requested) ? requested : versions[0];
-                var key = StartSession(p, protocol);
-                if (key == null) return RpcError(id, -32000, "Maximum active sessions reached");
-                c.Response.Headers["Mcp-Session-Id"] = key;
-                return Reply(new() { ["protocolVersion"] = protocol, ["serverInfo"] = Copy(info),
-                    ["instructions"] = Instructions(), ["capabilities"] = Capabilities() });
-            case "ping" when !modern: return Reply(new());
-            case "server/discover" when modern:
-                return Reply(new() { ["supportedVersions"] = Strings(versions), ["capabilities"] = Capabilities(),
-                    ["instructions"] = Instructions() });
-            case "tools/list" or "resources/list" or "prompts/list":
-                var category = method.Split('/')[0];
-                return Reply(new() { [category] = Visible(category, p) });
-            case "tools/call" or "prompts/get" or "resources/read": break;
-            default: return RpcError(id, -32601, "Method not found: " + method);
-        }
-        var kind = method.Split('/')[0];
-        var name = Str(parameters[kind == "resources" ? "uri" : "name"]) ?? "";
-        var item = entries[kind].Get(name);
-        if (item == null || !p.Has(item.Scopes))
-        {
-            if (item != null && kind == "tools")
-                Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name, ["ok"] = false });
-            return RpcError(id, -32602, $"Unknown {kind[..^1]}: {name}");
-        }
-        var args = parameters["arguments"] as JsonObject ?? new();
-        var call = new CallContext(this, c, p, id?.DeepClone(), c.RequestAborted, name, meta,
-            modern ? meta[CapabilitiesKey] as JsonObject : null);
-        if (kind != "tools")
-        {
-            if (kind == "prompts" && item.Info["arguments"] is JsonArray declared)
-                foreach (var arg in declared.OfType<JsonObject>())
-                    if (Bool(arg["required"]) && Str(arg["name"]) is string field && args[field] == null)
-                        return RpcError(id, -32602, $"Missing required argument for {name}: {field}");
-            try { return Reply(Copy(await item.Handler(args, call))); }
-            catch (OperationCanceledException) when (c.RequestAborted.IsCancellationRequested) { throw; }
-            catch (Exception ex)
-            {
-                LogFailure(Logger(c), name, ex);
-                return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error");
-            }
-        }
-        if (parameters["arguments"] is { } nonObject && nonObject is not JsonObject)
-        {
-            var actual = nonObject.GetValueKind() switch {
-                JsonValueKind.Array => "array", JsonValueKind.String => "string",
-                JsonValueKind.True or JsonValueKind.False => "boolean",
-                _ => nonObject.GetValue<double>() % 1 == 0 ? "integer" : "number"
-            };
-            return RpcError(id, -32602, $"Invalid arguments for {name}: $: expected object, got {actual}");
-        }
-        var compact = false;
-        if (item.Project != null && args.ContainsKey("responseMode"))
-        {
-            var mode = Str(args["responseMode"]);
-            if (mode is not ("compact" or "full")) return RpcError(id, -32602, "responseMode must be \"full\" or \"compact\".");
-            compact = mode == "compact";
-            args.Remove("responseMode");
-        }
-        var callKey = (p.Id, modern ? "" : sid, id?.ToJsonString() ?? "null");
-        using var timeout = new CancellationTokenSource();
-        using var scopeToken = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted, timeout.Token);
-        var cancellation = scopeToken.Token;
-        lock (callLock)
-        {
-            if (!activeCalls.TryGetValue(callKey, out var group)) activeCalls[callKey] = group = [];
-            group.Add(scopeToken);
-        }
-        // The final frame and progress callbacks share ASP.NET's single-writer
-        // response. Close admission before draining the last in-flight write.
-        // A retained callback must never touch a recycled HttpContext.
-        var writer = progress ? new SemaphoreSlim(1, 1) : null;
-        var accepting = progress;
-        var progressToken = meta["progressToken"]?.DeepClone();
-        async Task Report(double value, double? total, string? message)
-        {
-            if (writer == null || !Volatile.Read(ref accepting) || cancellation.IsCancellationRequested) return;
-            await writer.WaitAsync();
-            try
-            {
-                if (!Volatile.Read(ref accepting) || cancellation.IsCancellationRequested) return;
-                JsonObject data = new() { ["progressToken"] = progressToken?.DeepClone(), ["progress"] = value };
-                if (total.HasValue) data["total"] = total;
-                if (message != null) data["message"] = message;
-                await FrameAsync(c, new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/progress", ["params"] = data });
-            }
-            finally { writer.Release(); }
-        }
-        JsonObject final;
-        var cancelled = false;
-        try
-        {
-            call = call with
-            {
-                Http = RequestSnapshot(c, cancellation), Cancellation = cancellation, Progress = Report,
-                TimeoutElapsed = () => timeout.IsCancellationRequested
-            };
-            string? issue = null;
-            try
-            {
-                if (item.ParseInput != null)
-                    args = await item.ParseInput(args, call.Cancellation).AsTask().WaitAsync(call.Cancellation)
-                        ?? throw new InvalidOperationException("ParseInput returned no object");
-                else
-                    issue = (options.Validator ?? GatewaySchema.Validate)(item.OriginalInput!, args, false);
-            }
-            catch (InputIssue ex) { issue = ex.Message; }
-            catch (Exception ex)
-            {
-                if (scopeToken.IsCancellationRequested) return null;
-                return RpcError(id, -32603, options.ExposeErrors ? ex.Message : "Internal error");
-            }
-            if (scopeToken.IsCancellationRequested) return null;
-            if (!ReferenceEquals(entries[kind].Get(name), item)) return RpcError(id, -32602, $"Unknown tool: {name}");
-            if (issue != null) return RpcError(id, -32602, $"Invalid arguments for {name}: {issue}");
-            JsonObject? notice = null;
-            if (options.Approvals != null)
-            {
-                try
-                {
-                    notice = await options.Approvals.AuthorizeAsync(call, Copy(item.Info), args, parameters, modern)
-                        .AsTask().WaitAsync(call.Cancellation);
-                }
-                catch (Exception)
-                {
-                    notice = Failed("Approval service unavailable; the call was not executed. Try again later.");
-                }
-                if (scopeToken.IsCancellationRequested) return null;
-                if (!ReferenceEquals(entries[kind].Get(name), item)) return RpcError(id, -32602, $"Unknown tool: {name}");
-            }
-            // The execution budget starts at the before hook. Approval delivery has
-            // its own cancellation and must not turn a pending decision into a timeout.
-            if (notice != null)
-            {
-                final = Copy(notice);
-                if (markPending != null && final["structuredContent"] is JsonObject data &&
-                    data["approval"] is JsonObject approval && Str(approval["status"]) == "pending")
-                    markPending();
-            }
-            else
-            {
-                timeout.CancelAfter(item.Timeout);
-                var worker = Task.Run(() => ExecuteAsync(item, args, call, compact), cancellation);
-                final = await worker.WaitAsync(cancellation);
-                cancellation.ThrowIfCancellationRequested();
-                timeout.CancelAfter(Timeout.Infinite);
-            }
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !c.RequestAborted.IsCancellationRequested)
-        {
-            final = Failed($"Tool timed out after {item.Timeout}ms");
-        }
-        catch (OperationCanceledException) when (scopeToken.IsCancellationRequested) { return null; }
-        catch (Exception ex)
-        {
-            LogFailure(Logger(c), name, ex);
-            final = Failed(options.ExposeErrors ? ex.Message : "Tool failed");
-        }
-        finally
-        {
-            Volatile.Write(ref accepting, false);
-            if (writer != null)
-            {
-                await writer.WaitAsync();
-                writer.Release();
-            }
-            cancelled = cancellation.IsCancellationRequested && (!timeout.IsCancellationRequested || c.RequestAborted.IsCancellationRequested);
-            if (cancelled)
-                Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
-                    ["ok"] = false, ["cancelled"] = true });
-            lock (callLock)
-            {
-                var group = activeCalls[callKey];
-                group.Remove(scopeToken);
-                if (group.Count == 0) activeCalls.Remove(callKey);
-            }
-        }
-        if (cancelled) return null;
-        Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = name, ["agent"] = p.Name,
-            ["ok"] = !Bool(final["isError"]) && final["error"] == null });
-        if (final["error"] != null)
-            return new() { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = final["error"]!.DeepClone() };
-        if (item.Info["outputSchema"] != null && Bool(final["isError"]) && final.ContainsKey("structuredContent"))
-        {
-            final["_meta"] ??= new JsonObject();
-            final["_meta"]!["io.github.bdbrown4.agentgate/errorData"] = final["structuredContent"]?.DeepClone();
-            final.Remove("structuredContent");
-        }
-        return Reply(final);
-    }
-
-    private async Task<JsonObject> ExecuteAsync(Entry entry, JsonObject args, CallContext call, bool compact)
-    {
-        bool Retired() => !ReferenceEquals(entries["tools"].Get(call.Tool!), entry);
-        call.Cancellation.ThrowIfCancellationRequested();
-        if (Retired()) return RpcError(call.RequestId, -32602, $"Unknown tool: {call.Tool}");
-        JsonObject HookFailure(Exception ex)
-        {
-            LogFailure(Logger(call.Http), "hook for " + call.Tool, ex);
-            return Failed(options.ExposeErrors ? ex.Message : "Hook failed");
-        }
-        JsonObject? early;
-        try { early = options.BeforeToolCall == null ? null : await options.BeforeToolCall(args, call); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return HookFailure(ex); }
-        call.Cancellation.ThrowIfCancellationRequested();
-        if (Retired()) return RpcError(call.RequestId, -32602, $"Unknown tool: {call.Tool}");
-        var reply = early ?? await entry.Handler(args, call);
-        call.Cancellation.ThrowIfCancellationRequested();
-        try { if (options.AfterToolCall != null) reply = await options.AfterToolCall(args, call, reply) ?? reply; }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return HookFailure(ex); }
-        call.Cancellation.ThrowIfCancellationRequested();
-        var wire = Copy(reply);
-        if (!new[] { "content", "error", "isError", "structuredContent" }.Any(wire.ContainsKey))
-            wire = new() { ["content"] = TextContent(TextJson(wire)), ["structuredContent"] = wire };
-        if (entry.Info["outputSchema"] is not JsonObject schema || Bool(wire["isError"]) || wire["error"] != null)
-            return wire;
-        var validate = options.Validator ?? GatewaySchema.Validate;
-        var full = entry.Project == null ? schema : schema["anyOf"]![0]!.AsObject();
-        JsonObject Invalid(string? problem)
-        {
-            if (options.Validator == null && problem?.EndsWith("exceeds the work limit", StringComparison.Ordinal) == true)
-            {
-                Trace.TraceWarning("[agentgate] tool {0}: output validation exceeded its work limit", call.Tool);
-                return Failed("Tool result withheld because output validation exceeded its work limit.");
-            }
-            return Failed("Tool result did not match its output schema.");
-        }
-        if (wire["structuredContent"] is not JsonObject data) return Invalid(null);
-        if (validate(full, data, true) is { } invalid) return Invalid(invalid);
-        if (compact)
-        {
-            var projected = entry.Project!(data);
-            if (validate(schema["anyOf"]![1]!.AsObject(), projected, true) is { } issue) return Invalid(issue);
-            wire["structuredContent"] = projected;
-            wire["content"] = TextContent(TextJson(projected!));
-        }
-        return wire;
     }
 }

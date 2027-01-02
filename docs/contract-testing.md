@@ -24,40 +24,55 @@ Change stock **between** the two scenarios. A failed HTTP request, JSON-RPC erro
 Import the test helper from its own subpath. This example uses an application fixture called `shop`. It supplies an in-process Fetch handler, a browser adapter, an isolated store and a disabled payment transport that counts attempts. The [working TypeScript consumer](../connect/clients/typescript/read-only.mjs) and [browser fixture](../connect/contract-host.mjs) show the full boundary.
 
 ```ts
-import { runReadOnlyContract } from '@bdbrown4/agentgate/testing';
+import { runReadOnlyContract, type ReadOnlyContract } from '@bdbrown4/agentgate/testing';
 
-const input = { items: [{ quantity: 2, sliced: true }] };
-for (const available of [2, 1]) {
-  await shop.seedStock(available);
-  const passed = await runReadOnlyContract({
-    tool: 'quote_cart',
-    input,
-    expected: available === 2
-      ? { totalCents: 2000, currency: 'USD', sliced: true }
-      : { unavailable: true },
-    async observe() {
-      const product = await shop.readProduct();
-      return {
-        stock: product.inventory, revision: product.revision,
-        holds: await shop.countHolds(), orders: await shop.countOrders(),
-        payments: shop.paymentAttempts(),
-      };
-    },
-    async exchange({ path, headers, body }) {
-      const response = await shop.handle(new Request(shop.origin + path, {
-        method: 'POST', headers, body: JSON.stringify(body),
-      }));
-      return { status: response.status, body: await response.json() };
-    },
-    webMcp: (name, args) => shop.invokeRegisteredTool(name, args),
-    project({ data, toolError }) {
-      if ((toolError ?? data?.error) === 'insufficient stock') return { unavailable: true };
-      const quote = data?.quote as Record<string, unknown> | undefined;
-      if (!quote) throw new Error('Unexpected quote');
-      return quote;
-    },
-  });
-  console.log(passed); // ['mcp', 'webmcp', 'a2a']
+type Shop = {
+  origin: string;
+  handle(request: Request): Promise<Response>;
+  invokeRegisteredTool: ReadOnlyContract['webMcp'];
+  seedStock(quantity: number): Promise<void>;
+  readProduct(): Promise<{ inventory: number; revision: number }>;
+  countHolds(): Promise<number>;
+  countOrders(): Promise<number>;
+  paymentAttempts(): number;
+};
+
+export async function checkQuotes(shop: Shop) {
+  const input = { items: [{ quantity: 2, sliced: true }] };
+  for (const available of [2, 1]) {
+    await shop.seedStock(available);
+    const passed = await runReadOnlyContract({
+      tool: 'quote_cart',
+      input,
+      expected: available === 2
+        ? { totalCents: 2000, currency: 'USD', sliced: true }
+        : { unavailable: true },
+      async observe() {
+        const product = await shop.readProduct();
+        return {
+          stock: product.inventory, revision: product.revision,
+          holds: await shop.countHolds(), orders: await shop.countOrders(),
+          payments: shop.paymentAttempts(),
+        };
+      },
+      async exchange({ path, headers, body }) {
+        const response = await shop.handle(new Request(shop.origin + path, {
+          method: 'POST', headers, body: JSON.stringify(body),
+        }));
+        return { status: response.status, body: await response.json() };
+      },
+      webMcp: (name, args) => shop.invokeRegisteredTool(name, args),
+      project({ data, toolError }) {
+        if ((toolError ?? data?.error) === 'insufficient stock') return { unavailable: true };
+        const quote = data?.quote;
+        if (!quote || typeof quote !== 'object' || Array.isArray(quote)) {
+          throw new Error('Unexpected quote');
+        }
+        return { ...quote };
+      },
+    });
+    console.log(passed); // ['mcp', 'webmcp', 'a2a']
+  }
 }
 ```
 

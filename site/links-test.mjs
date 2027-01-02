@@ -2,11 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked } from 'marked';
 
-import { build } from './ui.mjs';
+import { build, git } from './ui.mjs';
 const pkg = JSON.parse(readFileSync(new URL('../sdks/typescript/package.json', import.meta.url), 'utf8'));
 const out = fileURLToPath(new URL('./out/', import.meta.url));
 const home = new URL(pkg.homepage);
@@ -124,6 +125,16 @@ test('every current technical guide has HTML, Markdown, search and llms.txt entr
   }
 });
 
+test('the search quality guide and its offline fixture are reachable from each test path', () => {
+  const path = 'docs/search-quality/';
+  const guide = read(path + 'index.md');
+  assert.ok(guide.includes('examples/search-quality/menu.json'), 'missing offline fixture');
+  for (const file of ['docs/index.md', 'docs/languages/index.md', 'examples/verification/index.md',
+    'examples/index.md', 'doctor/index.md', 'docs/native-doctor/index.md', 'docs/support/index.md']) {
+    assert.ok(read(file).includes(path), file);
+  }
+});
+
 test('transaction guide covers runtime limits, recovery tests and all five bindings', () => {
   const path = 'docs/transactions/';
   const guide = read(path + 'index.md');
@@ -228,16 +239,44 @@ function target(from, href) {
   }
 }
 
-test('repository navigation, README artwork and links to Pages resolve', () => {
-  const indexes = [
-    'README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'GOVERNANCE.md',
-    'connect/README.md', 'demo/README.md', 'examples/README.md',
-    'docs/README.md', 'docs/archive/README.md', 'sdks/README.md', 'sdks/dotnet/DoctorCli/README.md',
-    ...['typescript', 'python', 'dotnet', 'go', 'rust'].map(sdk => 'sdks/' + sdk + '/README.md'),
-  ];
-  for (const file of indexes) {
-    const url = new URL('../' + file, import.meta.url);
-    const source = readFileSync(url, 'utf8');
+// GitHub turns each space into a dash, including the spaces around the
+// hyphen in a release heading. Pages has its own renderer and ID checks.
+function markdownAnchors(source) {
+  const ids = new Set();
+  for (const token of md.lexer(source)) {
+    if (token.type !== 'heading') continue;
+    const slug = token.text.trim().replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/<[^>]+>/g, '').toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
+    let id = slug;
+    for (let i = 1; ids.has(id); i++) id = slug + '-' + i;
+    ids.add(id);
+  }
+  for (const [, id] of source.matchAll(/<a\s[^>]*?\b(?:name|id)="([^"]+)"/g)) ids.add(id);
+  return ids;
+}
+
+test('repository guides link to tracked files, Markdown headings and built Pages destinations', t => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
+    .split('\0').filter(Boolean);
+  // Check the spelling that will reach GitHub, even on a case-insensitive disk.
+  const paths = new Set(tracked);
+  for (const path of tracked) {
+    for (let dir = posix.dirname(path); dir !== '.'; dir = posix.dirname(dir)) paths.add(dir);
+  }
+  const guides = tracked.filter(file => file.endsWith('.md')
+    && (!file.startsWith('docs/archive/') || file === 'docs/archive/README.md')
+    && !file.startsWith('demo/contextmax/reconcile/corpus/') && file !== 'examples/next/AGENTS.md');
+  const sourceURL = git + '/blob/main/';
+  const prefix = new URL(sourceURL).pathname;
+  const anchors = new Map();
+  const problems = [];
+  let count = 0;
+  for (const file of guides) {
+    const source = readFileSync(join(root, file), 'utf8');
+    // A reader may copy one command into a directory without a local installation.
+    assert.doesNotMatch(source, /\bnpx\s+agentgate\b/, file + ' must name the scoped npm package');
     const links = linksOf(source);
     if (file === 'README.md') {
       // The demo and its reduced-motion poster live in an HTML picture element.
@@ -249,12 +288,36 @@ test('repository navigation, README artwork and links to Pages resolve', () => {
       }
     }
     for (const href of links) {
-      const destination = new URL(href, url);
       const context = file + ' → ' + href;
-      if (destination.protocol === 'file:') assert.ok(existsSync(destination), context);
-      if (destination.origin === home.origin) assert.equal(target('', href), undefined, context);
+      if (href.startsWith('/') || href.startsWith(home.origin + '/')) {
+        const link = href.startsWith('/') ? href.slice(1) : href;
+        const problem = target('', link);
+        if (problem) problems.push(context + ' (' + problem + ')');
+        count++;
+        continue;
+      }
+
+      // Package READMEs use absolute GitHub links so they work on registries.
+      const canonical = href.replace(git + '/tree/main/', sourceURL);
+      const destination = new URL(canonical, sourceURL + file);
+      if (!destination.href.startsWith(sourceURL)) {
+        if (!URL.canParse(href)) problems.push(context + ' (outside the repository)');
+        continue;
+      }
+      const path = decodeURIComponent(destination.pathname.slice(prefix.length)).replace(/\/$/, '');
+      count++;
+      if (!paths.has(path) || !existsSync(join(root, path))) {
+        problems.push(context + ' (missing path)');
+      } else if (destination.hash && path.endsWith('.md')) {
+        if (!anchors.has(path)) anchors.set(path, markdownAnchors(readFileSync(join(root, path), 'utf8')));
+        if (!anchors.get(path).has(decodeURIComponent(destination.hash.slice(1)))) {
+          problems.push(context + ' (missing heading)');
+        }
+      }
     }
   }
+  t.diagnostic(guides.length + ' Markdown files, ' + count + ' local and project links');
+  assert.deepEqual(problems, []);
 });
 
 test('HTML, Markdown and stylesheet destinations exist, including cross-page fragments', () => {
@@ -350,7 +413,8 @@ test('every article has a canonical URL, Markdown alternate, discovery metadata 
       assert.deepEqual(options.filter(m => m[2]).map(m => m[1]), [home.pathname + slug], slug);
       assert.deepEqual(options.map(m => m[3]).sort(), [build.label, ...versions.map(v => 'v' + v)].sort(), slug);
       if (!build.released && !archived) {
-        assert.match(markup, /unreleased changes/i, slug);
+        assert.ok(markup.includes('<b>unreleased changes</b>' + build.scope), slug);
+        assert.ok(read(slug + 'index.md').includes('unreleased changes' + build.scope), slug);
         if (build.previous) assert.ok(versions.includes(build.previous), 'missing latest tagged archive');
       }
       for (const [, value, , label] of options) {
@@ -386,6 +450,8 @@ test('search, sitemap and full-text documentation cover current pages exactly on
 test('machine-readable API matches package subpaths, exact signatures, source links, and search results', () => {
   assert.equal(api.package, pkg.name);
   assert.equal(api.version, pkg.version);
+  assert.equal(api.release, build.typescriptReleased);
+  assert.equal(api.sourceRef, build.ref);
   const reference = latest.filter(slug => slug.startsWith('reference/') && slug !== 'reference/');
   assert.deepEqual(api.entries.map(e => e.url).sort(), reference.map(absolute).sort());
   const modules = api.entries.filter(e => !e.symbol).map(e => e.module === 'core' ? '.' : './' + e.module);

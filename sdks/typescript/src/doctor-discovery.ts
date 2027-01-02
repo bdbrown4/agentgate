@@ -1,5 +1,5 @@
 import type { DoctorCheck } from './doctor.ts';
-import { isRecord } from './doctor-tools.ts';
+import { isRecord } from './json-object.ts';
 import { AI_CATALOG_TYPE, MCP_SERVER_CARD_TYPE } from './surfaces/media-types.ts';
 
 const CATALOG = '/.well-known/ai-catalog.json';

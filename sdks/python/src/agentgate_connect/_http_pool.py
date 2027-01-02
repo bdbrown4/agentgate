@@ -1,4 +1,5 @@
 """Shared connection pools for configured providers and imported APIs."""
+
 from __future__ import annotations
 
 import asyncio
@@ -58,8 +59,11 @@ class HttpPool:
         async with self._lock:
             if self._client is None:
                 self._client = httpx.AsyncClient(
-                    follow_redirects=False, trust_env=False, transport=self._transport,
-                    verify=await tls_context() if self._transport is None else True)
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=self._transport,
+                    verify=await tls_context() if self._transport is None else True,
+                )
             return self._client
 
     async def send(self, request, *, stream=False, timeout=5.0):

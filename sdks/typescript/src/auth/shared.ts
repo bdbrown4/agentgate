@@ -1,4 +1,4 @@
-import type { Authenticator, Principal } from '../types.ts';
+import type { Principal } from '../types.ts';
 import { extractApiKey } from '../middleware.ts';
 
 /** Space/comma-delimited string, or an array of strings. */
@@ -40,8 +40,9 @@ export function principalFromClaims(
   options: { source: string; id: string; scopesClaim?: string; nameClaim?: string },
 ): Principal {
   const id = options.id;
+  const configuredName = options.nameClaim && claims[options.nameClaim];
   const name =
-    (options.nameClaim && typeof claims[options.nameClaim] === 'string' && (claims[options.nameClaim] as string)) ||
+    (typeof configuredName === 'string' && configuredName) ||
     (typeof claims.name === 'string' && claims.name) ||
     (typeof claims.username === 'string' && claims.username) ||
     (typeof claims.sub === 'string' && claims.sub) ||

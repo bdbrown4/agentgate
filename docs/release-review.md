@@ -31,8 +31,8 @@ The example starts a local shop on loopback. The public check passes, the privat
 Pin the CLI in your review job. Replace the example site with its canonical URL including any base path.
 
 ```sh
-npm install --save-dev --save-exact @bdbrown4/agentgate@4.4.0
-npx agentgate baseline capture https://shop.example/ --profile public --out candidate.json
+npm install --save-dev --save-exact @bdbrown4/agentgate@4.4.1
+npx @bdbrown4/agentgate baseline capture https://shop.example/ --profile public --out candidate.json
 ```
 
 Capture performs discovery, negotiates MCP and reads the complete tool listing. It creates a new file and refuses to replace an existing one. On Windows, restrict access to the containing directory. Capture grants no approval.
@@ -43,7 +43,7 @@ Capture performs discovery, negotiates MCP and reads the complete tool listing. 
 4. Compare the same target and profile. Promote a replacement only after review.
 
 ```sh
-npx agentgate baseline compare https://shop.example/ --profile public --against approved.json --json
+npx @bdbrown4/agentgate baseline compare https://shop.example/ --profile public --against approved.json --json
 ```
 
 | Status | Exit | Release decision |
@@ -58,8 +58,8 @@ Require a successful command **and** JSON with `kind: "agentgate-baseline-compar
 For an authenticated view, ask your CI secret manager to populate `SHOP_AUTH` with one complete `Authorization: Bearer …` or `X-API-Key: …` header. Pin the exact endpoint **before** capture. Comparison reads the pin from the approved file.
 
 ```sh
-npx agentgate baseline capture https://shop.example/ --profile staff --endpoint https://shop.example/mcp --header-env SHOP_AUTH --out staff-candidate.json
-npx agentgate baseline compare https://shop.example/ --profile staff --header-env SHOP_AUTH --against staff-approved.json --json
+npx @bdbrown4/agentgate baseline capture https://shop.example/ --profile staff --endpoint https://shop.example/mcp --header-env SHOP_AUTH --out staff-candidate.json
+npx @bdbrown4/agentgate baseline compare https://shop.example/ --profile staff --header-env SHOP_AUTH --against staff-approved.json --json
 ```
 
 Use same-origin HTTPS or loopback HTTP with fixed paths and no redirects, query strings, credentials or fragments in the URL. Credential forwarding is limited to the fixed tool card and pinned MCP endpoint. Keep the profile label bound to a controlled identity in CI. The label and header type alone cannot prove which user signed in.
@@ -76,20 +76,22 @@ Build a report in trusted application code **after** plugin registration and fed
 
 ```ts
 import { writeFile } from 'node:fs/promises';
+import type { AgentGateway } from '@bdbrown4/agentgate';
 import { buildGovernanceReport } from '@bdbrown4/agentgate/governance';
 
-// gateway is the initialized instance that serves this deployment.
-const report = buildGovernanceReport(gateway, {
-  deployment: 'shop-prod',
-  release: 'r42',
-  declarations: [{
-    tool: 'prepare_checkout', effect: 'write',
-    consent: 'external', testRef: 'checkout-preview',
-  }],
-});
-await writeFile('policy-r42.json', JSON.stringify(report), {
-  flag: 'wx', mode: 0o600,
-});
+export async function recordPolicy(gateway: AgentGateway) {
+  const report = buildGovernanceReport(gateway, {
+    deployment: 'shop-prod',
+    release: 'r42',
+    declarations: [{
+      tool: 'prepare_checkout', effect: 'write',
+      consent: 'external', testRef: 'checkout-preview',
+    }],
+  });
+  await writeFile('policy-r42.json', JSON.stringify(report), {
+    flag: 'wx', mode: 0o600,
+  });
+}
 ```
 
 In this shop, preparing a checkout creates a private preview. The shopper later approves payment with the payment provider. The declaration points a reviewer to a separate test. It cannot prove payment, consent or an absence of side effects.
@@ -99,8 +101,8 @@ The private report records registration owners, [scope policies](permissions.md)
 Review JSON offline without importing the application configuration.
 
 ```sh
-npx agentgate governance summary policy-r42.json
-npx agentgate governance diff policy-r41.json policy-r42.json
+npx @bdbrown4/agentgate governance summary policy-r42.json
+npx @bdbrown4/agentgate governance diff policy-r41.json policy-r42.json
 ```
 
 The commands accept local JSON reports up to 4 MiB and return redacted counts. Exit 0 means consistent evidence with no detected policy difference for a diff. Exit 1 flags changes or inconsistent registrations. Exit 2 indicates invalid inputs, including a deployment mismatch. Inspect private originals to identify the specific affected tools. The SDK offers `summarizeGovernanceReport` and `compareGovernanceReports` from the same entry point. Comparisons ignore timestamps, release labels and activity.
@@ -121,12 +123,13 @@ The counter records a window of request, tool call, A2A message and approval eve
 Use the same trusted gateway options and [federation configuration](federation.md) you intend to deploy. The plan validates the import selections locally, without contacting peers, reading credentials or polling a live switch.
 
 ```ts
+import type { GatewayOptions } from '@bdbrown4/agentgate';
 import {
-  compareFederationInventories, createFederatedGateway,
-  createFederationInventory, planFederation,
+  compareFederationInventories, planFederation,
+  type FederationInventoryReport, type FederationOptions,
 } from '@bdbrown4/agentgate/federation';
 
-const review = {
+export const review = {
   deployment: 'shop-prod',
   metadata: {
     'mcp:stock': {
@@ -135,10 +138,17 @@ const review = {
     },
   },
 };
-const plan = planFederation(options, federation, review);
-const diff = compareFederationInventories(approvedPlan, plan);
-if (diff.incomplete || diff.reviewRequired) {
-  throw new Error('Review selected upstream operations before startup');
+export function checkPlan(
+  options: GatewayOptions,
+  federation: FederationOptions,
+  approvedPlan: FederationInventoryReport,
+) {
+  const plan = planFederation(options, federation, review);
+  const diff = compareFederationInventories(approvedPlan, plan);
+  if (diff.incomplete || diff.reviewRequired) {
+    throw new Error('Review selected upstream operations before startup');
+  }
+  return plan;
 }
 ```
 
@@ -148,17 +158,31 @@ Ownership, review dates, expiry and credential status are host declarations. Bot
 
 ### Record what actually loaded
 
-Create a new recorder for **each** startup attempt. Once local validation has succeeded, retain the outcome even if the host falls back to a local gateway. Only `createFederatedGateway` initiates the configured connections.
+After `checkPlan` succeeds, pass the same options, federation configuration and `review` metadata to the startup function. Create a new recorder for **each** startup attempt. Once local validation has succeeded, retain the outcome even if the host falls back to a local gateway. Only `createFederatedGateway` initiates the configured connections.
 
 ```ts
-const inventory = createFederationInventory(review);
-const gateway = await createFederatedGateway(options, { ...federation, inventory });
-const recordedPlan = inventory.plan(); // Exact validated plan for this attempt
-const imported = inventory.snapshot(); // Private report
-const totals = inventory.summary();    // Counts and startup status
-const changes = compareFederationInventories(approvedImports, imported);
-if (changes.coverage !== 'imports' || changes.incomplete || changes.reviewRequired) {
-  throw new Error('Review startup imports before routing traffic');
+import type { GatewayOptions } from '@bdbrown4/agentgate';
+import {
+  compareFederationInventories, createFederatedGateway, createFederationInventory,
+  type FederationInventoryOptions, type FederationInventoryReport, type FederationOptions,
+} from '@bdbrown4/agentgate/federation';
+
+export async function startReviewedGateway(
+  options: GatewayOptions,
+  federation: FederationOptions,
+  review: FederationInventoryOptions,
+  approvedImports: FederationInventoryReport,
+) {
+  const inventory = createFederationInventory(review);
+  const gateway = await createFederatedGateway(options, { ...federation, inventory });
+  const recordedPlan = inventory.plan(); // Exact validated plan for this attempt
+  const imported = inventory.snapshot(); // Private report
+  const totals = inventory.summary();    // Counts and startup status
+  const changes = compareFederationInventories(approvedImports, imported);
+  if (changes.coverage !== 'imports' || changes.incomplete || changes.reviewRequired) {
+    throw new Error('Review startup imports before routing traffic');
+  }
+  return { gateway, recordedPlan, imported, totals };
 }
 ```
 

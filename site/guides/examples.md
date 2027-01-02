@@ -36,6 +36,7 @@ The shop's [sample MCP card](/demo/example-mcp-server-card.json) uses an address
 - [Compact catalog search](/examples/catalog/) returns the same titles and availability with or without cover images. Inspect the public schema, then compare two calls.
 - [Human approval](/examples/handoff/) explores a room booking request. Bind the decision to a caller and exact arguments before allowing the handler to run.
 - [Integration tests](/examples/verification/) exercise a valid request, bad input and a response budget in process. Run these checks before publishing.
+- [Search quality](/docs/search-quality/) checks a saved set of ranked IDs in every SDK. Include a query that should return no matches.
 - [Read-only contracts](/docs/contract-testing/) check that MCP, WebMCP and A2A give the same price and leave inventory untouched.
 - [Transaction recovery](/docs/transactions/) simulates a lost reply and recovers the original receipt in each language.
 - [MCP analytics](/docs/mcp-analytics/) shows how to count listings, successful calls and errors with your own logging system.

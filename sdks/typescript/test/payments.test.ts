@@ -216,6 +216,82 @@ test('reservations settle and release exactly once', async () => {
   );
 });
 
+test('a journal cancellation during a reservation stops dispatch and frees the hold', async () => {
+  const store = new MemoryStore();
+  const journal = new OperationJournal({ store });
+  class CancellingBudget extends SpendBudget {
+    override async reserve(input: Parameters<SpendBudget['reserve']>[0]) {
+      const hold = await super.reserve(input);
+      await journal.cancel(input.operationId, ben);
+      return hold;
+    }
+  }
+  const budget = new CancellingBudget({ store, limits: [{ currency: 'USD', decimals: 2, perWindow: 1300 }] });
+  const sandbox = new SandboxMethod();
+  const engine = new PaymentsEngine({ store, journal, host: { methods: [sandbox] }, budget });
+  const result = await pay(engine);
+  assert.equal(sandbox.dispatches.length, 0);
+  assert.equal(result.result, 'needs-reconcile');
+  assert.equal((await journal.get(result.operationId))?.status, 'cancelled');
+  assert.equal(await budget.windowTotal('USD'), 0);
+});
+
+test('unverified dispatch responses keep the hold and never produce a receipt or a second call', async () => {
+  for (const reply of [
+    null,
+    { ok: true, status: 'captured' },
+    { ok: true, status: 'authorized', providerReference: '' },
+    { ok: true, status: 'queued', providerReference: 'provider-ref' },
+    { ok: 'true', status: 'captured', providerReference: 'provider-ref' },
+    { ok: false, definitive: 'false', reason: 'network timeout' },
+  ]) {
+    let calls = 0;
+    // A JavaScript adapter can return values outside the declared union.
+    const sandbox = Object.assign(new SandboxMethod(), { dispatch: async () => { calls++; return reply; } });
+    const budget = new SpendBudget({ store: new MemoryStore(), limits: [{ currency: 'USD', decimals: 2, perWindow: 1300 }] });
+    const { engine, receipts } = makeEngine({ sandbox, budget });
+    assert.equal((await pay(engine)).result, 'needs-reconcile');
+    assert.equal((await pay(engine)).result, 'needs-reconcile');
+    assert.equal(calls, 1);
+    assert.equal(receipts.size, 0);
+    assert.equal(await budget.windowTotal('USD'), 1299);
+  }
+});
+
+test('malformed payment status cannot resolve uncertainty or overwrite a settled receipt', async () => {
+  for (const behavior of ['capture', 'commit-then-drop'] as const) {
+    const sandbox = new SandboxMethod({ behaviors: [behavior] });
+    const { engine, receipts } = makeEngine({ sandbox });
+    const first = await pay(engine);
+    assert.ok(first.result === 'paid' || first.result === 'needs-reconcile');
+    const id = first.result === 'paid' ? first.receipt.operationId : first.operationId;
+    const before = structuredClone(await engine.receipt(id));
+    for (const reply of [null, { state: 'processing' }, { state: 'captured', amount: '12.99' }]) {
+      Object.assign(sandbox, { status: async () => reply });
+      assert.equal((await engine.reconcile(id)).result, 'still-unknown');
+      assert.deepEqual(await engine.receipt(id), before);
+    }
+    assert.equal(receipts.size, before ? 1 : 0);
+    assert.equal(sandbox.dispatches.length, 1);
+  }
+});
+
+test('a transient budget release failure never retries a declined provider call', async () => {
+  class BusyBudget extends SpendBudget {
+    calls = 0;
+    override async release(id: string) {
+      if (++this.calls === 1) throw new Error('busy');
+      return super.release(id);
+    }
+  }
+  const budget = new BusyBudget({ store: new MemoryStore(), limits: [{ currency: 'USD', decimals: 2, perWindow: 1300 }] });
+  const sandbox = new SandboxMethod({ behaviors: ['fail-before'] });
+  const { engine } = makeEngine({ sandbox, budget });
+  assert.equal((await pay(engine)).result, 'failed');
+  assert.equal(await budget.windowTotal('USD'), 0);
+  assert.equal(sandbox.dispatches.length, 1);
+});
+
 test('a definitively failed payment never re-dispatches under the same key', async () => {
   const sandbox = new SandboxMethod({ behaviors: ['fail-before'] });
   const { engine } = makeEngine({ sandbox });

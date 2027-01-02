@@ -100,8 +100,14 @@ public sealed partial class AgentGateway
         JsonArray items = [];
         void Add(string key, string label, string text, string type, string target)
         {
-            items.Add(new JsonObject { ["identifier"] = $"urn:air:{origin.Host}:gateway:{key}",
-                ["displayName"] = label, ["description"] = text, ["type"] = type, ["url"] = target });
+            items.Add(new JsonObject
+            {
+                ["identifier"] = $"urn:air:{origin.Host}:gateway:{key}",
+                ["displayName"] = label,
+                ["description"] = text,
+                ["type"] = type,
+                ["url"] = target
+            });
         }
         if (Enabled("mcp")) Add("mcp", options.Name + " MCP server",
             "Model Context Protocol server (Streamable HTTP) exposing this site's tools.", CardType,
@@ -111,15 +117,21 @@ public sealed partial class AgentGateway
         if (Enabled("llmsTxt")) Add("llms-txt", "llms.txt", "Markdown map of this site for language models.",
             "text/markdown", Absolute("/llms.txt"));
         foreach (var x in options.CatalogEntries ?? []) items.Add(x?.DeepClone());
-        return new() { ["specVersion"] = options.CatalogVersion, ["entries"] = items,
-            ["host"] = new JsonObject { ["displayName"] = options.Name, ["identifier"] = origin.Host } };
+        return new()
+        {
+            ["specVersion"] = options.CatalogVersion,
+            ["entries"] = items,
+            ["host"] = new JsonObject { ["displayName"] = options.Name, ["identifier"] = origin.Host }
+        };
     }
 
     private JsonObject CardBase() => new()
     {
-        ["name"] = options.ServerName ?? options.Name, ["version"] = options.Version,
+        ["name"] = options.ServerName ?? options.Name,
+        ["version"] = options.Version,
         ["description"] = options.Description.Length > 0 ? options.Description : $"MCP server for {options.Name}.",
-        ["protocolVersion"] = Current, ["supportedProtocolVersions"] = Strings(versions),
+        ["protocolVersion"] = Current,
+        ["supportedProtocolVersions"] = Strings(versions),
         ["transport"] = new JsonObject { ["type"] = "streamable-http", ["url"] = Absolute("/mcp") },
         ["capabilities"] = Capabilities()
     };
@@ -151,8 +163,12 @@ public sealed partial class AgentGateway
         var desc = Str(card["description"])!.Trim();
         card["description"] = desc.Length == 0 ? "MCP server." : string.Concat(desc.EnumerateRunes().Take(100)).Trim();
         card["$schema"] = ServerCardSchemaUrl;
-        card["remotes"] = new JsonArray(new JsonObject { ["type"] = "streamable-http", ["url"] = Absolute("/mcp"),
-            ["supportedProtocolVersions"] = Strings(versions) });
+        card["remotes"] = new JsonArray(new JsonObject
+        {
+            ["type"] = "streamable-http",
+            ["url"] = Absolute("/mcp"),
+            ["supportedProtocolVersions"] = Strings(versions)
+        });
         return card;
     }
 
@@ -181,9 +197,12 @@ public sealed partial class AgentGateway
         }
         foreach (var item in Visible("tools").OfType<JsonObject>())
         {
-            var tool = new JsonObject { ["name"] = Str(item["name"]),
+            var tool = new JsonObject
+            {
+                ["name"] = Str(item["name"]),
                 ["description"] = Str(item["description"]) is { Length: > 0 } s ? s : Str(item["title"]) ?? Str(item["name"]),
-                ["inputSchema"] = item["inputSchema"]?.DeepClone() };
+                ["inputSchema"] = item["inputSchema"]?.DeepClone()
+            };
             if (item["title"] != null) tool["title"] = Str(item["title"]);
             if (options.WebMcp?.Result == "structured" && item["outputSchema"] != null)
                 tool["outputSchema"] = item["outputSchema"]!.DeepClone();
@@ -234,7 +253,7 @@ public sealed partial class AgentGateway
             case "/agents.md" when options.Guides!.AgentsMarkdown:
             case "/llms.txt" when Enabled("llmsTxt"):
                 await MarkdownPageAsync(c, AgentsMarkdown(path == "/llms.txt"), options.Guides?.Tokens == true,
-                    negotiated:false, countTokens: options.Guides?.CountTokens);
+                    negotiated: false, countTokens: options.Guides?.CountTokens);
                 break;
             default: return false;
         }

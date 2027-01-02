@@ -1,13 +1,12 @@
 # Extending AgentGate
 
-Everything here is the **public** surface: the exports of `@bdbrown4/agentgate`
-(`sdks/typescript/src/index.ts`), the documented adapter entry points (`@bdbrown4/agentgate/state/sqlite`,
-`/state/postgres`, `/state/redis`, `/importers/openapi`), and the types exported
-from `gateway.ts`, `registry.ts` and `types.ts`. If an extension needs a private
-module or a core edit, that is a bug in this document — report it.
+Start with the [public TypeScript exports](../sdks/typescript/src/index.ts)
+and [package entry points](../sdks/typescript/package.json). Import them
+through `@bdbrown4/agentgate` or its documented subpaths. If an extension
+requires a private module or a core edit, please report it.
 
-The runnable fixture suite for every contract below is `sdks/typescript/test/extensions.test.ts`.
-The sample plugin, custom store and consumer project are in `examples/extension/`.
+Run the [extension tests](../sdks/typescript/test/extensions.test.ts)
+or try the [plugin and custom store example](../examples/extension/).
 
 ## Plugins
 
@@ -17,22 +16,40 @@ A plugin is a plain object. `gateway.use(plugin, options?)` runs `setup` once an
 every registration becomes live for the next request.
 
 ```ts
-import type { GatewayPlugin, PluginApi } from '@bdbrown4/agentgate';
+import { createAgentGateway, type GatewayPlugin } from '@bdbrown4/agentgate';
+
+const gateway = createAgentGateway({
+  site: { name: 'Kitchen', url: 'https://kitchen.example' },
+});
 
 export const myPlugin: GatewayPlugin = {
-  name: 'inventory',        // required: shows up in conflict messages
-  namespace: 'inv',         // optional: prefixes tool/prompt/skill names
-  setup(api: PluginApi) {
-    api.tool({ name: 'lookup', public: true, description: '…', inputSchema: {…}, handler: (args, ctx) => ({…}) });
-    api.resource({ uri: 'inv://skus', name: 'skus', mimeType: 'text/plain', read: () => ({ contents: [{ uri: 'inv://skus', text: '…' }] }) });
-    api.skill({ id: 'inventory', name: 'Inventory', description: '…' });
+  name: 'inventory',
+  namespace: 'inv',
+  setup(api) {
+    const uri = 'inv://skus';
+    const skus = ['flour', 'yeast'];
+    api.tool({
+      name: 'lookup',
+      public: true,
+      description: 'List the catalog SKUs.',
+      inputSchema: { type: 'object', additionalProperties: false },
+      handler: () => ({ content: [{ type: 'text', text: skus.join(', ') }] }),
+    });
+    api.resource({
+      uri, name: 'skus', mimeType: 'text/plain',
+      read: () => ({ contents: [{ uri, text: skus.join('\n') }] }),
+    });
+    api.skill({ id: 'inventory', name: 'Inventory', description: 'List catalog SKUs.' });
   },
 };
-gateway.use(myPlugin, { namespace: false }); // per-call override of the namespace
+
+gateway.use(myPlugin);
 ```
 
 ### Registration rules
 
+- The example registers `inv__lookup`. To disable the prefix, use
+  `gateway.use(myPlugin, { namespace: false })` **instead of** the last line.
 - Tools, prompts and skills get the `<namespace>__` prefix. **Resource URIs never
   do** — a URI is identity, not a name.
 - Duplicate names throw `RegistryConflictError` (exported), whose `key`,
@@ -153,8 +170,8 @@ The package follows semver. To upgrade:
 
 ```bash
 npm install @bdbrown4/agentgate@latest
-npx agentgate check        # loads your config and reports problems
-npx agentgate doctor <site-url>   # checks the deployed site end to end
+npx @bdbrown4/agentgate check        # loads your config and reports problems
+npx @bdbrown4/agentgate doctor <site-url>   # checks the deployed site end to end
 npm test                   # your own suite, against the new version
 ```
 
@@ -167,15 +184,19 @@ release you intend to deploy.
 A tool can carry a human `title` and MCP `annotations`:
 
 ```ts
-gateway.registry.tools.register({
-  name: 'list_orders',
-  scopes: ['orders:read'],
-  title: 'List orders',
-  description: 'List recent orders.',
-  annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: { type: 'object' },
-  handler: async () => ({ content: [{ type: 'text', text: '...' }] }),
-});
+import type { AgentGateway } from '@bdbrown4/agentgate';
+
+export function registerOrders(gateway: AgentGateway) {
+  gateway.registry.tools.register({
+    name: 'list_orders',
+    scopes: ['orders:read'],
+    title: 'List orders',
+    description: 'List recent orders.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { type: 'object' },
+    handler: async () => ({ content: [{ type: 'text', text: '...' }] }),
+  });
+}
 ```
 
 They are advertised verbatim in `tools/list` and the caller-specific tool card

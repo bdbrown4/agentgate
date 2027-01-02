@@ -86,7 +86,6 @@ const completedAt: number[] = [];
 let errors = 0;
 let sent = 0;
 const start = performance.now();
-const end = start + MEASURE_S * 1000;
 const interval = 1000 / RATE;
 const inFlight = new Set<Promise<void>>();
 const concurrency = 64;

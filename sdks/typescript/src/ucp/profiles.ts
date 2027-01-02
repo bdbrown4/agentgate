@@ -1,3 +1,4 @@
+import { isRecord as record } from '../json-object.ts';
 import type { Operation } from './operations.ts';
 import { UcpError } from './operations.ts';
 import { https, version as dated } from './authority.ts';
@@ -61,10 +62,6 @@ export function profile(capabilities: Iterable<Operation['capability']>, site?: 
 /** Reference platform with both bindings and no payment capability. */
 export function ucpCatalogPlatform() {
   return profile(['catalog.search', 'catalog.lookup']);
-}
-
-export function record(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
 function supports(value: unknown, namespace: string, transport?: string): boolean {

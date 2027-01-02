@@ -125,7 +125,9 @@ func (p *PaymentsEngine) claimConsents(ctx context.Context, claim, proof object)
 		switch {
 		case old == nil:
 			won, err = p.Store.Add(ctx, k, marker, 0)
-		case old["status"] == "released":
+		case old["status"] == "released" && asString(old["owner"]) != "":
+			// An untagged legacy release has a one-minute TTL. Let it
+			// expire instead of inheriting that deadline on a new claim.
 			won, err = p.Store.CompareAndSet(ctx, k, old, marker, 0)
 		case ownsConsent(old, claim):
 			continue
@@ -166,11 +168,22 @@ func (p *PaymentsEngine) releaseConsents(ctx context.Context, claim, proof objec
 	return result
 }
 
-func (p *PaymentsEngine) interrupt(ctx context.Context, claim, proof object) error {
+func (p *PaymentsEngine) interrupt(ctx context.Context, claim, proof object, requested *Hold) error {
 	// No provider reached. Unwind partial claims before another attempt.
 	// Even if the store cannot release them, only this same operation and
 	// attempt may resume those consent markers.
 	release := p.releaseConsents(ctx, claim, proof)
+	// A retry can reuse this reservation ID as soon as the claim is pending.
+	// Reserve can fail after writing the row. Compare terms inside the CAS.
+	if requested != nil {
+		release = errors.Join(release, retryRecord(ctx, func() error {
+			_, err := p.Budget.transition(ctx, requested.ID, "released", requested)
+			if errors.Is(err, ErrBudgetTransition) {
+				return nil
+			}
+			return err
+		}))
+	}
 	return errors.Join(release, retryRecord(ctx, func() error {
 		_, err := p.Journal.InterruptClaim(ctx, claim, false)
 		return err

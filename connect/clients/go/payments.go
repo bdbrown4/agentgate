@@ -14,10 +14,39 @@ import (
 
 var recordFailure = errors.New("injected record failure")
 
+type statusFixture struct {
+	p.PaymentMethod
+	evidence p.Evidence
+}
+
+func (m statusFixture) Status(context.Context, string, string) (p.Evidence, error) {
+	return m.evidence, nil
+}
+
+type receiptSnapshot map[string]any
+
+func (r receiptSnapshot) Get(_ context.Context, id string) (map[string]any, error) {
+	if r["operationId"] != id {
+		return nil, nil
+	}
+	return r, nil
+}
+
+func (receiptSnapshot) Save(context.Context, map[string]any) error { return nil }
+
 type faultStore struct {
 	state.Store
 	point          string
 	after, persist bool
+}
+
+func (s *faultStore) Add(ctx context.Context, key string, v any, ttl time.Duration) (bool, error) {
+	added, err := s.Store.Add(ctx, key, v, ttl)
+	if err == nil && added && s.point == "budget-index" && strings.HasPrefix(key, "payments:budget:live:") {
+		s.point = ""
+		return false, recordFailure
+	}
+	return added, err
 }
 
 func (s *faultStore) Set(ctx context.Context, key string, v any, ttl time.Duration) error {
@@ -67,8 +96,19 @@ func (c *consumer) payments(ctx context.Context, r obj) (any, error) {
 	if point := str(r["fault"]); point != "" {
 		store = &faultStore{store, point, r["afterWrite"] == true, r["persistFault"] == true}
 	}
-	engine := p.NewPaymentsEngine(store, sandbox)
-	engine.Budget = &p.SpendBudget{Store: c.store}
+	var provider p.PaymentMethod = sandbox
+	if input, ok := r["evidence"]; ok {
+		var evidence p.Evidence
+		if err := parseAs(input, &evidence); err != nil {
+			return nil, err
+		}
+		provider = statusFixture{sandbox, evidence}
+	}
+	engine := p.NewPaymentsEngine(store, provider)
+	if receipt, ok := r["archive"].(obj); ok {
+		engine.Receipts = receiptSnapshot(receipt)
+	}
+	engine.Budget = &p.SpendBudget{Store: store}
 	if e := parseAs(r["limits"], &engine.Budget.Limits); e != nil {
 		return nil, e
 	}

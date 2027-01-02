@@ -1,6 +1,41 @@
 use super::*;
+use agentgate_connect::payments::{AdapterCapabilities, PaymentMethod};
 use agentgate_connect::state::StateStore;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+struct StatusFixture(Arc<SandboxMethod>, Value);
+
+#[async_trait::async_trait]
+impl PaymentMethod for StatusFixture {
+    fn capabilities(&self) -> AdapterCapabilities {
+        self.0.capabilities()
+    }
+    fn handler_id(&self) -> &str {
+        self.0.handler_id()
+    }
+    fn idempotent(&self) -> bool {
+        self.0.idempotent()
+    }
+    async fn dispatch(&self, request: Value) -> StoreResult<Value> {
+        self.0.dispatch(request).await
+    }
+    async fn status(&self, _: &str, _: Option<&str>) -> StoreResult<Value> {
+        Ok(self.1.clone())
+    }
+}
+
+struct ReceiptSnapshot(Value);
+
+#[async_trait::async_trait]
+impl agentgate_connect::payments::ReceiptStore for ReceiptSnapshot {
+    async fn save(&self, _: &Value) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn get(&self, id: &str) -> StoreResult<Option<Value>> {
+        Ok((self.0["operationId"] == id).then(|| self.0.clone()))
+    }
+}
 
 struct FaultStore {
     inner: SharedStore,
@@ -48,7 +83,15 @@ impl StateStore for FaultStore {
         self.inner.take(k).await
     }
     async fn add(&self, k: &str, v: Value, t: Option<Duration>) -> StoreResult<bool> {
-        self.inner.add(k, v, t).await
+        let added = self.inner.add(k, v, t).await?;
+        if added
+            && self.point == "budget-index"
+            && k.starts_with("payments:budget:live:")
+            && !self.fired.swap(true, Ordering::SeqCst)
+        {
+            return Err("injected record failure".into());
+        }
+        Ok(added)
     }
     async fn compare_and_set(
         &self,
@@ -100,10 +143,6 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
             .transpose()?
             .unwrap_or_default(),
     ));
-    let budget = Arc::new(SpendBudget::new(
-        store.clone(),
-        serde_json::from_value(c["limits"].clone())?,
-    ));
     let reconciled = Arc::new(AtomicBool::new(false));
     let state: SharedStore = if let Some(point) = c["fault"].as_str() {
         Arc::new(FaultStore {
@@ -117,8 +156,19 @@ pub async fn run(store: &SharedStore, c: &Value) -> StoreResult<Value> {
     } else {
         store.clone()
     };
-    let mut pay = PaymentsEngine::new(state, vec![method.clone()]);
+    let budget = Arc::new(SpendBudget::new(
+        state.clone(),
+        serde_json::from_value(c["limits"].clone())?,
+    ));
+    let provider: Arc<dyn PaymentMethod> = match c.get("evidence") {
+        Some(status) => Arc::new(StatusFixture(method.clone(), status.clone())),
+        None => method.clone(),
+    };
+    let mut pay = PaymentsEngine::new(state, vec![provider]);
     pay.budget = Some(budget.clone());
+    if let Some(receipt) = c.get("archive") {
+        pay.receipts = Some(Arc::new(ReceiptSnapshot(receipt.clone())));
+    }
     if let Some(rule) = c.get("rule") {
         pay.policy = Some(Arc::new(ToolPolicy::new([serde_json::from_value::<
             PolicyRule,

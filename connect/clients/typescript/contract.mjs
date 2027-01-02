@@ -528,6 +528,14 @@ async function paymentTest(c) {
   let fault=c.fault;
   const state=!fault?store:new Proxy(store,{
     get(target,member){
+      if(member==='add')return async (key,value,ttl)=>{
+        const added=await target.add(key,value,ttl);
+        if(added && fault==='budget-index' && key.startsWith('payments:budget:live:')){
+          fault=undefined;
+          throw Error('injected record failure');
+        }
+        return added;
+      };
       if(member!=='set'){
         const value=Reflect.get(target,member);
         return typeof value==='function'?value.bind(target):value;
@@ -545,10 +553,12 @@ async function paymentTest(c) {
     },
   });
   const sandbox=new pm.SandboxMethod({behaviors:c.behaviors});
+  if(c.evidence)sandbox.status=async()=>c.evidence;
   const policy=c.rule?new sdk.ToolPolicy([c.rule]):undefined;
   const gate=c.approvals?new sdk.ApprovalGate({store,url:id=>fixtureUrl+'/consent/'+id}):undefined;
-  const budget=new pm.SpendBudget({store,limits:c.limits});
-  const engine=new pm.PaymentsEngine({store:state,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox]},budget,policy,approvals:gate});
+  const budget=new pm.SpendBudget({store:state,limits:c.limits});
+  const receipts=c.archive?{get:async id=>id===c.archive.operationId?c.archive:undefined,save:async()=>{}}:undefined;
+  const engine=new pm.PaymentsEngine({store:state,journal:new sdk.OperationJournal({store}),host:{methods:[sandbox],receipts},budget,policy,approvals:gate});
   const user=name=>({...principal(name),scopes:name==='viewer'?['payments:read']:name==='buyer'?['payments:pay']:['payments:read','payments:pay']});
   const g=sdk.createAgentGateway({site:{url:fixtureUrl,name:'Merchant'},basePath:'/api',state:store,rateLimit:false,
     auth:{verify:key=>['viewer','buyer','alice','bob'].includes(key)?user(key):undefined},mcp:{tools:[]}});

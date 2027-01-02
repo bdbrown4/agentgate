@@ -47,7 +47,7 @@ const makeGateway = () => {
       require: ['create_quote'],
       csrfSecret: 'test-secret',
       separateRequester: true,
-      describe: (tool, args) => `${(args as any).quantity} x ${(args as any).sku}`,
+      describe: (_tool, args) => `${(args as any).quantity} x ${(args as any).sku}`,
       authenticateApprover: (request) => {
         const cookie = request.headers.get('cookie') ?? '';
         const session = /session=([\w-]+)/.exec(cookie)?.[1];

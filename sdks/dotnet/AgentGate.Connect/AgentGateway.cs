@@ -117,7 +117,7 @@ public interface IApprovalService
 /// <summary>In-process ASP.NET Core gateway. HTTP routes are sealed on the first request.</summary>
 public sealed partial class AgentGateway
 {
-    internal const string SdkVersion = "1.4.0";
+    internal const string SdkVersion = "1.4.1";
     internal const string Current = "2026-07-28";
     /// <summary>Built-in MCP revisions, newest first.</summary>
     public static IReadOnlyList<string> ProtocolVersions => [Current, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -144,9 +144,9 @@ public sealed partial class AgentGateway
         JsonObject? OriginalInput = null);
     private readonly Dictionary<string, Registry<Entry>> entries = new()
     {
-        ["tools"] = new(e=>Str(e.Info["name"])??""),
-        ["resources"] = new(e=>Str(e.Info["uri"])??""),
-        ["prompts"] = new(e=>Str(e.Info["name"])??"")
+        ["tools"] = new(e => Str(e.Info["name"]) ?? ""),
+        ["resources"] = new(e => Str(e.Info["uri"]) ?? ""),
+        ["prompts"] = new(e => Str(e.Info["name"]) ?? "")
     };
 
     internal static string Digest(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
@@ -203,11 +203,16 @@ public sealed partial class AgentGateway
         var agent = configuration.A2A ?? new AgentOptions();
         options = configuration with
         {
-            Url = origin.GetLeftPart(UriPartial.Authority), BasePath = configuration.BasePath.TrimEnd('/'),
-            Audience = [.. configuration.Audience ?? []], AuthorizationServers = [.. configuration.AuthorizationServers ?? []],
-            Keys = null, Disabled = [.. configuration.Disabled ?? []],
-            Origins = [.. configuration.Origins ?? []], AllowedHosts = [.. configuration.AllowedHosts ?? []],
-            Authenticators = [.. configuration.Authenticators ?? []], Guides = configuration.Guides ?? new(),
+            Url = origin.GetLeftPart(UriPartial.Authority),
+            BasePath = configuration.BasePath.TrimEnd('/'),
+            Audience = [.. configuration.Audience ?? []],
+            AuthorizationServers = [.. configuration.AuthorizationServers ?? []],
+            Keys = null,
+            Disabled = [.. configuration.Disabled ?? []],
+            Origins = [.. configuration.Origins ?? []],
+            AllowedHosts = [.. configuration.AllowedHosts ?? []],
+            Authenticators = [.. configuration.Authenticators ?? []],
+            Guides = configuration.Guides ?? new(),
             A2A = agent with { Scopes = Scopes(agent.Scopes) },
         };
         serverCardUrl = string.IsNullOrEmpty(options.ServerCardUrl) ? Absolute(ConnectionPath) : ResolvePublic(options.ServerCardUrl);
@@ -238,7 +243,7 @@ public sealed partial class AgentGateway
                 ["bearer_methods_supported"] = new JsonArray("header")
             }));
         options.Approvals?.Mount(this);
-        foreach (var skill in agent.Skills ?? []) skills.Register(Copy(skill!.AsObject()),"config");
+        foreach (var skill in agent.Skills ?? []) skills.Register(Copy(skill!.AsObject()), "config");
     }
 
     /// <summary>Prefix a gateway-local path.</summary>
@@ -320,13 +325,13 @@ public sealed partial class AgentGateway
     {
         if (value.Handler == null || !hasIdentity && value.Scopes.Length != 0)
             throw new ArgumentException("Invalid declaration or missing identity source.");
-        entries[kind].Register(value with { Info = Copy(value.Info) },owner);
+        entries[kind].Register(value with { Info = Copy(value.Info) }, owner);
         return this;
     }
 
     /// <summary>Expose a tool after verifying its policy, schema and optional projection.</summary>
-    public AgentGateway Tool(GatewayTool tool) => AddTool(tool,"gateway");
-    private AgentGateway AddTool(GatewayTool tool,string owner)
+    public AgentGateway Tool(GatewayTool tool) => AddTool(tool, "gateway");
+    private AgentGateway AddTool(GatewayTool tool, string owner)
     {
         var scopes = Scopes(tool.Scopes);
         if (!Regex.IsMatch(tool.Name, @"\A[a-zA-Z0-9_.-]{1,128}\z") ||
@@ -335,7 +340,9 @@ public sealed partial class AgentGateway
             throw new ArgumentException("Invalid tool policy, name, approval or timeout.");
         var descriptor = new JsonObject
         {
-            ["name"] = tool.Name, ["description"] = tool.Description, ["inputSchema"] = Copy(tool.InputSchema)
+            ["name"] = tool.Name,
+            ["description"] = tool.Description,
+            ["inputSchema"] = Copy(tool.InputSchema)
         };
         if (tool.Public) descriptor["public"] = true;
         if (scopes.Length != 0) descriptor["scopes"] = Strings(scopes);
@@ -355,8 +362,8 @@ public sealed partial class AgentGateway
 
     /// <summary>Register an MCP resource. Use scopes for private data.</summary>
     public AgentGateway Resource(string uri, string name, GatewayHandler read, string? mimeType = null,
-        string[]? scopes = null, string? description = null) => AddResource(uri,name,read,mimeType,scopes,description,"gateway");
-    private AgentGateway AddResource(string uri,string name,GatewayHandler read,string? mimeType,string[]? scopes,string? description,string owner)
+        string[]? scopes = null, string? description = null) => AddResource(uri, name, read, mimeType, scopes, description, "gateway");
+    private AgentGateway AddResource(string uri, string name, GatewayHandler read, string? mimeType, string[]? scopes, string? description, string owner)
     {
         var item = new JsonObject { ["uri"] = uri, ["name"] = name };
         if (mimeType != null) item["mimeType"] = mimeType;
@@ -366,8 +373,8 @@ public sealed partial class AgentGateway
 
     /// <summary>Register an MCP prompt and optional argument descriptions.</summary>
     public AgentGateway Prompt(string name, GatewayHandler get, string? description = null,
-        JsonArray? arguments = null, string[]? scopes = null) => AddPrompt(name,get,description,arguments,scopes,"gateway");
-    private AgentGateway AddPrompt(string name, GatewayHandler get, string? description, JsonArray? arguments,string[]? scopes,string owner)
+        JsonArray? arguments = null, string[]? scopes = null) => AddPrompt(name, get, description, arguments, scopes, "gateway");
+    private AgentGateway AddPrompt(string name, GatewayHandler get, string? description, JsonArray? arguments, string[]? scopes, string owner)
     {
         var item = new JsonObject { ["name"] = name };
         if (description != null) item["description"] = description;
@@ -459,8 +466,10 @@ public sealed partial class AgentGateway
     {
         context.Response.Headers.WWWAuthenticate = "Bearer realm=\"agentgate\"" + (HasIssuer
             ? $", resource_metadata=\"{Absolute("/.well-known/oauth-protected-resource")}\"" : "");
-        await JsonAsync(context, new JsonObject {
-            ["error"] = "unauthorized", ["message"] = "Send a bearer token in Authorization or an API key in X-Api-Key."
+        await JsonAsync(context, new JsonObject
+        {
+            ["error"] = "unauthorized",
+            ["message"] = "Send a bearer token in Authorization or an API key in X-Api-Key."
         }, 401);
     }
 
@@ -536,9 +545,14 @@ public sealed partial class AgentGateway
         {
             if (body != null) context.Response.Body = body;
             if (context.Request.Method != "OPTIONS" || context.Response.StatusCode != 204)
-                Emit(new JsonObject { ["type"] = "request", ["path"] = FixedPath(RequestPath(context.Request)),
-                ["method"] = context.Request.Method, ["status"] = context.Response.StatusCode,
-                ["durationMs"] = (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds });
+                Emit(new JsonObject
+                {
+                    ["type"] = "request",
+                    ["path"] = FixedPath(RequestPath(context.Request)),
+                    ["method"] = context.Request.Method,
+                    ["status"] = context.Response.StatusCode,
+                    ["durationMs"] = (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds
+                });
         }
     }
 
@@ -689,8 +703,12 @@ public sealed partial class AgentGateway
             (caller, decision) = await limiter.Admit(c, gated, known, IdentifyAsync, units);
             if (!decision.Apply(c))
             {
-                await JsonAsync(c, new JsonObject { ["error"] = "rate_limited", ["message"] = "Too many requests",
-                    ["retryAfterMs"] = decision.RetryAfterMs }, 429);
+                await JsonAsync(c, new JsonObject
+                {
+                    ["error"] = "rate_limited",
+                    ["message"] = "Too many requests",
+                    ["retryAfterMs"] = decision.RetryAfterMs
+                }, 429);
                 return;
             }
         }

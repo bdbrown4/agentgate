@@ -54,7 +54,7 @@ public sealed class ToolPolicy
     {
         public readonly PolicyRule Rule = rule;
         public int Uses;
-        public readonly Dictionary<string,int> Counts = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, int> Counts = new(StringComparer.Ordinal);
         public void Tick(string id)
         {
             Uses++;
@@ -64,14 +64,14 @@ public sealed class ToolPolicy
 
     private readonly List<Entry> states = [];
     private readonly Lock sync = new();
-    private readonly Func<string,bool>? readOnly;
+    private readonly Func<string, bool>? readOnly;
     private readonly TimeProvider clock;
     private readonly PolicyEffect fallback;
     private bool paused;
 
     /// <summary>The predicate is evaluated under the policy lock. Keep it synchronous and free of side effects.</summary>
     public ToolPolicy(IEnumerable<PolicyRule>? rules = null, PolicyEffect defaultEffect = PolicyEffect.Ask,
-        Func<string,bool>? isReadOnly = null, TimeProvider? clock = null)
+        Func<string, bool>? isReadOnly = null, TimeProvider? clock = null)
     {
         this.clock = clock ?? TimeProvider.System;
         fallback = Enum.IsDefined(defaultEffect) ? defaultEffect : throw new ArgumentOutOfRangeException(nameof(defaultEffect));
@@ -80,25 +80,25 @@ public sealed class ToolPolicy
     }
 
     /// <summary>True when all authorizations are blocked.</summary>
-    public bool Paused { get { lock(sync) return paused; } }
+    public bool Paused { get { lock (sync) return paused; } }
     /// <summary>Deny all tools temporarily.</summary>
-    public void Pause() { lock(sync) paused = true; }
+    public void Pause() { lock (sync) paused = true; }
     /// <summary>Resume without resetting use limits.</summary>
-    public void Resume() { lock(sync) paused = false; }
+    public void Resume() { lock (sync) paused = false; }
     /// <summary>Append a rule. Existing decisions retain their original rule identity.</summary>
     public void AddRule(PolicyRule rule)
     {
         if (!Enum.IsDefined(rule.Effect)) throw new ArgumentException("Invalid policy effect", nameof(rule));
         var snapshot = rule with { Scopes = rule.Scopes == null ? null : Array.AsReadOnly(rule.Scopes.ToArray()) };
-        lock(sync) states.Add(new(snapshot));
+        lock (sync) states.Add(new(snapshot));
     }
     /// <summary>Remove a tool, wildcard rules only with *, or all rules with no argument.</summary>
     public int Revoke(string? tool = null)
     {
-        lock(sync) return states.RemoveAll(x => string.IsNullOrEmpty(tool) || (x.Rule.Tool is null or "" ? "*" : x.Rule.Tool) == tool);
+        lock (sync) return states.RemoveAll(x => string.IsNullOrEmpty(tool) || (x.Rule.Tool is null or "" ? "*" : x.Rule.Tool) == tool);
     }
     /// <summary>Return the active rule declarations in insertion order.</summary>
-    public PolicyRule[] Rules() { lock(sync) return states.Select(s => s.Rule).ToArray(); }
+    public PolicyRule[] Rules() { lock (sync) return states.Select(s => s.Rule).ToArray(); }
 
     private bool Matches(Entry state, string tool, Principal who)
     {
@@ -120,17 +120,19 @@ public sealed class ToolPolicy
         if (entry == null) return (new(fallback, "default"), null);
         var reason = entry.Rule.Effect switch
         {
-            PolicyEffect.Deny => "denied", PolicyEffect.Allow => "allowed", _ => "ask"
+            PolicyEffect.Deny => "denied",
+            PolicyEffect.Allow => "allowed",
+            _ => "ask"
         };
         return (new(entry.Rule.Effect, reason, entry.Rule), entry);
     }
 
     /// <summary>Inspect a decision without reserving a use.</summary>
-    public PolicyDecision Decide(string tool, Principal who) { lock(sync) return Choose(tool, who).Decision; }
+    public PolicyDecision Decide(string tool, Principal who) { lock (sync) return Choose(tool, who).Decision; }
     /// <summary>Evaluate and consume an explicit allow in a single critical section.</summary>
     public PolicyDecision Authorize(string tool, Principal who)
     {
-        lock(sync)
+        lock (sync)
         {
             var (decision, entry) = Choose(tool, who);
             if (entry == null || decision.Effect != PolicyEffect.Allow) return decision;
@@ -142,7 +144,7 @@ public sealed class ToolPolicy
     /// <summary>Consume a rule from Decide or look up the current one. A revoked rule cannot be reused.</summary>
     public bool Consume(string tool, Principal who, PolicyRule? rule = null)
     {
-        lock(sync)
+        lock (sync)
         {
             if (paused) return false;
             rule ??= Choose(tool, who).Decision.Rule;

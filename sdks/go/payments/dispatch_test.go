@@ -187,6 +187,154 @@ func TestInterruptedJournalWritesAndStaleOwner(t *testing.T) {
 	})
 }
 
+// Return the last ownership read after a client cancellation or a storage
+// interruption. Both happen after Reserve and before the provider call.
+type interruptedClaimRead struct {
+	state.Store
+	onRead func() error
+}
+
+func (s *interruptedClaimRead) Get(ctx context.Context, key string) (any, error) {
+	value, err := s.Store.Get(ctx, key)
+	if err == nil && s.onRead != nil && asObject(value)["status"] == "running" {
+		callback := s.onRead
+		s.onRead = nil
+		if err := callback(); err != nil {
+			return nil, err
+		}
+	}
+	return value, err
+}
+
+func TestInterruptedBeforePaymentDispatch(t *testing.T) {
+	unavailable := errors.New("ownership read interrupted")
+	for _, want := range []error{unavailable, context.Canceled} {
+		t.Run(want.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			store := state.NewMemoryStore()
+			defer store.Dispose()
+			fault := &interruptedClaimRead{Store: store, onRead: func() error {
+				if want == context.Canceled {
+					cancel()
+					return nil
+				}
+				return unavailable
+			}}
+			method := testProcessor(t)
+			engine := NewPaymentsEngine(fault, method)
+			engine.Budget = windowBudget(store, 300)
+			policy, err := ag.NewToolPolicy([]ag.PolicyRule{ag.AllowOnce("buy")}, ag.PolicyOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine.Policy = policy
+			input := testPayment("interrupted-read")
+			out, err := engine.Pay(ctx, input)
+			if !errors.Is(err, want) || len(method.Dispatches()) != 0 {
+				t.Fatalf("interruption reached the provider: %v, %v, calls=%d", out, err, len(method.Dispatches()))
+			}
+			if n, err := engine.Budget.WindowTotal(t.Context(), "USD"); err != nil || n != 0 {
+				t.Fatalf("undispatched attempt retained a hold: total=%v, err=%v", n, err)
+			}
+			for _, expected := range []string{"paid", "already-paid"} {
+				out, err = engine.Pay(t.Context(), input)
+				if err != nil || out["result"] != expected || len(method.Dispatches()) != 1 {
+					t.Fatalf("expected %s after recovery, got %v, %v, calls=%d", expected, out, err, len(method.Dispatches()))
+				}
+			}
+			if n, err := engine.Budget.WindowTotal(t.Context(), "USD"); err != nil || n != 250 {
+				t.Fatalf("expected one capture after retry, total=%v, err=%v", n, err)
+			}
+		})
+	}
+}
+
+type paymentTermsStore struct {
+	state.Store
+	onTerms func()
+}
+
+func (s *paymentTermsStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if strings.HasPrefix(key, termsKey("")) {
+		s.onTerms()
+	}
+	return s.Store.Set(ctx, key, value, ttl)
+}
+
+func TestJournalCancellationBeforeDispatchFreesHold(t *testing.T) {
+	ctx := t.Context()
+	store := state.NewMemoryStore()
+	defer store.Dispose()
+	terms := &paymentTermsStore{Store: store}
+	method := testProcessor(t)
+	engine := NewPaymentsEngine(terms, method)
+	engine.Budget = windowBudget(store, 300)
+	input := testPayment("cancel-before-dispatch")
+	id, _, _, err := engine.resolve(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms.onTerms = func() {
+		if _, err := engine.Journal.Cancel(ctx, id, &input.Principal); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := engine.Pay(ctx, input)
+	if err != nil || result["result"] != "needs-reconcile" || len(method.Dispatches()) != 0 {
+		t.Fatalf("cancelled claim reached dispatch: %v, %v, calls=%d", result, err, len(method.Dispatches()))
+	}
+	if status, err := engine.Journal.Status(ctx, id, nil); err != nil || status != "cancelled" {
+		t.Fatalf("expected cancelled journal entry: %s, %v", status, err)
+	}
+	if total, err := engine.Budget.WindowTotal(ctx, "USD"); err != nil || total != 0 {
+		t.Fatalf("cancelled attempt retained a hold: %v, %v", total, err)
+	}
+}
+
+func TestPaymentPolicyMustStayValidThroughDispatch(t *testing.T) {
+	for _, change := range []string{"added", "removed", "replaced", "paused"} {
+		t.Run(change, func(t *testing.T) {
+			store := state.NewMemoryStore()
+			defer store.Dispose()
+			terms := &paymentTermsStore{Store: store}
+			method := testProcessor(t)
+			engine := NewPaymentsEngine(terms, method)
+			engine.Budget = windowBudget(store, 300)
+
+			newPolicy := func(effect ag.PolicyEffect) *ag.ToolPolicy {
+				policy, err := ag.NewToolPolicy(nil, ag.PolicyOptions{DefaultEffect: effect})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return policy
+			}
+			if change != "added" {
+				engine.Policy = newPolicy(ag.Allow)
+			}
+			// Reconfigure in a host callback, on the same goroutine as Pay.
+			terms.onTerms = func() {
+				switch change {
+				case "removed":
+					engine.Policy = nil
+				case "paused":
+					engine.Policy.Pause()
+				default:
+					engine.Policy = newPolicy(ag.Deny)
+				}
+			}
+			out, err := engine.Pay(t.Context(), testPayment(change))
+			if err != nil || out["result"] != "declined" || len(method.Dispatches()) != 0 {
+				t.Fatalf("expected a refusal before dispatch, got %v, err=%v", out, err)
+			}
+			if n, err := engine.Budget.WindowTotal(t.Context(), "USD"); err != nil || n != 0 {
+				t.Fatalf("expected released hold, total=%v err=%v", n, err)
+			}
+		})
+	}
+}
+
 func TestPaymentPolicyReplayAndIndependentApproval(t *testing.T) {
 	ctx := t.Context()
 	m := state.NewMemoryStore()

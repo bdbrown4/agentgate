@@ -42,15 +42,59 @@ test('documented rate-limit defaults match the code', () => {
   assert.match(reference, /`max` \| `number` \| `120`/);
 });
 
-test('documented protocol versions match what the surfaces advertise', () => {
-  const gateway = createAgentGateway({ site });
-  const card = (gateway as any).a2aCard?.() ?? (gateway as any).agentCard?.();
-  const cardText = JSON.stringify(card ?? {});
-  if (cardText.includes('protocolVersion')) {
-    assert.match(cardText, /0\.3\.0/, 'the card advertises A2A 0.3.0');
+test('the troubleshooting table distinguishes mounted routes and caller-specific credentials', async () => {
+  let verifications = 0;
+  const gateway = createAgentGateway({
+    site,
+    basePath: '/agent',
+    auth: {
+      required: true,
+      verify: () => {
+        verifications++;
+        return undefined;
+      },
+    },
+  });
+  const requests = read('docs/troubleshooting.md').matchAll(
+    /^\| `(\/[^`]+)` \| (\d{3}) \| (\d{3}) \|$/gm,
+  );
+  const paths = new Set<string>();
+  for (const [, path, anonymous, rejected] of requests) {
+    paths.add(path);
+    const url = new URL(path, site.url);
+    const noToken = await gateway.handle(new Request(url));
+    const badToken = await gateway.handle(new Request(url, { headers: { authorization: 'Bearer expired' } }));
+    assert.equal(noToken.status, Number(anonymous), path + ' without credentials');
+    assert.equal(badToken.status, Number(rejected), path + ' with a rejected token');
   }
-  const compatibility = read('docs/compatibility.md');
-  assert.match(compatibility, /0\.3\.0/);
+  assert.ok(paths.has('/agent/.well-known/mcp/server-card.json'));
+  assert.ok(paths.has('/agent/.well-known/mcp-server-card.json'));
+  assert.ok(paths.has('/.well-known/ai-catalog.json'));
+  assert.equal(verifications, 1, 'only the caller-specific card verifies the supplied credential');
+});
+
+test('the documented A2A versions match the cards returned over HTTP', async () => {
+  const gateway = createAgentGateway({ site });
+  async function getCard(name: string, version?: string) {
+    const headers = new Headers();
+    if (version) headers.set('A2A-Version', version);
+    const url = new URL('/.well-known/' + name, site.url);
+    const response = await gateway.handle(new Request(url, { headers }));
+    assert.equal(response.status, 200);
+    const body: unknown = await response.json();
+    assert.ok(body && typeof body === 'object');
+    return body;
+  }
+
+  const legacy = await getCard('agent-card.json');
+  assert.ok('protocolVersion' in legacy);
+  assert.equal(legacy.protocolVersion, '0.3.0');
+  assert.deepEqual(await getCard('agent.json', '1.0'), legacy);
+  const current = await getCard('agent-card.json', '1.0');
+  assert.ok('supportedInterfaces' in current && Array.isArray(current.supportedInterfaces));
+  assert.ok(current.supportedInterfaces.some(entry => entry.protocolVersion === '1.0'));
+  assert.match(read('docs/compatibility.md'), /0\.3\.0/);
+  assert.match(read('docs/compatibility.md'), /A2A \| `1\.0`/);
 });
 
 test('documented client-metadata default matches the code (off unless enabled)', () => {

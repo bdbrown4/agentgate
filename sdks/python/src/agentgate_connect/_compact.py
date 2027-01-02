@@ -1,8 +1,12 @@
 """Compact-mode advice belongs in the instructions an agent can see."""
+
 import re
 
-_MENTION = re.compile(r'''\b(?:responseMode\b[\s"'\x60:=]*(?:to\s+)?["'\x60]?\bcompact\b|compact\b["'\x60]?\s+(?:mode|responses?|results?|output|format|repl(?:y|ies))\b|(?:prefer|use|choose)\s+["'\x60]?compact\b["'\x60]?(?:\s+(?:for|when|unless|to|if)\b|[.,;!]|$))''', re.I | re.ASCII)
-_CLAUSE = re.compile(r"[;\r\n]|[.!?](?:\s|$)|,\s*(?:then|and|but)\b", re.I | re.ASCII)
+_MENTION = re.compile(
+    r"""\b(?:responseMode\b[\s"'\x60:=]*(?:to\s+)?["'\x60]?\bcompact\b|compact\b["'\x60]?\s+(?:mode|responses?|results?|output|format|repl(?:y|ies))\b|(?:prefer|use|choose)\s+["'\x60]?compact\b["'\x60]?(?:\s+(?:for|when|unless|to|if)\b|[.,;!]|$))""",
+    re.IGNORECASE | re.ASCII,
+)
+_CLAUSE = re.compile(r"[;\r\n]|[.!?](?:\s|$)|,\s*(?:then|and|but)\b", re.IGNORECASE | re.ASCII)
 _NAME = re.compile(r"[A-Za-z_0-9.-]+")
 
 
@@ -29,8 +33,12 @@ def compact_guidance(tools: dict, instructions: str) -> bool | None:
     eligible = [n for n, tool in tools.items() if _eligible(tool)]
     if not eligible:
         return None
-    missing = {n for n in eligible if not isinstance(tools[n].get("description"), str)
-               or not _MENTION.search(tools[n]["description"])}
+    missing = {
+        n
+        for n in eligible
+        if not isinstance(tools[n].get("description"), str)
+        or not _MENTION.search(tools[n]["description"])
+    }
     if missing:
         for clause in _CLAUSE.split(instructions):
             if not _MENTION.search(clause):

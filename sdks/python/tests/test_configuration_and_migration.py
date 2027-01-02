@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sqlite3
+import threading
 
 import httpx
 import pytest
@@ -13,6 +14,132 @@ from agentgate_connect.payments.money import SpendBudget
 from agentgate_connect.state import MemoryStore, PostgresStore, SQLiteStore
 
 SITE = {"name": "Desk", "url": "https://fixture.example"}
+
+
+def test_gateway_closes_a_shared_identity_provider_only_once():
+    closed = []
+
+    class IdentityProvider:
+        async def __call__(self, request):
+            return None
+
+        async def aclose(self):
+            closed.append(self)
+
+    shared, other = IdentityProvider(), IdentityProvider()
+    gateway = AgentGateway(**SITE, authenticators=[shared, other, shared])
+    asyncio.run(gateway.aclose())
+
+    assert closed == [shared, other]
+
+
+def test_gateway_shutdown_survives_a_cancelled_waiter_and_repeat_calls():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        events = []
+
+        class Provider:
+            async def __call__(self, request):
+                return None
+
+            async def aclose(self):
+                events.append("closing")
+                started.set()
+                await release.wait()
+                events.append("closed")
+
+        provider = Provider()
+        gateway = AgentGateway(**SITE, authenticators=[provider, provider])
+        first = asyncio.create_task(gateway.aclose())
+        await asyncio.wait_for(started.wait(), 2)
+        second = asyncio.create_task(gateway.aclose())
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert not second.done()
+        release.set()
+        await asyncio.wait_for(second, 2)
+        await gateway.aclose()
+        assert events == ["closing", "closed"]
+
+    asyncio.run(run())
+
+
+def test_gateway_releases_other_providers_and_workers_after_a_shutdown_error():
+    async def run():
+        closed = []
+
+        class Provider:
+            async def __call__(self, request):
+                return None
+
+            async def aclose(self):
+                closed.append(self)
+                if self is first:
+                    raise RuntimeError("close failed")
+
+        first, last = Provider(), Provider()
+        gateway = AgentGateway(**SITE, authenticators=[first, last])
+        assert await gateway._call(lambda: 42) == 42
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="close failed"):
+                await gateway.aclose()
+        assert closed == [first, last]
+        for pool in (gateway._sync, gateway._audit):
+            with pytest.raises(RuntimeError, match="shutdown"):
+                await pool.call(lambda: None, ())
+
+    asyncio.run(run())
+
+
+def test_sqlite_store_shutdown_is_shared_across_waiters():
+    async def run():
+        store = SQLiteStore()
+        await store.set("key", {"open": True})
+
+        await asyncio.gather(store.close(), store.close())
+        await store.close()
+        with pytest.raises(RuntimeError, match="SQLite store is closed"):
+            await store.get("key")
+
+    asyncio.run(run())
+
+
+def test_sqlite_shutdown_drains_accepted_writes_after_a_waiter_cancels(tmp_path):
+    async def run():
+        path = tmp_path / "state.sqlite"
+        store = SQLiteStore(path)
+        await store.set("key", "before")
+        loop = asyncio.get_running_loop()
+        writing = asyncio.Event()
+        release = threading.Event()
+
+        def hold_write(sql):
+            if sql.startswith("INSERT"):
+                loop.call_soon_threadsafe(writing.set)
+                release.wait(5)
+
+        store._db.set_trace_callback(hold_write)
+        write = asyncio.create_task(store.set("key", "after"))
+        try:
+            await asyncio.wait_for(writing.wait(), 3)
+            first = asyncio.create_task(store.close())
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            with pytest.raises(RuntimeError, match="SQLite store is closed"):
+                await store.get("key")
+        finally:
+            release.set()
+            await write
+            await store.close()
+
+        async with SQLiteStore(path) as reopened:
+            assert await reopened.get("key") == "after"
+
+    asyncio.run(run())
 
 
 def test_access_controls_reject_unknown_configuration_before_registration():

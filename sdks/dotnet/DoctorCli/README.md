@@ -8,10 +8,10 @@ Use `Doctor.AssessSearchQuality` or `agentgate-doctor-dotnet --search-quality me
 
 ## Install the command
 
-Install [AgentGate.Connect.Doctor from NuGet](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.4.0) in a project with a local tool manifest. Create one with `dotnet new tool-manifest` first if necessary.
+Install [AgentGate.Connect.Doctor from NuGet](https://www.nuget.org/packages/AgentGate.Connect.Doctor/1.4.1) in a project with a local tool manifest. Create one with `dotnet new tool-manifest` first if necessary.
 
 ```sh
-dotnet tool install --local AgentGate.Connect.Doctor --version 1.4.0
+dotnet tool install --local AgentGate.Connect.Doctor --version 1.4.1
 dotnet tool run agentgate-doctor-dotnet -- --version
 dotnet tool run agentgate-doctor-dotnet -- --help
 ```

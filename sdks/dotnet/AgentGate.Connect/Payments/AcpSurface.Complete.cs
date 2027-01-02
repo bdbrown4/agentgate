@@ -4,7 +4,39 @@ namespace AgentGate.Connect.Payments;
 
 public sealed partial class AcpSurface
 {
-    private async Task<Reply> Complete(AgentGateway gateway, Principal who, JsonObject rec, JsonObject body,
+    private const string CompletionTool = "acp__checkout_complete";
+
+    // A retry can have a new HTTP key. Payment identity belongs to the
+    // checkout revision and advances only after a definitive failure.
+    private sealed class CheckoutAttempt(Principal caller, JsonObject record, Mutation mutation,
+        string handlerId, string credential, Money total)
+    {
+        public Principal Caller { get; } = caller;
+        public Mutation Mutation { get; } = mutation;
+        public JsonObject Record { get; } = record;
+        public JsonObject Session => Record["session"]!.AsObject();
+        public Money Total { get; } = total;
+        public string Previous { get; } = Text(record["session"]!["status"])!;
+        public bool Recovering => Previous == "complete_in_progress";
+        public string Key { get; } = PaymentKey(record);
+
+        private static string PaymentKey(JsonObject record)
+        {
+            int attempt = (int?)record["paymentAttempt"] ?? 0;
+            string revision = $"acp:{record["session"]!["id"]}:r{record["revision"]}";
+            return attempt == 0 ? revision : $"{revision}:a{attempt}";
+        }
+
+        public void Advance() =>
+            Record["paymentAttempt"] = checked(((int?)Record["paymentAttempt"] ?? 0) + 1);
+
+        public AcpTokenInput TokenInput() => new(handlerId, credential, Caller.Id, Total, Copy(Session));
+
+        public void Report(string stage, string operation, Exception error) =>
+            Mutation.Report(stage, operation, credential, error);
+    }
+
+    private async Task<Reply> CompleteAsync(AgentGateway gateway, Principal who, JsonObject rec, JsonObject body,
         Mutation mutation, CancellationToken token)
     {
         var session = rec["session"]!.AsObject();
@@ -42,7 +74,36 @@ public sealed partial class AcpSurface
             session["buyer"] = buyer.DeepClone();
         }
 
-        JsonObject? mandates = null;
+        if (ReadMandates(rec, body, out var mandates) is Reply error) return error;
+        var attempt = new CheckoutAttempt(who, rec, mutation, handlerId, credential, new Money(Total(session), Format));
+        if (rec["redemption"] == null)
+        {
+            try { await merchant.ValidateTokenAsync(attempt.TokenInput(), token); }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                return Error(400, "invalid_payment_token", "The payment token is invalid for this checkout");
+            }
+        }
+
+        if (attempt.Recovering && HasExpired(session))
+        {
+            // A restart can leave the session locked even if dispatch never began.
+            var prior = await engine.AttemptAsync(attempt.Caller, attempt.Key, CompletionTool, token);
+            if (!prior.Dispatched)
+            {
+                session["status"] = "expired";
+                await attempt.Mutation.SaveAsync(rec, Retention(rec), token);
+                return Error(409, "session_expired", "The checkout expired before payment");
+            }
+        }
+
+        var input = PaymentInput(attempt, method, mandates);
+        return await PayAndFulfillAsync(gateway, attempt, input, token);
+    }
+
+    private Reply? ReadMandates(JsonObject rec, JsonObject body, out JsonObject? mandates)
+    {
+        mandates = null;
         if (body["mandates"] is JsonObject raw && Text(raw["checkout"]) is string checkout && Text(raw["payment"]) is string payment)
         {
             if (Text(rec["checkoutJwt"]) is not string jwt)
@@ -55,65 +116,63 @@ public sealed partial class AcpSurface
         }
         else if (engine.Ap2 != null || RequireAp2)
             return Error(400, "ap2_mandate_required", "This merchant requires AP2 Checkout and Payment Mandates", "$.mandates");
-        var total = new Money(Total(session), Format);
-        AcpTokenInput TokenInput() => new(handlerId, credential, who.Id, total, Copy(session));
-        if (rec["redemption"] == null)
-        {
-            try { await merchant.ValidateTokenAsync(TokenInput(), token); }
-            catch (Exception) when (!token.IsCancellationRequested)
-            {
-                return Error(400, "invalid_payment_token", "The payment token is invalid for this checkout");
-            }
-        }
+        return null;
+    }
 
-        int attempt = (int?)rec["paymentAttempt"] ?? 0;
-        string key = $"acp:{session["id"]}:r{rec["revision"]}" + (attempt == 0 ? "" : $":a{attempt}");
+    private JsonObject PaymentInput(CheckoutAttempt attempt, string method, JsonObject? mandates)
+    {
+        var session = attempt.Session;
         var items = new JsonArray();
         foreach (var line in session["line_items"]!.AsArray().OfType<JsonObject>())
             items.Add(new JsonObject
             {
-                ["id"] = Text(line["id"]), ["quantity"] = (int)line["quantity"]!,
+                ["id"] = Text(line["id"]),
+                ["quantity"] = (int)line["quantity"]!,
                 ["unit"] = new Money((long)line["unit_amount"]!, Format).ToJson()
             });
         var input = new JsonObject
         {
-            ["action"] = "checkout:complete", ["merchant"] = merchant.Name, ["items"] = items, ["total"] = total.ToJson(),
-            ["idempotencyKey"] = key, ["tool"] = "acp__checkout_complete", ["method"] = method,
-            ["description"] = $"ACP checkout {session["id"]} revision {rec["revision"]}"
+            ["action"] = "checkout:complete",
+            ["merchant"] = merchant.Name,
+            ["items"] = items,
+            ["total"] = attempt.Total.ToJson(),
+            ["idempotencyKey"] = attempt.Key,
+            ["tool"] = CompletionTool,
+            ["method"] = method,
+            ["description"] = $"ACP checkout {session["id"]} revision {attempt.Record["revision"]}"
         };
         if (mandates != null) input["mandates"] = mandates;
+        return input;
+    }
+
+    private async Task<Reply> PayAndFulfillAsync(AgentGateway gateway, CheckoutAttempt attempt,
+        JsonObject input, CancellationToken token)
+    {
+        var rec = attempt.Record;
+        var session = attempt.Session;
+        var mutation = attempt.Mutation;
         session["status"] = "complete_in_progress";
         session["updated_at"] = SpendBudget.Stamp(Now);
         session["links"] = new JsonArray();
         token.ThrowIfCancellationRequested();
         await mutation.SaveAsync(rec, Retention(rec), CancellationToken.None);
 
-        async Task Mark(string status, string code, string text)
-        {
-            var line = new JsonObject { ["type"] = "error", ["code"] = code, ["content_type"] = "plain", ["content"] = text };
-            if (code == "approval_required") line["resolution"] = "requires_buyer_review";
-            session["messages"] = new JsonArray(line);
-            session["status"] = status;
-            session["updated_at"] = SpendBudget.Stamp(Now);
-            await mutation.SaveAsync(rec, Retention(rec), CancellationToken.None);
-        }
-
         JsonObject outcome;
         try
         {
             await mutation.EnsureAsync(token);
-            outcome = await engine.PayGuardedAsync(who, input, mutation.EnsureAsync, token);
+            outcome = await engine.PayGuardedAsync(attempt.Caller, input, mutation.EnsureAsync, token);
         }
         catch (Exception ex)
         {
-            mutation.Report("payment", key, credential, ex);
+            attempt.Report("payment", attempt.Key, ex);
             // Restore editability only with evidence that dispatch never
             // happened or failed definitively. Uncertainty stays locked.
-            var prior = await engine.AttemptAsync(who, key);
+            var prior = await engine.AttemptAsync(attempt.Caller, attempt.Key, CompletionTool);
             if (!prior.Dispatched)
             {
-                if (prior.Definitive) rec["paymentAttempt"] = checked(attempt + 1);
-                session["status"] = recovering ? "ready_for_payment" : previous;
+                if (prior.Definitive) attempt.Advance();
+                session["status"] = attempt.Recovering ? "ready_for_payment" : attempt.Previous;
                 session["updated_at"] = SpendBudget.Stamp(Now);
                 await mutation.SaveAsync(rec, Retention(rec), CancellationToken.None);
             }
@@ -121,27 +180,48 @@ public sealed partial class AcpSurface
             return Error(502, "payment_engine_error", "The payment could not be processed");
         }
 
+        var response = await ApplyOutcomeAsync(attempt, outcome);
+        if (response != null) return response;
+        string operation = Text(outcome["receipt"]!["operationId"])!;
+        return await FulfillAsync(gateway, attempt, operation);
+    }
+
+    private async Task MarkAsync(CheckoutAttempt attempt, string status, string code, string text)
+    {
+        var session = attempt.Session;
+        var line = new JsonObject { ["type"] = "error", ["code"] = code, ["content_type"] = "plain", ["content"] = text };
+        if (code == "approval_required") line["resolution"] = "requires_buyer_review";
+        session["messages"] = new JsonArray(line);
+        session["status"] = status;
+        session["updated_at"] = SpendBudget.Stamp(Now);
+        await attempt.Mutation.SaveAsync(attempt.Record, Retention(attempt.Record), CancellationToken.None);
+    }
+
+    // A missing reply here means the receipt allows order fulfillment.
+    private async Task<Reply?> ApplyOutcomeAsync(CheckoutAttempt attempt, JsonObject outcome)
+    {
+        var rec = attempt.Record;
         var note = Text(outcome["note"]) ?? "Payment unavailable";
         switch (Text(outcome["result"]))
         {
             case "needs-approval":
                 string url = Text(outcome["approvalUrl"])!;
-                await Mark(recovering ? "complete_in_progress" : "pending_approval", "approval_required",
+                await MarkAsync(attempt, attempt.Recovering ? "complete_in_progress" : "pending_approval", "approval_required",
                     $"A human must approve this payment at {url}. Then retry complete with the same Idempotency-Key.");
                 return new(202, View(rec), Headers: new JsonObject { ["Location"] = url });
             case "needs-reconcile":
-                await Mark("complete_in_progress", "intervention_required",
+                await MarkAsync(attempt, "complete_in_progress", "intervention_required",
                     $"The payment outcome is unknown (operation {Text(outcome["operationId"])}). Reconcile before any new payment.");
                 return new(409, View(rec));
             case "declined":
-                var prior = await engine.AttemptAsync(who, key);
-                if (prior.Definitive) rec["paymentAttempt"] = checked(attempt + 1);
-                await Mark(prior.Dispatched ? "complete_in_progress" : "ready_for_payment", "payment_declined", note);
+                var prior = await engine.AttemptAsync(attempt.Caller, attempt.Key, CompletionTool);
+                if (prior.Definitive) attempt.Advance();
+                await MarkAsync(attempt, prior.Dispatched ? "complete_in_progress" : "ready_for_payment", "payment_declined", note);
                 return note.StartsWith("AP2:", StringComparison.Ordinal) ? Error(400, "ap2_mandate_rejected", note)
                     : Error(402, "payment_declined", note);
             case "failed":
-                if ((bool?)outcome["definitive"] == true) rec["paymentAttempt"] = checked(attempt + 1);
-                await Mark("ready_for_payment", "invalid", note);
+                if ((bool?)outcome["definitive"] == true) attempt.Advance();
+                await MarkAsync(attempt, "ready_for_payment", "invalid", note);
                 return Error(502, "payment_failed", note);
             case "paid":
             case "already-paid":
@@ -151,10 +231,23 @@ public sealed partial class AcpSurface
         }
         if (Text(outcome["receipt"]?["status"]) == "refunded")
         {
-            await Mark("canceled", "payment_declined", "The payment was refunded. No order will be created.");
+            await MarkAsync(attempt, "canceled", "payment_declined", "The payment was refunded. No order will be created.");
             return Error(409, "payment_refunded", "The payment was refunded. No order was created.");
         }
-        string operation = Text(outcome["receipt"]!["operationId"])!;
+        if (!JsonNode.DeepEquals(outcome["receipt"]?["total"], attempt.Total.ToJson()))
+        {
+            await MarkAsync(attempt, "complete_in_progress", "intervention_required",
+                "The payment amount does not match the checkout total. Reconcile before fulfilling this order. Do not pay again.");
+            return new(409, View(rec));
+        }
+        return null;
+    }
+
+    private async Task<Reply> FulfillAsync(AgentGateway gateway, CheckoutAttempt attempt, string operation)
+    {
+        var rec = attempt.Record;
+        var session = attempt.Session;
+        var mutation = attempt.Mutation;
         // The provider has confirmed the payment. Independently of the
         // caller's HTTP connection, retain the opaque redemption reference
         // and complete the order under the same durable operation ID.
@@ -165,7 +258,7 @@ public sealed partial class AcpSurface
             await mutation.EnsureAsync(CancellationToken.None);
             try
             {
-                var reference = await merchant.RedeemTokenAsync(TokenInput(), remaining).AsTask().WaitAsync(remaining);
+                var reference = await merchant.RedeemTokenAsync(attempt.TokenInput(), remaining).AsTask().WaitAsync(remaining);
                 ArgumentException.ThrowIfNullOrEmpty(reference);
                 rec["redemption"] = new JsonObject { ["reference"] = reference };
                 CheckSize(rec);
@@ -173,8 +266,8 @@ public sealed partial class AcpSurface
             catch (Exception ex)
             {
                 rec.Remove("redemption");
-                mutation.Report("token redemption", operation, credential, ex);
-                await Mark("complete_in_progress", "intervention_required",
+                attempt.Report("token redemption", operation, ex);
+                await MarkAsync(attempt, "complete_in_progress", "intervention_required",
                     $"Payment succeeded ({operation}) but the payment token could not be redeemed. Retry complete to recover.");
                 return Error(500, "redemption_failed", "The payment token could not be redeemed");
             }
@@ -195,8 +288,8 @@ public sealed partial class AcpSurface
             catch (Exception ex)
             {
                 rec.Remove("order");
-                mutation.Report("order creation", operation, credential, ex);
-                await Mark("complete_in_progress", "intervention_required",
+                attempt.Report("order creation", operation, ex);
+                await MarkAsync(attempt, "complete_in_progress", "intervention_required",
                     $"Payment succeeded ({operation}) but the order could not be created. Recover with the same Idempotency-Key.");
                 return Error(500, "order_failed", "The order could not be created");
             }
@@ -206,7 +299,7 @@ public sealed partial class AcpSurface
         session["links"] = new JsonArray();
         session["updated_at"] = SpendBudget.Stamp(Now);
         await mutation.SaveAsync(rec, Retention(rec), CancellationToken.None);
-        gateway.Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = "acp__checkout_complete", ["agent"] = who.Name, ["ok"] = true });
+        gateway.Emit(new JsonObject { ["type"] = "tool_call", ["tool"] = CompletionTool, ["agent"] = attempt.Caller.Name, ["ok"] = true });
         return Ok(rec);
     }
 }

@@ -410,15 +410,26 @@ initial stdio discovery timeout can recover through `initialize`.
    or the conventional endpoint outranks an ordinary link to a guide
    such as `/docs/mcp`. The latter can still be a custom endpoint if
    the page marks it with `rel="mcp"`.
-3. **Destinations** - each discovered URL answers (protocol endpoints may
-   answer 400/401/403/405/406 to GET: a POST-only endpoint is valid; 404 and
-   5xx are not).
+3. **Destinations** - Doctor checks each discovered URL. An advertised MCP
+   endpoint can answer GET with 400, 401, 403, 405 or 406. A 404 or 5xx fails
+   the fetch check. When the local CLI tries an unadvertised conventional
+   MCP route from a nested page, it tries the page-relative path first.
+   A direct 404 there allows a second check at the origin’s `/mcp`. A 405
+   at the probed URL qualifies for a handshake unless
+   the server sends an `Allow` header that excludes `POST`. Some servers
+   omit the header. This counts as a conventional fallback.
+   Only the handshake and tool listing establish connection readiness.
+   The hosted check continues to use advertised routes.
 4. **AI Catalog** - the document parses, and every entry's media type matches
    what its URL actually serves (this is how a `text/plain` llms.txt entry
    pointing at `text/markdown` gets caught).
 5. **MCP** - Doctor first tries `server/discover`. A supported legacy offer
-   or refusal can lead to `initialize`. A malformed offer or HTTP 401 or
-   403 stops the handshake. After legacy initialization, Doctor sends
+   or refusal can lead to `initialize`. An HTTP 200 reply needs a valid
+   JSON-RPC response with the matching request ID, even for an error.
+   Python, .NET, Go and Rust stop on HTTP 401 or 403. TypeScript also
+   tries legacy initialization at the same endpoint when discovery alone
+   is denied. A successful legacy handshake supersedes that denial.
+   After legacy initialization, Doctor sends
    `notifications/initialized` with the negotiated version and any valid
    session ID. It requests `tools/list` only when the server declares
    that capability.

@@ -15,6 +15,20 @@ import (
 	"time"
 )
 
+func TestInvalidPromptArgumentsDoNotRunOptionalHandler(t *testing.T) {
+	g := testServer(t)
+	if err := g.Prompt(Prompt{Name: "menu", Get: func(*Call, Object) (Object, error) {
+		t.Error("invalid arguments reached the prompt")
+		return nil, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"jsonrpc":"2.0","method":"prompts/get","id":7,"params":{"name":"menu","arguments":[]}}`
+	if raw := request(g, "", body).Body.String(); !strings.Contains(raw, "-32602") {
+		t.Fatal(raw)
+	}
+}
+
 func TestModernResourcePromptSnapshots(t *testing.T) {
 	g := testServer(t)
 	cache := Object{"contents": []Object{{"text": "cached"}}, "_meta": Object{"host": true}}
@@ -51,6 +65,53 @@ func TestModernResourcePromptSnapshots(t *testing.T) {
 	wg.Wait()
 	if len(cache) != 2 || len(obj(cache["_meta"])) != 1 || prompts.Load() != 32 {
 		t.Fatal("shared handler output mutated", cache, prompts.Load())
+	}
+}
+
+// Approval providers can return the same cached notice on a retry.
+type cachedNotice struct{ notice Object }
+
+func (cachedNotice) Mount(*Gateway) error { return nil }
+
+func (n cachedNotice) Authorize(*Call, Object, Object, Object, bool) (Object, error) {
+	return n.notice, nil
+}
+
+func TestApprovalNoticeIsOwnedByProvider(t *testing.T) {
+	notice := Object{
+		"_meta":             Object{"host": true},
+		"structuredContent": Object{"approval": Object{"status": "pending"}},
+	}
+	g, err := New(Options{Name: "bakery", URL: "https://example.org", Approvals: cachedNotice{notice}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Tool(Tool{Name: "quote", Public: true, Handle: func(*Call, Object) (Object, error) {
+		t.Error("pending approval must stop the handler")
+		return nil, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	params := Object{"name": "quote", "_meta": Object{versionKey: Current, capsKey: Object{}}}
+	doc := Object{"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params}
+	req := httptest.NewRequest("POST", "https://example.org/mcp", bytes.NewReader(jsonBytes(doc)))
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", "quote")
+	req.Header.Set("Mcp-Protocol-Version", Current)
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req)
+	modern := agentResult(t, w.Body.String())
+	if !has(obj(modern["_meta"]), infoKey) || obj(modern["_meta"])["host"] != true {
+		t.Fatal("missing gateway or provider metadata", modern)
+	}
+	if len(notice) != 2 || len(obj(notice["_meta"])) != 1 {
+		t.Fatal("gateway mutated the approval provider's map", notice)
+	}
+	delete(params, "_meta")
+	legacy := agentResult(t, request(g, "", string(jsonBytes(doc))).Body.String())
+	if has(legacy, "resultType") || has(obj(legacy["_meta"]), infoKey) {
+		t.Fatal("modern response metadata carried over to a legacy request", legacy)
 	}
 }
 

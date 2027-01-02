@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentgate-connect"
-version = "1.4.0"
+version = "1.4.1"
 description = "Host a native ASGI agent gateway, expose private Python tools and inspect websites or local servers with Doctor."
 authors = [{name = "Ben Brown"}]
 license = "MIT"
@@ -32,6 +32,18 @@ Issues = "https://github.com/bdbrown4/agentgate/issues"
 storage = ["asyncpg>=0.30,<1", "redis>=5,<9"]
 example = ["pydantic>=2,<3"]
 test = ["pytest>=8,<10", "httpx>=0.28,<1"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# Check correctness, import order, modern syntax, blocking I/O and ambiguous conditions.
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "C4", "PIE", "ASYNC2", "RUF021"]
+
+[tool.ruff.format]
+# The cross-SDK generator owns this file and checks it byte for byte.
+exclude = ["src/agentgate_connect/_guidance.py"]
+line-ending = "lf"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentgate_connect"]

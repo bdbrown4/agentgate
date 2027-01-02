@@ -35,8 +35,11 @@ class _ToolServer(MCPServer):
         for tool in tools:
             if tool.name in self.closed:
                 tool.input_schema = {**tool.input_schema, "additionalProperties": False}
-        self._allowed = {tool.name: frozenset(tool.input_schema.get("properties", {}))
-                         for tool in tools if tool.name in self.closed}
+        self._allowed = {
+            tool.name: frozenset(tool.input_schema.get("properties", {}))
+            for tool in tools
+            if tool.name in self.closed
+        }
         return tools
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
@@ -44,7 +47,10 @@ class _ToolServer(MCPServer):
             if self._allowed is None:
                 await self.list_tools()
             if self._allowed is None or arguments.keys() - self._allowed.get(name, frozenset()):
-                return CallToolResult(is_error=True, content=[TextContent(type="text", text="Unexpected tool argument")])
+                return CallToolResult(
+                    is_error=True,
+                    content=[TextContent(type="text", text="Unexpected tool argument")],
+                )
         return await super().call_tool(name, arguments, context)
 
 
@@ -61,7 +67,9 @@ class _ServiceAuth:
                 await Response(status_code=403)(scope, receive, send)
                 return
             if len(values) != 1 or not hmac.compare_digest(values[0], self.expected):
-                await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+                await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
+                    scope, receive, send
+                )
                 return
         await self.app(scope, receive, send)
 
@@ -86,8 +94,13 @@ class Connect:
         self._app: Starlette | None = None
 
     def tool(
-        self, *, public: bool = False, scopes: Sequence[str] | None = None,
-        read_only: bool | None = None, name: str | None = None, reject_unknown_arguments: bool = False,
+        self,
+        *,
+        public: bool = False,
+        scopes: Sequence[str] | None = None,
+        read_only: bool | None = None,
+        name: str | None = None,
+        reject_unknown_arguments: bool = False,
     ) -> Callable[[_F], _F]:
         """Register exactly one access policy. Hints never grant permission."""
         if type(public) is not bool or public == (scopes is not None):
@@ -95,8 +108,12 @@ class Connect:
         if type(reject_unknown_arguments) is not bool:
             raise ValueError("Expected a boolean reject_unknown_arguments setting")
         if scopes is not None and (
-            not isinstance(scopes, (list, tuple)) or not 1 <= len(scopes) <= 64
-            or any(not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}", s) for s in scopes)
+            not isinstance(scopes, (list, tuple))
+            or not 1 <= len(scopes) <= 64
+            or any(
+                not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}", s)
+                for s in scopes
+            )
             or len(set(scopes)) != len(scopes)
         ):
             raise ValueError("Invalid or duplicate scope")
@@ -110,8 +127,11 @@ class Connect:
             if self._sealed:
                 raise RuntimeError("Register all tools before exporting or serving")
             key = func.__name__ if name is None else name
-            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,77}", key)
-                    or key in self._tools or len(self._tools) >= 128):
+            if (
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,77}", key)
+                or key in self._tools
+                or len(self._tools) >= 128
+            ):
                 raise ValueError("Invalid, duplicate or excess tool")
             self._server.tool(name=key, structured_output=True)(func)
             if reject_unknown_arguments:
@@ -132,8 +152,10 @@ class Connect:
             raise ValueError("Invalid port")
         self._seal()
         return {
-            "namespace": self._namespace, "url": f"http://127.0.0.1:{port}/mcp",
-            "allowLoopback": True, "tokenEnv": self._token_env,
+            "namespace": self._namespace,
+            "url": f"http://127.0.0.1:{port}/mcp",
+            "allowLoopback": True,
+            "tokenEnv": self._token_env,
             "tools": deepcopy(self._tools),
         }
 

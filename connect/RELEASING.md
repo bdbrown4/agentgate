@@ -41,17 +41,17 @@ the inputs, resulting digest and all four packages together.
 
 ## Inspect the candidates
 
-1. Find the successful [Connect run on main](https://github.com/bdbrown4/agentgate/actions/workflows/connect.yml) for the reviewed commit. Check both the Docker and native jobs. Download its `agentgate-connect-1.4.0-<commit>` artifact within 30 days.
+1. Find the successful [Connect run on main](https://github.com/bdbrown4/agentgate/actions/workflows/connect.yml) for the reviewed commit. Check both the Docker and native jobs. Download its `agentgate-connect-1.4.1-<commit>` artifact within 30 days.
 2. Extract it to a clean directory. Compare `REVISION` with the full Git commit ID and `TOOLCHAINS.json` with the build environment. Reject local edits, an unexpected revision or a run from an untrusted branch.
 3. Run `sha256sum --check SHA256SUMS` from the extracted directory. Compare the checksums of the six packages and both metadata files with the eight lines printed in the run. Keep the original files and digest list together. Archives from another build can have different timestamps or build metadata.
 4. Review the package names, versions, contents, licenses and release notes. Confirm the intended registry account and project name before the first release. Record approval for each destination separately.
 
 | Destination | What the owner reviews | Publication boundary |
 | --- | --- | --- |
-| [PyPI](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) | `agentgate_connect-1.4.0-py3-none-any.whl` and `agentgate_connect-1.4.0.tar.gz` | Both belong to `agentgate-connect`. Install the wheel and run `agentgate-doctor-py --help`. |
-| [NuGet](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) | `AgentGate.Connect.1.4.0.nupkg` and `AgentGate.Connect.Doctor.1.4.0.nupkg` | The first is the library. The second is the standalone .NET tool, built with the packaged library. Review both IDs. |
-| [Go](https://go.dev/doc/modules/managing-source) | `agentgate-connect-go-v1.4.0.zip` | The ZIP is a test of the module layout. Publishing uses the Git tag `sdks/go/v1.4.0` at the approved commit. Compare the downloaded module checksum with the `h1:` value in the Go job. |
-| [crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html) | `agentgate-connect-1.4.0.crate` | Review `agentgate-connect` from `sdks/rust`. Work from the exact clean revision and locked dependencies. If Cargo repacks the source, compare its contents before release. |
+| [PyPI](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) | `agentgate_connect-1.4.1-py3-none-any.whl` and `agentgate_connect-1.4.1.tar.gz` | Both belong to `agentgate-connect`. Install the wheel and run `agentgate-doctor-py --help`. |
+| [NuGet](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) | `AgentGate.Connect.1.4.1.nupkg` and `AgentGate.Connect.Doctor.1.4.1.nupkg` | The first is the library. The second is the standalone .NET tool, built with the packaged library. Review both IDs. |
+| [Go](https://go.dev/doc/modules/managing-source) | `agentgate-connect-go-v1.4.1.zip` | The ZIP is a test of the module layout. Publishing uses the Git tag `sdks/go/v1.4.1` at the approved commit. Compare the downloaded module checksum with the `h1:` value in the Go job. |
+| [crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html) | `agentgate-connect-1.4.1.crate` | Review `agentgate-connect` from `sdks/rust`. Work from the exact clean revision and locked dependencies. If Cargo repacks the source, compare its contents before release. |
 
 After release, install each approved version in a clean consumer project and run its Doctor against the [local example](../docs/connect.md). Verify the expected tool names and `toolCalls: 0`. A new Go version requires a new tag. Never retarget a published version.
 
@@ -78,7 +78,7 @@ the six individual package hashes describe different files.
 4. Install from the public source and check behavior. Verify the PyPI
    digests, compare the NuGet library and tool assemblies after registry
    signing, and compare the crates.io checksum. For Go, push the reviewed
-   `sdks/go/v1.4.0` tag separately and verify both module and `go.mod` sums.
+   `sdks/go/v1.4.1` tag separately and verify both module and `go.mod` sums.
    If a registry partially accepted a release, first inspect the accepted
    package. Never overwrite, move a tag or silently skip a conflicting file.
 
@@ -88,7 +88,7 @@ the six individual package hashes describe different files.
 | `nuget` | Set the same repository and file with environment `nuget`. Allow the library and tool IDs. Supply the NuGet profile username to the workflow. |
 | `crates-io` | For the first publish only, select the bootstrap option. Use the short-lived `CRATES_IO_TOKEN` Actions secret with `publish-new` for `agentgate-connect`. Revoke that token after use. For existing projects, configure the [crates.io publisher](https://github.com/rust-lang/crates-io-auth-action) with environment `crates-io` and leave bootstrap off. |
 
-For TypeScript, the release-commit tag `v4.4.0` must match the npm
+For TypeScript, the release-commit tag `v4.4.1` must match the npm
 workspace version. The [npm workflow](../.github/workflows/publish.yml)
 stages the package for owner approval. Compare its printed integrity with
 the public version before checking the GitHub Packages mirror. See
@@ -102,11 +102,23 @@ Use a clean checkout at the revision you are reviewing. Follow the [Connect work
 | --- | --- |
 | TypeScript | Pack the current build into `connect/artifacts`. Install that tarball under `connect/artifacts/installed`. Check the [SDK reference](../docs/language-reference.md) with `node connect/check-sdk-reference.mjs`. |
 | Python | Use a fresh virtual environment. Build the sdist and wheel, install the wheel with the `example,test,storage` extras used by CI, then run `python -m pip check`. Point `AGENTGATE_DOCTOR_PYTHON` at the installed executable. |
-| .NET | Use a fresh NuGet cache and the local candidate feed. Supply `-p:RepositoryCommit=$(git rev-parse HEAD)` to both pack commands. Build both bakeries, the contract runner and Doctor with `UsePackedConnect=true`. Check that the library type in `project.assets.json` is `package`. Point `AGENTGATE_DOCTOR_DOTNET` at the installed tool. |
+| .NET | Use a fresh `NUGET_PACKAGES` directory and the local candidate feed. Remove earlier builds from `NUGET_FALLBACK_PACKAGES` for this process. Supply `-p:RepositoryCommit=$(git rev-parse HEAD)` to both pack commands. Build both bakeries, the contract runner and Doctor with `UsePackedConnect=true`. Check that the library type in `project.assets.json` is `package`. The packed guide checks compare the DLL bytes with the candidate, since two builds can share a version. Point `AGENTGATE_DOCTOR_DOTNET` at the installed tool. |
 | Go | Run `python connect/package-go.py`. It builds the module ZIP, downloads it via a temporary file proxy, compares each member and builds both examples and the consumer. |
-| Rust | Run `cargo package --locked` in `sdks/rust`. Build the binary, examples and contract consumer from the unpacked crate using the workflow's manifest paths. The guide check uses `package/agentgate-connect-1.4.0` under `CARGO_TARGET_DIR`, defaulting to `sdks/rust/target`. |
+| Rust | Run `cargo package --locked` in `sdks/rust`. Run the unpacked crate's default tests first. Then use the workflow's manifest paths and `--all-features` to build Doctor and both examples, followed by the contract consumer. Reversing the order can replace Doctor with a build that lacks the storage drivers. The guide check uses `package/agentgate-connect-1.4.1` under `CARGO_TARGET_DIR`, defaulting to `sdks/rust/target`. |
 
-The [guide check](doc-snippets.py) builds the examples with the normal toolchains. When it starts each native quote or OAuth server, it restricts `PATH` to that example's temporary directory and omits the host's application credentials. The example runs on a temporary loopback port. The OAuth flow uses a freshly generated local key.
+In `--packed` mode the [guide check](doc-snippets.py) verifies the resolved
+Node entry and compares the installed JavaScript with the tarball in
+`connect/artifacts`. It checks the isolated Python interpreter against
+the wheel in `sdks/python/dist`. Keep both archives in place. A workspace
+link or an editable install can otherwise hide a packaging error.
+
+The [programmatic Doctor examples](../docs/native-doctor.md) run against a
+temporary loopback peer. The harness substitutes its port, checks each exit
+code and verifies that the only RPCs are discovery and tool listing.
+
+The guide check builds the examples with the normal toolchains. When it starts each native quote or OAuth server, it restricts `PATH` to that example's temporary directory and omits the host's application credentials. The example runs on a temporary loopback port. The OAuth flow uses a freshly generated local key.
+
+For a focused check of the [language reference](../docs/language-reference.md), run `node connect/check-sdk-reference.mjs` after building TypeScript and `python connect/doc-snippets.py --packed --guide language-reference` after preparing the four native packages. The latter checks Python attributes, compiles C# references, looks up Go symbols with `go doc` and resolves Rust paths with `rustdoc`. To check one column, append `python`, `csharp`, `go` or `rust`.
 
 Now rerun the client-facing checks. The [public gateway suite](gateway-conformance.py) sends the same requests to each HTTP process. That includes the executable examples from [Trace a live quote](../docs/native-protocols.md). The [pairing suite](gateway-matrix.py) inspects each public gateway with every Doctor. The final command covers the optional private service connection separately.
 

@@ -1,15 +1,24 @@
 """Standalone gateway entry point."""
 
 import argparse
+import sys
 from ipaddress import ip_address
 from pathlib import Path
-import sys
+from typing import NoReturn
 
 from ._standalone import ConnectError, Standalone, positive
 
 
+class PrivateArgumentParser(argparse.ArgumentParser):
+    """Let the caller report a safe stage instead of echoing credentials or paths."""
+
+    def error(self, message: str) -> NoReturn:
+        raise ValueError()
+
+
 def server_for(app, host, port, *, announce=True):
     import uvicorn
+
     address = f"[{host}]" if ":" in host else host
 
     class Server(uvicorn.Server):
@@ -24,8 +33,19 @@ def server_for(app, host, port, *, announce=True):
             app.mcp.close_all()
             await super().shutdown(sockets=sockets)
 
-    return Server(uvicorn.Config(app, host=host, port=port, access_log=False, proxy_headers=False,
-                                 timeout_graceful_shutdown=5, lifespan="on", log_level="critical", ws="none"))
+    return Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            access_log=False,
+            proxy_headers=False,
+            timeout_graceful_shutdown=5,
+            lifespan="on",
+            log_level="critical",
+            ws="none",
+        )
+    )
 
 
 async def serve(app, host, port):
@@ -35,20 +55,24 @@ async def serve(app, host, port):
 
 
 async def run(args):
-    parser = argparse.ArgumentParser(prog="agentgate-doctor-py connect", allow_abbrev=False)
+    parser = PrivateArgumentParser(prog="agentgate-doctor-py connect", allow_abbrev=False)
     parser.add_argument("config", type=Path)
     parser.add_argument("--port", type=int)
     parser.add_argument("--host", default="127.0.0.1")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--validate", action="store_true", help="Check local files without credentials or upstreams")
-    mode.add_argument("--check", action="store_true", help="Load credentials and check discovery without business calls")
+    mode.add_argument(
+        "--validate", action="store_true", help="Check local files without credentials or upstreams"
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="Load credentials and check discovery without business calls",
+    )
     if "--help" in args or "-h" in args:
         parser.print_help()
         return 0
     stage = "Check the configuration filename, options, listen address and port."
     try:
-        # Keep operator-provided text out of the console, even for parser errors.
-        parser.error = lambda _: (_ for _ in ()).throw(ValueError())
         flags = parser.parse_args(args)
         if "%" in flags.host:
             raise ValueError()

@@ -3,18 +3,37 @@
 A step maps possible input offsets to reachable ends. A repeated character
 costs one pass even if many repetitions overlap. Only single atoms repeat.
 """
+
 from __future__ import annotations
 
+import json
 from bisect import bisect_right
+from collections.abc import Callable
 from functools import lru_cache
 from importlib.resources import files
-import json
 
 _MAX = (1 << 53) - 1
 _CONTROL = {"n": 10, "r": 13, "t": 9, "f": 12, "v": 11, "0": 0}
 _SYNTAX = "^$\\.*+?()[]{}|/"
-_WHITESPACE = frozenset((9, 10, 11, 12, 13, 32, 160, 0x1680, *range(0x2000, 0x200B),
-                         0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF))
+_WHITESPACE = frozenset(
+    (
+        9,
+        10,
+        11,
+        12,
+        13,
+        32,
+        160,
+        0x1680,
+        *range(0x2000, 0x200B),
+        0x2028,
+        0x2029,
+        0x202F,
+        0x205F,
+        0x3000,
+        0xFEFF,
+    )
+)
 
 
 def units(text: str) -> int:
@@ -30,7 +49,11 @@ def _word(c):
     return 48 <= c <= 57 or 65 <= c <= 90 or 97 <= c <= 122 or c == 95
 
 
-def _assertion(symbol):
+# Each step maps reachable start offsets to reachable end offsets.
+_Step = Callable[[list[int], bytearray], bytearray]
+
+
+def _assertion(symbol: str) -> _Step:
     def run(chars, starts):
         ends = bytearray(len(starts))
         if symbol == "^":
@@ -45,10 +68,11 @@ def _assertion(symbol):
                     ends[i] = start
                 previous = current
         return ends
+
     return run
 
 
-def _repeat(atom, low, high):
+def _repeat(atom: Callable[[int], bool], low: int, high: int) -> _Step:
     def run(chars, starts):
         ends = bytearray(len(starts))
         if low >= len(starts):
@@ -63,10 +87,11 @@ def _repeat(atom, low, high):
             if latest >= begin and latest >= i - high:
                 ends[i] = 1
         return ends
+
     return run
 
 
-def _branch(choices):
+def _branch(choices: list[list[_Step]]) -> _Step:
     def run(chars, starts):
         ends = bytearray(len(starts))
         for sequence in choices:
@@ -78,6 +103,7 @@ def _branch(choices):
             for i, state in enumerate(current):
                 ends[i] |= state
         return ends
+
     return run
 
 
@@ -99,7 +125,7 @@ class _Parser:
         self.pos = 0
 
     def peek(self):
-        return self.source[self.pos:self.pos + 1]
+        return self.source[self.pos : self.pos + 1]
 
     def take(self):
         token = self.peek()
@@ -123,7 +149,7 @@ class _Parser:
                 break
         if start == self.pos or (width and self.pos - start != width):
             _invalid()
-        value = int(self.source[start:self.pos], base)
+        value = int(self.source[start : self.pos], base)
         if value > _MAX:
             _invalid()
         return value
@@ -166,7 +192,7 @@ class _Parser:
             close = self.source.find("}", self.pos)
             if close < 0:
                 _invalid()
-            name, self.pos = self.source[self.pos:close], close + 1
+            name, self.pos = self.source[self.pos : close], close + 1
             table = _unicode()
             if name not in table["aliases"]:
                 _invalid()
@@ -201,7 +227,9 @@ class _Parser:
         low = high = 1
         if self.eat("{"):
             low = self.number()
-            high = (self.number() if self.peek() != "}" else _MAX) if self.eat(",") else low
+            high = low
+            if self.eat(","):
+                high = _MAX if self.peek() == "}" else self.number()
             if high < low or not self.eat("}"):
                 _invalid()
             self.eat("?")
@@ -211,10 +239,10 @@ class _Parser:
             self.eat("?")
         return _repeat(test, low, high)
 
-    def parse(self, depth=0):
+    def parse(self, depth: int = 0) -> _Step:
         if depth > 64:
             _invalid()
-        choices = [[]]
+        choices: list[list[_Step]] = [[]]
         while self.peek() and self.peek() != ")":
             if self.eat("|"):
                 choices.append([])
@@ -248,4 +276,5 @@ def compile_pattern(source: str):
 
     def matches(text):
         return any(run(list(map(ord, text)), bytearray([1]) * (len(text) + 1)))
+
     return matches

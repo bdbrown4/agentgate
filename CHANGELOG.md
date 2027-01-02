@@ -4,6 +4,74 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [4.4.1] - 2027-01-02
+
+TypeScript 4.4.1 and AgentGate Connect 1.4.1 tighten recovery after an
+interrupted payment. Before updating shared workers, read the
+[payment rollout steps](docs/migration.md#typescript-441-and-connect-141).
+No change to public package names or gateway entry points is required.
+
+### Fixed
+
+- Retain payment terms through an uncertain dispatch. A cancellation
+  during dispatch requires reconciliation. Release an interrupted budget
+  hold only when its identity and amount match the original claim.
+- Verify recovered amounts against the approved currency, scale, network
+  and limit. A partial capture remains observable and cannot complete a
+  full ACP order. Prevent stale checkout snapshots from undoing refunds,
+  failures or pending reconciliation.
+- In Rust, check checkout ownership throughout session edits and
+  completion. Prevent a late worker from overwriting a newer edit.
+- Keep AP2 consent claims single-use across release and reuse. Wait for
+  old temporary release markers to expire before accepting new claims.
+- Protect private approval failures on both JSON and event streams,
+  release cancelled MCP requests, and validate A2A artifacts before
+  binding tasks. Stop journal migration on malformed scoped records.
+- Report a Python MCP discovery deadline as a timeout even when the
+  event loop delivers the timer callback before the next clock tick.
+  Explicit caller cancellation keeps its own outcome.
+- Keep TypeScript Doctor within its discovery budget, including when
+  the homepage is missing or the conventional MCP path returns HTML.
+  Correct generated scoped tool examples and simulation inputs.
+
+- Recheck payment ownership and cancellation after reserving funds and
+  before dispatch. On interruption before dispatch, release known holds
+  before allowing a retry. In Python and Go, recheck the approval
+  policy before consuming a grant. In TypeScript, retain uncertain provider
+  outcomes for reconciliation. See [recovery](docs/transactions.md).
+- Reject an incomplete ACP payment instrument in Rust even if a legacy
+  token is also present. Legacy requests that omit the instrument still work.
+- Refuse new ACP checkout completions at the exact expiration instant in
+  Go, .NET and Rust, matching Python and TypeScript. Existing receipts and
+  unresolved payment attempts keep their recovery paths.
+- Check the payment journal before resuming an expired ACP session in
+  Go, Rust and .NET. In Rust, preserve the attempt key if a running payment
+  was cancelled while the provider could still be acting. In Python,
+  defer recovery if the journal cannot be read after checkout expiry.
+- Preserve storage failures during budget cleanup in Python, .NET and Rust,
+  even when the backend uses the same message as a closed reservation.
+- Keep request-specific MCP fields out of cached approval notices in Go
+  and Python. Preserve the request ID and structured error details when a
+  tool returns malformed metadata. Reject malformed prompt arguments in Go
+  and .NET before invoking the handler.
+- Finish outstanding .NET progress writes before the final reply. Serialize
+  concurrent SQLite shutdown in Python and run gateway cleanup once.
+- Recognize a direct GET 405 at the conventional MCP endpoint in
+  TypeScript and .NET [Doctor](docs/doctor.md) when the server allows POST
+  or omits the Allow header.
+- Check the shape of federated A2A task responses in TypeScript before
+  recording a task binding.
+
+### Changed
+
+- Separate HTTP framing, tool execution, discovery and payment recovery
+  into smaller native components. Public package entry points stay the same.
+- Clarify approval retries, payment evidence and CLI side effects. Test
+  the documentation against packaged SDKs and run the approval and
+  spending examples with isolated data.
+
 ## [4.4.0] - 2026-12-29
 
 TypeScript 4.4.0 and AgentGate Connect 1.4.0 add [search quality](docs/search-quality.md)

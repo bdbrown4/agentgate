@@ -1,10 +1,15 @@
 """Windows-only ownership of a local Doctor process and all its descendants."""
+
 from __future__ import annotations
 
-from contextlib import ExitStack
 import ctypes as c
-from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG, LPCWSTR, LPVOID
 import subprocess
+import sys
+from contextlib import ExitStack
+from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG, LPCWSTR, LPVOID
+
+if sys.platform != "win32":
+    raise ImportError("Windows job objects require Windows")
 
 # Start suspended so even a package runner that immediately starts another
 # process cannot outpace job assignment. The handle is not inheritable.
@@ -20,19 +25,36 @@ _THREAD_QUERY_LIMITED_INFORMATION = 0x800
 
 class _Limits(c.Structure):
     _fields_ = [
-        ("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", DWORD),
-        ("min_working_set", c.c_size_t), ("max_working_set", c.c_size_t),
-        ("active_processes", DWORD), ("affinity", c.c_size_t), ("priority", DWORD), ("scheduling", DWORD),
+        ("process_time", c.c_int64),
+        ("job_time", c.c_int64),
+        ("flags", DWORD),
+        ("min_working_set", c.c_size_t),
+        ("max_working_set", c.c_size_t),
+        ("active_processes", DWORD),
+        ("affinity", c.c_size_t),
+        ("priority", DWORD),
+        ("scheduling", DWORD),
     ]
 
 
 class _ExtendedLimits(c.Structure):
-    _fields_ = [("basic", _Limits), ("io_counters", c.c_uint64 * 6), ("memory_limits", c.c_size_t * 4)]
+    _fields_ = [
+        ("basic", _Limits),
+        ("io_counters", c.c_uint64 * 6),
+        ("memory_limits", c.c_size_t * 4),
+    ]
 
 
 class _Thread(c.Structure):
-    _fields_ = [("size", DWORD), ("usage", DWORD), ("id", DWORD), ("owner", DWORD),
-                ("priority", LONG), ("delta", LONG), ("flags", DWORD)]
+    _fields_ = [
+        ("size", DWORD),
+        ("usage", DWORD),
+        ("id", DWORD),
+        ("owner", DWORD),
+        ("priority", LONG),
+        ("delta", LONG),
+        ("flags", DWORD),
+    ]
 
 
 _kernel = c.WinDLL("kernel32", use_last_error=True)
@@ -93,7 +115,9 @@ def start(pid: int):
         if not _set_limits(job, _EXTENDED_LIMIT_INFORMATION, c.byref(limits), c.sizeof(limits)):
             raise c.WinError()
         with ExitStack() as handles:
-            process = _handle(handles, _open_process(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid))
+            process = _handle(
+                handles, _open_process(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+            )
             if not _assign(job, process):
                 raise c.WinError()
             _resume_child(pid)

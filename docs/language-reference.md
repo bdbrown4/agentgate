@@ -20,7 +20,7 @@ This is a task and symbol index. Function arguments, return types and host adapt
 
 ## TypeScript entry points
 
-The index covers **22 entry points** and **154 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. It checks documentation coverage. The [release checks](../connect/RELEASING.md) exercise the behaviors independently.
+The index covers **22 entry points** and **154 distinct runtime exports**. A re-export has one row even when multiple modules provide it. The [reference check](../connect/check-sdk-reference.mjs) loads the built package, checks the entry point list and requires a mapping for every runtime export. The [native reference check](../connect/guide_reference.py) resolves the SDK names in the other four columns against local packages. It skips framework adapters. These checks catch missing names. The [release checks](../connect/RELEASING.md) exercise behavior independently.
 
 | Import path | Use it for |
 | --- | --- |
@@ -100,8 +100,8 @@ Use [native identity](native-identity.md) to authenticate host requests. The sco
 | `createPostgresStore` | `PostgresStore` | `SqlStateStore.Postgres` | `state.NewPostgresStore` | `state::PostgresStore::postgres` |
 | `createSqliteStore` | `SQLiteStore` | `SqlStateStore.SQLite` | `state.NewSQLiteStore` | `state::SqliteStore::sqlite` |
 | `OperationJournal` | `OperationJournal` | `OperationJournal` | `gateway.NewOperationJournal` | `operations::OperationJournal` |
-| `OperationConflictError` | `OperationConflictError` | `OperationConflictException` | `gateway.ErrOperationConflict` | `OperationError::Conflict` |
-| `OperationTransitionError` | `OperationTransitionError` | `OperationTransitionException` | `gateway.ErrOperationTransition` | `OperationError::Transition` |
+| `OperationConflictError` | `OperationConflictError` | `OperationConflictException` | `gateway.ErrOperationConflict` | `operations::OperationError::Conflict` |
+| `OperationTransitionError` | `OperationTransitionError` | `OperationTransitionException` | `gateway.ErrOperationTransition` | `operations::OperationError::Transition` |
 | `stableStringify` | `stable_stringify` | `Arguments.StableStringify` | `gateway.StableStringify` | `operations::stable_stringify` |
 | `hashArguments` | `hash_arguments` | `Arguments.HashArguments` | `gateway.HashArguments` | `operations::hash_arguments` |
 
@@ -198,7 +198,7 @@ Each native server generates its own page and tool descriptors and ships the bro
 | `transactionClaim` | `transactions.transaction_claim` | `TransactionJournal.Claim` | `transactions.Claim` | `transactions::transaction_claim` |
 | `TransactionJournal` | `transactions.TransactionJournal` | `TransactionJournal` | `transactions.NewJournal` | `transactions::TransactionJournal` |
 | `TransactionError` | `transactions.TransactionError` | `TransactionException` | `transactions.ErrConflict and peers` | `transactions::TransactionError` |
-| `assessSearchQuality` | `assess_search_quality` | `Doctor.AssessSearchQuality` | `doctor.AssessSearchQuality` | `doctor::assess_search_quality` |
+| `assessSearchQuality` | `doctor.assess_search_quality` | `Doctor.AssessSearchQuality` | `doctor.AssessSearchQuality` | `doctor::assess_search_quality` |
 | `probeSite` | `Doctor.check` | `Doctor.CheckAsync` | `doctor.Check` | `Doctor::check` |
 | `formatDoctorReport` | `DoctorReport.format` | `DoctorReport.Format` | `doctor.Report.String` | `doctor::Report Display` |
 | `DoctorUsageError` | `ValueError` | `ArgumentException` | `error from doctor.Check` | `doctor::OptionsError` |

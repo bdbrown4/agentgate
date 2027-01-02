@@ -97,19 +97,19 @@ export function readableText(body: string, format: 'html' | 'markdown', link?: (
     // Reference definitions are destinations, not part of the visible label.
     const references = new Map<string, string>();
     const key = (label: string) => label.trim().toLowerCase().replace(/\s+/g, ' ');
-    text = text.replace(/^ {0,3}\[([^\[\]\r\n]+)\]:[ \t]*<?([^\s<>]+)>?[^\r\n]*/gm,
+    text = text.replace(/^ {0,3}\[([^[\]\r\n]+)\]:[ \t]*<?([^\s<>]+)>?[^\r\n]*/gm,
       (_, label, href) => {
         if (!references.has(key(label))) references.set(key(label), href);
         return '';
       });
     // Keep the label as text. A fetcher can discard the link destination.
-    text = text.replace(/(!?)\[([^\[\]\r\n]*)\]\(\s*<?([^\s()<>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
+    text = text.replace(/(!?)\[([^[\]\r\n]*)\]\(\s*<?([^\s()<>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
       (_, image, label, href) => {
         if (!image) link?.(href);
         return ' ' + label + ' ';
       });
     if (references.size) {
-      text = text.replace(/(!?)\[([^\[\]\r\n]+)\](?:\[([^\[\]\r\n]*)\])?/g,
+      text = text.replace(/(!?)\[([^[\]\r\n]+)\](?:\[([^[\]\r\n]*)\])?/g,
         (original, image, label, id) => {
           const href = references.get(key(id || label));
           if (!href) return original;

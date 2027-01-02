@@ -53,7 +53,7 @@ test('SSE reader joins multi-line frames, matches the RPC ID and closes an open 
     });
     return new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
   } }, 'tools/list', {});
-  assert.equal(response.result.name, 'café');
+  assert.deepEqual(response.result, { name: 'café' });
   assert.ok(cancelled);
 });
 

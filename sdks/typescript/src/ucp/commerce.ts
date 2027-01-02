@@ -3,7 +3,7 @@ import { hashArguments } from '../approval.ts';
 import { type JsonSchema, validateJsonSchema } from '../validate.ts';
 import { https } from './authority.ts';
 import { type Operation, type OperationInput, UcpError } from './operations.ts';
-import { record } from './profiles.ts';
+import { isRecord as record } from '../json-object.ts';
 
 type Data = Record<string, unknown>;
 type Result<T> = T | Promise<T>;

@@ -105,38 +105,38 @@ public sealed record Money
     }
     /// <summary>Only identical assets can be added.</summary>
     public static Money operator +(Money a, Money b) => a.Format == b.Format
-        ? new Money(a.Minor+b.Minor,a.Format) : throw new ArgumentException("Currency mismatch");
+        ? new Money(a.Minor + b.Minor, a.Format) : throw new ArgumentException("Currency mismatch");
     /// <summary>Exact invariant amount and asset name.</summary>
     public override string ToString()
     {
         int d = Format.Decimals;
-        string digits = Minor.ToString(CultureInfo.InvariantCulture).PadLeft(d+1, '0');
-        return (d == 0 ? digits : digits.Insert(digits.Length-d, ".")) + " " + Format.Code +
+        string digits = Minor.ToString(CultureInfo.InvariantCulture).PadLeft(d + 1, '0');
+        return (d == 0 ? digits : digits.Insert(digits.Length - d, ".")) + " " + Format.Code +
             (Format.Network is null ? "" : $" ({Format.Network})");
     }
     /// <summary>Nested JSON for receipts and reservations.</summary>
     public JsonObject ToJson() => new() { ["minor"] = Minor, ["format"] = Format.ToJson() };
     /// <summary>Flat, unambiguous representation for consent.</summary>
-    public JsonObject ToTerms() { var x=Format.ToJson(); x["minor"]=Minor; return x; }
+    public JsonObject ToTerms() { var x = Format.ToJson(); x["minor"] = Minor; return x; }
 }
 
 /// <summary>Permissions and deterministic approval terms shared across payment adapters.</summary>
 public static class PaymentRules
 {
     /// <summary>Operations which can move or reserve funds.</summary>
-    public static IReadOnlyList<string> SpendingActions => ["authorize","pay","capture","refund"];
+    public static IReadOnlyList<string> SpendingActions => ["authorize", "pay", "capture", "refund"];
     /// <summary>Scope label for an action.</summary>
-    public static string Scope(string action) => "payments:"+action;
+    public static string Scope(string action) => "payments:" + action;
     /// <summary>Only read also grants quote. No read grants a write.</summary>
     public static HashSet<string> ActionsFromScopes(IEnumerable<string> scopes)
     {
-        string[] actions=["authorize","pay","capture","refund","read","quote","cancel"];
-        var result = actions.Where(a=>scopes.Contains(Scope(a))).ToHashSet(StringComparer.Ordinal);
+        string[] actions = ["authorize", "pay", "capture", "refund", "read", "quote", "cancel"];
+        var result = actions.Where(a => scopes.Contains(Scope(a))).ToHashSet(StringComparer.Ordinal);
         if (result.Contains("read")) result.Add("quote");
         return result;
     }
     /// <summary>Require explicit permission for the requested action.</summary>
-    public static void Require(IEnumerable<string> scopes,string action)
+    public static void Require(IEnumerable<string> scopes, string action)
     {
         if (!ActionsFromScopes(scopes).Contains(action))
             throw new UnauthorizedAccessException($"Missing scope {Scope(action)} (a {action} grant does not follow from any other)");
@@ -144,16 +144,24 @@ public static class PaymentRules
     /// <summary>Hash canonical payment terms. Array order matters and metadata stays bound.</summary>
     public static string TermsFingerprint(JsonObject terms)
     {
-        var lines=new JsonArray();
-        foreach(var item in terms["items"]!.AsArray())
-            lines.Add(new JsonObject{["id"]=item!["id"]!.DeepClone(),["quantity"]=item["quantity"]!.DeepClone(),
-                ["unit"]=Money.Read(item["unit"]).ToTerms()});
+        var lines = new JsonArray();
+        foreach (var item in terms["items"]!.AsArray())
+            lines.Add(new JsonObject
+            {
+                ["id"] = item!["id"]!.DeepClone(),
+                ["quantity"] = item["quantity"]!.DeepClone(),
+                ["unit"] = Money.Read(item["unit"]).ToTerms()
+            });
         return Arguments.HashArguments(new JsonObject
         {
-            ["merchant"]=terms["merchant"]!.DeepClone(),["action"]=terms["action"]!.DeepClone(),
-            ["items"]=lines,["total"]=Money.Read(terms["total"]).ToTerms(),["currency"]=terms["currency"]!.DeepClone(),
-            ["expiresAt"]=terms["expiresAt"]?.DeepClone(),["method"]=terms["method"]?.DeepClone(),
-            ["metadata"]=terms["metadata"]?.DeepClone()??new JsonObject()
+            ["merchant"] = terms["merchant"]!.DeepClone(),
+            ["action"] = terms["action"]!.DeepClone(),
+            ["items"] = lines,
+            ["total"] = Money.Read(terms["total"]).ToTerms(),
+            ["currency"] = terms["currency"]!.DeepClone(),
+            ["expiresAt"] = terms["expiresAt"]?.DeepClone(),
+            ["method"] = terms["method"]?.DeepClone(),
+            ["metadata"] = terms["metadata"]?.DeepClone() ?? new JsonObject()
         });
     }
 }

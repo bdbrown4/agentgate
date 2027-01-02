@@ -78,10 +78,22 @@ public sealed partial class DoctorReport
     /// <summary>Serialize the shared native Doctor report for CI.</summary>
     public string ToJson() => JsonSerializer.Serialize(new
     {
-        schemaVersion = 1, tool = "agentgate-doctor", engine = "dotnet", agentgate = Doctor.Version,
-        Transport, Url, Origin, Ok, Incomplete, DurationMs, Checks,
+        schemaVersion = 1,
+        tool = "agentgate-doctor",
+        engine = "dotnet",
+        agentgate = Doctor.Version,
+        Transport,
+        Url,
+        Origin,
+        Ok,
+        Incomplete,
+        DurationMs,
+        Checks,
         summary = new[] { "pass", "warn", "fail", "skip" }.ToDictionary(s => s, s => checks.Count(c => c.Status == s)),
-        tools = new { count = Listed.Count, Listed }, ToolCalls, Handshake, Assessments
+        tools = new { count = Listed.Count, Listed },
+        ToolCalls,
+        Handshake,
+        Assessments
     }, ReportOptions);
 
     private static readonly JsonSerializerOptions ReportOptions = new(JsonSerializerDefaults.Web)

@@ -35,7 +35,7 @@ public sealed partial class Doctor
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private sealed record Page(int Status = 0, string Media = "", string Body = "",
-        HttpResponseHeaders? Headers = null, Uri? Final = null)
+        HttpResponseHeaders? Headers = null, Uri? Final = null, bool AllowsPost = false)
     {
         public string Header(string name) => Headers != null && Headers.TryGetValues(name, out var values)
             ? string.Join(",", values) : "";
@@ -179,7 +179,11 @@ public sealed partial class Doctor
                     ? OutboundHttp.TextEncoding(response) : null;
                 body = await Read(stream, media == "text/event-stream" ? id : null, limit.Token, encoding);
             }
-            return new((int)response.StatusCode, media, body, response.Headers, uri);
+            // HttpClient classifies Allow as a content header.
+            var allowsPost = response.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed
+                && (!response.Content.Headers.Contains("Allow")
+                    || response.Content.Headers.Allow.Contains("POST", StringComparer.OrdinalIgnoreCase));
+            return new((int)response.StatusCode, media, body, response.Headers, uri, allowsPost);
         }
 
         public async Task<Page> Get(string? reference, CancellationToken token, bool anonymous = false,

@@ -1,3 +1,4 @@
+import { isRecord as record, objectValue } from '../json-object.ts';
 import { compileCompactSchema } from '../compact-schema.ts';
 import { cleanMetadata } from '../metadata.ts';
 import { MCP_MODERN_VERSION, MCP_PROTOCOL_VERSIONS, type McpTool, type McpToolResult } from '../surfaces/mcp.ts';
@@ -9,10 +10,6 @@ import type { FederatedMcp } from './types.ts';
 
 type McpRequest = (method: string, params: Record<string, unknown>, fields?: Record<string, string>) => Promise<unknown>;
 type Descriptor = Pick<McpTool, 'title' | 'description' | 'inputSchema' | 'outputSchema'>;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function invalid(reason: string): never {
   throw new Error('MCP federation: ' + reason);
@@ -54,11 +51,12 @@ async function withConnection<T>(
   }
   signal.addEventListener('abort', close, { once: true });
   try {
-    const version = init.result?.protocolVersion;
-    if (!MCP_PROTOCOL_VERSIONS.includes(version) || version === MCP_MODERN_VERSION) {
+    const result = objectValue(init.result);
+    const version = MCP_PROTOCOL_VERSIONS.find(candidate => candidate === result?.protocolVersion);
+    if (!version || version === MCP_MODERN_VERSION) {
       invalid('unsupported legacy protocol revision');
     }
-    if (startup) observeVersion(source, version, init.result?.serverInfo?.version, true);
+    if (startup) observeVersion(source, version, objectValue(result?.serverInfo)?.version, true);
     headers['mcp-protocol-version'] = version;
     await rpc(source, 'notifications/initialized', {}, { headers, signal, notification: true });
     return await run(async (method, params) => (await rpc(source, method, params, { headers, signal })).result);
