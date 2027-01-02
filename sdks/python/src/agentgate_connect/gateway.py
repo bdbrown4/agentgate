@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AsyncExitStack
 from contextvars import copy_context
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
@@ -130,6 +131,10 @@ class _CallbackPool:
         # A cancelled asyncio wrapper is not evidence that its host thread stopped.
         work.add_done_callback(lambda _: self._free.release())
         return await asyncio.wrap_future(work)
+
+    def close(self) -> None:
+        # A timed-out handler may still be finishing on its worker thread.
+        self._workers.shutdown(wait=False)
 
 
 async def invoke(handler, *args, _pool=None):
@@ -282,6 +287,7 @@ class AgentGateway:
         self._sync = _CallbackPool(sync_workers, "agentgate-host")
         self._audit = _CallbackPool(4, "agentgate-audit")
         self._retained: set[asyncio.Task] = set()
+        self._shutdown_task: asyncio.Task[None] | None = None
         self.name, self.url, self.description = name, _origin(url), description
         self._configured_origin = url.rstrip("/")
         if (
@@ -693,12 +699,21 @@ class AgentGateway:
             # Remove the settled snapshot without dropping later additions.
             self._retained.difference_update(pending)
 
-    async def aclose(self):
-        """Drain accepted writes and close pooled HTTP clients at application shutdown."""
+    async def aclose(self) -> None:
+        """Share one shutdown across waiters, even if the first caller disconnects."""
+        if self._shutdown_task is None:
+            self._shutdown_task = asyncio.create_task(self._shutdown())
+        await asyncio.shield(self._shutdown_task)
+
+    async def _shutdown(self) -> None:
         self.mcp.close_all()
         await self.drain()
-        for close in self._closers.values():
-            await close()
+        # Keep registration order and close the remaining resources on failure.
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(self._audit.close)
+            cleanup.callback(self._sync.close)
+            for close in reversed(self._closers.values()):
+                cleanup.push_async_callback(close)
 
     async def emit(self, kind, **data):
         if self.on_event:

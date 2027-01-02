@@ -33,6 +33,66 @@ def test_gateway_closes_a_shared_identity_provider_only_once():
     assert closed == [shared, other]
 
 
+def test_gateway_shutdown_survives_a_cancelled_waiter_and_repeat_calls():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        events = []
+
+        class Provider:
+            async def __call__(self, request):
+                return None
+
+            async def aclose(self):
+                events.append("closing")
+                started.set()
+                await release.wait()
+                events.append("closed")
+
+        provider = Provider()
+        gateway = AgentGateway(**SITE, authenticators=[provider, provider])
+        first = asyncio.create_task(gateway.aclose())
+        await asyncio.wait_for(started.wait(), 2)
+        second = asyncio.create_task(gateway.aclose())
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert not second.done()
+        release.set()
+        await asyncio.wait_for(second, 2)
+        await gateway.aclose()
+        assert events == ["closing", "closed"]
+
+    asyncio.run(run())
+
+
+def test_gateway_releases_other_providers_and_workers_after_a_shutdown_error():
+    async def run():
+        closed = []
+
+        class Provider:
+            async def __call__(self, request):
+                return None
+
+            async def aclose(self):
+                closed.append(self)
+                if self is first:
+                    raise RuntimeError("close failed")
+
+        first, last = Provider(), Provider()
+        gateway = AgentGateway(**SITE, authenticators=[first, last])
+        assert await gateway._call(lambda: 42) == 42
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="close failed"):
+                await gateway.aclose()
+        assert closed == [first, last]
+        for pool in (gateway._sync, gateway._audit):
+            with pytest.raises(RuntimeError, match="shutdown"):
+                await pool.call(lambda: None, ())
+
+    asyncio.run(run())
+
+
 def test_sqlite_store_shutdown_is_shared_across_waiters():
     async def run():
         store = SQLiteStore()
